@@ -1104,7 +1104,7 @@ fn a_window_automatically_reads_the_next_batch_when_its_step_run_ends() {
     recording.publish_resources();
     let store = viewer::store::Store::start_with_budget(
         &recording.root,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let mut worker =

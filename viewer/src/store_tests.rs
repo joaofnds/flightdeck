@@ -1290,8 +1290,8 @@ fn refused_sample_charge(reading: &super::MachineSecond, reason: String) -> usiz
 
 #[test]
 fn an_unread_sample_ranked_from_loaded_rankings_charges_what_taking_its_apps_charges() {
-    // Goal: the pass that adds the Apps a launch owes charges a sampled second's rankings as a
-    // sample that takes the same Apps charges them, names included.
+    // Goal: a launch charges a sampled second's rankings as a sample that takes the same Apps
+    // charges them, names included.
     // Method: rank an unread sample from the rankings loaded of a second with a named App and of
     // one with no Apps, take the named second into another sample, each on a budget of its own,
     // and compare the charges.
@@ -1314,6 +1314,25 @@ fn an_unread_sample_ranked_from_loaded_rankings_charges_what_taking_its_apps_cha
     assert!(unnamed_sample.ranks().is_ok());
     assert_eq!(named_budget.used(), taken_budget.used());
     assert!(named_budget.used() > unnamed_budget.used());
+}
+
+#[test]
+fn an_unread_sample_whose_rankings_the_budget_refuses_says_so() {
+    // Goal: an older second whose rankings the budget refuses says so, rather than that nothing
+    // read it, and holds no bytes for them. Method: rank an unread sample from the rankings
+    // loaded of a second with a named App, on a budget that has no bytes left.
+    let reading = second_at(100);
+    let named = ranked_second(&reading, None);
+    let unread = super::SampledSecond::unread(&reading, named.observation.unwrap());
+    let budget = Arc::new(super::ByteBudget::new(1024 * 1024));
+    let lease = budget.reserve(budget.maximum()).unwrap();
+
+    let sample = unread.with_ranks(&super::sampled::LoadedRanks::of(&named), &budget);
+
+    assert_eq!(sample.ranks(), Err(&super::Missing::Budget));
+    drop(lease);
+    assert_eq!(budget.used(), 0);
+    drop(sample);
 }
 
 #[test]
@@ -1443,13 +1462,22 @@ fn publish_unavailable_processes(fixture: &mut Fixture, tick: u64) {
 
 /// Empties the ticks table of the fixture's sealed minute `minute`.
 pub(super) fn empty_ticks_file(fixture: &Fixture, minute: u64) {
+    empty_saved_file(fixture, minute, "ticks.parquet");
+}
+
+/// Empties the App parts table of `minute` of `fixture`, which the machine readings of the minute
+/// leave unread, as damage only a read of the minute's Apps meets.
+pub(super) fn empty_app_parts_file(fixture: &Fixture, minute: u64) {
+    empty_saved_file(fixture, minute, "app_parts.parquet");
+}
+
+/// Empties the table `file_name` that `minute` of `fixture` sealed.
+fn empty_saved_file(fixture: &Fixture, minute: u64, file_name: &str) {
     let marker = fixture.marker(minute);
     let manifest = persistence::read_committed(&fixture.root, &marker).unwrap();
-    let ticks = fixture
-        .root
-        .join(&manifest.data_directory)
-        .join("ticks.parquet");
-    fs::write(ticks, []).unwrap();
+    let path = fixture.root.join(&manifest.data_directory).join(file_name);
+    assert!(path.exists());
+    fs::write(path, []).unwrap();
 }
 
 /// The highest reading `series` keeps and the reading it came from, for a test whose series read
@@ -1472,6 +1500,29 @@ pub(crate) fn view_where(store: &Store, holds: impl Fn(&View) -> bool) -> Arc<Vi
         assert!(
             Instant::now() < deadline,
             "the store handed over no such View"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether `view` comes from a store whose launch has read the processes of every second the
+/// View holds, as a test that hides a started store waits for, since a launch hands over its
+/// first View before it reads them.
+pub(crate) fn launched(view: &View) -> bool {
+    view.apps
+        .seconds()
+        .all(|apps| !matches!(apps.processes(), Err(super::Missing::Unread)))
+}
+
+/// Waits until `store` has ended its launch and taken a turn of its own, failing after ten
+/// seconds, as a test that hides a started store waits for, since a store hidden before its
+/// launch ends goes on with the launch when it shows again.
+pub(crate) fn wait_until_launched(store: &Store) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while store.run_turns() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the store did not end its launch"
         );
         thread::sleep(Duration::from_millis(5));
     }
@@ -1845,7 +1896,6 @@ mod which_store_is_steady {
     use std::sync::atomic::Ordering;
     use std::time::Instant;
 
-    use super::super::recording::Owed;
     use super::super::{Held, QUIET_BEFORE_STEADY, Ring, Shared, run_turn_wait_steady};
     use super::Fixture;
 
@@ -1992,18 +2042,6 @@ mod which_store_is_steady {
         let mut fixture = Fixture::new();
         let (held, ring, shared) = steady_parts(&mut fixture);
         shared.catch_up.store(true, Ordering::Release);
-
-        assert!(!run_turn_wait_steady(&held, &ring, &shared));
-    }
-
-    #[test]
-    fn a_store_that_owes_a_launch_its_apps_is_not_steady() {
-        // Goal: a store that waits for the main thread to take its View before it adds up the
-        // Apps a launch owes keeps the short wait, since nothing wakes it when the View is
-        // taken. Method: a steady store's parts, owing the Apps of the recording's hour.
-        let mut fixture = Fixture::new();
-        let (mut held, ring, shared) = steady_parts(&mut fixture);
-        held.owed = Some(Owed::of_hour(&fixture.root));
 
         assert!(!run_turn_wait_steady(&held, &ring, &shared));
     }
@@ -2591,20 +2629,23 @@ mod when_the_recording_holds_sealed_minutes {
 
     #[test]
     fn each_loader_decodes_about_an_even_share_of_the_hour() {
-        // Goal: the minutes whose Apps a load reads, such as the newest at launch, do not fall
-        // on one loader, since the load ends once the slowest loader is done. Method: split 44
-        // minutes costing one each and 18 costing three, and compare each of the three batches'
-        // cost with an even share of 33.
+        // Goal: the minutes whose App parts a launch reads do not fall on one of its loaders,
+        // since the read ends once the slowest loader is done. Method: split 44 minutes costing
+        // one each and 18 costing three among the launch's loaders, and compare each of the two
+        // batches' cost with an even share of 49.
         let mut costs = vec![1; 44];
         costs.extend([3; 18]);
 
-        let batches = crate::store::recording::load_batches_split(&costs);
+        let batches = crate::store::recording::load_batches_split_among(
+            &costs,
+            crate::store::recording::staged::PARTS_LOADERS_MAX,
+        );
 
-        assert_eq!(batches.len(), 3);
+        assert_eq!(batches.len(), 2);
         let minutes: Vec<usize> = batches.iter().flat_map(Clone::clone).collect();
         assert_eq!(minutes, (0..62).collect::<Vec<_>>());
         for batch in batches {
-            assert!(costs[batch].iter().sum::<usize>() < 33 + 3);
+            assert!(costs[batch].iter().sum::<usize>() < 49 + 3);
         }
     }
 

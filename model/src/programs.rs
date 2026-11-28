@@ -190,6 +190,50 @@ impl Programs {
         self.entries.len()
     }
 
+    /// Forgets every entry the index met, keeping the buffers it took at startup.
+    pub fn clear(&mut self) {
+        let Self {
+            entries,
+            arena,
+            keys,
+            ordered,
+            ranks,
+            interned,
+        } = self;
+        // An index that met an entry holds its App's key, so one with no key met none.
+        if keys.is_empty() {
+            assert!(arena.is_empty());
+            return;
+        }
+
+        entries.fill(None);
+        arena.clear();
+        keys.clear();
+        ordered.clear();
+        ranks.clear();
+        interned.clear();
+    }
+
+    /// The bytes the index took at startup, which it keeps until it is dropped, since it never
+    /// grows past its capacity.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        let Self {
+            entries,
+            arena,
+            keys,
+            ordered,
+            ranks,
+            interned,
+        } = self;
+        crate::capacity_bytes(entries)
+            + crate::capacity_bytes(arena)
+            + crate::capacity_bytes(keys)
+            + crate::capacity_bytes(ordered)
+            + crate::capacity_bytes(ranks)
+            + crate::capacity_bytes(interned)
+    }
+
     /// The Apps the index can hold at most, which bounds an App's number.
     #[must_use]
     pub fn apps_max(&self) -> usize {

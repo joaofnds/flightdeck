@@ -19,6 +19,12 @@ pub fn usize_from_u32(value: u32) -> usize {
     }
 }
 
+/// The bytes the buffer `values` took for the values it has room for.
+#[must_use]
+pub fn capacity_bytes<T>(values: &Vec<T>) -> usize {
+    values.capacity() * size_of::<T>()
+}
+
 /// Narrows `value`, a length of a buffer whose capacity a `u32` was widened to.
 #[must_use]
 pub fn u32_from_length(value: usize) -> u32 {

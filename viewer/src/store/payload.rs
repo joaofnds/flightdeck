@@ -629,46 +629,6 @@ impl Payload {
         Ok(rows)
     }
 
-    /// Takes from `previous`, the second before, each process row and each App's additional
-    /// measures that read the same there, as a capture handed `previous` shares them, for a
-    /// payload captured apart from the second before it. `app_rows` are this second's App rows,
-    /// in the order of its App details.
-    pub(in crate::store) fn share_with(&mut self, app_rows: &[AppRow], previous: &AppsSecond) {
-        let previous = Previous::of(Some(previous));
-        let Some(held) = previous.payload else {
-            return;
-        };
-        let ProcessRows::Plain { rows, .. } = &mut self.rows else {
-            unreachable!("a capture holds rows of its own");
-        };
-        let previous_rows = held.plain_rows();
-        let mut previous_index = 0;
-        for row in rows.iter_mut() {
-            if let Some(shared) =
-                Self::previous_row(previous_rows, row.row.pid, &mut previous_index)
-                && shared.row == row.row
-            {
-                *row = Arc::clone(shared);
-            }
-        }
-
-        assert_eq!(self.apps.len(), app_rows.len());
-        let mut previous_index = 0;
-        for (details, app) in self.apps.iter_mut().zip(app_rows) {
-            let found = Self::previous_details(
-                &previous,
-                &app.name.bytes,
-                app.name.kind,
-                &mut previous_index,
-            );
-            if let Some(shared) = found
-                && shared.row == details.row
-            {
-                *details = Arc::clone(shared);
-            }
-        }
-    }
-
     /// The row of `previous_rows`, the second before's, that holds the process `pid` names if
     /// the second before held it, found from `previous_index` on, where it leaves the place it
     /// reached. One pass over `previous_rows` finds each process of a second, since both lists

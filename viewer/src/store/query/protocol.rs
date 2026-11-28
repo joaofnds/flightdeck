@@ -9,6 +9,17 @@ use collector::ring::RingWaker;
 use super::{
     ByteBudget, CheckedCoverage, Held, QueryKey, QueryOutcome, QueryUnavailable, SourceGeneration,
 };
+use crate::live_app_response::Observation;
+
+/// What a serve does with a question whose second the launch has not read the processes of.
+#[derive(Clone, Copy)]
+enum Awaiting {
+    /// The question waits for a later serve, as it does where the launch reads on.
+    InPlace,
+    /// The asker hears that the launch has not read them, as it does where the launch reads
+    /// none until the window shows again.
+    NotYet,
+}
 
 #[derive(Clone)]
 pub struct QueryHandle {
@@ -34,7 +45,7 @@ pub enum QuerySelection {
         alternative: u32,
     },
     Exact {
-        observation: crate::live_app_response::Observation,
+        observation: Observation,
         context_last_second: u64,
     },
 }
@@ -212,12 +223,37 @@ impl Queries {
         }
     }
 
+    /// Answers the query asked, and returns the second it asked for where the answer is that the
+    /// launch has not read that second's processes yet, as a launch that reads none until the
+    /// window shows again answers.
     pub(crate) fn serve(
         &self,
         held: &Held,
         coverage: Option<&CheckedCoverage>,
         budget: &Arc<ByteBudget>,
-    ) {
+    ) -> Option<Observation> {
+        self.serve_awaiting(held, coverage, budget, Awaiting::NotYet)
+    }
+
+    /// Answers the query asked, unless it asks for a second whose processes the launch has not
+    /// read yet, which this returns while the question waits in place for the serve after the
+    /// launch reads them, so the asker takes its answer then rather than at its next question.
+    pub(crate) fn serve_reading_ahead(
+        &self,
+        held: &Held,
+        coverage: Option<&CheckedCoverage>,
+        budget: &Arc<ByteBudget>,
+    ) -> Option<Observation> {
+        self.serve_awaiting(held, coverage, budget, Awaiting::InPlace)
+    }
+
+    fn serve_awaiting(
+        &self,
+        held: &Held,
+        coverage: Option<&CheckedCoverage>,
+        budget: &Arc<ByteBudget>,
+        awaiting: Awaiting,
+    ) -> Option<Observation> {
         let mut state = self
             .shared
             .state
@@ -228,18 +264,15 @@ impl Queries {
                 // The asker shows what the Store holds, so the question waits in place for a
                 // later serve, which a submit, a cancel or a close may replace or answer first.
                 if key == QueryKey::of(held) {
-                    return;
+                    return None;
                 }
             }
         }
-        let request = state.request.take();
-        let Some((token, request)) = request else {
-            return;
-        };
+        let (token, request) = state.request.take()?;
         assert!(state.in_flight.is_none());
         state.in_flight = Some(token);
         drop(state);
-        let outcome = super::build(
+        let built = super::build(
             held,
             coverage,
             &request,
@@ -253,22 +286,52 @@ impl Queries {
                 self.shared.sequence.load(Ordering::Acquire) == token.sequence
             },
         );
+        self.serve_awaiting_reply(token, request, built, awaiting)
+    }
+
+    /// Replies to the question `built` answers, unless a supersession or a close came first, and
+    /// returns the second it awaits, where the launch has not read that second's processes.
+    fn serve_awaiting_reply(
+        &self,
+        token: QueryToken,
+        request: QueryRequest,
+        built: Option<super::Built>,
+        awaiting: Awaiting,
+    ) -> Option<Observation> {
         let mut state = self
             .shared
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(state.in_flight.take(), Some(token));
-        if !self.shared.closed.load(Ordering::Acquire) {
-            if self.shared.sequence.load(Ordering::Acquire) == token.sequence {
-                assert!(state.reply.is_none());
-                let Some(outcome) = outcome else {
-                    unreachable!("only supersession or producer closure cancels a build");
-                };
-                state.reply = Some(QueryReply { token, outcome });
-                announce_reply(state);
-            }
+        let awaited = match built {
+            Some(super::Built::Awaits(awaited)) => Some(awaited),
+            Some(super::Built::Answer(_)) | None => None,
+        };
+        if self.shared.closed.load(Ordering::Acquire) {
+            return awaited;
         }
+        if self.shared.sequence.load(Ordering::Acquire) != token.sequence {
+            return awaited;
+        }
+
+        assert!(state.reply.is_none());
+        assert!(state.request.is_none());
+        let outcome = match built {
+            Some(super::Built::Answer(outcome)) => outcome,
+            Some(super::Built::Awaits(_)) => match awaiting {
+                Awaiting::InPlace => {
+                    state.request = Some((token, request));
+                    return awaited;
+                }
+                Awaiting::NotYet => QueryOutcome::NeedsLoad(super::QueryNeedsLoad::AppsPending),
+            },
+            None => unreachable!("only supersession or producer closure cancels a build"),
+        };
+        state.reply = Some(QueryReply { token, outcome });
+        announce_reply(state);
+
+        awaited
     }
 
     pub(crate) fn close(&self) {

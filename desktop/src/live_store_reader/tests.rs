@@ -1065,7 +1065,7 @@ impl Harness {
             recording.publish_resources();
         }
         seal_recording(&recording, 1);
-        let budget = Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024));
+        let budget = Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024));
         let lease = budget.reserve(budget.maximum()).unwrap();
         let trace = persistence::work::ingestion::Trace::new(
             collector::recording::read_identity(&recording.root).unwrap(),
@@ -1205,7 +1205,7 @@ impl Harness {
         let scope = trace.enter();
         let store = viewer::store::Store::start_with_budget(
             &recording.root,
-            Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+            Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
         )
         .unwrap();
         let worker =

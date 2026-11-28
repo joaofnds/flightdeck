@@ -512,7 +512,7 @@ impl<'a> LoadWindow<'a> {
 
 /// A sealed minute of the loaded hour, by its run, its marker and the newest wall time of its
 /// ticks.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Found {
     run: RunIdentity,
     marker: PathBuf,
@@ -521,50 +521,23 @@ struct Found {
     previous_source: Option<BoundaryKey>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct BoundaryKey {
     run: RunIdentity,
     marker: PathBuf,
     publication_end: u64,
 }
 
-/// The loaded hour's minutes, oldest first, whose Apps the store's stretches lack.
-pub(super) struct Owed {
-    found: Vec<Found>,
-}
-
-impl Owed {
-    /// The Apps of every minute of `found`, oldest first, which a load that took the minutes' ticks
-    /// in without them owes the store's stretches.
-    fn all(found: Vec<Found>) -> Self {
-        Self { found }
-    }
-
-    /// The Apps of every sealed minute of the loaded hour of `root`, which a launch that took in
-    /// none of them owes the store's stretches.
-    #[cfg(test)]
-    pub(super) fn of_hour(root: &Path) -> Self {
-        let mut found = Vec::new();
-        find(root, &mut found, None).unwrap();
-        found.reverse();
-
-        Self::all(found)
-    }
-}
-
-/// Hands `take` the run, the place and the Apps of each tick of the minutes `owed` holds, oldest
-/// first, with what a loader adds up of their Apps over each stretch. It reduces none of their
-/// machine readings, which the store took in already. Returns why it handed over fewer than the
-/// minutes sealed, where it did.
-pub(super) fn load_owed(
-    root: &Path,
-    owed: &Owed,
-    mut take: impl FnMut(&RunIdentity, &OwedTick, TickApps<'_>),
+/// Hands `take` the run, the place and the Apps of each tick `batches` hold, oldest first.
+/// Returns why the batches hold fewer than their minutes sealed, where they do.
+fn load_parts_take(
+    batches: Vec<Batch<PartsTick>>,
+    mut take: impl FnMut(&RunIdentity, &mut PartsTick, TickApps<'_>),
 ) -> Option<Failure> {
     let mut left_out = None;
-    for mut batch in load_batches(root, &owed.found) {
+    for mut batch in batches {
         for loaded in &mut batch.seconds {
-            take(&loaded.run, &loaded.second, loaded.apps.tick());
+            take(&loaded.run, &mut loaded.second, loaded.apps.tick());
         }
         if let Some(failure) = batch.left_out {
             left_out = Some(failure);
@@ -572,6 +545,63 @@ pub(super) fn load_owed(
     }
 
     left_out
+}
+
+/// Decodes the minutes `parts` names, whose App parts a launch reads, while this thread runs
+/// `beside`. Returns what the loaders decoded and what `beside` returned.
+pub(super) fn load_parts<T>(parts: &Parts<'_>, beside: impl FnOnce() -> T) -> (LoadedParts, T) {
+    let (batches, beside) = load_batches(
+        parts.root,
+        parts.found,
+        parts.rows_kept,
+        parts.loaders_max,
+        beside,
+    );
+
+    (LoadedParts { batches }, beside)
+}
+
+/// What the loaders of a launch decoded of its minutes' App parts.
+pub(super) struct LoadedParts {
+    batches: Vec<Batch<PartsTick>>,
+}
+
+impl LoadedParts {
+    /// Whether the budget refused the rows of a second whose rows the loaders kept, which is
+    /// the only way a kept second's rows hold no Apps, since a loader keeps no rows of a second
+    /// whose Apps are missing.
+    pub(super) fn rows_refused(&self) -> bool {
+        let mut refused = self
+            .batches
+            .iter()
+            .flat_map(|batch| &batch.seconds)
+            .filter_map(|loaded| loaded.second.rows.as_ref())
+            .filter_map(|rows| rows.missing.as_ref());
+        refused.any(|missing| {
+            assert_eq!(*missing, Missing::Budget);
+            true
+        })
+    }
+
+    /// Hands `take` the run, the place and the Apps of each tick the loaders decoded, oldest
+    /// first, with what each loader added up of their Apps over each stretch. Returns why they
+    /// decoded fewer ticks than the minutes sealed, where they did.
+    pub(super) fn take(
+        self,
+        take: impl FnMut(&RunIdentity, &mut PartsTick, TickApps<'_>),
+    ) -> Option<Failure> {
+        load_parts_take(self.batches, take)
+    }
+}
+
+/// The App parts a launch reads: those of the minutes of `found` in the recording at `root`, on
+/// at most `loaders_max` loaders, keeping the Apps but for the processes of the seconds
+/// `rows_kept` names.
+pub(super) struct Parts<'a> {
+    root: &'a Path,
+    found: &'a [Found],
+    loaders_max: usize,
+    rows_kept: RowsKept<'a>,
 }
 
 /// The Apps second a load of a sealed minute makes of `sample`, the tick after the one whose Apps
@@ -597,11 +627,6 @@ pub(super) fn sample_second(
     second
 }
 
-/// The threads that decode the Apps a launch owes the store's stretches at once. One more ends
-/// the pass sooner and takes the footprint higher while it runs, and the read benchmark's
-/// `decoding_the_owed_apps_costs` measures both.
-const LOADERS_MAX: usize = 3;
-
 /// The ticks a sealed minute holds where none was missed.
 const TICKS_PER_MINUTE: usize = 60;
 
@@ -619,21 +644,51 @@ struct Loaded<S = MachineSecond> {
     apps: LoadedApps,
 }
 
-/// A tick of a minute whose Apps the store owes its stretches, by its publication and its wall
-/// clock, which place it, since the store took its second in already.
-pub(super) struct OwedTick {
+/// A tick of a minute whose App parts a launch reads, by its publication and its wall clock,
+/// which place it, since the launch took its second in already.
+pub(super) struct PartsTick {
     pub(super) publication: u64,
     pub(super) wall_ns: u64,
+    /// The tick's Apps but for its processes, from its minute's App parts, where the loader
+    /// keeps them.
+    pub(super) rows: Option<AppsSecond>,
 }
 
-impl OwedTick {
+impl PartsTick {
     /// What the fold hands over of `reading`, or `None` where the tick has no wall clock, since a
     /// second without one has no place on a chart.
     fn of(reading: &Reading<'_>) -> Option<Self> {
         Some(Self {
             publication: reading.tick.publication,
             wall_ns: reading.tick.wall_ns?,
+            rows: None,
         })
+    }
+}
+
+/// The seconds whose Apps but for their processes a loader keeps from its minutes' App parts,
+/// besides adding up their Apps over each stretch.
+#[derive(Clone, Copy)]
+pub(super) enum RowsKept<'budget> {
+    /// None of them.
+    Never,
+    /// Each second from wall clock `wall_ns` on, whose rows `budget` admits.
+    Since {
+        wall_ns: u64,
+        budget: &'budget Arc<super::ByteBudget>,
+    },
+}
+
+impl<'budget> RowsKept<'budget> {
+    /// What admits the rows of the second at wall clock `wall_ns`, where the loader keeps them.
+    fn budget(self, wall_ns: u64) -> Option<&'budget Arc<super::ByteBudget>> {
+        match self {
+            Self::Never => None,
+            Self::Since {
+                wall_ns: since_ns,
+                budget,
+            } => (since_ns <= wall_ns).then_some(budget),
+        }
     }
 }
 
@@ -678,20 +733,29 @@ impl From<Result<AppsSecond, Missing>> for LoadedApps {
     }
 }
 
-/// Decodes the minutes of `found`, oldest first, in batches of neighbouring minutes, each
-/// batch on a loader of its own, and adds up their Apps over each stretch. Returns the batches
-/// in the order of `found`.
-fn load_batches(root: &Path, found: &[Found]) -> Vec<Batch<OwedTick>> {
+/// Decodes the minutes of `found`, oldest first, in at most `loaders_max` batches of
+/// neighbouring minutes, each batch on a loader of its own, adds up their Apps over each stretch
+/// and keeps the Apps but for the processes of the seconds `rows_kept` names. While the loaders
+/// decode, this thread runs `beside`. Returns the batches in the order of `found`, and what
+/// `beside` returned.
+fn load_batches<T>(
+    root: &Path,
+    found: &[Found],
+    rows_kept: RowsKept<'_>,
+    loaders_max: usize,
+    beside: impl FnOnce() -> T,
+) -> (Vec<Batch<PartsTick>>, T) {
     let costs = vec![1; found.len()];
     thread::scope(|scope| {
-        let mut loaders = Vec::with_capacity(LOADERS_MAX);
-        for batch in load_batches_split(&costs) {
+        let mut loaders = Vec::with_capacity(loaders_max);
+        for batch in load_batches_split_among(&costs, loaders_max) {
             let minutes = &found[batch];
             let loader = spawn_observed(scope, "flightdeck-loader", move || {
-                load_batch(root, minutes)
+                load_batch(root, minutes, rows_kept)
             });
             loaders.push(loader);
         }
+        let beside = beside();
 
         let mut batches = Vec::with_capacity(loaders.len());
         for loader in loaders {
@@ -704,7 +768,7 @@ fn load_batches(root: &Path, found: &[Found]) -> Vec<Batch<OwedTick>> {
             };
             batches.push(batch);
         }
-        batches
+        (batches, beside)
     })
 }
 
@@ -733,12 +797,13 @@ fn join_or_resume<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
     }
 }
 
-/// Splits minutes that cost `costs` to decode, oldest first, into at most `LOADERS_MAX` batches
+/// Splits minutes that cost `costs` to decode, oldest first, into at most `loaders_max` batches
 /// of neighbouring minutes, each closed once it reaches an even share of the cost, so no batch
 /// costs a minute's cost or more past its share.
-pub(super) fn load_batches_split(costs: &[usize]) -> Vec<Range<usize>> {
-    let share = costs.iter().sum::<usize>().div_ceil(LOADERS_MAX);
-    let mut batches = Vec::with_capacity(LOADERS_MAX);
+pub(super) fn load_batches_split_among(costs: &[usize], loaders_max: usize) -> Vec<Range<usize>> {
+    assert!(loaders_max > 0);
+    let share = costs.iter().sum::<usize>().div_ceil(loaders_max);
+    let mut batches = Vec::with_capacity(loaders_max);
     let mut start = 0;
     let mut cost = 0;
     for (index, minute_cost) in costs.iter().enumerate() {
@@ -753,12 +818,13 @@ pub(super) fn load_batches_split(costs: &[usize]) -> Vec<Range<usize>> {
         batches.push(start..costs.len());
     }
 
-    assert!(batches.len() <= LOADERS_MAX);
+    assert!(batches.len() <= loaders_max);
     batches
 }
 
-/// Decodes `minutes`, oldest first, with their Apps, which it adds up over each stretch.
-fn load_batch(root: &Path, minutes: &[Found]) -> Batch<OwedTick> {
+/// Decodes `minutes`, oldest first, with their Apps, which it adds up over each stretch, and
+/// keeps the Apps but for the processes of the seconds `rows_kept` names.
+fn load_batch(root: &Path, minutes: &[Found], rows_kept: RowsKept<'_>) -> Batch<PartsTick> {
     let mut batch = Batch {
         seconds: Vec::with_capacity(minutes.len() * TICKS_PER_MINUTE),
         left_out: None,
@@ -777,7 +843,7 @@ fn load_batch(root: &Path, minutes: &[Found]) -> Batch<OwedTick> {
             machine: &machine,
             apps: missing.map_or(Ok(&apps), Err),
         };
-        load_minute(&decoded, &mut batch.seconds, &mut fold);
+        load_minute(&decoded, rows_kept, &mut batch.seconds, &mut fold);
     }
     fold.finish(&mut batch.seconds);
 
@@ -816,7 +882,7 @@ impl Fold {
 
     /// Hands the stretch it is adding up to the oldest second of `seconds` it added up into it,
     /// where it added any.
-    fn finish(&mut self, seconds: &mut [Loaded<OwedTick>]) {
+    fn finish(&mut self, seconds: &mut [Loaded<PartsTick>]) {
         if let Some(folded) = self.stretches.finish() {
             self.hand_over(folded, seconds);
         }
@@ -825,7 +891,7 @@ impl Fold {
     /// Hands `folded`, the stretch it added up, to the oldest second of `seconds` it added up
     /// into it, which holds none of its Apps until then. A load that stops after that second
     /// leaves the store holding the Apps of every second of the stretch it added up.
-    fn hand_over(&mut self, folded: AppsStretch, seconds: &mut [Loaded<OwedTick>]) {
+    fn hand_over(&mut self, folded: AppsStretch, seconds: &mut [Loaded<PartsTick>]) {
         let Some(part) = self.part.take() else {
             unreachable!("a stretch adds up at least one second");
         };
@@ -848,12 +914,17 @@ struct Decoded<'minute> {
 }
 
 /// Pushes the run, the place and the Apps of each tick of `minute` onto `seconds`, as `fold`
-/// adds them up.
-fn load_minute(minute: &Decoded<'_>, seconds: &mut Vec<Loaded<OwedTick>>, fold: &mut Fold) {
+/// adds them up, with the Apps but for the processes of the ticks `rows_kept` names.
+fn load_minute(
+    minute: &Decoded<'_>,
+    rows_kept: RowsKept<'_>,
+    seconds: &mut Vec<Loaded<PartsTick>>,
+    fold: &mut Fold,
+) {
     let mut kept = KeptWalk::default();
     for reading in readings(minute.machine) {
-        if let Some(second) = OwedTick::of(&reading) {
-            let apps = load_minute_fold(minute, &second, &mut kept, fold, seconds);
+        if let Some(mut second) = PartsTick::of(&reading) {
+            let apps = load_minute_fold(minute, rows_kept, &mut second, &mut kept, fold, seconds);
             seconds.push(Loaded {
                 run: *minute.run,
                 second,
@@ -866,15 +937,17 @@ fn load_minute(minute: &Decoded<'_>, seconds: &mut Vec<Loaded<OwedTick>>, fold: 
 /// Adds the Apps `minute` keeps of `second` to the stretch `fold` adds up, where it keeps them,
 /// and hands the stretch it added up before to the
 /// oldest of `seconds` it added up into it, where `second` belongs to another stretch or run.
-/// `kept` is where the walk through the minute's Apps stands. Returns what the loader holds of
-/// the second's Apps at the second, which `fold` makes the stretch it hands over at the oldest
-/// second it adds up.
+/// `kept` is where the walk through the minute's Apps stands. Keeps the second's Apps but for its
+/// processes in `second`, where `rows_kept` names it. Returns what the loader holds of the second's
+/// Apps at the second, which `fold` makes the stretch it hands over at the oldest second it adds
+/// up.
 fn load_minute_fold(
     minute: &Decoded<'_>,
-    second: &OwedTick,
+    rows_kept: RowsKept<'_>,
+    second: &mut PartsTick,
     kept: &mut KeptWalk,
     fold: &mut Fold,
-    seconds: &mut [Loaded<OwedTick>],
+    seconds: &mut [Loaded<PartsTick>],
 ) -> LoadedApps {
     let apps = match &minute.apps {
         Ok(apps) => apps,
@@ -895,6 +968,16 @@ fn load_minute_fold(
     if let Some(missing) = &fold.current.missing {
         return LoadedApps::Missing(missing.clone());
     }
+    second.rows = rows_kept.budget(second.wall_ns).map(|budget| {
+        let mut rows = fold.current.rows_copy(budget);
+        // The names go to the store with the rows, so the store's budget holds them, shared with
+        // the second kept before where they are the same App's.
+        let previous = seconds
+            .last()
+            .and_then(|loaded| loaded.second.rows.as_ref());
+        rows.charge_names(previous, budget);
+        rows
+    });
 
     // A stretch the loader hands over holds one run's seconds, whose publications say how far
     // the store holds their Apps.
@@ -963,8 +1046,8 @@ impl KeptWalk {
 }
 
 /// Verifies the minute the marker at `marker` seals and decodes its machine readings into
-/// `machine` and its Apps into `apps`. Returns why `apps` holds none of the
-/// minute's Apps, where it holds none.
+/// `machine` and its Apps into `apps`. Returns why `apps` holds none of the minute's Apps, where
+/// it holds none.
 fn decode(
     root: &Path,
     marker: &Path,
@@ -975,11 +1058,12 @@ fn decode(
     read_machine(&sealed, machine)?;
 
     apps.clear();
-    match read_apps(&sealed, apps) {
-        Ok(AppParts::Read) => Ok(None),
-        Ok(AppParts::Missing | AppParts::Version(_)) => Ok(Some(Missing::Unread)),
-        Err(refused) => Ok(Some(Missing::Refused(decode_refusal(&refused)))),
-    }
+    let missing = match read_apps(&sealed, apps) {
+        Ok(AppParts::Read) => None,
+        Ok(AppParts::Missing | AppParts::Version(_)) => Some(Missing::Unread),
+        Err(refused) => Some(Missing::Refused(decode_refusal(&refused))),
+    };
+    Ok(missing)
 }
 
 /// Why the store holds none of a sealed minute's Apps, where reading them was `refused`.

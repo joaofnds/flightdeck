@@ -19,8 +19,10 @@ mod parts;
 mod predecessor;
 mod ranks;
 
-/// The run's programs the index holds, as many as the collector's dictionary of a run holds.
-const PROGRAMS_CAPACITY: Capacity = Capacity {
+/// The run's programs the index holds, as many as the collector's dictionary of a run holds. A
+/// reader that derives a sealed minute's Apps by the App rule indexes as many, since the
+/// persister sealed the minute with them.
+pub const PROGRAMS_CAPACITY: Capacity = Capacity {
     entries: 65_536,
     program_bytes: 64 * 1024 * 1024,
 };

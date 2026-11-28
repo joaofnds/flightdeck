@@ -105,7 +105,7 @@ impl Stretches {
     /// Adds `folded`, what a loader added up of the Apps of seconds the store took in without
     /// them, to the stretch whose first second is the tick of publication `publication` of run
     /// `run`, where the store still holds that stretch.
-    pub(super) fn add_owed(&mut self, run: &RunIdentity, publication: u64, folded: &AppsStretch) {
+    pub(super) fn add_loaded(&mut self, run: &RunIdentity, publication: u64, folded: &AppsStretch) {
         if self.open.starts_at(run, publication) {
             self.open.add_stretch(folded, &mut self.spare);
             return;
@@ -122,13 +122,17 @@ impl Stretches {
         };
         let held = Arc::clone(held);
         let spare = &mut self.spare;
-        let replaced = self.closed.replace(index, |buffer| {
+        self.closed.replace_held(index, |buffer| {
             buffer.copy_from(&held);
             buffer.add_stretch(folded, spare);
             buffer.close();
         });
-        // A store that owes its stretches Apps hands over no View that holds one.
-        assert!(replaced);
+    }
+
+    /// Holds every buffer of the closed stretches nothing else holds, as Views would.
+    #[cfg(test)]
+    pub(super) fn hold_every_free_buffer(&mut self) -> Vec<Arc<AppsStretch>> {
+        self.closed.hold_every_free_buffer()
     }
 
     /// Lets go of each closed stretch that adds up an expired reading, which its first reading

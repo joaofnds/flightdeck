@@ -367,6 +367,20 @@ impl Drop for ContextReservation {
     }
 }
 
+/// What a build finds for a query.
+enum Built {
+    Answer(QueryOutcome),
+    /// The second the query asks for, whose processes the launch has not read yet, so the
+    /// launch can read them before those of the other seconds it has left to read.
+    Awaits(Observation),
+}
+
+impl From<QueryOutcome> for Built {
+    fn from(outcome: QueryOutcome) -> Self {
+        Self::Answer(outcome)
+    }
+}
+
 fn build(
     held: &Held,
     coverage: Option<&CheckedCoverage>,
@@ -374,43 +388,43 @@ fn build(
     budget: &Arc<ByteBudget>,
     contexts: &Arc<AtomicUsize>,
     current: impl Fn() -> bool,
-) -> Option<QueryOutcome> {
+) -> Option<Built> {
     if !current() {
         return None;
     }
     let coverage = match build_coverage(held, coverage) {
         Ok(coverage) => coverage,
-        Err(outcome) => return Some(outcome),
+        Err(outcome) => return Some(outcome.into()),
     };
     if let Err(outcome) = build_available(held, coverage, request) {
-        return Some(outcome);
+        return Some(outcome.into());
     }
     let Some(newest) = held.apps.span().newest().and_then(Second::observation) else {
-        return Some(QueryOutcome::Unavailable(QueryUnavailable::NoReadings));
+        return Some(QueryOutcome::Unavailable(QueryUnavailable::NoReadings).into());
     };
     let selection = match build_selection(&newest, &request.selection) {
         Ok(selection) => selection,
-        Err(unavailable) => return Some(QueryOutcome::Unavailable(unavailable)),
+        Err(unavailable) => return Some(QueryOutcome::Unavailable(unavailable).into()),
     };
     let Ok(range) = ContextRange::charted_ending_at(selection.context_last_second()) else {
-        return Some(QueryOutcome::Unavailable(QueryUnavailable::InvalidSecond));
+        return Some(QueryOutcome::Unavailable(QueryUnavailable::InvalidSecond).into());
     };
     if let Err(outcome) = build_covered(held, coverage, range) {
-        return Some(outcome);
+        return Some(outcome.into());
     }
     let selected = match build_selected(held, &newest, &request.selection) {
         Ok(selected) => selected,
-        Err(outcome) => return Some(outcome),
+        Err(outcome) => return Some(outcome.into()),
     };
+    if launch_awaits(held, selected) {
+        return Some(Built::Awaits(selected));
+    }
 
-    let target = match build_target(held, coverage.source, request, selection, selected, range) {
-        Ok(target) => target,
-        Err(outcome) => return Some(outcome),
-    };
+    let target = build_target(held, coverage.source, request, selection, selected, range);
     match build_context(held, &target, budget, contexts, current) {
-        Ok(Some(context)) => Some(QueryOutcome::Ready(Arc::new(context))),
+        Ok(Some(context)) => Some(QueryOutcome::Ready(Arc::new(context)).into()),
         Ok(None) => None,
-        Err(unavailable) => Some(QueryOutcome::Unavailable(unavailable)),
+        Err(unavailable) => Some(QueryOutcome::Unavailable(unavailable).into()),
     }
 }
 
@@ -421,18 +435,7 @@ fn build_target(
     selection: ContextSelection,
     selected: Observation,
     range: ContextRange,
-) -> Result<BuildTarget, QueryOutcome> {
-    if held.startup == super::StartupState::Primary {
-        if held.apps.span().seconds().any(|apps| {
-            if apps.observation() != Some(selected) {
-                return false;
-            }
-
-            apps.missing() == Some(&Missing::Unread)
-        }) {
-            return Err(QueryOutcome::NeedsLoad(QueryNeedsLoad::AppsPending));
-        }
-    }
+) -> BuildTarget {
     let followed = matches!(
         request.selection,
         QuerySelection::FollowLatest | QuerySelection::FollowLatestAfter(_)
@@ -447,7 +450,7 @@ fn build_target(
     } else {
         QueryReadiness::Complete
     };
-    Ok(BuildTarget {
+    BuildTarget {
         followed,
         readiness,
         source,
@@ -455,6 +458,25 @@ fn build_target(
         selected,
         range,
         retention,
+    }
+}
+
+/// Whether the launch has not read the processes of `selected` yet. A launch shows a second's App
+/// rows before it reads the second's processes, which a query of the second reads too.
+fn launch_awaits(held: &Held, selected: Observation) -> bool {
+    if held.startup != super::StartupState::Primary {
+        return false;
+    }
+
+    held.apps.span().seconds().any(|apps| {
+        if apps.observation() != Some(selected) {
+            return false;
+        }
+        if apps.missing() == Some(&Missing::Unread) {
+            return true;
+        }
+
+        matches!(apps.processes(), Err(Missing::Unread))
     })
 }
 

@@ -163,6 +163,7 @@ fn staged_small_span(
 ) -> (Held, Ring, crate::store::recording::staged::Startup) {
     let (mut held, mut ring, mut startup) = staged_before_primary(input);
     crate::store::startup_tests::drive_primary(&mut startup, input, &mut held, &mut ring);
+    crate::store::startup_tests::drive_selected(&mut startup, input, &mut held, &mut ring);
     (held, ring, startup)
 }
 
@@ -202,7 +203,9 @@ fn staged_before_primary(
 fn the_primary_barrier_records_native_retention_backpressure_before_retrying() {
     // Goal: a fully prepared pre-Primary candidate cannot turn rank denial into a busy loop.
     // Method: deny a real departing saved rank, then drive the actual Store startup turn.
-    let mut fixture = crate::store::startup_tests::primary_fixture();
+    // Minutes sealed with their App parts give the departing second its rows before Primary.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let mut fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let input = crate::store::recording::staged::Input {
@@ -267,7 +270,9 @@ fn the_primary_barrier_records_native_retention_backpressure_before_retrying() {
 fn a_blocked_primary_barrier_rechecks_the_existing_source_without_discarding_its_pending_run() {
     // Goal: capacity waiting cannot suspend the ring's existing source-control contract.
     // Method: keep old B pending across a newer registration and corrupt/restore root identity.
-    let mut fixture = crate::store::startup_tests::primary_fixture();
+    // Minutes sealed with their App parts give the departing second its rows before Primary.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let mut fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let input = crate::store::recording::staged::Input {

@@ -1,7 +1,9 @@
 use super::*;
 
 const HISTORY_PROCESSES: u32 = 16_384;
-const INITIAL_ROOM_BYTES: usize = 52 * 1024 * 1024;
+/// Room for the fill's App rule, whose buffers take 111,756,672 bytes, and 52 MiB beside it,
+/// which holds the newest minutes' processes and refuses the oldest minute's larger table.
+const INITIAL_ROOM_BYTES: usize = (107 + 52) * 1024 * 1024;
 
 #[test]
 fn a_primary_worker_keeps_serving_while_history_admission_is_denied() {
@@ -112,7 +114,7 @@ fn a_store_missing_its_ring_leaves_the_page_to_the_saved_minutes() {
     registry.write(&recording.root).unwrap();
     let store = viewer::store::Store::start_with_budget(
         &recording.root,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let mut adapter = Adapter::on_root(store.query_handle(), &recording.root);
@@ -133,7 +135,7 @@ fn a_recording_that_never_appears_says_so() {
         std::env::temp_dir().join(format!("flightdeck-no-recording-{}", std::process::id()));
     let store = viewer::store::Store::start_with_budget(
         &directory,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let mut adapter = Adapter::on_root(store.query_handle(), &directory);
@@ -519,7 +521,7 @@ fn store_over_a_sealed_minute() -> (
     seal_recording(&recording, 0);
     let store = viewer::store::Store::start_with_budget(
         &recording.root,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let handle = store.query_handle();
@@ -1423,7 +1425,7 @@ fn store_answering() -> (
     recording.publish_resources();
     let store = viewer::store::Store::start_with_budget(
         &recording.root,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let handle = store.query_handle();
@@ -1453,7 +1455,7 @@ fn complete_store_page(
 ) -> (viewer::store::Store, Adapter) {
     let store = viewer::store::Store::start_with_budget(
         &recording.root,
-        Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024)),
+        Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),
     )
     .unwrap();
     let handle = store.query_handle();
@@ -1821,7 +1823,7 @@ impl Harness {
             recording.publish_resources();
         }
         seal_recording(&recording, 2);
-        let budget = Arc::new(viewer::store::ByteBudget::new(128 * 1024 * 1024));
+        let budget = Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024));
         let lease = budget
             .reserve(budget.maximum() - INITIAL_ROOM_BYTES)
             .unwrap();

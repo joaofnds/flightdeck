@@ -206,17 +206,6 @@ impl<T> Span<T> {
         self.buffers.free()
     }
 
-    /// Replaces one owner using a free spare; a retained reader keeps the displaced owner.
-    pub(super) fn replace(&mut self, index: usize, fill: impl FnOnce(&mut T)) -> bool {
-        assert!(index < self.held.len());
-        let Some(reading) = self.buffers.write(fill) else {
-            return false;
-        };
-
-        self.held[index] = reading;
-        true
-    }
-
     /// Replaces the reading at `index` with the one `fill` writes, in a buffer made new where
     /// every buffer is held, as `push` writes one, so a View that holds the reading replaced
     /// stops nothing.
@@ -228,6 +217,23 @@ impl<T> Span<T> {
 
     pub(super) fn clear(&mut self) {
         self.held.clear();
+    }
+
+    /// Holds every buffer nothing else holds, as Views would, so the next write finds every
+    /// buffer held.
+    #[cfg(test)]
+    pub(super) fn hold_every_free_buffer(&mut self) -> Vec<Arc<T>> {
+        let count = self.buffers.all.len();
+        let mut held = Vec::with_capacity(count);
+        for _ in 0..count {
+            let Some(buffer) = self.buffers.write(|_| {}) else {
+                break;
+            };
+            held.push(buffer);
+        }
+        assert_eq!(self.buffers.free(), 0);
+
+        held
     }
 
     pub(super) fn release(&mut self, clear: impl FnMut(&mut T)) {

@@ -26,7 +26,7 @@ use persistence::schema::{APP_PARTS, Table};
 use polars::polars_utils::compression::ZstdLevel;
 use polars::prelude::{
     DataFrame, DataType, Expr, IntoLazy, Null, ParquetCompression, ParquetWriter,
-    StatisticsOptions, col, lit, when,
+    SortMultipleOptions, StatisticsOptions, col, lit, when,
 };
 
 use super::processes::read_processes;
@@ -514,6 +514,12 @@ refuses_damaged_app_parts! {
         |frame| with_column(frame, lit(7).cast(DataType::UInt8).alias("app_kind"));
     refuses_a_row_of_an_unknown_kind, "sealed parts row kind",
         |frame| with_column(frame, of_rows(ROW_PROCESS, lit(3), "row_kind"));
+    refuses_a_process_row_before_an_app_row, "sealed parts row kind",
+        |frame| {
+            let apps_last = of_rows(ROW_APP, lit(ROW_PROCESS + 1), "row_kind");
+            let order = SortMultipleOptions::default().with_maintain_order(true);
+            frame.lazy().sort_by_exprs([apps_last], order).collect().unwrap()
+        };
     refuses_apps_before_the_facts_of_their_observation, "sealed parts header",
         |frame| {
             let later = col("publication") + lit(100);
@@ -1099,6 +1105,51 @@ fn a_sealed_minute_gives_the_rule_each_tick_of_its_processes() {
 }
 
 #[test]
+fn the_model_rule_gives_each_tick_of_a_sealed_minute_of_events_the_apps_its_frames_give() {
+    // Goal: the store can derive a sealed minute's Apps with the persister's rule in place of the
+    // frames' rule, since both give every tick the same Apps and processes.
+    // Method: seal ticks with starts, execs and exits of processes refused, measured and gone,
+    // then compare each tick's Apps by the model's rule with those its frame gives.
+    assert_the_model_rule_gives_the_apps_the_frames_give(&sealed_events_minute());
+}
+
+#[test]
+fn the_model_rule_gives_each_tick_of_a_sealed_minute_of_gpu_time_the_apps_its_frames_give() {
+    // Goal: the converse for GPU time, which the rule adds up as its frames do.
+    // Method: seal ticks of a process with GPU time and one without, then compare each tick's
+    // Apps by the model's rule with those its frame gives.
+    assert_the_model_rule_gives_the_apps_the_frames_give(&sealed_gpu_minute());
+}
+
+/// Asserts that the model's rule gives each tick of `fixture`'s minute 0 the Apps and processes
+/// its frame gives.
+fn assert_the_model_rule_gives_the_apps_the_frames_give(fixture: &Fixture) {
+    let minute = SealedMinute::open(&fixture.root, &fixture.marker(0)).unwrap();
+    let frames = decoded_frames(&minute).unwrap();
+    let mut programs = minute_programs();
+    let mut index: usize = 0;
+
+    MinuteTicks::default()
+        .read(&minute, &mut programs, |tick| {
+            let mut apps = Apps::new(16, tick.programs);
+            apps.derive(tick.programs, &tick.previous, &tick.selected);
+            let previous = index.checked_sub(1).map(|previous| &frames[previous]);
+            frames[index].with_aggregate(previous, |aggregate| {
+                assert_eq!(
+                    crate::apps::Aggregate::of_rule(&apps, tick.programs),
+                    *aggregate
+                );
+                Ok(())
+            })?;
+            index += 1;
+            Ok::<(), Refused>(())
+        })
+        .unwrap();
+
+    assert_eq!(index, frames.len());
+}
+
+#[test]
 fn a_sealed_minute_gives_the_rule_each_tick_of_its_events() {
     // Goal: the rule reads each tick's starts, execs and exits, each with its process's
     // creation and its program or last usage, in the orders it reads them.
@@ -1194,7 +1245,7 @@ fn a_refused_minute_leaves_no_tick_to_take_rates_from() {
     let mut programs = minute_programs();
     let refused = ticks.read(&first, &mut programs, |tick| {
         if tick.selected.stamp.tick == 59 {
-            return Err(persistence::Error::Bound("test refusal"));
+            return Err(Refused::Decode(persistence::Error::Bound("test refusal")));
         }
         Ok(())
     });
@@ -1319,7 +1370,7 @@ fn minute_ticks(ticks: &mut MinuteTicks, minute: &SealedMinute) -> Result<Vec<Re
             ),
             elapsed_ns: apps.elapsed_ns(),
         });
-        Ok(())
+        Ok::<(), Refused>(())
     })?;
     Ok(read)
 }

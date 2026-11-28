@@ -237,9 +237,9 @@ fn read_app_rows_with_operation(
     assert!(into.samples.is_empty());
     assert!(into.apps.is_empty());
     assert!(into.keys.is_empty());
-    let version = read_app_rows_version(plan.clone(), rows, operation)?;
-    if version != PARTS_VERSION {
-        return Ok(AppParts::Version(version));
+    let summary = read_app_rows_summary(plan.clone(), rows, operation)?;
+    if summary.version != PARTS_VERSION {
+        return Ok(AppParts::Version(summary.version));
     }
 
     let mut columns: Vec<Expr> = SAMPLE_COLUMNS.iter().map(|name| col(*name)).collect();
@@ -247,30 +247,39 @@ fn read_app_rows_with_operation(
     for measure in MEASURES {
         columns.extend(measure_column_names(measure).map(col));
     }
-    let plan = plan
-        .filter(col("row_kind").neq(lit(ROW_PROCESS)))
-        .select(columns)
-        .limit(ROWS_TAKEN);
-    let mut frame = super::collect_plan(plan, operation)?;
-    // A cell of a column in one chunk is read without finding its chunk first, which halves the
-    // reading of the rows.
-    frame.rechunk_mut();
+    // The table keeps the facts and the Apps before every process row, so the read decodes only
+    // their rows, and a process row among them is refused as a row of another kind. The frame
+    // is read in its chunks, since a copy into one chunk would hold the decoded rows twice.
+    let plan = plan.slice(0, summary.grouped_rows).select(columns);
+    let frame = super::collect_plan(plan, operation)?;
 
     read_app_rows_frame(&frame, &publications, into)?;
     Ok(AppParts::Read)
 }
 
-/// The version of every row of the App parts table `plan`, which must hold the `rows` rows its
-/// seal counted.
-fn read_app_rows_version(
+/// What an App parts table holds besides its rows' cells.
+struct Summary {
+    /// The version of every row.
+    version: u8,
+    /// The rows of the observations' facts and of their Apps.
+    grouped_rows: u32,
+}
+
+/// The summary of the App parts table `plan`, which must hold the `rows` rows its seal counted.
+fn read_app_rows_summary(
     plan: LazyFrame,
     rows: u64,
     operation: Option<&crate::cancellation::Operation>,
-) -> Result<u8> {
+) -> Result<Summary> {
     let plan = plan.select([
         col("version").min().alias("first"),
         col("version").max().alias("last"),
         len().cast(DataType::UInt64).alias("rows"),
+        col("row_kind")
+            .neq(lit(ROW_PROCESS))
+            .sum()
+            .cast(DataType::UInt64)
+            .alias("grouped_rows"),
     ]);
     let summary = super::collect_plan(plan, operation)?;
     let counted = Cells::<UInt64Type>::named(&summary, "rows")?.get(0)?;
@@ -289,7 +298,11 @@ fn read_app_rows_version(
         return Err(Error::Bound("sealed parts version"));
     }
 
-    Ok(first)
+    let grouped_rows = Cells::<UInt64Type>::named(&summary, "grouped_rows")?.get(0)?;
+    Ok(Summary {
+        version: first,
+        grouped_rows: u32::try_from(grouped_rows).map_err(|_| Error::Bound("sealed parts rows"))?,
+    })
 }
 
 /// Appends each row of `frame`, the rows of every observation's facts and of its Apps, in

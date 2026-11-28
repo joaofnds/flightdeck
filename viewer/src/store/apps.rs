@@ -359,6 +359,110 @@ impl AppsSecond {
         self.totals = Totals::of(&self.apps);
     }
 
+    /// Takes from `placeholder`, the span's second of the same observation that it replaces,
+    /// what the span holds of the place rather than of the Apps: whether the second follows the
+    /// one before, and where it came from.
+    pub(super) fn take_place_of(&mut self, placeholder: super::block::Second<'_>) {
+        assert_eq!(placeholder.observation(), self.observation);
+        self.consecutive = placeholder.consecutive();
+        self.metadata.origin = placeholder.origin();
+    }
+
+    /// A copy of the second but for its processes, whose rows `budget` admits, so the store can
+    /// take it in. Holds no Apps, for what refused them, where `budget` admits no rows. Every
+    /// field is named, so a field added to the second is one this copies.
+    pub(super) fn rows_copy(&self, budget: &Arc<super::ByteBudget>) -> Self {
+        let Self {
+            metadata,
+            processes: _,
+            missing,
+            observation,
+            consecutive,
+            elapsed_ns,
+            membership_complete,
+            ungrouped_members,
+            live_ungrouped_members,
+            usage_refused,
+            usage_gone,
+            apps,
+            totals,
+        } = self;
+        let mut rows = AppRows::default();
+        if let Err(refused) = rows.replace_admitted(apps.len(), budget) {
+            let mut copy = Self::default();
+            copy.clear(refused);
+            return copy;
+        }
+
+        for row in apps.as_slice() {
+            rows.push(row.clone());
+        }
+        assert_eq!(rows.reserved_bytes(), rows.capacity() * size_of::<AppRow>());
+
+        Self {
+            metadata: metadata.clone(),
+            processes: Err(Missing::Unread),
+            missing: missing.clone(),
+            observation: *observation,
+            consecutive: *consecutive,
+            elapsed_ns: *elapsed_ns,
+            membership_complete: *membership_complete,
+            ungrouped_members: *ungrouped_members,
+            live_ungrouped_members: *live_ungrouped_members,
+            usage_refused: *usage_refused,
+            usage_gone: *usage_gone,
+            apps: rows,
+            totals: *totals,
+        }
+    }
+
+    /// A copy of the second whose processes the budget refused, and whose Apps it refused where
+    /// the second holds none, as a launch leaves a second whose processes it reads no more. The
+    /// copy holds the App rows `budget` admits, as `rows_copy` does.
+    pub(super) fn refused_copy(&self, budget: &Arc<super::ByteBudget>) -> Self {
+        let mut copy = self.rows_copy(budget);
+        copy.observation = self.observation;
+        copy.processes = Err(Missing::Budget);
+        if copy.missing == Some(Missing::Unread) {
+            copy.missing = Some(Missing::Budget);
+        }
+        copy
+    }
+
+    /// Puts in place of each App's name a copy charged to `budget`, or the name `previous` holds
+    /// of the same App, which a store charged already, so a second a loader kept from App parts
+    /// holds its names as one the store derived does. Holds no Apps, for what refused them, where
+    /// `budget` refuses a name.
+    pub(super) fn charge_names(
+        &mut self,
+        previous: Option<&Self>,
+        budget: &Arc<super::ByteBudget>,
+    ) {
+        let previous = previous.map_or(&[][..], |previous| previous.apps.as_slice());
+        let mut previous_index = 0;
+        let mut refused = false;
+
+        for row in self.apps.rows_mut() {
+            let name = previous_name(
+                row.name.kind,
+                &row.name.bytes,
+                previous,
+                &mut previous_index,
+            )
+            .or_else(|| row.name.charged(budget));
+            let Some(name) = name else {
+                refused = true;
+                break;
+            };
+            assert!(name.reserved_bytes() > 0);
+            row.name = name;
+        }
+
+        if refused {
+            self.clear(Missing::Budget);
+        }
+    }
+
     /// Holds no Apps, for `missing`.
     fn clear(&mut self, missing: Missing) {
         self.processes = Err(missing.clone());
@@ -373,20 +477,6 @@ impl AppsSecond {
         self.apps.clear();
         self.metadata = super::native::AppMetadata::default();
         self.totals = Totals::default();
-    }
-
-    /// Takes from `previous`, the second before, the name of each App it holds and each process
-    /// row and App's additional measures that read the same there, as `fill` and the payload's
-    /// capture take them when they are handed `previous`, for a second captured apart from the
-    /// second before it.
-    pub(in crate::store) fn share_with(&mut self, previous: &Self) {
-        self.take_names(Some(previous));
-        if let Ok(processes) = &mut self.processes {
-            let Some(payload) = Arc::get_mut(processes) else {
-                unreachable!("a second captured apart holds the only reference to its payload");
-            };
-            payload.share_with(self.apps.as_slice(), previous);
-        }
     }
 
     /// Holds each App of `sample`. An App that `previous` holds keeps the name it holds there, so

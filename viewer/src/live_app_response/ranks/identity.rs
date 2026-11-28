@@ -53,13 +53,29 @@ impl RankedApp {
 
     /// A copy of `app`'s identity charged to `budget`, or `None` where the budget refuses it.
     pub(crate) fn captured(app: &App, budget: &Arc<ByteBudget>) -> Option<Arc<Self>> {
-        let (kind, bytes, display_name) = (app.key.kind, &app.key.bytes, &app.display_name);
+        Self::charged_copy(app.key.kind, &app.key.bytes, &app.display_name, budget)
+    }
+
+    /// A copy of this identity charged to `budget`, or `None` where the budget refuses it, for
+    /// a store that takes in an identity a reader made with no charge.
+    pub(crate) fn charged(&self, budget: &Arc<ByteBudget>) -> Option<Arc<Self>> {
+        Self::charged_copy(self.kind, &self.bytes, &self.display_name, budget)
+    }
+
+    /// The identity of key `kind` and `bytes` named `display_name`, copied and charged to
+    /// `budget`, or `None` where the budget refuses it.
+    fn charged_copy(
+        kind: KeyKind,
+        bytes: &[u8],
+        display_name: &str,
+        budget: &Arc<ByteBudget>,
+    ) -> Option<Arc<Self>> {
         let requested = (2 * size_of::<usize>() + size_of::<Self>())
             .checked_add(bytes.len())?
             .checked_add(display_name.len())?;
         let reservation = budget.reserve(requested)?;
 
-        let mut captured = Self::named(kind, bytes.clone(), display_name.clone());
+        let mut captured = Self::named(kind, bytes.to_vec(), display_name.to_owned());
         assert!(captured.bytes.capacity() <= bytes.len());
         assert!(captured.display_name.capacity() <= display_name.len());
         captured.reservation = Some(reservation);

@@ -2,7 +2,7 @@
 use super::*;
 use crate::live::identity_fixture::Fixture;
 use crate::store::startup_tests::{
-    drive_primary, published_view, query_context, query_outcome, usage,
+    drive_primary, drive_selected, published_view, query_context, query_outcome, usage,
 };
 use crate::store::{QueryOutcome, QueryReadiness, QueryUnavailable, SampledSecond, StartupState};
 
@@ -22,6 +22,7 @@ fn rollback_selection_follows_source_order_through_complete() {
     let mut stage = GuardStage::new(&fixture, &budget);
 
     primary(&mut stage, &fixture, &budget);
+    selected(&mut stage, &fixture, &budget);
     let selected = query_context(&mut stage.held, &mut stage.ring);
     stage.complete(&fixture, &budget);
     let complete = query_context(&mut stage.held, &mut stage.ring);
@@ -107,16 +108,21 @@ fn an_empty_registered_source_completes_with_a_truthful_empty_certificate() {
 }
 
 #[test]
-fn selected_boundary_cancellation_accepts_no_apps_or_source_certificate() {
-    // Goal: cancellation at selected acceptance cannot turn machine progress into readiness.
-    // Method: stop after the real selected predecessor step, cancel, then try acceptance/View.
+fn cancellation_before_the_selected_minutes_processes_keeps_the_primary_and_accepts_none() {
+    // Goal: cancellation as the launch reads the selected minute's processes, after the Primary
+    // it took, keeps that Primary and accepts none of those processes.
+    // Method: take the Primary, stop before the selected minute's processes, cancel, then try
+    // acceptance and a View.
     let fixture = crate::store::startup_tests::primary_fixture();
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let cancellation = Arc::new(crate::Cancellation::default());
     let mut stage = GuardStage::new(&fixture, &budget);
     stage.operation = Arc::clone(&cancellation).operation(0).unwrap();
-    advance_to(&mut stage, &fixture, &budget, Phase::Selected);
+    primary(&mut stage, &fixture, &budget);
+    // The Primary leaves the launch before the selected minute's processes.
+    assert!(stage.startup.phase == Phase::Selected);
     let accepted = stage.accepted();
+    let generation = stage.held.source_generation;
     cancellation.cancel().unwrap();
 
     let result = stage.advance(&fixture, &budget);
@@ -130,14 +136,15 @@ fn selected_boundary_cancellation_accepts_no_apps_or_source_certificate() {
             .held
             .apps
             .held()
-            .all(|apps| apps.missing == Some(Missing::Unread))
+            .all(|apps| matches!(apps.processes, Err(Missing::Unread)))
     );
-    assert!(stage.held.startup == StartupState::Loading);
-    assert_eq!(stage.held.source_generation, 0);
-    assert!(stage.held.checked_catalog.is_none());
+    assert!(stage.held.startup == StartupState::Primary);
+    assert_eq!(stage.held.source_generation, generation);
+    assert_eq!(generation, 1);
+    assert!(stage.held.checked_catalog.is_some());
     assert!(matches!(
         query_outcome(&mut stage.held, &mut stage.ring),
-        QueryOutcome::NeedsLoad(crate::store::QueryNeedsLoad::UncheckedCoverage)
+        QueryOutcome::NeedsLoad(crate::store::QueryNeedsLoad::AppsPending)
     ));
     assert_no_cancelled_view(&mut stage);
     drop(stage);
@@ -197,14 +204,17 @@ fn primary(stage: &mut GuardStage, fixture: &Fixture, budget: &Arc<ByteBudget>) 
     );
 }
 
-fn advance_to(stage: &mut GuardStage, fixture: &Fixture, budget: &Arc<ByteBudget>, phase: Phase) {
-    for _ in 0..MINUTES_MAX * 2 {
-        if stage.startup.phase == phase {
-            return;
-        }
-        stage.advance(fixture, budget).unwrap();
-    }
-    panic!("bounded startup did not reach its phase");
+fn selected(stage: &mut GuardStage, fixture: &Fixture, budget: &Arc<ByteBudget>) {
+    drive_selected(
+        &mut stage.startup,
+        &Input {
+            root: &fixture.root,
+            budget,
+            operation: &stage.operation,
+        },
+        &mut stage.held,
+        &mut stage.ring,
+    );
 }
 
 fn assert_absent(stage: &mut GuardStage) {
@@ -262,11 +272,11 @@ fn assert_cohorts(held: &mut Held, count: usize) {
 #[test]
 fn full_staged_retention_keeps_a_fixed_primary_immutable_while_the_older_seconds_are_ranked() {
     // Goal: full real retention keeps a Primary immutable while the launch reads the processes
-    // of no minute older than the live span, and the pass that adds the Apps the launch owes
-    // ranks every older second.
+    // of no minute older than the live span, and ranks every older second from the minutes'
+    // App parts.
     // Method: seal 2375 ticks with their App tables, take a Primary, append 65 native ticks
-    // during the history, finish, count the process tables read of the 21 minutes before the
-    // live span, then run the pass on what the launch owes.
+    // during the history, finish, and count the process tables read of the 21 minutes before
+    // the live span.
     let derive = persistence::sealed_apps::SealedApps::default();
     let mut fixture = large_fixture(&derive);
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
@@ -277,6 +287,7 @@ fn full_staged_retention_keeps_a_fixed_primary_immutable_while_the_older_seconds
     let held = Held::with_packing_thread(Arc::clone(&budget));
     let mut stage = GuardStage::over(held, &fixture, &budget);
     primary(&mut stage, &fixture, &budget);
+    selected(&mut stage, &fixture, &budget);
     let primary = query_context(&mut stage.held, &mut stage.ring);
     let headers = primary_headers(&primary);
     let generation = stage.held.source_generation;
@@ -285,9 +296,6 @@ fn full_staged_retention_keeps_a_fixed_primary_immutable_while_the_older_seconds
     append_native(&mut fixture, &mut stage);
     stage.complete(&fixture, &budget);
     assert_eq!(process_captures_ending_by(&trace, 1261), 0);
-    let owed = stage.held.owed.take().unwrap();
-
-    crate::store::run_owed_add(&fixture.root, &mut stage.held, &owed);
 
     assert!(stage.held.startup == StartupState::Complete);
     assert_eq!(stage.held.source_generation, generation);
@@ -318,6 +326,7 @@ fn a_launch_completes_while_a_fixed_context_holds_every_spare_buffer() {
     );
     stage.held.apps = crate::store::block::BlockSpan::with_fewest_buffers(6);
     primary(&mut stage, &fixture, &budget);
+    selected(&mut stage, &fixture, &budget);
     let context = query_context(&mut stage.held, &mut stage.ring);
     assert!(context.selected().fixed());
     let others = stage.held.apps.hold_every_free_buffer();
@@ -338,7 +347,8 @@ fn a_launch_completes_while_a_fixed_context_holds_every_spare_buffer() {
             .find(|apps| apps.observation() == Some(second.observation))
             .unwrap();
         assert_eq!(installed.missing(), None, "second {index}");
-        if second.apps().missing() == Some(&Missing::Unread) {
+        assert!(installed.processes().is_ok(), "second {index}");
+        if matches!(second.apps().processes(), Err(Missing::Unread)) {
             unread_count += 1;
         }
     }
@@ -369,7 +379,8 @@ fn assert_large_primary(held: &Held, primary: &crate::store::QueryContext) {
             Some((10000 + 2 * (publication - 1)) * 1_000_000_000)
         );
         assert_eq!(sample.machine.publication, publication);
-        assert!(matches!(sample.ranks(), Err(Missing::Unread)));
+        // The launch ranks each older second from its minute's App parts before Primary.
+        assert!(sample.ranks().is_ok());
     }
     assert_eq!(primary.seconds().len(), 960);
     assert_eq!(primary.seconds()[0].observation.stamp.publication, 1416);

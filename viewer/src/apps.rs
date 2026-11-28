@@ -34,6 +34,7 @@ const _: () = {
     assert!(size_of::<ProcessCreation>() <= 16);
 };
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Aggregate<'bytes> {
     pub apps: BTreeMap<AppKey<'bytes>, AppTotals>,
     pub processes: Vec<ProcessTotals<'bytes>>,
@@ -736,6 +737,8 @@ fn validate_program(program: CapturedProgram, bytes: &mut usize) -> Result<(), E
     }
     Ok(())
 }
+
+mod rule;
 
 #[cfg(test)]
 mod boundary_tests;

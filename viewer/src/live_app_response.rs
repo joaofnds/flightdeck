@@ -359,6 +359,25 @@ impl Sample {
         Ok(())
     }
 
+    /// The sample of `selected` from `aggregate`, the Apps the persister's rule derived of it
+    /// beside the tick of `previous`, with the processes whose usage the tick was refused or
+    /// read gone. Refusal clears output.
+    pub(crate) fn from_rule(
+        selected: &Observation,
+        previous: Option<Stamp>,
+        aggregate: &apps::Aggregate<'_>,
+        usage: (u32, u32),
+        output: &mut Option<Box<Self>>,
+    ) -> Result<()> {
+        Self::from_aggregate(selected, previous, aggregate, output)?;
+        let sample = output
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("a captured sample"));
+        (sample.usage_refused, sample.usage_gone) = usage;
+
+        Ok(())
+    }
+
     fn from_aggregate(
         selected: &Observation,
         previous: Option<Stamp>,

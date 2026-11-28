@@ -6,9 +6,12 @@ use crate::live::identity_fixture::Fixture;
 
 #[test]
 fn primary_startup_serves_selected_apps_before_historical_apps() {
-    // Goal: the selected minute becomes queryable before older App derivations run.
-    // Method: stage six real sealed observations across a gap and a consecutive boundary.
-    let mut fixture = primary_fixture();
+    // Goal: a launch's Primary derives no Apps, since the App parts give every second's rows,
+    // and the selected minute's processes become queryable before older minutes' processes are
+    // read. Method: stage six real observations sealed with their App parts across a gap and a
+    // consecutive boundary, to Primary and then past the selected minute.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let mut fixture = primary_fixture_derived(&derive);
     let trace =
         persistence::work::ingestion::Trace::new(fixture.writer.identity().unwrap().recording);
     let scope = trace.enter();
@@ -28,15 +31,18 @@ fn primary_startup_serves_selected_apps_before_historical_apps() {
     };
     drive_primary(&mut startup, &input, &mut held, &mut ring);
     assert_primary_work(&trace);
+    drive_selected(&mut startup, &input, &mut held, &mut ring);
+    assert_selected_work(&trace);
 
     assert_eq!(
         held.apps.newest().unwrap().observation.unwrap().run_tick,
         121
     );
-    assert_eq!(
-        held.apps.get(0).unwrap().missing,
-        Some(super::Missing::Unread)
-    );
+    assert!(held.apps.held().all(|apps| apps.missing.is_none()));
+    assert!(matches!(
+        held.apps.get(0).unwrap().processes,
+        Err(super::Missing::Unread)
+    ));
     assert_selected_minute(&held);
     let primary = query_context(&mut held, &mut ring);
     assert_eq!(primary.readiness(), super::QueryReadiness::Primary);
@@ -123,12 +129,10 @@ fn assert_primary_work(trace: &persistence::work::ingestion::Trace) {
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.kind == Kind::AppDerivation && event.purpose == Purpose::Ordinary)
+            .filter(|event| event.kind == Kind::AppDerivation)
             .count(),
         0
     );
-    assert_eq!(events.iter().filter(|event| event.kind == Kind::AppDerivation
-        && event.purpose == Purpose::Selection).count(), 2);
     for publication in 1..=6 {
         assert_eq!(
             events
@@ -142,11 +146,36 @@ fn assert_primary_work(trace: &persistence::work::ingestion::Trace) {
             1
         );
     }
+    // The one read of the newest minute's processes, for the ring's predecessor, captures the
+    // frames of both of its ticks.
     assert_eq!(
         events
             .iter()
             .filter(|event| event.kind == Kind::CommittedFrameCapture
                 && event.purpose == Purpose::Predecessor)
+            .count(),
+        2
+    );
+}
+
+/// Asserts that the launch derived the Apps of the selected minute's two seconds, and of no older
+/// second, once it read the selected minute's processes.
+fn assert_selected_work(trace: &persistence::work::ingestion::Trace) {
+    use persistence::work::ingestion::{Kind, Purpose};
+    let mut events = Vec::new();
+    trace.snapshot(&mut events).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == Kind::AppDerivation && event.purpose == Purpose::Ordinary)
+            .count(),
+        0
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == Kind::AppDerivation
+                && event.purpose == Purpose::Selection)
             .count(),
         2
     );
@@ -161,6 +190,7 @@ fn assert_canonical_ticks_work(events: &[persistence::work::ingestion::Event]) {
         .collect();
     assert_eq!(captures.len(), 3);
     for capture in captures {
+        // The machine readings and the App parts each read the minute's ticks.
         assert_eq!(
             events
                 .iter()
@@ -168,8 +198,8 @@ fn assert_canonical_ticks_work(events: &[persistence::work::ingestion::Event]) {
                 .filter(|event| event.table == Some("ticks"))
                 .filter(|event| event.key == capture.key)
                 .count(),
-            1,
-            "one canonical ticks projection for {:?}",
+            2,
+            "two canonical ticks projections for {:?}",
             capture.key
         );
     }
@@ -193,6 +223,7 @@ fn cancellation_between_primary_and_complete_releases_only_unretained_startup_ow
         operation: &operation,
     };
     drive_primary(&mut startup, &input, &mut held, &mut ring);
+    drive_selected(&mut startup, &input, &mut held, &mut ring);
     let primary = query_context(&mut held, &mut ring);
     cancellation.cancel().unwrap();
 
@@ -257,6 +288,27 @@ pub(super) fn drive_primary(
     panic!("bounded startup did not become Primary");
 }
 
+/// Drives a launch past Primary until it has read the processes of the selected minute, as a
+/// query of the selected second's Apps waits for.
+pub(super) fn drive_selected(
+    startup: &mut super::recording::staged::Startup,
+    input: &super::recording::staged::Input<'_>,
+    held: &mut super::Held,
+    ring: &mut super::Ring,
+) {
+    for _ in 0..super::recording::MINUTES_MAX * 2 {
+        if startup.selected_loaded() {
+            return;
+        }
+        let advance = startup.advance(input, held, ring).unwrap();
+        assert!(matches!(
+            advance,
+            super::recording::staged::Advance::Progress
+        ));
+    }
+    panic!("bounded startup did not read the selected minute");
+}
+
 pub(super) fn query_context(
     held: &mut super::Held,
     ring: &mut super::Ring,
@@ -268,13 +320,22 @@ pub(super) fn query_context(
 }
 
 pub(super) fn query_outcome(held: &mut super::Held, ring: &mut super::Ring) -> super::QueryOutcome {
+    query_selection_outcome(held, ring, super::QuerySelection::FollowLatest)
+}
+
+/// What a query of `selection` answers from what `held` and `ring` hold.
+fn query_selection_outcome(
+    held: &mut super::Held,
+    ring: &mut super::Ring,
+    selection: super::QuerySelection,
+) -> super::QueryOutcome {
     let queries = super::query::Queries::new();
     let handle = queries.handle(std::thread::current());
     handle
         .submit(super::QueryRequest {
             epoch: 0,
             source: None,
-            selection: super::QuerySelection::FollowLatest,
+            selection,
         })
         .unwrap();
     super::run_queries(held, ring, &queries);
@@ -308,7 +369,9 @@ fn staged_history_then_a_clock_set_back_leave_the_leaders_of_the_seconds_after_i
     // loaded and the native seconds after it, and after the clock is set back only from the
     // seconds after the set-back. Method: upgrade old A, append real native N across its
     // cutoff, finish, then publish a second at an earlier wall second.
-    let mut fixture = primary_fixture();
+    // Minutes sealed with their App parts give the launch's stretches their Apps.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let mut fixture = primary_fixture_derived(&derive);
     let operation = Arc::new(crate::Cancellation::default())
         .operation(0)
         .unwrap();
@@ -316,27 +379,26 @@ fn staged_history_then_a_clock_set_back_leave_the_leaders_of_the_seconds_after_i
     let mut held = super::Held::without_recording_with_payload(Arc::clone(&budget));
     held.startup = super::StartupState::Loading;
     let mut ring = super::native_acceptance::make_ring(&fixture.root, &budget);
-    // A step of one minute lets the native second arrive while the history still owes one.
-    let mut startup = super::recording::staged::Startup::one_minute_a_step();
+    let mut startup = super::recording::staged::Startup::new();
     let input = super::recording::staged::Input {
         root: &fixture.root,
         budget: &budget,
         operation: &operation,
     };
     drive_primary(&mut startup, &input, &mut held, &mut ring);
+    drive_selected(&mut startup, &input, &mut held, &mut ring);
     let primary = query_context(&mut held, &mut ring);
     startup.advance(&input, &mut held, &mut ring).unwrap();
-    startup.advance(&input, &mut held, &mut ring).unwrap();
-    assert_eq!(held.apps.get(0).unwrap().missing, None);
-    assert_eq!(
-        held.apps.get(2).unwrap().missing,
-        Some(super::Missing::Unread)
-    );
+    assert!(held.apps.get(0).unwrap().processes.is_ok());
+    assert!(matches!(
+        held.apps.get(2).unwrap().processes,
+        Err(super::Missing::Unread)
+    ));
 
     publish_named(&mut fixture, 122, 2000);
     super::native_acceptance::read_native(&mut held, &mut ring, &operation).unwrap();
     let view = published_view(&mut held);
-    assert!(!view.apps_loaded);
+    assert!(view.apps_loaded);
     drop(view);
     let input = super::recording::staged::Input {
         root: &fixture.root,
@@ -367,12 +429,13 @@ fn staged_history_then_a_clock_set_back_leave_the_leaders_of_the_seconds_after_i
 }
 
 #[test]
-fn a_store_still_loading_hands_over_no_stretches() {
-    // Goal: a View handed over while the store loads holds none of its stretches, since the
-    // Apps the load then owes write each stretch again, and a View that kept them would leave
-    // that write no buffer once it passes the few the store keeps spare.
-    // Method: stage a startup over sealed minutes to Primary and publish what it holds.
-    let fixture = primary_fixture();
+fn a_launchs_first_view_holds_its_stretches() {
+    // Goal: the View a launch hands over at Primary holds the stretches the launch added up,
+    // each with its Apps, since the launch adds the Apps of every sealed minute's App parts
+    // before that View.
+    // Method: stage a startup over minutes sealed with their App parts to Primary and publish
+    // what it holds.
+    let fixture = primary_fixture_derived(&persistence::sealed_apps::SealedApps::default());
     let operation = Arc::new(crate::Cancellation::default())
         .operation(0)
         .unwrap();
@@ -391,14 +454,17 @@ fn a_store_still_loading_hands_over_no_stretches() {
 
     let view = published_view(&mut held);
 
-    assert!(view.stretches.is_empty());
+    assert_eq!(view.stretches.len(), held.stretches.held().count());
+    for stretch in &view.stretches {
+        assert!(stretch.holds_apps());
+    }
 }
 
 #[test]
-fn a_store_with_a_budget_reduces_each_saved_reading_once_as_it_adds_the_apps_it_owes() {
-    // Goal: the pass that adds the Apps a staged load owes its stretches reduces no machine
-    // reading the load reduced already. Method: stage a startup over sealed minutes to Complete,
-    // run that pass on what the load owes, and count the machine reductions of each publication.
+fn a_store_with_a_budget_reduces_each_saved_reading_once_as_it_launches() {
+    // Goal: a staged launch, which adds up the Apps of its sealed minutes before its first View,
+    // reduces no machine reading twice. Method: stage a startup over sealed minutes to Complete
+    // and count the machine reductions of each publication.
     let fixture = primary_fixture();
     let trace =
         persistence::work::ingestion::Trace::new(fixture.writer.identity().unwrap().recording);
@@ -417,10 +483,8 @@ fn a_store_with_a_budget_reduces_each_saved_reading_once_as_it_adds_the_apps_it_
         operation: &operation,
     };
     drive_primary(&mut startup, &input, &mut held, &mut ring);
-    drive_complete(&mut startup, &input, &mut held, &mut ring);
-    let owed = held.owed.take().unwrap();
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    drive_complete(&mut startup, &input, &mut held, &mut ring);
 
     let mut events = Vec::new();
     trace.snapshot(&mut events).unwrap();
@@ -558,6 +622,7 @@ fn selected_apps_use_an_available_source_predecessor_below_wall_pruning() {
     };
 
     drive_primary(&mut startup, &input, &mut held, &mut ring);
+    drive_selected(&mut startup, &input, &mut held, &mut ring);
 
     assert_eq!(held.apps.get(0).unwrap().observation.unwrap().run_tick, 60);
     let payload = held.apps.get(0).unwrap().processes.as_ref().unwrap();
@@ -573,11 +638,11 @@ fn selected_apps_use_an_available_source_predecessor_below_wall_pruning() {
 }
 
 #[test]
-fn the_first_older_sample_is_ranked_with_its_rates_by_the_pass_that_adds_the_owed_apps() {
-    // Goal: a launch reads no minute for the rankings of a second older than the live span, and
-    // the pass that adds the Apps it owes ranks that second with the rates its minute sealed.
-    // Method: keep only two recent slots after a wall-pruned boundary, load the launch, then run
-    // the pass on what the launch owes and read the older second's rank.
+fn the_first_older_sample_is_ranked_with_its_rates_by_the_launch() {
+    // Goal: a launch ranks a second older than the live span with the rates its minute sealed,
+    // from the minute's App parts rather than its processes.
+    // Method: keep only two recent slots after a wall-pruned boundary, load the launch to
+    // Primary and read the older second's rank.
     let derive = persistence::sealed_apps::SealedApps::default();
     let mut fixture = pruned_boundary_fixture(&derive);
     fixture.skip_run_ticks(58);
@@ -599,14 +664,8 @@ fn the_first_older_sample_is_ranked_with_its_rates_by_the_pass_that_adds_the_owe
         budget: &budget,
         operation: &operation,
     };
-    drive_primary(&mut startup, &input, &mut held, &mut ring);
-    drive_complete(&mut startup, &input, &mut held, &mut ring);
-    let unread = held.sampled.get(0).unwrap();
-    assert_eq!(unread.observation.stamp.publication, 2);
-    assert!(matches!(unread.ranks(), Err(super::Missing::Unread)));
-    let owed = held.owed.take().unwrap();
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    drive_primary(&mut startup, &input, &mut held, &mut ring);
 
     let older = held.sampled.get(0).unwrap();
     assert_eq!(older.observation.stamp.publication, 2);
@@ -625,11 +684,11 @@ fn the_first_older_sample_is_ranked_with_its_rates_by_the_pass_that_adds_the_owe
 }
 
 #[test]
-fn the_pass_that_adds_the_owed_apps_gives_an_older_sample_the_reason_its_apps_were_refused() {
-    // Goal: an older sampled second whose sealed Apps the loader refuses reads that refusal
-    // after the pass that adds the Apps the launch owes, not that its Apps are unread.
+fn a_launch_gives_an_older_sample_the_reason_its_apps_were_refused() {
+    // Goal: an older sampled second whose sealed Apps the loader refuses reads that refusal once
+    // the launch completes, not that its Apps are unread.
     // Method: seal a minute whose one tick holds more Apps than a second may, then a later
-    // minute, keep the later minute's two seconds recent, load the launch and run the pass.
+    // minute, keep the later minute's two seconds recent and load the launch.
     let derive = persistence::sealed_apps::SealedApps::default();
     let mut fixture = Fixture::new_mode(true, 2_049, None);
     crate::store::tests::expand_program_dictionary_to(&mut fixture, 2_052);
@@ -657,10 +716,8 @@ fn the_pass_that_adds_the_owed_apps_gives_an_older_sample_the_reason_its_apps_we
         operation: &operation,
     };
     drive_primary(&mut startup, &input, &mut held, &mut ring);
-    drive_complete(&mut startup, &input, &mut held, &mut ring);
-    let owed = held.owed.take().unwrap();
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    drive_complete(&mut startup, &input, &mut held, &mut ring);
 
     let older = held.sampled.get(0).unwrap();
     assert_eq!(older.observation.stamp.publication, 1);
@@ -1236,4 +1293,191 @@ fn consumed_completions_release_displaced_payloads_but_preserve_readers() {
     assert_eq!(budget.used(), charges[0]);
     drop(reader);
     assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn a_launch_reads_no_saved_processes_before_its_first_view_but_the_newest_minutes_once() {
+    // Goal: a launch hands over its first View having read the saved processes of the newest
+    // minute alone, once, which its ring needs to rate the first live tick, so the first View
+    // costs the machine readings and the App parts rather than a replay of the processes.
+    // Method: run a launch's turns as a store does over six ticks in three minutes sealed with
+    // their App parts, and list each saved processes frame read and each App derived from
+    // processes until the first View.
+    let fixture = primary_fixture_derived(&persistence::sealed_apps::SealedApps::default());
+    let trace =
+        persistence::work::ingestion::Trace::new(fixture.writer.identity().unwrap().recording);
+    let scope = trace.enter();
+    let operation = Arc::new(crate::Cancellation::default())
+        .operation(0)
+        .unwrap();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = super::Held::without_recording_with_payload(Arc::clone(&budget));
+    held.startup = super::StartupState::Loading;
+    let mut ring = super::native_acceptance::make_ring(&fixture.root, &budget);
+    let mut startup = super::recording::staged::Startup::new();
+    let input = super::recording::staged::Input {
+        root: &fixture.root,
+        budget: &budget,
+        operation: &operation,
+    };
+    let shared = super::Shared::starting();
+
+    launch_to_first_view(&input, &mut held, &mut ring, &shared, &mut startup);
+
+    let mut events = Vec::new();
+    trace.snapshot(&mut events).unwrap();
+    assert_eq!(
+        process_reads(&events),
+        [
+            (persistence::work::ingestion::Purpose::Predecessor, 5),
+            (persistence::work::ingestion::Purpose::Predecessor, 6)
+        ]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == persistence::work::ingestion::Kind::AppDerivation)
+            .count(),
+        0
+    );
+    drop(scope);
+}
+
+#[test]
+fn the_rows_of_a_launchs_first_view_stay_as_they_were_once_the_launch_completes() {
+    // Goal: the App rows a launch's first View shows from the App parts are the rows the launch
+    // holds once it has read every minute's processes, so no point a user saw moves when the
+    // processes arrive.
+    // Method: run a launch's turns as a store does over six ticks in three minutes sealed with
+    // their App parts, copy each second's rows at the first View, run the launch to its end and
+    // compare each second's rows with the copy.
+    let fixture = primary_fixture_derived(&persistence::sealed_apps::SealedApps::default());
+    let operation = Arc::new(crate::Cancellation::default())
+        .operation(0)
+        .unwrap();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let copies = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = super::Held::without_recording_with_payload(Arc::clone(&budget));
+    held.startup = super::StartupState::Loading;
+    let mut ring = super::native_acceptance::make_ring(&fixture.root, &budget);
+    let mut startup = super::recording::staged::Startup::new();
+    let input = super::recording::staged::Input {
+        root: &fixture.root,
+        budget: &budget,
+        operation: &operation,
+    };
+    let shared = super::Shared::starting();
+    launch_to_first_view(&input, &mut held, &mut ring, &shared, &mut startup);
+    let shown: Vec<AppsSecond> = held
+        .apps
+        .held()
+        .map(|apps| apps.rows_copy(&copies))
+        .collect();
+    assert_eq!(shown.len(), 6);
+    assert!(shown.iter().all(|apps| apps.missing.is_none()));
+
+    launch_to_end(&input, &mut held, &mut ring, &shared, &mut startup);
+
+    let completed: Vec<AppsSecond> = held
+        .apps
+        .held()
+        .map(|apps| apps.rows_copy(&copies))
+        .collect();
+    assert_eq!(completed, shown);
+}
+
+#[test]
+fn a_second_whose_processes_are_still_loading_answers_that_its_apps_are_pending() {
+    // Goal: a launch that shows a second's App rows before its processes answers a query of that
+    // second that its Apps are pending, as it does for a second with no rows yet, so no page
+    // draws a second's processes as if it had none.
+    // Method: stage a startup over sealed minutes to Primary, where the launch holds the newest
+    // second's App rows and has not read that minute's processes, and query the newest second.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let fixture = primary_fixture_derived(&derive);
+    let operation = Arc::new(crate::Cancellation::default())
+        .operation(0)
+        .unwrap();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = super::Held::without_recording_with_payload(Arc::clone(&budget));
+    held.startup = super::StartupState::Loading;
+    let mut ring = super::native_acceptance::make_ring(&fixture.root, &budget);
+    let mut startup = super::recording::staged::Startup::new();
+    let input = super::recording::staged::Input {
+        root: &fixture.root,
+        budget: &budget,
+        operation: &operation,
+    };
+    drive_primary(&mut startup, &input, &mut held, &mut ring);
+    let newest = held.apps.get(5).unwrap();
+    assert!(newest.missing.is_none());
+    assert!(matches!(newest.processes, Err(super::Missing::Unread)));
+
+    let outcome = query_outcome(&mut held, &mut ring);
+
+    assert!(
+        matches!(
+            outcome,
+            super::QueryOutcome::NeedsLoad(super::QueryNeedsLoad::AppsPending)
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// Runs a launch's turns as a store runs them until the launch hands over its first View.
+fn launch_to_first_view(
+    input: &super::recording::staged::Input<'_>,
+    held: &mut super::Held,
+    ring: &mut super::Ring,
+    shared: &super::Shared,
+    startup: &mut super::recording::staged::Startup,
+) {
+    let mut blocked = None;
+    for _ in 0..super::recording::MINUTES_MAX * 4 {
+        let complete =
+            super::startup_staged_turn(input, held, ring, shared, startup, &mut blocked).unwrap();
+        if shared.mailbox.take().is_some() {
+            return;
+        }
+        assert!(
+            !complete,
+            "the launch completed before it handed over a View"
+        );
+    }
+    panic!("bounded launch handed over no View");
+}
+
+/// Runs a launch's turns as a store runs them until the launch completes.
+fn launch_to_end(
+    input: &super::recording::staged::Input<'_>,
+    held: &mut super::Held,
+    ring: &mut super::Ring,
+    shared: &super::Shared,
+    startup: &mut super::recording::staged::Startup,
+) {
+    let mut blocked = None;
+    for _ in 0..super::recording::MINUTES_MAX * 4 {
+        if super::startup_staged_turn(input, held, ring, shared, startup, &mut blocked).unwrap() {
+            return;
+        }
+    }
+    panic!("bounded launch did not complete");
+}
+
+/// The purpose and the publication of each saved processes frame `events` read, sorted.
+fn process_reads(
+    events: &[persistence::work::ingestion::Event],
+) -> Vec<(persistence::work::ingestion::Purpose, u64)> {
+    let mut reads: Vec<_> = events
+        .iter()
+        .filter(|event| event.kind == persistence::work::ingestion::Kind::CommittedFrameCapture)
+        .map(|event| match event.key {
+            persistence::work::ingestion::Key::Publication { publication, .. } => {
+                (event.purpose, publication)
+            }
+            key => panic!("a processes frame read is keyed by its publication: {key:?}"),
+        })
+        .collect();
+    reads.sort_by_key(|&(purpose, publication)| (publication, format!("{purpose:?}")));
+    reads
 }

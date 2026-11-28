@@ -8,7 +8,7 @@ use model::programs::Programs;
 use persistence::tick_rows::{TickPlace, TickRows, read_tick};
 use persistence::{Error, Result};
 
-use super::processes::read_processes_batch;
+use super::processes::{ProcessBatch, read_processes_batch, read_processes_batch_with_endpoints};
 use super::{Refused, ScopedSealedMinute as SealedMinute};
 use crate::live_apps::committed::{ENDPOINTS_MAX, Endpoint};
 
@@ -18,6 +18,11 @@ pub struct MinuteTick<'ticks> {
     pub programs: &'ticks Programs,
     pub previous: Tick<'ticks>,
     pub selected: Tick<'ticks>,
+    /// The minute's endpoint of the selected tick.
+    pub(crate) endpoint: &'ticks Endpoint,
+    /// The rows of processes and events the minute holds, which bounds the programs its ticks
+    /// name.
+    pub minute_rows: usize,
 }
 
 /// The columns of the ticks of sealed minutes, which keep the tick read last as the one before
@@ -41,16 +46,47 @@ impl Default for MinuteTicks {
 }
 
 impl MinuteTicks {
+    /// The bytes the columns of both ticks took, which they keep until they are dropped.
+    pub fn heap_bytes(&self) -> usize {
+        let Self { pair } = self;
+        pair.iter().map(TickColumns::heap_bytes).sum()
+    }
+
     /// Hands `consume` each tick of `minute` in publication order beside the tick before it,
     /// the first beside the last tick read before this minute, and indexes in `programs` each
     /// App the minute names. A refusal, `consume`'s included, leaves no tick to take rates from.
-    pub fn read(
+    pub fn read<E: From<Refused>>(
         &mut self,
         minute: &SealedMinute,
         programs: &mut Programs,
-        consume: impl FnMut(&MinuteTick<'_>) -> Result<()>,
-    ) -> std::result::Result<(), Refused> {
-        let read = self.read_minute(minute, programs, consume);
+        consume: impl FnMut(&MinuteTick<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let batch = read_processes_batch(minute);
+        self.read_batch(batch, programs, consume)
+    }
+
+    /// Reads `minute` as `read` does, whose ticks are `endpoints`, as the minute's ticks table
+    /// holds them.
+    pub(crate) fn read_with_endpoints<E: From<Refused>>(
+        &mut self,
+        minute: &SealedMinute,
+        endpoints: Vec<Endpoint>,
+        programs: &mut Programs,
+        consume: impl FnMut(&MinuteTick<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let batch = read_processes_batch_with_endpoints(minute, endpoints);
+        self.read_batch(batch, programs, consume)
+    }
+
+    fn read_batch<E: From<Refused>>(
+        &mut self,
+        batch: std::result::Result<ProcessBatch, Refused>,
+        programs: &mut Programs,
+        consume: impl FnMut(&MinuteTick<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let read = batch
+            .map_err(E::from)
+            .and_then(|batch| self.read_minute(&batch, programs, consume));
         if read.is_err() {
             self.clear();
         }
@@ -64,15 +100,14 @@ impl MinuteTicks {
         }
     }
 
-    fn read_minute(
+    fn read_minute<E: From<Refused>>(
         &mut self,
-        minute: &SealedMinute,
+        batch: &ProcessBatch,
         programs: &mut Programs,
-        mut consume: impl FnMut(&MinuteTick<'_>) -> Result<()>,
-    ) -> std::result::Result<(), Refused> {
-        let batch = read_processes_batch(minute)?;
-        read_minute_endpoints(&batch.endpoints)?;
-        let rows = TickRows::new(&batch.rows)?;
+        mut consume: impl FnMut(&MinuteTick<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        read_minute_endpoints(&batch.endpoints).map_err(Refused::from)?;
+        let rows = TickRows::new(&batch.rows).map_err(Refused::from)?;
 
         let mut placed = 0;
         for endpoint in &batch.endpoints {
@@ -85,7 +120,8 @@ impl MinuteTicks {
                 events_first: endpoint.events_first,
                 events_end: endpoint.events_end,
             };
-            placed += read_tick(&rows, &batch.order[placed..], &place, programs, columns)?;
+            placed += read_tick(&rows, &batch.order[placed..], &place, programs, columns)
+                .map_err(Refused::from)?;
             columns.finish();
             self.pair.swap(0, 1);
 
@@ -93,6 +129,8 @@ impl MinuteTicks {
                 programs,
                 previous: self.pair[0].tick(),
                 selected: self.pair[1].tick(),
+                endpoint,
+                minute_rows: batch.rows.height(),
             })?;
         }
         // The placement puts every row with one of the endpoints, in endpoint order.

@@ -1,6 +1,5 @@
 use super::*;
 use crate::recording::read_machine;
-use crate::store::SampledSecond;
 
 #[path = "startup_boundary_tests.rs"]
 mod boundaries;
@@ -134,9 +133,12 @@ fn refuse_saved_load(fixture: &crate::live::identity_fixture::Fixture) {
 
 #[test]
 fn a_changed_manifest_after_machine_loading_refuses_the_process_upgrade() {
-    // Goal: admitted machine headers cannot certify process input from another commitment.
-    // Method: alter a real seal's loss word after the machine pass and before selected open.
-    let fixture = crate::store::startup_tests::primary_fixture();
+    // Goal: admitted machine headers cannot certify App parts or process input from another
+    // commitment. Method: seal three minutes with their App parts, alter the loss word of a
+    // minute the launch did not select after the machine pass and before the launch reads the
+    // App parts, and take the launch's turns until one refuses.
+    let derive = persistence::sealed_apps::SealedApps::default();
+    let fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
     let operation = Arc::new(crate::Cancellation::default())
         .operation(0)
         .unwrap();
@@ -152,15 +154,18 @@ fn a_changed_manifest_after_machine_loading_refuses_the_process_upgrade() {
     };
     for _ in 0..MINUTES_MAX {
         startup.advance(&input, &mut held, &mut ring).unwrap();
-        if startup.phase == Phase::SelectedBoundary {
+        if startup.phase == Phase::Parts {
             break;
         }
     }
-    assert!(startup.phase == Phase::SelectedBoundary);
-    let marker = &startup.minutes[startup.selected.unwrap()].found.marker;
+    assert!(startup.phase == Phase::Parts);
+    let selected = startup.selected.unwrap();
+    assert!(0 < selected);
+    let marker = &startup.minutes[0].found.marker;
     crate::store::tests::change_saved_manifest(&fixture.root, marker);
-
     startup.advance(&input, &mut held, &mut ring).unwrap();
+    assert!(startup.phase == Phase::Terminal);
+
     let result = startup.advance(&input, &mut held, &mut ring);
 
     assert!(
@@ -168,131 +173,16 @@ fn a_changed_manifest_after_machine_loading_refuses_the_process_upgrade() {
         if error.kind() == std::io::ErrorKind::InvalidData)
     );
     assert!(held.startup == crate::store::StartupState::Loading);
-    assert!(
-        held.apps
-            .held()
-            .all(|apps| apps.missing == Some(Missing::Unread))
-    );
     drop((startup, held, ring));
     assert_eq!(budget.used(), 0);
-}
-
-#[test]
-fn the_owed_pass_ranks_an_older_second_while_views_hold_every_sampled_buffer() {
-    // Goal: Views that hold every sampled buffer stop no ranking of an older second and go on
-    // reading the second as they held it, while the launch derives none of its Apps.
-    // Method: over minutes sealed with their App tables, hold the sampled buffer the first older
-    // second was written into, finish the launch, publish a View that holds the other one, then
-    // run the pass on what the launch owes and read the older second in the store and the View.
-    let derive = persistence::sealed_apps::SealedApps::default();
-    let fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
-    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let trace =
-        persistence::work::ingestion::Trace::new(fixture.writer.identity().unwrap().recording);
-    let scope = trace.enter();
-    let mut stage = GuardStage::new(&fixture, &budget);
-    let pinned = stage.primary_with_no_sampled_spare(&fixture, &budget);
-    let identity = stage.held.sampled.get(0).unwrap().observation;
-    stage.complete(&fixture, &budget);
-    assert_eq!(app_work(&trace, &identity), 0);
-    let view = crate::store::startup_tests::published_view(&mut stage.held);
-    assert_eq!(stage.held.sampled.free(), 0);
-    let owed = stage.held.owed.take().unwrap();
-
-    crate::store::run_owed_add(&fixture.root, &mut stage.held, &owed);
-
-    assert_installed_sample(&stage.held, &identity);
-    assert_eq!(view.sampled[0].observation, identity);
-    assert_eq!(view.sampled[0].ranks(), Err(&Missing::Unread));
-    assert_eq!(app_work(&trace, &identity), 0);
-    drop((pinned, view, stage, scope));
-    assert_eq!(budget.used(), 0);
-}
-
-#[test]
-fn the_owed_pass_leaves_an_older_second_the_budget_refuses_without_ranks() {
-    // Goal: an older second whose rankings the budget refuses says so, rather than that nothing
-    // read it, and the store holds no bytes for it once it lets the second go.
-    // Method: over minutes sealed with their App tables, finish the launch, hold every byte the
-    // budget has left, run the pass on what the launch owes and read the older second, then
-    // drop the store and the hold.
-    let derive = persistence::sealed_apps::SealedApps::default();
-    let fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
-    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let mut stage = GuardStage::new(&fixture, &budget);
-    stage.hold_two_recent_seconds_and_one_older();
-    stage.primary(&fixture, &budget);
-    stage.complete(&fixture, &budget);
-    let owed = stage.held.owed.take().unwrap();
-    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
-
-    crate::store::run_owed_add(&fixture.root, &mut stage.held, &owed);
-
-    let sample = stage.held.sampled.get(0).unwrap();
-    assert_eq!(sample.ranks(), Err(&Missing::Budget));
-    drop((lease, stage));
-    assert_eq!(budget.used(), 0);
-}
-
-#[test]
-fn the_owed_pass_keeps_the_rankings_a_sampled_second_holds_already() {
-    // Goal: the pass that adds the Apps the launch owes leaves the rankings of a second the store
-    // sampled with its Apps installed, even where the budget would refuse them anew.
-    // Method: over minutes sealed with their App tables, finish the launch over two recent
-    // seconds, read a native tick that moves the older of them out of the span with its
-    // rankings, hold every byte the budget has left, then run the pass and read that second.
-    let derive = persistence::sealed_apps::SealedApps::default();
-    let mut fixture = crate::store::startup_tests::primary_fixture_derived(&derive);
-    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let mut stage = GuardStage::new(&fixture, &budget);
-    stage.hold_two_recent_seconds_and_one_older();
-    stage.primary(&fixture, &budget);
-    stage.complete(&fixture, &budget);
-    fixture.publish_with_usage(1130, &crate::store::startup_tests::usage(122));
-    crate::store::native_acceptance::read_native(
-        &mut stage.held,
-        &mut stage.ring,
-        &stage.operation,
-    )
-    .unwrap();
-    let sample = stage.held.sampled.newest().unwrap();
-    assert_eq!(sample.observation.stamp.publication, 5);
-    assert!(sample.ranks().is_ok());
-    let owed = stage.held.owed.take().unwrap();
-    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
-
-    crate::store::run_owed_add(&fixture.root, &mut stage.held, &owed);
-
-    let sample = stage.held.sampled.newest().unwrap();
-    assert_eq!(sample.observation.stamp.publication, 5);
-    assert!(sample.ranks().is_ok());
-    drop((lease, stage));
-    assert_eq!(budget.used(), 0);
-}
-
-fn assert_installed_sample(held: &Held, identity: &Observation) {
-    let sample = held.sampled.get(0).unwrap();
-    assert_eq!(sample.observation, *identity);
-    let ranks = sample.ranks().unwrap();
-    assert_eq!(ranks.selected, *identity);
-    let resident = ranks
-        .metrics
-        .iter()
-        .find(|ranking| ranking.metric == crate::live_app_response::Metric::Resident)
-        .unwrap();
-    let entry = resident
-        .entries()
-        .find(|rank| rank.app.bytes.as_slice() == b"/Apps/Current.app")
-        .unwrap();
-    assert_eq!(entry.amount, 11);
 }
 
 #[test]
 fn a_changed_witness_is_refused_before_the_history_completes() {
     // Goal: a seal that changes while the history is blocked cannot certify the launch.
     // Method: over a live span that reaches into the minute before the selected one, hold every
-    // byte the budget has left once the launch is Primary, change that minute's seal, then let go
-    // of the bytes and go on.
+    // byte the budget has left once the launch has read the selected minute, and so holds the
+    // App rule, change that minute's seal, then let go of the bytes and go on.
     let fixture = crate::store::startup_tests::primary_fixture();
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let mut stage = GuardStage::new(&fixture, &budget);
@@ -302,6 +192,7 @@ fn a_changed_witness_is_refused_before_the_history_completes() {
     );
     stage.held.apps = crate::store::block::BlockSpan::with_fewest_buffers(3);
     stage.primary(&fixture, &budget);
+    stage.select(&fixture, &budget);
     let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
     stage.block(&fixture, &budget);
     let accepted = stage.accepted();
@@ -393,34 +284,22 @@ impl GuardStage {
         );
     }
 
-    /// Makes the store hold two recent seconds and one older one, each on the fewest buffers.
-    fn hold_two_recent_seconds_and_one_older(&mut self) {
-        use crate::store::{Buffers, MachineSecond, Span};
-        self.held.span = Span::new(2, Buffers::new(3, MachineSecond::default));
-        self.held.apps = crate::store::block::BlockSpan::with_fewest_buffers(2);
-        self.held.earlier = Span::new(1, Buffers::new(2, MachineSecond::default));
-        self.held.sampled = Span::new(1, Buffers::new(2, SampledSecond::empty));
-    }
-
-    /// Drives the launch to Primary over two recent seconds and one older one, holding the
-    /// sampled buffer the first older second was written into, so no sampled buffer is free.
-    fn primary_with_no_sampled_spare(
+    /// Advances until the launch has read the processes of the selected minute.
+    fn select(
         &mut self,
         fixture: &crate::live::identity_fixture::Fixture,
         budget: &Arc<ByteBudget>,
-    ) -> Arc<SampledSecond> {
-        self.hold_two_recent_seconds_and_one_older();
+    ) {
         for _ in 0..MINUTES_MAX * 2 {
-            if self.startup.cursor.next_minute_index == 2 {
-                break;
+            if self.startup.selected_loaded() {
+                return;
             }
-            self.advance(fixture, budget).unwrap();
+            assert!(matches!(
+                self.advance(fixture, budget).unwrap(),
+                Advance::Progress
+            ));
         }
-        assert_eq!(self.startup.cursor.next_minute_index, 2);
-        let pinned = Arc::clone(self.held.sampled.newest_held().unwrap());
-        self.primary(fixture, budget);
-        assert_eq!(self.held.sampled.free(), 0);
-        pinned
+        panic!("the launch did not read the selected minute");
     }
 
     /// Advances until the launch is blocked.
@@ -461,24 +340,6 @@ impl GuardStage {
             .map(|apps| (apps.observation, apps.missing.clone()))
             .collect()
     }
-}
-
-fn app_work(trace: &persistence::work::ingestion::Trace, observation: &Observation) -> usize {
-    use persistence::work::ingestion::{Key, Kind};
-    let mut events = Vec::new();
-    trace.snapshot(&mut events).unwrap();
-    events
-        .iter()
-        .filter(|event| {
-            event.kind == Kind::AppDerivation
-                && matches!(event.key,
-            Key::Publication { run, publication }
-            if run.recording.0 == observation.recording
-                && run.boot.0 == observation.stamp.boot
-                && run.run.0 == observation.stamp.run
-                && publication == observation.stamp.publication)
-        })
-        .count()
 }
 
 #[test]
@@ -646,6 +507,7 @@ fn selected_startup_payloads_share_one_input_name_owner_after_startup_retires() 
     };
 
     crate::store::startup_tests::drive_primary(&mut startup, &input, &mut held, &mut ring);
+    crate::store::startup_tests::drive_selected(&mut startup, &input, &mut held, &mut ring);
     let first = Arc::clone(held.apps.get(4).unwrap().processes.as_ref().unwrap());
     let second = Arc::clone(held.apps.get(5).unwrap().processes.as_ref().unwrap());
     let records = trace.finish();
@@ -659,8 +521,9 @@ fn selected_startup_payloads_share_one_input_name_owner_after_startup_retires() 
     assert_eq!(first.previous.unwrap().publication, 4);
     assert_eq!(second.previous.unwrap().publication, 5);
     assert_eq!(records.values().len(), 2);
-    assert_eq!(records.values()[0].index_capacity, 9);
-    assert_eq!(records.values()[1].index_capacity, 9);
+    // The minute's rows and the processes of the tick before it bound the names it holds.
+    assert_eq!(records.values()[0].index_capacity, 8);
+    assert_eq!(records.values()[1].index_capacity, 8);
     assert_eq!(records.values()[0].work.new_names, 2);
     assert_eq!(records.values()[1].work.new_names, 0);
     let mut name_bytes = 0;
@@ -716,7 +579,8 @@ fn selected_startup_payloads_keep_app_details_their_seconds_repeat_once() {
     assert!(std::ptr::eq(earlier.own_app(1), later.own_app(1)));
 }
 
-/// What the staged startup holds once it has loaded the selected minute of `fixture`.
+/// What the staged startup holds once it has loaded the processes of the selected minute of
+/// `fixture`.
 fn loaded_primary(fixture: &crate::live::identity_fixture::Fixture) -> Held {
     let operation = Arc::new(crate::Cancellation::default())
         .operation(0)
@@ -730,8 +594,10 @@ fn loaded_primary(fixture: &crate::live::identity_fixture::Fixture) -> Held {
         budget: &budget,
         operation: &operation,
     };
+    let mut startup = Startup::new();
 
-    crate::store::startup_tests::drive_primary(&mut Startup::new(), &input, &mut held, &mut ring);
+    crate::store::startup_tests::drive_primary(&mut startup, &input, &mut held, &mut ring);
+    crate::store::startup_tests::drive_selected(&mut startup, &input, &mut held, &mut ring);
 
     held
 }
@@ -765,4 +631,23 @@ fn assert_selected_payload_identity(
         );
         assert_eq!(row.executable_name().unwrap().bytes, name);
     }
+}
+
+#[test]
+fn the_fills_rule_charges_the_budget_with_what_its_buffers_took_or_refuses() {
+    // Goal: the App rule the fill derives minutes with charges the store's budget with all its
+    // buffers took, gives it back when it is dropped, and refuses where the budget
+    // cannot hold it, so the budget bounds the fill's memory as it bounds decoded work. Method:
+    // make the rule under a budget with room for it, then under one a byte short of it.
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let rule = Rule::new(&budget).unwrap();
+    let bytes = rule.heap_bytes();
+    assert!(bytes > model::usize_from_u32(PROGRAMS_CAPACITY.program_bytes));
+    assert_eq!(budget.used(), bytes);
+    drop(rule);
+    assert_eq!(budget.used(), 0);
+
+    let short = Arc::new(ByteBudget::new(bytes - 1));
+    assert!(matches!(Rule::new(&short), Err(Failure::RuleRefused)));
+    assert_eq!(short.used(), 0);
 }

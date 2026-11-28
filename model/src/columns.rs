@@ -134,6 +134,31 @@ impl TickColumns {
         }
     }
 
+    /// The bytes the columns took at startup, which they keep until they are dropped, since
+    /// they never grow past their capacity.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        let Self {
+            stamp: _,
+            processes_max: _,
+            events_max: _,
+            processes,
+            exits,
+            starts,
+            execs,
+            exit_rows,
+            start_rows,
+            exec_rows,
+        } = self;
+        processes.heap_bytes()
+            + exits.heap_bytes()
+            + starts.heap_bytes()
+            + execs.heap_bytes()
+            + crate::capacity_bytes(exit_rows)
+            + crate::capacity_bytes(start_rows)
+            + crate::capacity_bytes(exec_rows)
+    }
+
     /// Empties the columns for the tick of `stamp`.
     pub fn start(&mut self, stamp: Stamp) {
         self.clear();
@@ -289,6 +314,23 @@ fn unique_id(creation: Option<Creation>) -> Option<u64> {
 }
 
 impl ProcessColumns {
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            pid,
+            creation,
+            program,
+            usage,
+            gpu_ns,
+            threads,
+        } = self;
+        crate::capacity_bytes(pid)
+            + crate::capacity_bytes(creation)
+            + crate::capacity_bytes(program)
+            + usage.heap_bytes()
+            + crate::capacity_bytes(gpu_ns)
+            + crate::capacity_bytes(threads)
+    }
+
     fn clear(&mut self) {
         self.pid.clear();
         self.creation.clear();
@@ -300,6 +342,19 @@ impl ProcessColumns {
 }
 
 impl ExitColumns {
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            number,
+            pid,
+            creation,
+            usage,
+        } = self;
+        crate::capacity_bytes(number)
+            + crate::capacity_bytes(pid)
+            + crate::capacity_bytes(creation)
+            + usage.heap_bytes()
+    }
+
     fn clear(&mut self) {
         self.number.clear();
         self.pid.clear();
@@ -309,6 +364,19 @@ impl ExitColumns {
 }
 
 impl EventColumns {
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            number,
+            pid,
+            creation,
+            program,
+        } = self;
+        crate::capacity_bytes(number)
+            + crate::capacity_bytes(pid)
+            + crate::capacity_bytes(creation)
+            + crate::capacity_bytes(program)
+    }
+
     fn new(capacity: usize) -> Self {
         Self {
             number: Vec::with_capacity(capacity),
@@ -345,6 +413,33 @@ impl EventColumns {
 }
 
 impl UsageColumns {
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            measurement,
+            awake_ns_at_start,
+            user_ns,
+            system_ns,
+            energy_nj,
+            disk_read_bytes,
+            disk_written_bytes,
+            idle_wakeups,
+            pageins,
+            resident_bytes,
+            footprint_bytes,
+        } = self;
+        crate::capacity_bytes(measurement)
+            + crate::capacity_bytes(awake_ns_at_start)
+            + crate::capacity_bytes(user_ns)
+            + crate::capacity_bytes(system_ns)
+            + crate::capacity_bytes(energy_nj)
+            + crate::capacity_bytes(disk_read_bytes)
+            + crate::capacity_bytes(disk_written_bytes)
+            + crate::capacity_bytes(idle_wakeups)
+            + crate::capacity_bytes(pageins)
+            + crate::capacity_bytes(resident_bytes)
+            + crate::capacity_bytes(footprint_bytes)
+    }
+
     fn new(capacity: usize) -> Self {
         Self {
             measurement: Vec::with_capacity(capacity),

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use super::tests::view_where;
+use super::tests::{launched, view_where};
 use super::{MachineSecond, Mailbox, Publication, Store};
 use crate::live::identity_fixture::Fixture;
 
@@ -136,7 +136,8 @@ fn a_covered_ring_resumes_without_reopening_its_already_cached_sealed_data() {
     fixture.publish_with_system_rows(100);
     fixture.seal_minute(0);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |_| true));
+    drop(view_where(&store, launched));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
     std::fs::rename(fixture.root.join("data"), fixture.root.join("offline_data")).unwrap();
@@ -173,7 +174,8 @@ fn resuming_preserves_the_first_unsealed_readings_machine_and_app_rates() {
     fixture.publish_with_system_rows(100);
     fixture.seal_minute(0);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |_| true));
+    drop(view_where(&store, launched));
+    super::tests::wait_until_launched(&store);
     fixture.publish_with_system_rows(101);
     let known = view_where(&store, |view| view.seconds.last().unwrap().publication == 2);
     let expected = (**known.seconds.last().unwrap()).clone();
@@ -207,7 +209,8 @@ fn a_resume_after_more_than_an_hour_holds_what_a_fresh_store_holds() {
     fixture.publish_with_events(100, &[]);
     fixture.seal_minute(0);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |_| true));
+    drop(view_where(&store, launched));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
     fixture.skip_run_ticks(3_659);
@@ -247,7 +250,8 @@ fn a_resume_across_a_collector_restart_holds_what_a_fresh_store_holds() {
     first.publish_with_events(160, &[]);
     first.seal_minute(1);
     let store = Store::start(&first.root).unwrap();
-    drop(view_where(&store, |_| true));
+    drop(view_where(&store, launched));
+    super::tests::wait_until_launched(&store);
     let mut second = Fixture::new_mode(false, 2, Some(&first));
     second.publish_with_events(1000, &[]);
     drop(view_where(&store, |view| {
@@ -444,7 +448,10 @@ fn hidden_past_the_ring() -> (Fixture, Store) {
     fixture.publish_with_events(160, &[]);
     fixture.seal_minute(1);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |view| seconds_of(view) == [100, 160]));
+    drop(view_where(&store, |view| {
+        seconds_of(view) == [100, 160] && launched(view)
+    }));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
     for minute in 2..=10 {
@@ -468,7 +475,10 @@ fn a_refused_predecessor_does_not_discard_accepted_history() {
     fixture.publish_with_events(160, &[]);
     fixture.seal_minute(1);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |view| seconds_of(view) == [100, 160]));
+    drop(view_where(&store, |view| {
+        seconds_of(view) == [100, 160] && launched(view)
+    }));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
     take_minute_offline(&fixture, 1);
@@ -612,7 +622,10 @@ fn a_resume_beyond_ring_retention_gives_the_reading_after_its_predecessor_a_fres
     fixture.publish_with_system_rows(100);
     fixture.seal_minute(0);
     let store = Store::start(&fixture.root).unwrap();
-    drop(view_where(&store, |view| seconds_of(view) == [100]));
+    drop(view_where(&store, |view| {
+        seconds_of(view) == [100] && launched(view)
+    }));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
     for second in 101..=108 {
@@ -629,7 +642,9 @@ fn a_resume_beyond_ring_retention_gives_the_reading_after_its_predecessor_a_fres
     let resumed = view_where(&store, |_| true);
 
     let fresh = Store::start(&fixture.root).unwrap();
-    let expected = view_where(&fresh, |view| seconds_of(view) == seconds_of(&resumed));
+    let expected = view_where(&fresh, |view| {
+        seconds_of(view) == seconds_of(&resumed) && launched(view)
+    });
     assert_eq!(seconds_of(&resumed), (100..=116).collect::<Vec<_>>());
     assert!(expected.seconds[1].follows());
     assert_eq!(resumed.seconds[1], expected.seconds[1]);

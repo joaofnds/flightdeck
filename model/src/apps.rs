@@ -579,6 +579,23 @@ impl Apps {
         }
     }
 
+    /// The bytes the Apps took at startup, which they keep until they are dropped, since they
+    /// never grow past their capacity.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        let Self {
+            processes,
+            totals,
+            slots,
+            ungrouped_members: _,
+            live_ungrouped_members: _,
+            elapsed_ns: _,
+        } = self;
+        crate::capacity_bytes(processes)
+            + crate::capacity_bytes(totals)
+            + crate::capacity_bytes(slots)
+    }
+
     /// Derives the Apps of `selected`, the tick after `previous`. The selected tick's processes
     /// and exits together fit the processes the Apps were made for.
     pub fn derive(&mut self, programs: &Programs, previous: &Tick, selected: &Tick) {

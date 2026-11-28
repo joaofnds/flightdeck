@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use super::apps::TickApps;
 use super::cohorts::resume_count;
+use super::recording::staged::PARTS_LOADERS_MAX;
 use super::sampled::LoadedRanks;
 use super::stretch::{Folded, Folding, StretchRow, Stretches};
 use super::{
@@ -327,123 +328,73 @@ fn a_load_adds_up_the_apps_of_older_minutes_as_their_seconds_add_up() {
 }
 
 #[test]
-fn a_launch_that_owes_older_minutes_apps_hands_over_no_stretch() {
-    // Goal: a store that starts hands over its first View before it reads the Apps of the
-    // minutes older than the live span, and that View draws no stretch without them, while it
-    // holds the live span's Apps. Method: seal a few ticks of run minutes 0, 1 and 21, so minutes
-    // 0 and 1 are older than the seconds whose Apps the store holds one by one, and launch a
-    // store on the recording.
+fn a_launchs_first_view_holds_the_stretches_of_the_older_minutes() {
+    // Goal: a store that starts reads the Apps of the minutes older than the live span before it
+    // hands over its first View, so that View draws their stretches, and it holds the live
+    // span's Apps. Method: seal a few ticks of run minutes 0, 1 and 21, so minutes 0 and 1 are
+    // older than the seconds whose Apps the store holds one by one, and launch a store on the
+    // recording.
     let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
     let mut held = Held::without_recording();
 
     launch(&fixture, &mut held);
 
     let view = published(&mut held);
-    assert!(view.stretches.is_empty());
+    assert!(!view.stretches.is_empty());
     let newest = view.apps.last().unwrap();
     assert!(newest.missing.is_none());
     assert!(!newest.apps.as_slice().is_empty());
 }
 
 #[test]
-fn a_launch_adds_up_the_apps_it_owes_once_the_main_thread_takes_its_first_view() {
-    // Goal: a store that starts reads the Apps of the minutes older than the live span only once
-    // the main thread has taken its first View, so the pass leaves the cores to the window's
-    // first frame. Method: seal a few ticks of run minutes 0, 1 and 21, launch a store, hand over
-    // its first View, and run the pass while that View waits and again once it is taken.
-    let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
-    let mut held = Held::without_recording();
-    launch(&fixture, &mut held);
-    let mailbox = Mailbox::new();
-    held.publish(&mailbox);
-
-    super::run_owed(&fixture.root, &mut held, &mailbox);
-    assert!(held.owed.is_some());
-    let first = mailbox.take().unwrap();
-    super::run_owed(&fixture.root, &mut held, &mailbox);
-
-    assert!(first.stretches.is_empty());
-    assert!(held.owed.is_none());
-    assert!(!mailbox.take().unwrap().stretches.is_empty());
-}
-
-#[test]
-fn a_launch_adds_up_the_apps_it_owes_only_once_the_main_thread_takes_the_newest_view() {
-    // Goal: a store that took in seconds after its first View, as a return does when the store
-    // is shown again before the pass ran, hands them over before it reads the Apps its launch
-    // owes, so the pass never holds back a return's View. Method: launch a store, let the main
-    // thread take its first View, mark the store as holding seconds no View holds, as a
-    // return's load does, and run the pass before and after that View is handed over and taken.
-    let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
-    let mut held = Held::without_recording();
-    launch(&fixture, &mut held);
-    let mailbox = Mailbox::new();
-    held.publish(&mailbox);
-    assert!(mailbox.take().is_some());
-    held.unpublished = true;
-
-    super::run_owed(&fixture.root, &mut held, &mailbox);
-    assert!(held.owed.is_some());
-    assert!(mailbox.take().is_none());
-    held.publish(&mailbox);
-    assert!(mailbox.take().is_some());
-    super::run_owed(&fixture.root, &mut held, &mailbox);
-
-    assert!(held.owed.is_none());
-    assert!(!mailbox.take().unwrap().stretches.is_empty());
-}
-
-#[test]
-fn a_launch_adds_up_the_apps_it_owes_a_stretch_across_two_minutes() {
-    // Goal: once a store that started reads the Apps of the minutes older than the live span,
+fn a_launch_adds_up_the_apps_of_a_stretch_across_two_minutes() {
+    // Goal: once a store has started, reading the Apps of the minutes older than the live span,
     // each stretch holds what a load of the whole hour holds. Method: seal a few ticks of run
     // minutes 0, 1 and 21, so the stretch of wall seconds 60 to 69 is older than the seconds
-    // whose Apps the store holds one by one and crosses minutes 0 and 1. Launch a store, add up
-    // the Apps it owes, and compare its stretches with a whole load's.
+    // whose Apps the store holds one by one and crosses minutes 0 and 1. Launch a store and
+    // compare its stretches with a whole load's.
     let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
 
-    assert_owed_apps_add_up(&fixture);
+    assert_launched_apps_add_up(&fixture);
 }
 
 #[test]
-fn a_launch_adds_up_the_apps_it_owes_stretches_one_loader_decodes_across_two_minutes() {
-    // Goal: the Apps a store adds up after it starts reach a stretch whose two minutes one
-    // loader decodes. Method: seal a few ticks of run minutes 0 to 3 and 21, which the loaders
-    // decode as minutes 0 and 1, minutes 2 and 3, and minute 21, so the stretch of wall seconds
-    // 60 to 69 crosses minutes 0 and 1, both older than the seconds whose Apps the store holds
-    // one by one, and the stretch of wall seconds 180 to 189 crosses minute 2, which is older,
-    // and minute 3, whose Apps the store holds one by one. Launch a store, add up the Apps it
-    // owes, and compare its stretches with a whole load's.
-    let batches = recording::load_batches_split(&[1; 5]);
-    assert_eq!(batches, [0..2, 2..4, 4..5]);
-    let fixture = recording_of(&[(0, 55..60), (1, 0..5), (2, 55..60), (3, 0..6), (21, 0..5)]);
+fn a_launch_adds_up_the_apps_of_stretches_one_loader_decodes_across_two_minutes() {
+    // Goal: the Apps a store adds up as it starts reach a stretch whose two minutes one
+    // loader decodes. Method: seal a few ticks of run minutes 2, 3 and 21, which the launch's
+    // loaders decode as minutes 2 and 3, and minute 21, so the stretch of wall seconds 180 to
+    // 189 crosses minute 2, which is older than the seconds whose Apps the store holds one by
+    // one, and minute 3, whose Apps it holds one by one. Launch a store and compare its
+    // stretches with a whole load's.
+    let batches = recording::load_batches_split_among(&[1; 3], PARTS_LOADERS_MAX);
+    assert_eq!(batches, [0..2, 2..3]);
+    let fixture = recording_of(&[(2, 55..60), (3, 0..6), (21, 0..5)]);
 
-    assert_owed_apps_add_up(&fixture);
+    assert_launched_apps_add_up(&fixture);
 }
 
 #[test]
-fn a_launch_adds_up_the_apps_it_owes_a_stretch_two_loaders_decode() {
-    // Goal: the Apps a store adds up after it starts reach a stretch whose two minutes two
+fn a_launch_adds_up_the_apps_of_a_stretch_two_loaders_decode() {
+    // Goal: the Apps a store adds up as it starts reach a stretch whose two minutes two
     // loaders decode, the later a minute whose Apps the store holds one by one. Method: seal a
     // few ticks of run minutes 1, 2, 3 and 21, which the loaders decode as minutes 1 and 2 and
     // minutes 3 and 21, so the stretch of wall seconds 180 to 189 crosses minute 2, which is
-    // older, and minute 3. Launch a store, add up the Apps it owes, and compare its stretches
-    // with a whole load's.
-    let batches = recording::load_batches_split(&[1; 4]);
+    // older, and minute 3. Launch a store and compare its stretches with a whole load's.
+    let batches = recording::load_batches_split_among(&[1; 4], PARTS_LOADERS_MAX);
     assert_eq!(batches, [0..2, 2..4]);
     let fixture = recording_of(&[(1, 0..5), (2, 55..60), (3, 0..6), (21, 0..5)]);
 
-    assert_owed_apps_add_up(&fixture);
+    assert_launched_apps_add_up(&fixture);
 }
 
 #[test]
-fn a_launch_adds_up_the_apps_it_owes_a_stretch_across_a_restart() {
-    // Goal: the Apps a store adds up after it starts count each second of a stretch once where
+fn a_launch_adds_up_the_apps_of_a_stretch_across_a_restart() {
+    // Goal: the Apps a store adds up as it starts count each second of a stretch once where
     // the collector restarted inside the stretch. Method: seal ticks of run minutes 0 to 2 of one
     // run, the last at wall seconds 180 to 184, then ticks of the next run from wall second 185
     // on, so the stretch of wall seconds 180 to 189 is older than the seconds whose Apps the
-    // store holds one by one and holds both runs. Launch a store, add up the Apps it owes, and
-    // compare its stretches with a whole load's.
+    // store holds one by one and holds both runs. Launch a store and compare its stretches
+    // with a whole load's.
     let first = recording_of(&[(0, 0..5), (1, 55..60), (2, 55..60)]);
     let mut next = Fixture::new_mode(true, 2, Some(&first));
     next.start_at_run_tick(180);
@@ -453,75 +404,61 @@ fn a_launch_adds_up_the_apps_it_owes_a_stretch_across_a_restart() {
         &[(3, 0..5), (4, 0..5), (5, 0..5), (23, 0..5)],
     );
 
-    assert_owed_apps_add_up(&first);
+    assert_launched_apps_add_up(&first);
 }
 
 #[test]
-fn a_launch_adds_up_the_apps_it_owes_while_a_view_holds_every_stretch_the_store_has_room_for() {
-    // Goal: a store adds up the Apps it owes its stretches while the main thread holds a View the
-    // store handed over, though the store holds as many stretches as it has room for, which
-    // leaves it fewer spare buffers than the stretches it owes. Method: seal a few ticks of run
-    // minutes 0 to 9 and 59, so ten stretches are older than the seconds whose Apps the store
-    // holds one by one, and launch a store. Have it take in newer stretches until it holds as many
-    // as it has room for, hold the View it hands over, add up the Apps it owes, and compare its ten
-    // oldest stretches with a whole load's.
-    let minutes: Vec<_> = (0..10).map(|minute| (minute, 0..5)).collect();
-    let mut fixture = recording_of(&minutes);
-    seal_minutes(&mut fixture, 9 * 60 + 5, &[(59, 0..5)]);
+fn a_launch_that_starts_again_after_its_first_view_adds_up_its_stretches_with_every_buffer_held() {
+    // Goal: a launch that starts again after the window took its first View, as it does when
+    // the collector starts a new run, adds up the Apps of the stretches it reads again though
+    // the window still holds that View and no buffer of the stretches is free. Method: seal a
+    // few ticks of run minutes 0, 1 and 21 with their Apps, launch to the first View and keep
+    // it, hold every free buffer of the stretches as more Views would, start the collector's
+    // next run, launch on to the end, and compare the stretches with a whole load's.
+    let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
     let whole = loaded(&fixture);
-    let mut held = Held::with_packing_thread(Arc::new(super::ByteBudget::new(super::BYTES_MAX)));
-    launch(&fixture, &mut held);
-    // The launch closed ten stretches and opened an eleventh, which wall second 10,000 closes.
-    let closed = u64::try_from(STRETCHES_MAX).unwrap() - 11;
-    for wall_second in 10_000..=10_000 + closed * 10 {
-        let unread = TickApps::Missing(&Missing::Unread);
-        assert!(held.take(&RUN, &second_at(wall_second), unread));
-    }
-    let shown = published(&mut held);
-    let owed = held.owed.take().unwrap();
+    let mut launch =
+        super::launch_view_tests::Launching::new(&fixture.root, Held::without_recording());
+    let first = launch.until_view();
+    let buffers = launch.held.stretches.hold_every_free_buffer();
+    let _next = Fixture::new_mode(true, 2, Some(&fixture));
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    launch.until_restart();
+    launch.until_complete();
 
-    assert_eq!(held.left_out, None);
-    let view = published(&mut held);
-    assert_eq!(view.stretches.len(), STRETCHES_MAX);
-    for (owed, expected) in view.stretches.iter().zip(&whole.stretches[..10]) {
-        assert_eq!(owed.stretch, expected.stretch);
-        assert_eq!(owed.elapsed_ns(), expected.elapsed_ns());
-    }
-    assert!(shown.stretches.is_empty());
+    assert_stretches_match(&published(&mut launch.held), &whole, "after the restart");
+    drop((first, buffers));
 }
 
 #[test]
-fn a_launch_that_cannot_read_a_minute_it_owes_apps_reports_the_hour_incomplete() {
-    // Goal: a store that cannot read the Apps of a minute it owes its stretches says that it
-    // holds less of the hour than the recording sealed. Method: seal a few ticks of run minutes
-    // 0, 1 and 21, launch a store, empty minute 0's ticks table, then add up the Apps the store
-    // owes.
+fn a_launch_that_cannot_read_a_minutes_apps_reports_the_hour_incomplete() {
+    // Goal: a store that cannot read the Apps of a minute as it starts says that it holds less
+    // of the hour than the recording sealed. Method: seal a few ticks of run minutes 0, 1 and
+    // 21, launch a store, and empty minute 0's ticks table once the launch has read the machine
+    // readings and before it reads the App parts.
     let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
     let mut held = Held::without_recording();
-    launch(&fixture, &mut held);
-    let owed = held.owed.take().unwrap();
-    super::tests::empty_ticks_file(&fixture, 0);
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    launch_damaging_before_parts(&fixture, &mut held, || {
+        super::tests::empty_ticks_file(&fixture, 0);
+    });
 
     assert_eq!(held.left_out, Some(super::Failure::Refused));
 }
 
 #[test]
-fn a_launch_that_cannot_read_a_minute_it_owes_apps_goes_on_from_its_newest_second_when_shown() {
-    // Goal: a store that cannot read the Apps of a minute it owes its stretches reads no saved
-    // minute when it shows again over a ring that still holds its newest second, since reading
-    // the hour again would refuse the minute again. Method: seal a few ticks of run minutes 0, 1
-    // and 21, launch a store, empty minute 0's ticks table, add up the Apps the store owes, take
-    // the saved minutes offline, then show the store again.
+fn a_launch_that_cannot_read_a_minutes_apps_goes_on_from_its_newest_second_when_shown() {
+    // Goal: a store that cannot read the Apps of a minute as it starts reads no saved minute
+    // when it shows again over a ring that still holds its newest second, since reading the hour
+    // again would refuse the minute again. Method: seal a few ticks of run minutes 0, 1 and 21,
+    // launch a store that finds minute 0's ticks table empty once it has read the machine
+    // readings and before it reads the App parts, take the saved minutes offline, then show the
+    // store again.
     let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
     let mut held = Held::without_recording();
-    let mut ring = launch(&fixture, &mut held);
-    let owed = held.owed.take().unwrap();
-    super::tests::empty_ticks_file(&fixture, 0);
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    let mut ring = launch_damaging_before_parts(&fixture, &mut held, || {
+        super::tests::empty_ticks_file(&fixture, 0);
+    });
     let launched = published(&mut held);
     std::fs::rename(fixture.root.join("data"), fixture.root.join("offline_data")).unwrap();
     let shared = super::Shared::starting();
@@ -537,20 +474,18 @@ fn a_launch_that_cannot_read_a_minute_it_owes_apps_goes_on_from_its_newest_secon
 }
 
 #[test]
-fn a_launch_that_cannot_read_a_minute_it_owes_apps_adds_up_those_of_the_other_minutes() {
-    // Goal: a store that cannot read the Apps of one minute it owes its stretches still adds up
-    // those of the other minutes it owes them. Method: seal a few ticks of run minutes 0, 1, 2
+fn a_launch_that_cannot_read_a_minutes_apps_adds_up_those_of_the_other_minutes() {
+    // Goal: a store that cannot read the Apps of one minute as it starts still adds up those of
+    // the other minutes. Method: seal a few ticks of run minutes 0, 1, 2
     // and 21, so the stretch of wall seconds 120 to 129, which minute 2 alone holds, is older
-    // than the seconds whose Apps the store holds one by one. Launch a store, empty minute 0's
-    // ticks table, add up the Apps the store owes, and compare that stretch with a whole load's.
+    // than the seconds whose Apps the store holds one by one. Empty minute 0's App parts table,
+    // launch a store and compare that stretch with a whole load's.
     let fixture = recording_of(&[(0, 55..60), (1, 0..5), (2, 0..5), (21, 0..5)]);
     let whole = loaded(&fixture);
     let mut held = Held::without_recording();
-    launch(&fixture, &mut held);
-    let owed = held.owed.take().unwrap();
-    super::tests::empty_ticks_file(&fixture, 0);
+    super::tests::empty_app_parts_file(&fixture, 0);
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    launch(&fixture, &mut held);
 
     let view = published(&mut held);
     let shown = view
@@ -565,34 +500,6 @@ fn a_launch_that_cannot_read_a_minute_it_owes_apps_adds_up_those_of_the_other_mi
         .unwrap();
     assert!(expected.holds_apps());
     assert_eq!(shown.elapsed_ns(), expected.elapsed_ns());
-}
-
-#[test]
-fn a_launch_adds_up_no_apps_it_owes_a_stretch_the_store_let_go_of() {
-    // Goal: a store that let go of a stretch before it adds up the Apps it owed the stretch adds
-    // them to no other stretch. Method: seal a few ticks of run minutes 0, 1 and 21 and launch a
-    // store, then have it take in more stretches than it holds from wall second 10,000 on, so it
-    // lets go of every stretch the launch handed over. Add up the Apps the store owes and read
-    // its stretches.
-    let fixture = recording_of(&[(0, 55..60), (1, 0..5), (21, 0..5)]);
-    let mut held = Held::without_recording();
-    launch(&fixture, &mut held);
-    let closed = u64::try_from(STRETCHES_MAX).unwrap() + 2;
-    for wall_second in 10_000..=10_000 + closed * 10 {
-        let unread = TickApps::Missing(&Missing::Unread);
-        assert!(held.take(&RUN, &second_at(wall_second), unread));
-    }
-    let owed = held.owed.take().unwrap();
-
-    super::run_owed_add(&fixture.root, &mut held, &owed);
-
-    assert_eq!(held.left_out, None);
-    let view = published(&mut held);
-    assert_eq!(view.stretches.len(), STRETCHES_MAX);
-    assert_eq!(view.stretches[0].stretch, 1_002);
-    for shown in &view.stretches {
-        assert!(!shown.holds_apps());
-    }
 }
 
 #[test]
@@ -658,8 +565,9 @@ fn a_store_with_a_budget_counts_no_app_twice_when_it_reads_the_hour_again() {
     let run_tick = seal_minutes(&mut fixture, 0, &[(0, 40..43), (1, 0..5)]);
     let store = store_with_budget(&fixture);
     drop(super::tests::view_where(&store, |view| {
-        !view.stretches.is_empty()
+        !view.stretches.is_empty() && super::tests::launched(view)
     }));
+    super::tests::wait_until_launched(&store);
     store.set_active(false);
     super::activity_tests::wait_until_paused(&store);
 
@@ -1010,12 +918,12 @@ fn leaders_choose_a_window_the_reader_picks_over_the_view_they_kept_the_sums_of(
 fn leaders_take_no_reference_to_the_stretches_they_choose_over() {
     // Goal: the room a chart's leaders are chosen in holds no reference to a stretch, so the
     // store's pool writes and clears a stretch's buffer once its Views let go of it, as it does
-    // where no room chose over it, and a closed stretch that takes its owed Apps finds a free
-    // buffer. Method: a store of two closed stretches over three buffers takes stretches 100
-    // and 101, a room chooses over them, and the counts of references to each stretch are
-    // compared before and after. Then the View is let go of, stretch 102 closes in the third
-    // buffer, so stretch 100's buffer is the only one the span does not hold, and stretch 102
-    // takes owed Apps, which writes that buffer.
+    // where no room chose over it, and a closed stretch that takes the Apps a loader added up
+    // finds a free buffer. Method: a store of two closed stretches over three buffers takes
+    // stretches 100 and 101, a room chooses over them, and the counts of references to each
+    // stretch are compared before and after. Then the View is let go of, stretch 102 closes in
+    // the third buffer, so stretch 100's buffer is the only one the span does not hold, and
+    // stretch 102 takes the Apps a loader added up, which writes that buffer.
     let mut held = Held::without_recording();
     held.stretches = Stretches::new(2, 1);
     for wall_second in 1_000..=1_020 {
@@ -1035,6 +943,7 @@ fn leaders_take_no_reference_to_the_stretches_they_choose_over() {
 
     assert_eq!(chosen.cpu, ["/A.app"]);
     assert_eq!(reference_counts(&view.stretches), counts);
+    let freed = Arc::as_ptr(&view.stretches[0]);
     drop(view);
     held.release_views();
     for wall_second in 1_021..=1_030 {
@@ -1046,11 +955,16 @@ fn leaders_take_no_reference_to_the_stretches_they_choose_over() {
             .add(102, &second_with(1_020, &[cpu(b"/B.app", 1_000)]))
             .is_none()
     );
-    // `add_owed` asserts that it finds a free buffer, which a reference the living room held to
-    // stretch 100 would take, so the room stays alive past it, and the drop shows where it ends.
+    // `add_loaded` writes a new buffer where it finds no free one, which a reference the living
+    // room held to stretch 100 would make it do, so the room stays alive past it, and the drop
+    // shows where it ends.
     held.stretches
-        .add_owed(&RUN, 1_020, &folding.finish().unwrap());
+        .add_loaded(&RUN, 1_020, &folding.finish().unwrap());
+    let added = published(&mut held);
     drop(leaders);
+
+    let stretch = added.stretches.iter().find(|held| held.stretch == 102);
+    assert!(std::ptr::eq(Arc::as_ptr(stretch.unwrap()), freed));
 }
 
 /// The strong and the weak references to each of `stretches`, in their order.
@@ -1103,11 +1017,11 @@ fn published_stretch_of(held: &mut Held, key: &'static [u8]) -> Arc<View> {
 }
 
 #[test]
-fn leaders_add_up_again_a_stretch_that_took_its_owed_apps() {
+fn leaders_add_up_again_a_stretch_that_took_the_apps_a_loader_added_up() {
     // Goal: a closed stretch the room kept the sums of, which the store replaces with one that
-    // adds the Apps a load owed it, is added up again. Method: close stretch 100 of seconds
-    // that hold no Apps, choose over it, hand it the Apps a load added up, and choose over it
-    // again with the reused room.
+    // adds the Apps a loader added up of it, is added up again. Method: close stretch 100 of
+    // seconds that hold no Apps, choose over it, hand it the Apps a load added up, and choose
+    // over it again with the reused room.
     let mut held = Held::without_recording();
     take_mac_readings(&mut held, 1_000..1_011, 95.0);
     let window = WallSeconds {
@@ -1125,7 +1039,7 @@ fn leaders_add_up_again_a_stretch_that_took_its_owed_apps() {
             .is_none()
     );
     held.stretches
-        .add_owed(&RUN, 1_000, &folding.finish().unwrap());
+        .add_loaded(&RUN, 1_000, &folding.finish().unwrap());
 
     let owed = published(&mut held);
 
@@ -1383,8 +1297,8 @@ fn load_into(held: &mut Held, fixture: &Fixture) {
     assert_eq!(outcome.left_out, None);
 }
 
-/// Starts a store on `fixture`'s recording in `held`, as a window's Store starts, which leaves
-/// the Apps of the recording's sealed minutes owed to its stretches.
+/// Starts a store on `fixture`'s recording in `held`, as a window's Store starts, and takes the
+/// launch to its end, so its stretches hold the Apps of the recording's sealed minutes.
 fn launch(fixture: &Fixture, held: &mut Held) -> super::Ring {
     let shared = super::Shared::starting();
     let mut ring = super::make_ring(&fixture.root, &held.payload_budget);
@@ -1395,39 +1309,69 @@ fn launch(fixture: &Fixture, held: &mut Held) -> super::Ring {
     ring
 }
 
-/// Asserts that a store that launches on `fixture`'s recording, then adds up the Apps it owes
-/// its stretches, holds the stretches a store that loads the whole recording at once holds.
-fn assert_owed_apps_add_up(fixture: &Fixture) {
+/// Launches `held` on `fixture`'s recording as `launch` does, running `damage` once the launch has
+/// read the machine readings of the minutes and before it reads their App parts.
+fn launch_damaging_before_parts(
+    fixture: &Fixture,
+    held: &mut Held,
+    damage: impl FnOnce(),
+) -> super::Ring {
+    let budget = Arc::clone(&held.payload_budget);
+    let mut ring = super::make_ring(&fixture.root, &budget);
+    let operation = Arc::new(crate::Cancellation::default())
+        .operation(0)
+        .unwrap();
+    let input = recording::staged::Input {
+        root: &fixture.root,
+        budget: &budget,
+        operation: &operation,
+    };
+    let mut startup = recording::staged::Startup::new();
+    held.startup = super::StartupState::Loading;
+    for _ in 0..recording::MINUTES_MAX * 2 {
+        if startup.reads_parts_next() {
+            break;
+        }
+        startup.advance(&input, held, &mut ring).unwrap();
+    }
+    assert!(startup.reads_parts_next());
+
+    damage();
+    super::startup_tests::drive_primary(&mut startup, &input, held, &mut ring);
+    super::startup_tests::drive_complete(&mut startup, &input, held, &mut ring);
+
+    ring
+}
+
+/// Asserts that a store that launches on `fixture`'s recording holds the stretches a store that
+/// loads the whole recording at once holds.
+fn assert_launched_apps_add_up(fixture: &Fixture) {
     let whole = loaded(fixture);
     assert!(!whole.stretches.is_empty());
     for expected in &whole.stretches {
         assert!(expected.holds_apps());
     }
     let mut held = Held::with_packing_thread(Arc::new(super::ByteBudget::new(super::BYTES_MAX)));
-    launch(fixture, &mut held);
-    let owed = held.owed.take().unwrap();
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    launch(fixture, &mut held);
 
     assert_eq!(held.left_out, None);
     assert_stretches_match(&published(&mut held), &whole, "after the launch");
-    assert_owed_ranks_add_up(fixture);
+    assert_launched_ranks_add_up(fixture);
 }
 
 /// Asserts that a store whose live span holds two seconds, which launches on `fixture`'s
-/// recording and then adds up the Apps it owes, holds the sampled seconds and their rankings
+/// recording holds the sampled seconds and their rankings
 /// that such a store holds once it loads the whole recording at once.
-fn assert_owed_ranks_add_up(fixture: &Fixture) {
+fn assert_launched_ranks_add_up(fixture: &Fixture) {
     let mut whole = Held::without_recording();
     hold_two_live_seconds(&mut whole);
     load_into(&mut whole, fixture);
     let whole = published(&mut whole);
     let mut held = Held::with_packing_thread(Arc::new(super::ByteBudget::new(super::BYTES_MAX)));
     hold_two_live_seconds(&mut held);
-    launch(fixture, &mut held);
-    let owed = held.owed.take().unwrap();
 
-    super::run_owed_add(&fixture.root, &mut held, &owed);
+    launch(fixture, &mut held);
 
     let view = published(&mut held);
     assert!(!whole.sampled.is_empty());
@@ -1804,9 +1748,9 @@ fn a_stretch_reads_nothing_of_the_stretches_let_go_before_it() {
 }
 
 #[test]
-fn a_stretch_that_takes_its_owed_apps_keeps_what_it_read_of_the_mac() {
-    // Goal: the Apps a load owed a closed stretch cost it none of what it read of the Mac, which
-    // a chart marks the stretch's peak from.
+fn a_stretch_that_takes_the_apps_a_loader_added_up_keeps_what_it_read_of_the_mac() {
+    // Goal: the Apps a loader added up of a closed stretch cost it none of what it read of the
+    // Mac, which a chart marks the stretch's peak from.
     // Method: close a stretch that read 95 and no Apps, hand it the Apps a load added up, and
     // read both.
     let mut held = Held::without_recording();
@@ -1819,13 +1763,38 @@ fn a_stretch_that_takes_its_owed_apps_keeps_what_it_read_of_the_mac() {
     );
     let folded = folding.finish().unwrap();
 
-    held.stretches.add_owed(&RUN, 1_000, &folded);
+    held.stretches.add_loaded(&RUN, 1_000, &folded);
 
     let view = published(&mut held);
     let shown = view.stretches[0].attribution(AppAttributionMetric::Cpu, &[name(b"/A.app")]);
     let maximum = view.stretches[0].machine.cpu_percent.highest().unwrap();
     assert_eq!(first_app_amount(&shown), 1_000);
     assert!((maximum.value - 95.0).abs() < 0.01);
+}
+
+#[test]
+fn the_apps_a_loader_added_up_of_a_stretch_the_store_let_go_of_go_to_no_other_stretch() {
+    // Goal: a store that let go of a stretch before a loader hands it the Apps it added up of the
+    // stretch adds them to no stretch it still holds. Method: close stretch 100 of seconds that
+    // hold no Apps, hand the Apps a load added up to the stretch that began at publication 990,
+    // which the store no longer holds, and read the stretches.
+    let mut held = Held::without_recording();
+    take_mac_readings(&mut held, 1_000..1_011, 95.0);
+    let before = Arc::clone(&published(&mut held).stretches[0]);
+    let mut folding = Folding::new();
+    assert!(
+        folding
+            .add(99, &second_with(990, &[cpu(b"/A.app", 1_000)]))
+            .is_none()
+    );
+
+    held.stretches
+        .add_loaded(&RUN, 990, &folding.finish().unwrap());
+
+    let view = published(&mut held);
+    assert_eq!(view.stretches.len(), 1);
+    assert!(Arc::ptr_eq(&view.stretches[0], &before));
+    assert!(!view.stretches[0].holds_apps());
 }
 
 /// Seconds 1,000 to 1,010, each following the one before, with `reading` writing into each what

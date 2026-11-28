@@ -169,8 +169,7 @@ fn launching_costs() {
     // hands over no View, the store's own steps after it until one comes out. Time each turn and
     // step and the wait for the first View in the store's mailbox, and read the process's
     // footprint and the store's budget when it comes out and once the packing thread has packed
-    // what the launch gave it, then add the Apps the launch owes its stretches and time that,
-    // the leaders and the charts of the loaded span.
+    // what the launch gave it, then time the leaders and the charts of the loaded span.
     let root = prepared_root();
     let budget = Arc::new(ByteBudget::new(super::BYTES_MAX));
     let (store_end, packing_end) = super::packing::pair(
@@ -224,38 +223,16 @@ fn launching_costs() {
     );
     println!("turns of the launch, in nanoseconds: {:?}", launch.turns_ns);
     println!("steps of the store after the launch, in nanoseconds: {steps_ns:?}");
-    report_span("the span once the launch is loaded", &publish(&mut held));
-    launching_costs_owed(&root, &mut held, &mut window);
+    launching_costs_loaded(&mut held);
 }
 
-/// Adds the Apps the launch owes the stretches of `held`, as the store does once the window has
-/// taken the launch's first View, and reports what that took, what the process and the store's
-/// budget then hold and what the charts then cost. The View it then hands over takes the place of
-/// the one `window` holds.
-fn launching_costs_owed(root: &Path, held: &mut Held, window: &mut Window) {
-    let owed = held.owed.take().unwrap();
-    let resumed = Instant::now();
-    let resumed_cpu_ns = cpu_ns().unwrap();
-    super::run_owed_add(root, held, &owed);
-    println!(
-        "CPU time of adding the Apps the launch owes its stretches, user and system: {} ns",
-        cpu_ns().unwrap() - resumed_cpu_ns
-    );
-    println!(
-        "adding the Apps the launch owes its stretches: {} ns",
-        resumed.elapsed().as_nanos(),
-    );
+/// Reports the span `held` hands over once the launch is loaded and its stretches, and what the
+/// leaders and the charts of that span cost.
+fn launching_costs_loaded(held: &mut Held) {
     let view = publish(held);
-    window.newest = Some(Arc::clone(&view));
-    held.release_views();
-    held.apps.settle();
-    report_memory(
-        "once the owed Apps are added",
-        &Memory::read(&held.payload_budget),
-    );
-    report_span("the span once the owed Apps are added", &view);
+    report_span("the span once the launch is loaded", &view);
     println!(
-        "stretches once the owed Apps are added: {}",
+        "stretches once the launch is loaded: {}",
         view.stretches.len()
     );
     time_leaders(&view);
@@ -317,6 +294,169 @@ fn holding_an_earlier_minute_costs() {
         &Memory::read(&loaded.budget),
     );
     time_context_histories("held earlier", &first_context.unwrap(), &app);
+}
+
+/// The minutes back from the newest whose first second the case holds while the launch fills in
+/// the processes of the minutes before the newest, which it fills from the oldest.
+const FILLING_MINUTES_BACK: [usize; 2] = [2, 9];
+
+#[test]
+fn holding_during_the_fill_costs() {
+    // Goal: say how long a hold on a second of an earlier minute waits while the launch fills in
+    // the processes of the minutes before the newest, from the question to its context.
+    // Method: launch through the store's own turns until the first View, then for each of two
+    // earlier minutes ask the store for its first second, as the page asks, and again after each
+    // turn while the answer says the launch still reads it, timing it from the first question to
+    // the context, then take the launch's turns to the end and report its span. The benchmark
+    // opens no ring, whose check a turn's own serve waits for, so the case serves each question
+    // between turns from the coverage the store proves, as a turn serves it before it advances,
+    // and hands the launch the second the answer waits for, as a turn does.
+    let root = prepared_root();
+    let minutes = sealed_minute_observations(&root);
+    let budget = Arc::new(ByteBudget::new(super::BYTES_MAX));
+    let (store_end, packing_end) = super::packing::pair(
+        Arc::clone(&budget),
+        super::payload::packed::APP_ROWS_PACKED_SHARE,
+    );
+    drop(packing_end.start(std::thread::current()).unwrap());
+    let mut held = Held::new(root.clone(), Arc::clone(&budget), store_end);
+    held.startup = super::StartupState::Loading;
+    let mut ring = super::make_ring(&root, &budget);
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+    let input = Input {
+        root: &root,
+        budget: &budget,
+        operation: &operation,
+    };
+    let shared = super::Shared::starting();
+    let mut launch = Filling {
+        startup: Startup::new(),
+        blocked: None,
+        window: Window::default(),
+    };
+    launch.until_first_view(&input, &mut held, &mut ring, &shared);
+    report_memory("at the first View", &Memory::read(&budget));
+    let queries = Queries::new();
+    for back in FILLING_MINUTES_BACK {
+        let observation = minute_back(&minutes, back)[0];
+        let selection = QuerySelection::Second {
+            second: observation.wall_ns.unwrap() / NANOSECONDS_PER_SECOND,
+            alternative: 0,
+        };
+        let started = Instant::now();
+        let (context, turns) =
+            launch.answer(&input, &mut held, &mut ring, &shared, &queries, selection);
+        let elapsed_ns = started.elapsed().as_nanos();
+        assert_eq!(context.selected().observation, observation);
+        println!(
+            "held during the fill, the first second of the minute {back} back: {elapsed_ns} ns \
+             in {turns} turns, processes {:?}",
+            selected_process_count(&context)
+        );
+    }
+    launch.until_complete(&input, &mut held, &mut ring, &shared);
+    held.release_views();
+    held.apps.settle();
+    report_memory("once the launch is loaded", &Memory::read(&budget));
+    report_span("the span once the launch is loaded", &publish(&mut held));
+}
+
+/// A launch the case steps turn by turn, with the window that takes its Views.
+struct Filling {
+    startup: Startup,
+    blocked: Option<super::StartupCapacity>,
+    window: Window,
+}
+
+impl Filling {
+    /// Takes one turn of the launch, and says whether the launch is complete.
+    fn turn(
+        &mut self,
+        input: &Input<'_>,
+        held: &mut Held,
+        ring: &mut super::Ring,
+        shared: &super::Shared,
+    ) -> bool {
+        let loaded = super::startup_staged_turn(
+            input,
+            held,
+            ring,
+            shared,
+            &mut self.startup,
+            &mut self.blocked,
+        )
+        .unwrap();
+        self.window.receive(&shared.mailbox);
+        loaded
+    }
+
+    fn until_first_view(
+        &mut self,
+        input: &Input<'_>,
+        held: &mut Held,
+        ring: &mut super::Ring,
+        shared: &super::Shared,
+    ) {
+        for _ in 0..LAUNCH_STEPS_MAX {
+            assert!(!self.turn(input, held, ring, shared));
+            if self.window.newest.is_some() {
+                return;
+            }
+        }
+        panic!("the launch handed over no View");
+    }
+
+    /// The context of `selection`, asked again after each turn while the answer says the launch
+    /// still reads its processes, and the turns it waited.
+    fn answer(
+        &mut self,
+        input: &Input<'_>,
+        held: &mut Held,
+        ring: &mut super::Ring,
+        shared: &super::Shared,
+        queries: &Queries,
+        selection: QuerySelection,
+    ) -> (Arc<QueryContext>, usize) {
+        let handle = queries.handle(std::thread::current());
+        for turns in 0..LAUNCH_STEPS_MAX {
+            handle
+                .submit(QueryRequest {
+                    epoch: 0,
+                    source: None,
+                    selection,
+                })
+                .unwrap();
+            // Each turn finds the ring, which follows no collector, short of complete, though it
+            // has nothing more to give, as `load_hour` holds it.
+            held.ring_complete = true;
+            if let Some(awaited) = queries.serve(held, Some(&checked_coverage(held)), input.budget)
+            {
+                self.startup.read_ahead(&awaited);
+            }
+            match handle.take().unwrap().outcome {
+                QueryOutcome::Ready(context) => return (context, turns),
+                QueryOutcome::NeedsLoad(super::QueryNeedsLoad::AppsPending) => {}
+                outcome => panic!("expected a context, found {outcome:?}"),
+            }
+            assert!(!self.turn(input, held, ring, shared));
+        }
+        panic!("the launch did not read the held second's processes");
+    }
+
+    fn until_complete(
+        &mut self,
+        input: &Input<'_>,
+        held: &mut Held,
+        ring: &mut super::Ring,
+        shared: &super::Shared,
+    ) {
+        for _ in 0..LAUNCH_STEPS_MAX {
+            if self.turn(input, held, ring, shared) {
+                return;
+            }
+        }
+        panic!("the launch took more turns than its minutes allow");
+    }
 }
 
 /// How many processes the selected second of `context` holds, or `None` where it holds none.
@@ -387,7 +527,7 @@ fn minute_back(
 }
 
 /// The store once a launch over the hour of `root` is complete, through the store's own turns
-/// and steps, with the Apps the launch owed its stretches added, as `launching_costs` runs it.
+/// and steps, as `launching_costs` runs it.
 fn launched(root: &Path) -> Loaded {
     let budget = Arc::new(ByteBudget::new(super::BYTES_MAX));
     let (store_end, packing_end) = super::packing::pair(
@@ -412,8 +552,6 @@ fn launched(root: &Path) -> Loaded {
         steps_after_launch(&input, &mut held, &mut ring, &shared, &mut window, started);
     }
     window.receive(&shared.mailbox);
-    let owed = held.owed.take().unwrap();
-    super::run_owed_add(root, &mut held, &owed);
     drop(window);
     // The ring follows no collector, so it has nothing more to give, as `load_hour` holds it.
     held.ring_complete = true;
@@ -542,45 +680,6 @@ fn report_return(label: &str, elapsed: std::time::Duration, since: &Since, mut l
     let view = publish(&mut loaded.held);
     report_span(&format!("the span {label}"), &view);
     println!("stretches {label}: {}", view.stretches.len());
-}
-
-#[test]
-fn decoding_the_owed_apps_costs() {
-    // Goal: say what the loaders cost in time and in memory in the pass the store runs once the
-    // window has its first View, which adds up the Apps a launch owes the store's stretches.
-    // Method: decode the Apps of the hour's sealed minutes on the pass's loaders, in a process
-    // that holds nothing else, and read the footprint before and after, so the peak's rise is
-    // what the loaders held at once. No store takes what they hand over, so the time and the
-    // memory of adding it to the store's stretches are left out. The parts counted are no
-    // digest: a stretch two loaders decode comes in two parts, so the count follows the number
-    // of loaders, and a recording whose minutes keep no App parts hands over none.
-    let root = prepared_root();
-    let owed = recording::Owed::of_hour(&root);
-    let before = Footprint::read().unwrap();
-    let mut part_count = 0_usize;
-
-    let started = Instant::now();
-    let left_out = recording::load_owed(&root, &owed, |_, _, apps| {
-        if let TickApps::Folded(_) = apps {
-            part_count += 1;
-        }
-    });
-    let elapsed = started.elapsed();
-    let after = Footprint::read().unwrap();
-
-    assert!(left_out.is_none());
-    println!(
-        "decoding the owed Apps: {} ns, {part_count} parts of stretches handed over",
-        elapsed.as_nanos(),
-    );
-    println!(
-        "before the owed Apps are decoded: footprint {} bytes, footprint peak {} bytes",
-        before.current_bytes, before.lifetime_bytes_max,
-    );
-    println!(
-        "once the owed Apps are decoded: footprint {} bytes, footprint peak {} bytes",
-        after.current_bytes, after.lifetime_bytes_max,
-    );
 }
 
 #[test]

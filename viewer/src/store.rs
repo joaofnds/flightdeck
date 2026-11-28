@@ -56,7 +56,11 @@ mod retention_tests;
 #[cfg(test)]
 mod stretch_tests;
 
+#[cfg(test)]
+mod launch_view_tests;
+
 use std::io;
+use std::mem;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -229,10 +233,12 @@ pub struct View {
     pub stretches: Vec<Arc<AppsStretch>>,
     /// The hover payloads of `earlier`, in the same order.
     pub sampled: Vec<Arc<SampledSecond>>,
-    /// Whether the launch has read the Apps of every second of the live span, which the store
-    /// loads at startup after the readings of the Mac and the Apps of the newest second. The
-    /// rankings of `sampled` and the Apps of the older stretches arrive in a later View, from the
-    /// pass that adds the Apps the launch owes.
+    /// Whether the launch has taken in the App rows of every second of the live span, the rankings
+    /// of `sampled` and the Apps of the stretches, all of which its first View holds from the App
+    /// parts of the sealed minutes. The processes of the live span's seconds arrive in later
+    /// Views. A launch that holds a second of the live span whose minute was sealed without its
+    /// App parts says its Apps are loaded only once it has derived them from that minute's
+    /// processes, since the window would draw such a second as one whose Apps are unavailable.
     pub apps_loaded: bool,
     /// Why the store could not read the recording at its last step.
     pub failure: Option<Failure>,
@@ -357,6 +363,45 @@ impl Shared {
             run_turns: std::sync::atomic::AtomicU64::new(0),
         }
     }
+
+    /// Records whether the window shows, and says whether that changed.
+    fn set_active(&self, active: bool) -> bool {
+        if self.active.swap(active, Ordering::AcqRel) == active {
+            return false;
+        }
+
+        // A hide asks for the catch-up, so that no View is taken while the window is hidden. A
+        // show asks again, since a turn that had read `active` before the hide landed answers
+        // the hide's request while hidden, and the show would then wait for the next reading.
+        self.catching_up.store(true, Ordering::Release);
+        self.catch_up.store(true, Ordering::Release);
+        true
+    }
+
+    /// Whether a catch-up or a View the store handed over awaits the window's next step.
+    fn pending(&self) -> bool {
+        if self.catch_up.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.catching_up.load(Ordering::Acquire) {
+            return true;
+        }
+
+        self.mailbox.pending()
+    }
+
+    /// The View the store handed over since the last take, or `None` when it handed over none
+    /// or is handing one over now.
+    fn take(&self) -> Option<Arc<View>> {
+        if self.catch_up.load(Ordering::Acquire) {
+            return None;
+        }
+        if self.catching_up.load(Ordering::Acquire) {
+            return None;
+        }
+
+        self.mailbox.take()
+    }
 }
 
 impl Store {
@@ -426,15 +471,10 @@ impl Store {
 
     /// Pauses between bounded reads while hidden, or wakes the thread to reconcile on show.
     pub fn set_active(&self, active: bool) {
-        if self.shared.active.swap(active, Ordering::AcqRel) == active {
+        if !self.shared.set_active(active) {
             return;
         }
 
-        // A hide asks for the catch-up, so that no View is taken while the window is hidden. A
-        // show asks again, since a turn that had read `active` before the hide landed answers
-        // the hide's request while hidden, and the show would then wait for the next reading.
-        self.shared.catching_up.store(true, Ordering::Release);
-        self.shared.catch_up.store(true, Ordering::Release);
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
@@ -491,15 +531,7 @@ impl Store {
             return false;
         }
 
-        if self.shared.catch_up.load(Ordering::Acquire) {
-            return true;
-        }
-
-        if self.shared.catching_up.load(Ordering::Acquire) {
-            return true;
-        }
-
-        self.shared.mailbox.pending()
+        self.shared.pending()
     }
 
     /// Wakes the main thread through `waker`, in place of any waker before it, each time the
@@ -512,14 +544,7 @@ impl Store {
     /// or is handing one over now.
     #[must_use]
     pub fn take(&self) -> Option<Arc<View>> {
-        if self.shared.catch_up.load(Ordering::Acquire) {
-            return None;
-        }
-        if self.shared.catching_up.load(Ordering::Acquire) {
-            return None;
-        }
-
-        self.shared.mailbox.take()
+        self.shared.take()
     }
 
     /// An independent source-free query mailbox.
@@ -587,9 +612,6 @@ struct Held {
     earlier: Span<MachineSecond>,
     /// Each App's readings added up over each stretch of the seconds of `earlier` and `span`.
     stretches: Stretches,
-    /// The minutes whose Apps a launch left out of `stretches`, which no View holds until the
-    /// store adds those Apps up.
-    owed: Option<recording::Owed>,
     /// The run and publication of the newest second taken in.
     newest: Option<Newest>,
     views: Buffers<View>,
@@ -745,7 +767,6 @@ impl Held {
             apps,
             earlier: Span::new(EARLIER_MAX, earlier),
             stretches: Stretches::new(STRETCHES_MAX, STRETCHES_HELD_MAX),
-            owed: None,
             newest: None,
             views,
             version: 0,
@@ -769,7 +790,6 @@ impl Held {
         self.earlier
             .release(|second| *second = MachineSecond::default());
         self.stretches.clear();
-        self.owed = None;
         self.sampled.clear();
         self.sampled
             .release(|sample| *sample = SampledSecond::empty());
@@ -943,13 +963,12 @@ impl Held {
         let span = &self.span;
         let apps = &self.apps;
         let earlier = &self.earlier;
-        // A store still loading holds stretches of no Apps. One that owes its stretches the Apps
-        // of its minutes writes each stretch again as it adds them, which a View holding the
-        // stretch would leave no buffer for, so it hands over none until then.
-        let stretches = (self.startup == StartupState::Complete && self.owed.is_none())
-            .then_some(&self.stretches);
+        // A launch adds the Apps of its minutes to the stretches before its first View, so a store
+        // still loading holds stretches of no Apps.
+        let loaded = self.startup != StartupState::Loading;
+        let stretches = loaded.then_some(&self.stretches);
+        let apps_loaded = loaded && !self.publish_awaits_apps();
         let sampled = &self.sampled;
-        let complete = self.startup == StartupState::Complete;
         let failure = self.failure;
         let left_out = self.left_out;
         let ring_complete = self.ring_complete;
@@ -977,7 +996,7 @@ impl Held {
             }
             view.sampled.extend(sampled.held().map(Arc::clone));
             assert_eq!(view.sampled.len(), view.earlier.len());
-            view.apps_loaded = complete;
+            view.apps_loaded = apps_loaded;
             view.failure = failure;
             view.left_out = left_out;
             view.ring_complete = ring_complete;
@@ -1000,6 +1019,20 @@ impl Held {
         mailbox.put(view);
         self.version = version;
         self.unpublished = false;
+    }
+
+    /// Whether the launch has yet to derive the Apps of a second of the live span whose minute was
+    /// sealed without its App parts. Only a launch past its first View holds one, since the
+    /// launch derives every such second's Apps before it completes.
+    fn publish_awaits_apps(&self) -> bool {
+        if self.startup != StartupState::Primary {
+            return false;
+        }
+
+        self.apps
+            .span()
+            .seconds()
+            .any(|apps| apps.missing() == Some(&Missing::Unread))
     }
 }
 
@@ -1088,68 +1121,53 @@ fn expire_place(second: &MachineSecond) -> Option<(Identity, u64)> {
     Some((Identity(second.boot), second.continuous_ns?))
 }
 
-/// Adds up the Apps a launch owes the store's stretches once the main thread has taken a View
-/// of all the store holds, and hands over a View that holds them.
-fn run_owed(root: &Path, held: &mut Held, mailbox: &Mailbox<View>) {
-    // The store hands over a View of all it holds before it adds up the Apps a launch owes its
-    // stretches, and waits for the main thread to take it, since the pass's loaders would take
-    // the cores the window's next frame needs. That View is the launch's first, or a return's
-    // where the store was hidden before the pass ran.
-    if held.version == 0 {
-        return;
+/// Adds what a loader handed over at `second` of run `run`, the first second of whose stretch
+/// is `start`, to what the store holds: the Apps of the stretch, where the loader handed them over
+/// at this second, and the rankings of the second, where the store sampled it before it read its
+/// Apps.
+fn parts_take_add(
+    held: &mut Held,
+    start: StretchStart,
+    run: &RunIdentity,
+    second: &recording::PartsTick,
+    apps: &TickApps<'_>,
+) {
+    let budget = &held.payload_budget;
+    match apps {
+        TickApps::Folded(folded) => {
+            held.stretches
+                .add_loaded(&start.first.run, start.first.publication, &folded.apps);
+            parts_take_add_ranks(
+                &mut held.sampled,
+                budget,
+                run,
+                second.publication,
+                &folded.rankings,
+            );
+        }
+        TickApps::Missing(Missing::Unread)
+        | TickApps::Refused(_)
+        | TickApps::Loaded(_)
+        | TickApps::Awaiting(_) => {}
+        TickApps::Missing(missing) => {
+            let refused = sampled::LoadedRanks::missing((*missing).clone());
+            parts_take_add_ranks(&mut held.sampled, budget, run, second.publication, &refused);
+        }
     }
-    if held.unpublished {
-        return;
-    }
-    if mailbox.pending() {
-        return;
-    }
-    let Some(owed) = held.owed.take() else {
-        return;
-    };
-
-    run_owed_add(root, held, &owed);
-    held.publish(mailbox);
 }
 
-/// Adds the Apps of the minutes `owed` holds to the stretches that hold those minutes' seconds,
-/// as a load of the whole hour adds them up, and ranks the seconds of those minutes the launch
-/// sampled before it read their Apps.
-fn run_owed_add(root: &Path, held: &mut Held, owed: &recording::Owed) {
-    let mut walk = OwedWalk::default();
-    let stretches = &mut held.stretches;
-    let sampled = &mut held.sampled;
-    let budget = &held.payload_budget;
-    let left_out = recording::load_owed(root, owed, |run, second, apps| {
-        let Some(start) = walk.step(run, second) else {
-            return;
-        };
-        match apps {
-            TickApps::Folded(folded) => {
-                stretches.add_owed(&start.first.run, start.first.publication, &folded.apps);
-                run_owed_add_ranks(sampled, budget, run, second.publication, &folded.rankings);
-            }
-            TickApps::Missing(Missing::Unread)
-            | TickApps::Refused(_)
-            | TickApps::Loaded(_)
-            | TickApps::Awaiting(_) => {}
-            TickApps::Missing(missing) => {
-                let refused = sampled::LoadedRanks::missing(missing.clone());
-                run_owed_add_ranks(sampled, budget, run, second.publication, &refused);
-            }
-        }
-    });
-
+/// Holds why a pass that added up the Apps of saved minutes added up fewer than they sealed,
+/// where it did, and that the store holds what no View shows.
+fn parts_left_out(held: &mut Held, left_out: Option<Failure>) {
     if left_out.is_some() {
         held.left_out = left_out;
-        held.resumes_from_newest &= resumes_from_newest_leaving_out(left_out);
     }
     held.unpublished = true;
 }
 
 /// Keeps `loaded`, the rankings a loader made of the second of publication `publication` of run
 /// `run`, or why it made none, where `sampled` holds that second without them.
-fn run_owed_add_ranks(
+fn parts_take_add_ranks(
     sampled: &mut Span<SampledSecond>,
     budget: &Arc<ByteBudget>,
     run: &RunIdentity,
@@ -1178,7 +1196,7 @@ fn resumes_from_newest_leaving_out(left_out: Option<Failure>) -> bool {
 
 /// Where a walk through the seconds a launch handed over stands, as the store took them in.
 #[derive(Default)]
-struct OwedWalk {
+struct PartsWalk {
     /// The newest second the store took in.
     newest: Option<Published>,
     /// The first second of the stretch the store took that second into.
@@ -1192,10 +1210,10 @@ struct StretchStart {
     first: Published,
 }
 
-impl OwedWalk {
+impl PartsWalk {
     /// The first second of the stretch the store took the second of `tick` of run `run` into,
     /// or `None` where it held that second already and took it in no second time.
-    fn step(&mut self, run: &RunIdentity, tick: &recording::OwedTick) -> Option<StretchStart> {
+    fn step(&mut self, run: &RunIdentity, tick: &recording::PartsTick) -> Option<StretchStart> {
         let second = Published::of(run, tick.publication);
         if self.newest.is_some_and(|newest| newest.holds(&second)) {
             return None;
@@ -1231,6 +1249,9 @@ fn startup(
     startup_staged(root, held, ring, &shared, operation)?;
     // A window's Store loads the hour a startup left to its catch-up, which this one never does.
     assert!(!shared.catch_up.load(Ordering::Acquire));
+    // The launch handed its Views to a mailbox the test never reads, so the test's first step
+    // hands over what the store holds.
+    held.unpublished = true;
 
     Ok(())
 }
@@ -1243,68 +1264,154 @@ fn startup_staged(
     shared: &Shared,
     operation: &Operation,
 ) -> persistence::Result<()> {
-    use recording::staged::{Failure as StartupFailure, Input, Startup};
+    let mut staged = Staged::new();
+    held.startup = StartupState::Loading;
+    for _ in 0..STEPS_MAX {
+        if startup_staged_next(root, held, ring, shared, operation, &mut staged)? {
+            return Ok(());
+        }
+    }
+    unreachable!("startup finishes or the Store is cancelled");
+}
+
+/// Where a launch stands between its turns.
+struct Staged {
+    startup: recording::staged::Startup,
+    blocked: Option<StartupCapacity>,
+    /// The failure the launch last reported, so it reports each failure once while it lasts.
+    reported: Option<Failure>,
+    /// No turn has gone through since the start or the last restart.
+    untouched: bool,
+    /// The recording failed its check once the launch had handed over a View, so the next turn
+    /// checks it again before it reads on.
+    revalidates: bool,
+}
+
+impl Staged {
+    fn new() -> Self {
+        Self {
+            startup: recording::staged::Startup::new(),
+            blocked: None,
+            reported: None,
+            untouched: true,
+            revalidates: false,
+        }
+    }
+}
+
+/// Takes the launch's next turn and answers how the turn ended, and says whether the launch has
+/// ended.
+fn startup_staged_next(
+    root: &Path,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    operation: &Operation,
+    staged: &mut Staged,
+) -> persistence::Result<bool> {
+    use recording::staged::{Failure as StartupFailure, Input};
+    operation.check()?;
     let budget = Arc::clone(&held.payload_budget);
     let input = Input {
         root,
         budget: &budget,
         operation,
     };
-    let mut startup = Startup::new();
-    let mut blocked = None;
-    let mut reported = None;
-    let mut untouched = true; // No turn has gone through since the start or the last restart.
-    held.startup = StartupState::Loading;
-    for _ in 0..STEPS_MAX {
-        operation.check()?;
-        #[cfg(test)]
-        shared.startup_turns.fetch_add(1, Ordering::AcqRel);
-        let restart =
-            match startup_staged_turn(&input, held, ring, shared, &mut startup, &mut blocked) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {
-                    untouched = false;
-                    false
-                }
-                // A recording the collector has not made yet, a run that changed while the store
-                // read it, or a register naming another recording's runs: met where no turn went
-                // through, the startup waits before it looks again, and otherwise it restarts.
-                Err(StartupFailure::Catalog(
-                    Failure::ChangedIdentity
-                    | Failure::ForeignRecording
-                    | Failure::Recording(io::ErrorKind::NotFound),
-                )) => {
-                    if untouched {
-                        thread::park_timeout(WAIT);
-                    }
-                    true
-                }
-                Err(StartupFailure::Read(refused)) => {
-                    operation.check()?;
-                    startup_staged_left_out(held, shared, &refused);
-                    return Ok(());
-                }
-                // What refuses now may clear while the window stays open.
-                Err(StartupFailure::Blocked) => {
-                    startup_staged_refused(held, ring, shared, &mut reported, Failure::Budget);
-                    true
-                }
-                Err(StartupFailure::Catalog(failure)) => {
-                    startup_staged_refused(held, ring, shared, &mut reported, failure);
-                    true
-                }
-            };
-        // Where no turn went through, a reset undoes nothing, and its freed buffers end the wait.
-        if restart && untouched {
-            startup_staged_untouched(&startup, held);
-        } else if restart {
-            #[cfg(test)]
-            shared.startup_restarts.fetch_add(1, Ordering::AcqRel);
-            startup_staged_restart(root, held, ring, &mut startup, &mut blocked);
-            untouched = true;
+    #[cfg(test)]
+    shared.startup_turns.fetch_add(1, Ordering::AcqRel);
+
+    let restart = match startup_staged_next_turn(&input, held, ring, shared, staged) {
+        Ok(true) => return Ok(true),
+        Ok(false) => {
+            staged.untouched = false;
+            false
         }
+        // Once a View went out, the window keeps the seconds it shows and hears why, as a
+        // started store's window does, where the recording is foreign or gone.
+        Err(StartupFailure::Catalog(
+            failure @ (Failure::ForeignRecording | Failure::Recording(io::ErrorKind::NotFound)),
+        )) if held.startup == StartupState::Primary => {
+            startup_staged_shown_refused(held, ring, shared, &mut staged.reported, failure);
+            staged.revalidates = true;
+            false
+        }
+        // A recording the collector has not made yet, a run that changed while the store read
+        // it, or a register naming another recording's runs: met where no turn went through,
+        // the startup waits before it looks again, and otherwise it restarts.
+        Err(StartupFailure::Catalog(
+            Failure::ChangedIdentity
+            | Failure::ForeignRecording
+            | Failure::Recording(io::ErrorKind::NotFound),
+        )) => {
+            if staged.untouched {
+                thread::park_timeout(WAIT);
+            }
+            true
+        }
+        Err(StartupFailure::Read(refused)) => {
+            operation.check()?;
+            startup_staged_left_out(held, shared, &refused);
+            return Ok(true);
+        }
+        // What refuses now may clear while the window stays open.
+        Err(StartupFailure::Blocked) => {
+            startup_staged_refused(held, ring, shared, &mut staged.reported, Failure::Budget);
+            true
+        }
+        Err(StartupFailure::Catalog(failure)) => {
+            startup_staged_refused(held, ring, shared, &mut staged.reported, failure);
+            true
+        }
+        Err(StartupFailure::RuleRefused) => {
+            unreachable!("a turn ends the fill where the budget cannot hold the App rule")
+        }
+    };
+    if restart {
+        startup_staged_next_restart(root, held, ring, shared, staged);
     }
-    unreachable!("startup finishes or the Store is cancelled");
+    Ok(false)
+}
+
+/// Takes the launch's turn, or checks the recording again where the turn before found it
+/// foreign or gone once a View went out, and answers how it ended.
+fn startup_staged_next_turn(
+    input: &recording::staged::Input<'_>,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    staged: &mut Staged,
+) -> Result<bool, recording::staged::Failure> {
+    if mem::replace(&mut staged.revalidates, false) {
+        return staged.startup.revalidate(input).map(|()| false);
+    }
+
+    startup_staged_turn(
+        input,
+        held,
+        ring,
+        shared,
+        &mut staged.startup,
+        &mut staged.blocked,
+    )
+}
+
+/// Starts the launch again after a turn that refused it.
+fn startup_staged_next_restart(
+    root: &Path,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    staged: &mut Staged,
+) {
+    // Where no turn went through, a reset undoes nothing, and its freed buffers end the wait.
+    if staged.untouched {
+        startup_staged_untouched(&staged.startup, held);
+        return;
+    }
+
+    #[cfg(test)]
+    shared.startup_restarts.fetch_add(1, Ordering::AcqRel);
+    startup_staged_restart(root, held, ring, shared, staged);
 }
 
 /// Ends the startup on a saved minute that reads badly, which costs its own seconds: the load
@@ -1330,14 +1437,18 @@ fn startup_staged_restart(
     root: &Path,
     held: &mut Held,
     ring: &mut Ring,
-    startup: &mut recording::staged::Startup,
-    blocked: &mut Option<StartupCapacity>,
+    shared: &Shared,
+    staged: &mut Staged,
 ) {
+    // A View the launch handed over before it let go holds what the store no longer holds, so
+    // the window waits for the next first View.
+    shared.catching_up.store(true, Ordering::Release);
     held.reset();
     held.startup = StartupState::Loading;
     *ring = make_ring(root, &held.payload_budget);
-    *startup = recording::staged::Startup::new();
-    *blocked = None;
+    staged.startup = recording::staged::Startup::new();
+    staged.blocked = None;
+    staged.untouched = true;
 }
 
 /// Answers the page's query with why the Store cannot start, and rests before the next attempt,
@@ -1354,6 +1465,27 @@ fn startup_staged_refused(
     }
     *reported = Some(failure);
     held.failure = Some(failure);
+    run_queries(held, ring, &shared.queries);
+    thread::park_timeout(STARTUP_RETRY_WAIT);
+}
+
+/// Hands the window the seconds the launch holds with why it cannot read on, and rests before it
+/// checks the recording again.
+fn startup_staged_shown_refused(
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    reported: &mut Option<Failure>,
+    failure: Failure,
+) {
+    if *reported != Some(failure) {
+        eprintln!("flightdeck store startup: {failure:?}");
+    }
+    *reported = Some(failure);
+    startup_staged_catch_up(held, shared);
+    held.failure = Some(failure);
+    held.publish(&shared.mailbox);
+    run_ready(held, ring, shared, run_answers);
     run_queries(held, ring, &shared.queries);
     thread::park_timeout(STARTUP_RETRY_WAIT);
 }
@@ -1387,14 +1519,7 @@ fn startup_staged_turn(
     }
 
     if held.startup == StartupState::Primary {
-        if shared.queries.requested() {
-            startup.revalidate(input)?;
-            run_queries(held, ring, &shared.queries);
-        }
-        startup_staged_native(input, held, ring, shared)?;
-        if coverage::source_changed(held, ring) {
-            return Err(StartupFailure::Catalog(Failure::ChangedIdentity));
-        }
+        startup_staged_after_first_view(input, held, ring, shared, startup)?;
     }
     if let Some(previous) = blocked {
         held.release_views();
@@ -1415,7 +1540,8 @@ fn startup_staged_turn(
             thread::park_timeout(WAIT);
         }
         Advance::Primary => {
-            if startup_staged_native(input, held, ring, shared)? == NativeRead::Blocked {
+            let native = startup_staged_native(input, held, ring, shared, Publication::Deferred)?;
+            if native == NativeRead::Blocked {
                 *blocked = Some(startup_capacity(held, input.budget));
                 thread::park_timeout(WAIT);
                 return Ok(false);
@@ -1425,6 +1551,7 @@ fn startup_staged_turn(
             if ring.caught_up().map_err(StartupFailure::Catalog)? {
                 if held.failure.is_none() {
                     startup.primary(held)?;
+                    startup_staged_first_view(held, ring, shared);
                 }
             }
             if held.failure.is_some() {
@@ -1434,6 +1561,116 @@ fn startup_staged_turn(
         Advance::Complete => return Ok(true),
     }
     Ok(false)
+}
+
+/// What a turn of the launch does before it advances, once the launch handed over its first
+/// View: it answers the queries asked of it and takes in the ticks the ring published, each of
+/// which goes out at once.
+fn startup_staged_after_first_view(
+    input: &recording::staged::Input<'_>,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    startup: &mut recording::staged::Startup,
+) -> Result<(), recording::staged::Failure> {
+    if shared.queries.requested() {
+        startup.revalidate(input)?;
+        if let Some(awaited) = startup_staged_serve(held, ring, shared) {
+            startup.read_ahead(&awaited);
+        }
+    }
+    startup_staged_catch_up(held, shared);
+    let publication = if shared.catching_up.load(Ordering::Acquire) {
+        Publication::Complete
+    } else {
+        Publication::Progress
+    };
+    startup_staged_native(input, held, ring, shared, publication)?;
+    if coverage::source_changed(held, ring) {
+        return Err(recording::staged::Failure::Catalog(
+            Failure::ChangedIdentity,
+        ));
+    }
+    run_ready(held, ring, shared, startup_staged_answers);
+    Ok(())
+}
+
+/// Answers the query asked, unless the launch reads the processes of the second it asks for
+/// first, which this returns while the question waits for the turn after that read.
+fn startup_staged_serve(held: &mut Held, ring: &mut Ring, shared: &Shared) -> Option<Observation> {
+    let checked = run_queries_checked(held, ring);
+    shared
+        .queries
+        .serve_reading_ahead(held, checked.as_ref(), &held.payload_budget)
+}
+
+/// Answers the query asked where the launch reads on, as `startup_staged_serve` does, and leaves
+/// the second a waiting question asks for to the next turn's serve, which reads it first.
+fn startup_staged_answers(held: &mut Held, ring: &mut Ring, shared: &Shared) {
+    startup_staged_serve(held, ring, shared);
+}
+
+/// Answers the catch-up a hide or a show asks for once the launch hands over Views. The launch
+/// takes in what the ring published at each turn, so the View it hands over next is what a
+/// catch-up gives, and `run_ready` ends the catch-up once that View goes out.
+fn startup_staged_catch_up(held: &mut Held, shared: &Shared) {
+    if !shared.catch_up.swap(false, Ordering::AcqRel) {
+        return;
+    }
+
+    shared.catching_up.store(true, Ordering::Release);
+    drop(shared.mailbox.take());
+    held.unpublished = true;
+}
+
+/// Hands the main thread the launch's first View, of the machine readings of the hour and the
+/// App rows of the live span, and lets the window take it, as a store that caught up does. A
+/// View that cannot go out now goes out at a later turn, which ends the catch-up then.
+fn startup_staged_first_view(held: &mut Held, ring: &mut Ring, shared: &Shared) {
+    assert!(held.startup == StartupState::Primary);
+    startup_staged_catch_up(held, shared);
+    held.publish(&shared.mailbox);
+    run_ready(held, ring, shared, startup_staged_answers);
+}
+
+/// Takes in what a launch's loaders made of the saved second of `tick` of run `run` from its
+/// minute's App parts: its App rows, where it is a second of the live span, and what the loader
+/// added up of its Apps over its stretch. `walk` is where the walk through the seconds stands.
+fn parts_take(
+    held: &mut Held,
+    walk: &mut PartsWalk,
+    run: &RunIdentity,
+    tick: &mut recording::PartsTick,
+    apps: &TickApps<'_>,
+) {
+    let Some(start) = walk.step(run, tick) else {
+        return;
+    };
+    if let Some(rows) = tick.rows.take() {
+        parts_take_rows(held, rows);
+    }
+    parts_take_add(held, start, run, tick, apps);
+}
+
+/// Puts `rows`, a saved second's Apps but for its processes, in place of the second of the live
+/// span they are of, which goes on waiting for its processes. The rows of a second the span does
+/// not hold, one a clock that went back placed after the span's first, go unused.
+fn parts_take_rows(held: &mut Held, mut rows: AppsSecond) {
+    assert!(rows.missing.is_none());
+    let observation = rows.observation;
+    assert!(observation.is_some());
+    let Some(index) = held
+        .apps
+        .span()
+        .seconds()
+        .position(|apps| apps.observation() == observation)
+    else {
+        return;
+    };
+
+    rows.take_place_of(held.apps.span().second(index));
+    held.apps
+        .replace_awaiting(index, |apps| mem::swap(apps, &mut rows));
 }
 
 fn startup_staged_follow(held: &mut Held, ring: &mut Ring) {
@@ -1448,11 +1685,14 @@ fn startup_staged_follow(held: &mut Held, ring: &mut Ring) {
     }
 }
 
+/// Takes in what the ring published, as a step of the store does, handing over a View as
+/// `publication` says.
 fn startup_staged_native(
     input: &recording::staged::Input<'_>,
     held: &mut Held,
     ring: &mut Ring,
     shared: &Shared,
+    publication: Publication,
 ) -> Result<NativeRead, recording::staged::Failure> {
     let progress = step(
         held,
@@ -1460,7 +1700,7 @@ fn startup_staged_native(
         Ok(()),
         &shared.mailbox,
         input.operation,
-        Publication::Deferred,
+        publication,
     )?;
     if ring.reload_required() {
         return Err(recording::staged::Failure::Catalog(
@@ -1565,8 +1805,7 @@ fn run_turn(
         *waited = Ok(());
         return ControlFlow::Continue(());
     }
-    run_ready(held, ring, shared);
-    run_owed(root, held, &shared.mailbox);
+    run_ready(held, ring, shared, run_answers);
     *waited = run_turn_wait(held, ring, shared);
 
     ControlFlow::Continue(())
@@ -1612,9 +1851,9 @@ fn run_turn_wait(held: &Held, ring: &mut Ring, shared: &Shared) -> Result<(), Fa
 }
 
 /// Whether the store has nothing to do until its ring publishes: it follows a ring whose
-/// publication ends its wait, catches nothing up, owes a launch no Apps, has handed over a View
-/// of all it holds, and waits for no answer of the packing thread. Nothing tells the thread that a
-/// View buffer came free, and the packing thread's answer comes by an unpark, which does not end
+/// publication ends its wait, catches nothing up, has handed over a View of all it holds, and
+/// waits for no answer of the packing thread. Nothing tells the thread that a View buffer came
+/// free, and the packing thread's answer comes by an unpark, which does not end
 /// a wait on a ring.
 fn run_turn_wait_steady(held: &Held, ring: &Ring, shared: &Shared) -> bool {
     if !ring.wakes_on_publication() {
@@ -1624,9 +1863,6 @@ fn run_turn_wait_steady(held: &Held, ring: &Ring, shared: &Shared) -> bool {
         return false;
     }
     if shared.catching_up.load(Ordering::Acquire) {
-        return false;
-    }
-    if held.owed.is_some() {
         return false;
     }
     if held.unpublished {
@@ -1705,7 +1941,13 @@ fn run_retry(held: &mut Held, ring: &Ring, shared: &Shared) -> bool {
     true
 }
 
-fn run_ready(held: &mut Held, ring: &mut Ring, shared: &Shared) {
+/// Ends the catch-up once the ring caught up, and then answers the queries with `answers`.
+fn run_ready(
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    answers: fn(&mut Held, &mut Ring, &Shared),
+) {
     if !shared.catching_up.load(Ordering::Acquire) {
         return;
     }
@@ -1733,7 +1975,7 @@ fn run_ready(held: &mut Held, ring: &mut Ring, shared: &Shared) {
         ring.finish_resume();
         // Here rather than after the wait on the ring, which publishes nothing when the ring lost
         // readings, so that a query kept for the catch-up hears its end at once.
-        run_answers(held, ring, shared);
+        answers(held, ring, shared);
     }
 }
 

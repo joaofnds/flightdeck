@@ -17,12 +17,10 @@ fn recent_candidates_install_past_a_retired_reader_without_rederivation() {
     // append two real ticks, then finish, compare the span's seconds with the retired one and
     // count each publication's derivations.
     let mut run = TurnStage::new(recent_fixture(), 6, RECENT_TICKS);
-    // A step of one minute lets the native ticks arrive while the history still owes one.
-    run.stage.startup.history_group_minutes_max = 1;
     let budget = Arc::clone(&run.budget);
     let trace = Trace::new(run.fixture.writer.identity().unwrap().recording);
     let scope = trace.enter();
-    run.reach_phase(Phase::SelectedBoundary);
+    run.reach_phase(Phase::Selected);
     let retired = Arc::clone(run.stage.held.apps.newest_held().unwrap());
     assert_eq!(retired.observation, Some(run.observation(6)));
     assert_eq!(retired.missing, Some(Missing::Unread));
@@ -69,13 +67,16 @@ fn a_queued_primary_query_rejects_a_changed_witness_before_serving_a_reply() {
     let trace = Trace::new(run.fixture.writer.identity().unwrap().recording);
     let scope = trace.enter();
     run.reach_primary();
+    // The selected second's processes come in after Primary, and a query of it waits for them.
+    run.reach_phase(Phase::History);
     let handle = run.shared.queries.handle(std::thread::current());
-    let selected = run.observation(7);
+    let selected = run.observation(6);
 
     let retained = run.primary_reply(&handle);
 
     assert_primary_query(&retained, &selected);
-    run.reach_phase(Phase::History);
+    // The turn that answered the query read the minute before the history's first one.
+    assert!(run.stage.startup.rule.as_ref().unwrap().follows(0));
     let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
     assert!(!run.turn());
     assert!(run.blocked.is_some());
@@ -92,6 +93,8 @@ fn a_queued_primary_query_rejects_a_changed_witness_before_serving_a_reply() {
             sequence: 2
         }
     );
+    // The launch handed over its first View at Primary, which the window would have taken.
+    drop(run.shared.mailbox.take());
 
     let result = run.try_turn();
     drop(lease);
@@ -107,9 +110,9 @@ fn a_queued_primary_query_rejects_a_changed_witness_before_serving_a_reply() {
     assert_eq!(run.stage.accepted(), accepted);
     assert_eq!(run.stage.startup.history_index, history_index);
     assert_eq!(run.stage.startup.minutes[history_index].next_endpoint, 0);
-    assert_eq!(run.stage.held.newest.unwrap().publication, 7);
+    assert_eq!(run.stage.held.newest.unwrap().publication, 6);
     assert_eq!(
-        publication_work(&trace, &run.observation(4), Kind::AppDerivation),
+        publication_work(&trace, &run.observation(3), Kind::AppDerivation),
         0
     );
     assert_primary_query(&retained, &selected);
@@ -122,6 +125,32 @@ fn a_queued_primary_query_rejects_a_changed_witness_before_serving_a_reply() {
     assert_primary_query(&retained, &selected);
     drop(retained);
     assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn a_query_of_a_minute_the_fill_has_not_reached_moves_that_minute_ahead_of_the_others() {
+    // Goal: a hold on a second whose processes the fill has not read is answered before the fill
+    // reaches the minutes in front of it.
+    // Method: over three history minutes, query a second of the last of them as the history
+    // begins, take turns until the Store answers it, and check the minutes before it wait.
+    let mut run = TurnStage::new(held_fixture(), 8, HELD_TICKS);
+    let handle = run.shared.queries.handle(std::thread::current());
+    run.reach_primary();
+    run.reach_phase(Phase::History);
+    let selection = crate::store::QuerySelection::Second {
+        second: 2060,
+        alternative: 0,
+    };
+
+    let context = run.ready_reply(&handle, selection);
+
+    assert_eq!(context.selected().observation, run.observation(5));
+    // The turn that answered went on to the history's first minute, but not to the next.
+    assert!(run.recent(3).processes.is_err());
+    drop(context);
+    run.complete();
+    assert!(run.recent(1).processes.is_ok());
+    assert!(run.recent(3).processes.is_ok());
 }
 
 struct TurnStage {
@@ -158,11 +187,21 @@ const RECENT_TICKS: &[[u64; 3]] = &[
 const FAR_OLDER_TICKS: &[[u64; 3]] = &[
     [1, 0, 1000],
     [2, 1, 1010],
-    [3, 60, 1020],
-    [4, 61, 2000],
-    [5, 62, 2001],
-    [6, 120, 2002],
-    [7, 121, 2003],
+    [3, 61, 2000],
+    [4, 62, 2001],
+    [5, 120, 2002],
+    [6, 121, 2003],
+];
+/// The publication, run tick and wall second of each tick of `held_fixture`.
+const HELD_TICKS: &[[u64; 3]] = &[
+    [1, 0, 1000],
+    [2, 1, 1001],
+    [3, 60, 2000],
+    [4, 61, 2001],
+    [5, 120, 2060],
+    [6, 121, 2061],
+    [7, 180, 2120],
+    [8, 181, 2121],
 ];
 impl TurnStage {
     fn new(fixture: Fixture, recent_capacity: usize, ticks: &'static [[u64; 3]]) -> Self {
@@ -215,6 +254,14 @@ impl TurnStage {
     }
 
     fn submit_primary_query(&self, handle: &crate::store::QueryHandle) -> crate::store::QueryToken {
+        self.submit_query(handle, crate::store::QuerySelection::FollowLatest)
+    }
+
+    fn submit_query(
+        &self,
+        handle: &crate::store::QueryHandle,
+        selection: crate::store::QuerySelection,
+    ) -> crate::store::QueryToken {
         let token = handle
             .submit(crate::store::QueryRequest {
                 epoch: 0,
@@ -222,7 +269,7 @@ impl TurnStage {
                     recording: self.fixture.writer.identity().unwrap().recording,
                     generation: 1,
                 }),
-                selection: crate::store::QuerySelection::FollowLatest,
+                selection,
             })
             .unwrap();
         assert!(self.shared.queries.requested());
@@ -245,6 +292,29 @@ impl TurnStage {
             panic!("unchanged witness did not serve a real Ready control");
         };
         context
+    }
+
+    /// The answer to `selection`, asked again after each turn that answers it with the launch
+    /// still reading its processes, as the page asks.
+    /// The context the Store answers `selection` with, asked once, as the launch's turns go on
+    /// until it answers. A question the launch reads ahead for hears nothing until then.
+    fn ready_reply(
+        &mut self,
+        handle: &crate::store::QueryHandle,
+        selection: crate::store::QuerySelection,
+    ) -> Arc<crate::store::QueryContext> {
+        self.submit_query(handle, selection);
+        for _ in 0..MINUTES_MAX * 2 {
+            assert!(!self.turn());
+            let Some(reply) = handle.take() else {
+                continue;
+            };
+            let crate::store::QueryOutcome::Ready(context) = reply.outcome else {
+                panic!("the query was not answered: {:?}", reply.outcome);
+            };
+            return context;
+        }
+        panic!("the launch did not read the queried second's processes");
     }
 
     fn reach_phase(&mut self, phase: Phase) {
@@ -410,21 +480,22 @@ fn assert_primary_query(context: &crate::store::QueryContext, selected: &Observa
     let selection = context
         .selection(&Arc::new(crate::Cancellation::default()), 0)
         .unwrap();
-    assert_eq!(selection["selected"]["publication"], 7);
+    assert_eq!(selection["selected"]["publication"], 6);
     assert_eq!(selection["selected"]["run_tick"], 121);
     assert_eq!(selection["selected"]["wall_ns"], 2_003_000_000_000_u64);
     assert_eq!(selection["summary"]["cpu_percent"], 50.0);
 }
 
-/// Three seconds in three stretches of ten wall seconds, then four more than fifteen minutes
-/// later, sealed in three minutes so the live span of four reaches into the second minute.
+/// Two seconds in two stretches of ten wall seconds, then four more than fifteen minutes later,
+/// sealed two to a minute in three minutes so the live span of four reaches into the second
+/// minute.
 fn far_older_fixture() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.publish_with_usage(1000, &usage(0));
     fixture.publish_with_usage(1010, &usage(1));
     fixture.seal_minute(0);
-    fixture.skip_run_ticks(58);
-    fixture.publish_with_usage(1020, &usage(60));
+    // The history's first second follows the minute before it, which the history reads first.
+    fixture.skip_run_ticks(59);
     fixture.publish_with_usage(2000, &usage(61));
     fixture.publish_with_usage(2001, &usage(62));
     fixture.seal_minute(1);
@@ -432,6 +503,29 @@ fn far_older_fixture() -> Fixture {
     fixture.publish_with_usage(2002, &usage(120));
     fixture.publish_with_usage(2003, &usage(121));
     fixture.seal_minute(2);
+    fixture
+}
+
+/// Two seconds in each of four minutes, the first more than fifteen minutes before the others,
+/// so a query of the third minute reaches none before the recording, and every second is one of
+/// the live span of eight.
+fn held_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.publish_with_usage(1000, &usage(0));
+    fixture.publish_with_usage(1001, &usage(1));
+    fixture.seal_minute(0);
+    fixture.skip_run_ticks(58);
+    fixture.publish_with_usage(2000, &usage(60));
+    fixture.publish_with_usage(2001, &usage(61));
+    fixture.seal_minute(1);
+    fixture.skip_run_ticks(58);
+    fixture.publish_with_usage(2060, &usage(120));
+    fixture.publish_with_usage(2061, &usage(121));
+    fixture.seal_minute(2);
+    fixture.skip_run_ticks(58);
+    fixture.publish_with_usage(2120, &usage(180));
+    fixture.publish_with_usage(2121, &usage(181));
+    fixture.seal_minute(3);
     fixture
 }
 
@@ -542,9 +636,10 @@ fn assert_history_work(trace: &Trace, run: &TurnStage, publications: &[u64]) {
             publication_work(trace, &observation, Kind::AppDerivation),
             1
         );
+        // The rule reads the minute's columns and builds no frame of it.
         assert_eq!(
             publication_work(trace, &observation, Kind::CommittedFrameCapture),
-            1
+            0
         );
     }
 }

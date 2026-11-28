@@ -155,10 +155,14 @@ impl Block {
     }
 
     /// A new plain block holding this block's seconds with `second` in place of the one at
-    /// `index`, which no longer waits for its Apps.
+    /// `index`, which waits for its Apps where `awaits` is true and no longer waits otherwise.
     #[must_use]
-    fn replacing(&self, index: usize, second: Arc<AppsSecond>) -> Self {
+    fn replacing(&self, index: usize, second: Arc<AppsSecond>, awaits: bool) -> Self {
         assert!(index < self.seconds.len());
+        // Only a second that waits for its Apps goes on waiting.
+        if awaits {
+            assert!(self.awaits(index));
+        }
         // A block holding a second that waits for its Apps, or followed by one, never waits to
         // be packed, so the launch installs only into plain blocks.
         assert_eq!(self.form, Form::Plain);
@@ -171,7 +175,7 @@ impl Block {
             half_minute_index: self.half_minute_index,
             seconds,
             form: Form::Plain,
-            awaiting: self.awaiting & !(1 << index),
+            awaiting: (self.awaiting & !(1 << index)) | (u64::from(awaits) << index),
             _reservation: None,
             table: None,
         }
@@ -523,8 +527,11 @@ impl BlockSpan {
     }
 
     /// Before a launch installs a minute, waits for answers while more than `BLOCKS_OUT_MAX`
-    /// ready blocks are plain, which keeps the launch's plain rows inside their bound. It waits
-    /// only while a block is out, so an answer is always coming.
+    /// ready blocks are plain, which bounds the plain rows of the blocks the launch has finished.
+    /// A block that holds or follows a second waiting for its Apps is never ready, so its rows
+    /// stay plain outside that bound until the launch installs the second, charged to the
+    /// store's budget like any rows. It waits only while a block is out, so an answer is always
+    /// coming.
     pub(super) fn launch_wait(&mut self) {
         // Each turn takes one answer, for a block or a batch, and each is handed once.
         let bound = self.span.blocks.capacity() + self.buffers.count() + DEPARTED_KEPT_MAX + 1;
@@ -589,7 +596,17 @@ impl BlockSpan {
         assert!(index < self.span.len);
         let second = self.buffers.write_replacing(fill);
 
-        self.span.replace_second(index, second);
+        self.span.replace_second(index, second, false);
+        self.exchange();
+    }
+
+    /// As `replace`, for a second that goes on waiting for its Apps, as one whose App rows a
+    /// launch installs before it reads its processes does, so its block stays plain.
+    pub(super) fn replace_awaiting(&mut self, index: usize, fill: impl FnOnce(&mut AppsSecond)) {
+        assert!(index < self.span.len);
+        let second = self.buffers.write_replacing(fill);
+
+        self.span.replace_second(index, second, true);
         self.exchange();
     }
 
@@ -904,12 +921,13 @@ impl AppsSpan {
     }
 
     /// Puts `second` in place of the second at `index`, the oldest at 0, in a new block in its
-    /// block's place, so a holder of the blocks before reads them unchanged.
-    fn replace_second(&mut self, index: usize, second: Arc<AppsSecond>) {
+    /// block's place, so a holder of the blocks before reads them unchanged. The second waits for
+    /// its Apps where `awaits` is true.
+    fn replace_second(&mut self, index: usize, second: Arc<AppsSecond>, awaits: bool) {
         let (block_index, second_index) = self.place(index);
         let block = &mut self.blocks[block_index];
 
-        *block = Arc::new(block.replacing(second_index, second));
+        *block = Arc::new(block.replacing(second_index, second, awaits));
     }
 
     /// Lets go of every block, keeping the room for them.
@@ -1647,7 +1665,7 @@ impl AppsSpan {
     pub fn replace(&mut self, index: usize, second: Arc<AppsSecond>) {
         assert!(index < self.len);
 
-        self.replace_second(index, second);
+        self.replace_second(index, second, false);
     }
 }
 

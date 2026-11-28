@@ -86,10 +86,16 @@ fn resumed_payload_ingestion_matches_a_fresh_store_without_changing_a_retained_v
         fixture.publish_with_system_rows(second);
     }
     let fresh = Store::start_with_payload(&fixture.root, 256 * 1024 * 1024).unwrap();
+    // A launch over minutes sealed without their App parts hands over its first View before it
+    // derives their Apps, so the comparison waits for the View that holds them.
     let expected = view_where(&fresh, |view| {
         view.seconds
             .last()
             .is_some_and(|second| second.wall_ns == 169_000_000_000)
+            && view
+                .apps
+                .seconds()
+                .all(|apps| apps.missing() != Some(&super::Missing::Unread))
     });
 
     assert_eq!(expected.left_out, None);
