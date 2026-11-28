@@ -17,7 +17,7 @@ use persistence::resources::Footprint;
 use serde_json::Value;
 
 use super::query::{CheckedCoverage, Queries};
-use super::recording::staged::{Advance, Input, Startup};
+use super::recording::staged::{Input, Startup};
 use super::recording::{self, Continuity};
 use super::{
     AppDetails, AppRow, AppsCursor, AppsSecond, AppsStretch, ByteBudget, COHORT_MAX, ChartPoints,
@@ -58,6 +58,11 @@ const SECONDS_PER_MINUTE: u64 = 60;
 /// The minutes a window stays hidden before a return, up to the hour a store follows, each the
 /// gap between the newest second the store holds and the recording's newest one.
 const RETURN_GAP_MINUTES: [u64; 3] = [20, 40, 59];
+/// The seconds back from the newest a case looks for one whose CPU ranking holds an App, the
+/// hour a store follows.
+const LEADING_SECONDS_BACK_MAX: usize = 3600;
+/// The steps of the store a case waits through for a View after a launch that handed over none.
+const LAUNCHED_STEPS_MAX: usize = 8;
 /// The steps a launch takes at most: a few for each sealed minute it may read.
 const LAUNCH_STEPS_MAX: usize = recording::MINUTES_MAX * 4;
 
@@ -159,12 +164,13 @@ fn loading_the_hour_costs() {
 fn launching_costs() {
     // Goal: say what a launch costs in time and in memory before the store has its first View to
     // hand over, and from there until it holds the Apps of every second it holds whole.
-    // Method: step the launch's staged load over the hour's sealed minutes as the store's thread
-    // steps it, with the packing thread beside it and a ring that follows no collector, time the
-    // steps up to the first View and the steps after it, and read the process's footprint and
-    // the store's budget at both ends, the second once the packing thread has packed what the
-    // launch gave it. The Apps the launch then owes its stretches are what
-    // `decoding_the_owed_apps_costs` times.
+    // Method: run the launch over the hour's sealed minutes through the store's own turns, with
+    // the packing thread beside it and a ring that follows no collector, and where the launch
+    // hands over no View, the store's own steps after it until one comes out. Time each turn and
+    // step and the wait for the first View in the store's mailbox, and read the process's
+    // footprint and the store's budget when it comes out and once the packing thread has packed
+    // what the launch gave it, then add the Apps the launch owes its stretches and time that,
+    // the leaders and the charts of the loaded span.
     let root = prepared_root();
     let budget = Arc::new(ByteBudget::new(super::BYTES_MAX));
     let (store_end, packing_end) = super::packing::pair(
@@ -174,57 +180,79 @@ fn launching_costs() {
     drop(packing_end.start(std::thread::current()).unwrap());
     let mut held = Held::new(root.clone(), Arc::clone(&budget), store_end);
     held.startup = super::StartupState::Loading;
-    let mut ring = super::Ring::new(root.clone());
+    let mut ring = super::make_ring(&root, &budget);
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let input = Input {
         root: &root,
         budget: &budget,
         operation: &operation,
     };
-    let mut startup = Startup::new();
+    let shared = super::Shared::starting();
 
+    let started_cpu_ns = cpu_ns().unwrap();
     let started = Instant::now();
-    let first_steps = launch_steps(&mut startup, &input, &mut held, &mut ring);
-    startup.primary(&mut held).unwrap();
-    let first_view = publish(&mut held);
-    let first_elapsed = started.elapsed();
-    report_span("the span of the first View", &first_view);
-    drop(first_view);
-    report_memory("at the first View", &Memory::read(&budget));
-    let resumed = Instant::now();
-    let later_steps = launch_steps(&mut startup, &input, &mut held, &mut ring);
-    let later_elapsed = resumed.elapsed();
+    let mut window = Window::default();
+    let launch = launch_turns(&input, &mut held, &mut ring, &shared, &mut window, started);
+    let (reported_ns, reported_cpu_ns) = launch.reported();
+    let launch_elapsed = started.elapsed().as_nanos() - reported_ns;
+    let launch_cpu_ns = cpu_ns().unwrap() - started_cpu_ns - reported_cpu_ns;
+    let (steps_ns, first_view) = match launch.first_view {
+        Some(first_view) => (Vec::new(), first_view),
+        None => steps_after_launch(&input, &mut held, &mut ring, &shared, &mut window, started),
+    };
+    println!("{}", first_view.span);
+    report_memory("at the first View", &first_view.memory);
+    // The window holds the newest View the store handed over, as the app's does.
+    window.receive(&shared.mailbox);
+    held.release_views();
     held.apps.settle();
     report_memory("once the launch is loaded", &Memory::read(&budget));
 
     println!(
-        "launch to the first View: {} ns in {} steps",
-        first_elapsed.as_nanos(),
-        first_steps.len(),
+        "launch to the first View: {} ns, after {}",
+        first_view.elapsed_ns,
+        first_view.came_after.label(),
     );
     println!(
-        "launch from the first View until the Apps of the seconds held whole are loaded: {} ns \
-         in {} steps",
-        later_elapsed.as_nanos(),
-        later_steps.len(),
+        "launch until the Apps of the seconds held whole are loaded: {} ns in {} turns",
+        launch_elapsed,
+        launch.turns_ns.len(),
     );
-    println!("steps to the first View, in nanoseconds: {first_steps:?}");
-    println!("steps after the first View, in nanoseconds: {later_steps:?}");
+    println!(
+        "CPU time of the launch until the Apps of the seconds held whole are loaded, user and \
+         system: {launch_cpu_ns} ns"
+    );
+    println!("turns of the launch, in nanoseconds: {:?}", launch.turns_ns);
+    println!("steps of the store after the launch, in nanoseconds: {steps_ns:?}");
     report_span("the span once the launch is loaded", &publish(&mut held));
-    launching_costs_owed(&root, &mut held);
+    launching_costs_owed(&root, &mut held, &mut window);
 }
 
 /// Adds the Apps the launch owes the stretches of `held`, as the store does once the window has
-/// taken the launch's first View, and reports what that took and what the charts then cost.
-fn launching_costs_owed(root: &Path, held: &mut Held) {
+/// taken the launch's first View, and reports what that took, what the process and the store's
+/// budget then hold and what the charts then cost. The View it then hands over takes the place of
+/// the one `window` holds.
+fn launching_costs_owed(root: &Path, held: &mut Held, window: &mut Window) {
     let owed = held.owed.take().unwrap();
     let resumed = Instant::now();
+    let resumed_cpu_ns = cpu_ns().unwrap();
     super::run_owed_add(root, held, &owed);
+    println!(
+        "CPU time of adding the Apps the launch owes its stretches, user and system: {} ns",
+        cpu_ns().unwrap() - resumed_cpu_ns
+    );
     println!(
         "adding the Apps the launch owes its stretches: {} ns",
         resumed.elapsed().as_nanos(),
     );
     let view = publish(held);
+    window.newest = Some(Arc::clone(&view));
+    held.release_views();
+    held.apps.settle();
+    report_memory(
+        "once the owed Apps are added",
+        &Memory::read(&held.payload_budget),
+    );
     report_span("the span once the owed Apps are added", &view);
     println!(
         "stretches once the owed Apps are added: {}",
@@ -232,6 +260,167 @@ fn launching_costs_owed(root: &Path, held: &mut Held) {
     );
     time_leaders(&view);
     time_charts(&view, &leading_apps(&view));
+}
+
+/// The minutes back from the newest whose seconds the case holds, each once, so the first second
+/// held of each is the first the store is asked for in that minute.
+const EARLIER_MINUTES_BACK: [usize; 6] = [2, 3, 5, 6, 8, 9];
+/// The seconds of an earlier minute the case holds after the first, one after another.
+const LATER_SECONDS: usize = 5;
+
+#[test]
+fn holding_an_earlier_minute_costs() {
+    // Goal: say what holding a second of an earlier minute costs once a launch is complete, from
+    // the question to the context the store answers it with, for the first second held of the
+    // minute and for each later one, and what the traces and process groups then cost.
+    // Method: launch through the store's own turns until it is complete, then for each of several
+    // earlier minutes ask the store for one second, as its thread serves a query, at the minute's
+    // first tick for every other minute and at its middle for the rest, then for the seconds after
+    // it, timing each from submit to answer, and time the histories of the first context.
+    let root = prepared_root();
+    let mut loaded = launched(&root);
+    let minutes = sealed_minute_observations(&root);
+    let app = Arc::clone(&leading_apps(&publish(&mut loaded.held))[0]);
+    loaded.held.release_views();
+    report_memory("once the launch is complete", &Memory::read(&loaded.budget));
+    let queries = Queries::new();
+    let mut first_context = None;
+    for (order, back) in EARLIER_MINUTES_BACK.into_iter().enumerate() {
+        let observations = minute_back(&minutes, back);
+        let first = if order % 2 == 0 {
+            0
+        } else {
+            observations.len() / 2
+        };
+        let end = (first + 1 + LATER_SECONDS).min(observations.len());
+        let mut elapsed_ns = Vec::with_capacity(1 + LATER_SECONDS);
+        let mut processes = Vec::with_capacity(1 + LATER_SECONDS);
+        for observation in &observations[first..end] {
+            let selection = QuerySelection::Second {
+                second: observation.wall_ns.unwrap() / NANOSECONDS_PER_SECOND,
+                alternative: 0,
+            };
+            let started = Instant::now();
+            let context = context(&loaded, &queries, selection);
+            elapsed_ns.push(started.elapsed().as_nanos());
+            assert_eq!(context.selected().observation, *observation);
+            processes.push(selected_process_count(&context));
+            first_context.get_or_insert(context);
+        }
+        println!(
+            "held seconds of the minute {back} back from its tick {first}, in nanoseconds: \
+             {elapsed_ns:?}, processes {processes:?}"
+        );
+    }
+    report_memory(
+        "once the earlier minutes are held",
+        &Memory::read(&loaded.budget),
+    );
+    time_context_histories("held earlier", &first_context.unwrap(), &app);
+}
+
+/// How many processes the selected second of `context` holds, or `None` where it holds none.
+fn selected_process_count(context: &QueryContext) -> Option<usize> {
+    let second = context
+        .seconds()
+        .iter()
+        .find(|second| second.observation == context.selected().observation)
+        .unwrap();
+    second
+        .apps()
+        .processes()
+        .ok()
+        .map(super::block::Processes::len)
+}
+
+/// The observations of the ticks of each sealed minute of `root`, oldest minute first.
+fn sealed_minute_observations(root: &Path) -> Vec<Vec<crate::live_app_response::Observation>> {
+    let mut markers = Vec::new();
+    let mut directories = vec![root.join("data")];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path.file_name().is_some_and(|name| name == "metadata") {
+                // A minute that fails to read would shift every minute older than it to another
+                // count back from the newest, so the case stops rather than skip it.
+                let manifest = persistence::read_committed(root, &path).unwrap_or_else(|error| {
+                    panic!(
+                        "the minute marked at {} did not read: {error}",
+                        path.display()
+                    )
+                });
+                if root.join(&manifest.data_directory).is_dir() {
+                    markers.push((manifest.publication_first, path));
+                }
+            }
+        }
+    }
+    markers.sort();
+    markers
+        .iter()
+        .map(|(_, marker)| {
+            crate::recording::SealedMinute::open(root, marker)
+                .unwrap()
+                .endpoints()
+                .unwrap()
+                .iter()
+                .map(crate::live_apps::committed::Endpoint::observation)
+                .collect()
+        })
+        .collect()
+}
+
+/// The observations of the ticks of the minute `back` minutes back from the newest of `minutes`.
+fn minute_back(
+    minutes: &[Vec<crate::live_app_response::Observation>],
+    back: usize,
+) -> &[crate::live_app_response::Observation] {
+    assert!(
+        back < minutes.len(),
+        "the case holds the minute {back} back from the newest, and the recording seals {} \
+         minutes",
+        minutes.len()
+    );
+    &minutes[minutes.len() - 1 - back]
+}
+
+/// The store once a launch over the hour of `root` is complete, through the store's own turns
+/// and steps, with the Apps the launch owed its stretches added, as `launching_costs` runs it.
+fn launched(root: &Path) -> Loaded {
+    let budget = Arc::new(ByteBudget::new(super::BYTES_MAX));
+    let (store_end, packing_end) = super::packing::pair(
+        Arc::clone(&budget),
+        super::payload::packed::APP_ROWS_PACKED_SHARE,
+    );
+    drop(packing_end.start(std::thread::current()).unwrap());
+    let mut held = Held::new(root.to_path_buf(), Arc::clone(&budget), store_end);
+    held.startup = super::StartupState::Loading;
+    let mut ring = super::make_ring(root, &budget);
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+    let input = Input {
+        root,
+        budget: &budget,
+        operation: &operation,
+    };
+    let shared = super::Shared::starting();
+    let started = Instant::now();
+    let mut window = Window::default();
+    let launch = launch_turns(&input, &mut held, &mut ring, &shared, &mut window, started);
+    if launch.first_view.is_none() {
+        steps_after_launch(&input, &mut held, &mut ring, &shared, &mut window, started);
+    }
+    window.receive(&shared.mailbox);
+    let owed = held.owed.take().unwrap();
+    super::run_owed_add(root, &mut held, &owed);
+    drop(window);
+    // The ring follows no collector, so it has nothing more to give, as `load_hour` holds it.
+    held.ring_complete = true;
+    held.release_views();
+    held.apps.settle();
+
+    Loaded { held, budget }
 }
 
 #[test]
@@ -471,28 +660,171 @@ fn load_hour(
     Loaded { held, budget }
 }
 
-/// Steps `startup` as the store's thread steps a launch, until a step says the first View is due
-/// or the launch is loaded, and returns what each step took, in nanoseconds.
-fn launch_steps(
-    startup: &mut Startup,
+/// What a launch's turns took, in nanoseconds, and the first View the store handed over during
+/// them, if it handed over any.
+struct Launch {
+    turns_ns: Vec<u128>,
+    first_view: Option<FirstView>,
+}
+
+impl Launch {
+    /// The wall and CPU time, in nanoseconds, of reporting the first View's span as it came out,
+    /// which the launch's own times leave out.
+    fn reported(&self) -> (u128, u64) {
+        self.first_view
+            .as_ref()
+            .map_or((0, 0), |first| (first.reported_ns, first.reported_cpu_ns))
+    }
+}
+
+/// What the store's first View held, what the process and the store's budget held when it came
+/// out, how long after the launch began it came out and how long reporting what it held took, in
+/// nanoseconds, and what it came out after.
+struct FirstView {
+    span: String,
+    memory: Memory,
+    elapsed_ns: u128,
+    reported_ns: u128,
+    /// The CPU time the process spent reporting the span, in nanoseconds.
+    reported_cpu_ns: u64,
+    came_after: CameAfter,
+}
+
+impl FirstView {
+    /// The first View, which `window` has just taken, `elapsed_ns` after the launch began and
+    /// after `came_after`, with the process and `budget` as they are now.
+    fn of(window: &Window, budget: &ByteBudget, elapsed_ns: u128, came_after: CameAfter) -> Self {
+        let memory = Memory::read(budget);
+        let reporting = Instant::now();
+        let reporting_cpu_ns = cpu_ns().unwrap();
+        let Some(view) = &window.newest else {
+            unreachable!("the window has just taken a View");
+        };
+        let span = span_line("the span of the first View", view);
+        Self {
+            span,
+            memory,
+            elapsed_ns,
+            reported_ns: reporting.elapsed().as_nanos(),
+            reported_cpu_ns: cpu_ns().unwrap() - reporting_cpu_ns,
+            came_after,
+        }
+    }
+}
+
+/// The Views the store hands over as the window holds them: the newest, which it keeps until the
+/// next comes and then lets go of, as the app's window does.
+#[derive(Default)]
+struct Window {
+    newest: Option<Arc<View>>,
+}
+
+impl Window {
+    /// Takes the View in `mailbox` in place of the one it holds, where one came, and says whether
+    /// one came.
+    fn receive(&mut self, mailbox: &Mailbox<View>) -> bool {
+        let Some(view) = mailbox.take() else {
+            return false;
+        };
+        self.newest = Some(view);
+        true
+    }
+}
+
+/// What a View came out after, each counted from 1.
+enum CameAfter {
+    LaunchTurn(usize),
+    StepAfterLaunch(usize),
+}
+
+impl CameAfter {
+    fn label(&self) -> String {
+        match self {
+            Self::LaunchTurn(turn) => format!("turn {turn} of the launch"),
+            Self::StepAfterLaunch(step) => format!("step {step} of the store after the launch"),
+        }
+    }
+}
+
+/// Runs the launch's turns over `input` as `startup_staged` runs them, each through the store's
+/// own `startup_staged_turn` with a `Startup` and a blocked state of its own, until the launch is
+/// loaded, and takes from the store's mailbox the first View the launch hands over, timed from
+/// `started`.
+fn launch_turns(
     input: &Input<'_>,
     held: &mut Held,
     ring: &mut super::Ring,
-) -> Vec<u128> {
-    let mut steps = Vec::with_capacity(LAUNCH_STEPS_MAX);
+    shared: &super::Shared,
+    window: &mut Window,
+    started: Instant,
+) -> Launch {
+    let mut startup = Startup::new();
+    let mut blocked = None;
+    let mut turns_ns = Vec::with_capacity(LAUNCH_STEPS_MAX);
+    let mut first_view = None;
     for _ in 0..LAUNCH_STEPS_MAX {
-        let started = Instant::now();
-        let advance = startup.advance(input, held, ring).unwrap();
-        held.apps.exchange();
-        steps.push(started.elapsed().as_nanos());
-        match advance {
-            Advance::Progress => {}
-            // The packing thread wakes this one, as it wakes the store's.
-            Advance::Blocked => std::thread::park_timeout(super::WAIT),
-            Advance::Primary | Advance::Complete => return steps,
+        let turn_started = Instant::now();
+        let loaded =
+            super::startup_staged_turn(input, held, ring, shared, &mut startup, &mut blocked)
+                .unwrap();
+        turns_ns.push(turn_started.elapsed().as_nanos());
+
+        if window.receive(&shared.mailbox) && first_view.is_none() {
+            let elapsed_ns = started.elapsed().as_nanos();
+            let came_after = CameAfter::LaunchTurn(turns_ns.len());
+            first_view = Some(FirstView::of(window, input.budget, elapsed_ns, came_after));
+        }
+        if loaded {
+            return Launch {
+                turns_ns,
+                first_view,
+            };
         }
     }
-    panic!("the launch took more steps than its minutes allow");
+    panic!("the launch took more turns than its minutes allow");
+}
+
+/// Takes the store's steps after a launch that handed over no View, as `run_turn` takes them
+/// while the store catches up, until the store's mailbox holds a View, which it times from
+/// `started`, and returns what each step took, in nanoseconds, and that View.
+fn steps_after_launch(
+    input: &Input<'_>,
+    held: &mut Held,
+    ring: &mut super::Ring,
+    shared: &super::Shared,
+    window: &mut Window,
+    started: Instant,
+) -> (Vec<u128>, FirstView) {
+    // A store starts catching up, and `run_turn` then passes the Complete publication.
+    assert!(
+        shared
+            .catching_up
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    let mut steps_ns = Vec::with_capacity(LAUNCHED_STEPS_MAX);
+    for _ in 0..LAUNCHED_STEPS_MAX {
+        let step_started = Instant::now();
+        super::step(
+            held,
+            ring,
+            Ok(()),
+            &shared.mailbox,
+            input.operation,
+            super::Publication::Complete,
+        )
+        .unwrap();
+        steps_ns.push(step_started.elapsed().as_nanos());
+
+        if window.receive(&shared.mailbox) {
+            let elapsed_ns = started.elapsed().as_nanos();
+            let came_after = CameAfter::StepAfterLaunch(steps_ns.len());
+            let first_view = FirstView::of(window, input.budget, elapsed_ns, came_after);
+            return (steps_ns, first_view);
+        }
+        // The store's thread waits on the ring between its turns.
+        std::thread::park_timeout(super::WAIT);
+    }
+    panic!("the store handed over no View in {LAUNCHED_STEPS_MAX} steps after the launch");
 }
 
 /// Loads the newest hour of `root` taking every second, once the packing thread has packed
@@ -615,18 +947,36 @@ fn newest_wall_second(held: &Held) -> u64 {
     newest_ns / NANOSECONDS_PER_SECOND
 }
 
-/// The Apps that lead the newest second's CPU ranking, which a chart by App draws.
+/// The Apps that lead the CPU ranking of the newest second that ranks any, which a chart by App
+/// draws. A second after missed ticks has no rates, so it ranks no App, and the case walks back
+/// over at most `LEADING_SECONDS_BACK_MAX` seconds to one that does.
 fn leading_apps(view: &View) -> Vec<Arc<RankedApp>> {
-    let ranks = view.apps.newest().unwrap().ranks().unwrap();
-    let apps: Vec<_> = ranks.metrics[0]
-        .entries
-        .iter()
-        .take(COHORT_MAX)
-        .map(|rank| Arc::clone(&rank.app))
-        .collect();
-    assert!(!apps.is_empty(), "the newest second ranks no App by CPU");
+    let count = view.apps.len();
+    let back_max = LEADING_SECONDS_BACK_MAX.min(count);
+    for back in 0..back_max {
+        let second = view.apps.second(count - 1 - back);
+        let Ok(ranks) = second.ranks() else {
+            continue;
+        };
+        let apps: Vec<_> = ranks.metrics[0]
+            .entries
+            .iter()
+            .take(COHORT_MAX)
+            .map(|rank| Arc::clone(&rank.app))
+            .collect();
+        if !apps.is_empty() {
+            let wall_ns = second
+                .observation()
+                .and_then(|observation| observation.wall_ns);
+            println!(
+                "leading Apps from the second {back} seconds before the newest, at wall clock \
+                 {wall_ns:?} ns"
+            );
+            return apps;
+        }
+    }
 
-    apps
+    panic!("none of the newest {back_max} seconds ranks an App by CPU");
 }
 
 fn time_ranks(view: &View) {
@@ -1094,6 +1444,50 @@ impl Memory {
     }
 }
 
+/// A time in seconds and microseconds, as `struct timeval` declares it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Timeval {
+    tv_sec: i64,
+    tv_usec: i32,
+}
+
+const _: () = assert!(size_of::<Timeval>() == 16);
+const _: () = assert!(std::mem::offset_of!(Timeval, tv_usec) == 8);
+
+/// What a process has used, as `struct rusage` declares it, up to the CPU times the case reads.
+#[repr(C)]
+struct Rusage {
+    utime: Timeval,
+    stime: Timeval,
+    rest: [i64; 14],
+}
+
+const _: () = assert!(size_of::<Rusage>() == 144);
+const _: () = assert!(std::mem::offset_of!(Rusage, stime) == 16);
+
+const RUSAGE_SELF: std::ffi::c_int = 0;
+
+unsafe extern "C" {
+    fn getrusage(who: std::ffi::c_int, usage: *mut Rusage) -> std::ffi::c_int;
+}
+
+/// The CPU time every thread of this process has spent, user and system, in nanoseconds, or why
+/// macOS did not say.
+fn cpu_ns() -> std::io::Result<u64> {
+    let mut usage = std::mem::MaybeUninit::<Rusage>::uninit();
+    let measured = unsafe { getrusage(RUSAGE_SELF, usage.as_mut_ptr()) };
+    if measured != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let usage = unsafe { usage.assume_init() };
+    let microseconds = |time: Timeval| {
+        u64::try_from(time.tv_sec).unwrap() * 1_000_000 + u64::try_from(time.tv_usec).unwrap()
+    };
+
+    Ok((microseconds(usage.utime) + microseconds(usage.stime)) * 1_000)
+}
+
 fn report_memory(label: &str, memory: &Memory) {
     println!(
         "{label}: footprint {} bytes, footprint peak {} bytes, budget {} bytes, budget peak {} \
@@ -1108,7 +1502,12 @@ fn report_memory(label: &str, memory: &Memory) {
 /// Says which seconds the span of `view` holds and a digest of each part of their readings, so
 /// that two spans that differ say where.
 fn report_span(label: &str, view: &View) {
-    println!(
+    println!("{}", span_line(label, view));
+}
+
+/// The line `report_span` prints.
+fn span_line(label: &str, view: &View) -> String {
+    format!(
         "{label}: {} seconds from wall second {} to {}, digests: machine seconds {:016x}, Apps \
          {:016x}, earlier seconds {:016x}, sampled seconds {:016x}, {} of {} sampled seconds \
          ranked",
@@ -1124,7 +1523,7 @@ fn report_span(label: &str, view: &View) {
             .filter(|sample| sample.ranks().is_ok())
             .count(),
         view.sampled.len(),
-    );
+    )
 }
 
 /// Says how many App rows the span's seconds hold of their own and how often the Apps they show
