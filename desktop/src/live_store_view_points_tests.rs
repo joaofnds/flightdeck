@@ -277,6 +277,51 @@ fn a_window_closed_before_its_reader_rested_keeps_no_chart_points_and_draws_them
     cx.update(|cx| assert_eq!(drawn_panels(reopened.read(cx)), drawn));
 }
 
+on_each_drawn_page!(
+    a_hover_of_a_second_no_reading_names_on_a_window_reopened_on_a_rested_page_asks_for_the_page,
+    gpui
+);
+fn a_hover_of_a_second_no_reading_names_on_a_window_reopened_on_a_rested_page_asks_for_the_page(
+    cx: &mut TestAppContext,
+    route: &str,
+) {
+    // Goal: a hover on a window opened again over a page whose reading left its points to the
+    // View, of a second no reading names before the page takes a View, asks the reader for the
+    // page rather than for the second, since the reader reads a second only by the reading that
+    // names it. Method: a page over a real store and reader whose reader rests closes as the app
+    // closes it and opens again from what it kept, then the newest second its window drew is
+    // hovered and the hover's step runs, then whether the page waits on a reply.
+    let (recording, page, second) = reopened_on_a_rested_page(cx, route);
+
+    hover_a_second_no_reading_names(cx, &page, second);
+
+    cx.update(|cx| assert!(page.read(cx).reply_pending));
+    drop(recording);
+    cx.update(|cx| drop(cx.remove_global::<super::super::LiveStore>()));
+}
+
+on_each_drawn_page!(
+    a_hover_of_a_second_no_reading_names_on_a_window_reopened_on_a_rested_page_ends_at_the_reply,
+    gpui
+);
+fn a_hover_of_a_second_no_reading_names_on_a_window_reopened_on_a_rested_page_ends_at_the_reply(
+    cx: &mut TestAppContext,
+    route: &str,
+) {
+    // Goal: the hover of a second no reading names, on a window opened again over a page whose
+    // reading left its points to the View, takes the reply to the page it asked for and ends
+    // there, asking for nothing more. Method: the page and hover of the test above, then the
+    // page's ticks until it waits on no reply, then whether the hover is complete.
+    let (recording, page, second) = reopened_on_a_rested_page(cx, route);
+    hover_a_second_no_reading_names(cx, &page, second);
+
+    tick_until_replied(cx, &page);
+
+    cx.update(|cx| assert!(page.read(cx).preview.as_ref().unwrap().complete));
+    drop(recording);
+    cx.update(|cx| drop(cx.remove_global::<super::super::LiveStore>()));
+}
+
 each_step_way!(
     a_step_across_the_older_tail_of_a_rested_page_moves_one_stretch
     on overview memory network storage gpu
@@ -939,6 +984,64 @@ fn drawn_panels(page: &LiveDashboard) -> Vec<crate::data::Panel> {
 }
 
 /// Ticks `page` until its reader rests.
+/// A page on `route` over a real store and reader whose reader rested, closed as the app closes
+/// it and opened again from what it kept before it takes a View, with the newest second its
+/// window drew.
+fn reopened_on_a_rested_page(
+    cx: &mut TestAppContext,
+    route: &str,
+) -> (
+    crate::live_dashboard::input_tests::source_mode::LiveRecording,
+    gpui::Entity<LiveDashboard>,
+    u64,
+) {
+    let (recording, page) = followed_page_settled(cx, route);
+    tick_until_rested(cx, &page);
+    let second = cx.update(|cx| page.read(cx).live_window_last().unwrap());
+    let (worker, state) = page.update(cx, |page, _| {
+        let worker = page.worker.hand_over().unwrap().unwrap();
+        (worker, page.window_state())
+    });
+    cx.update(|cx| crate::live_dashboard::set_store_active(false, cx));
+    let reopened = cx.update(|cx| cx.new(|cx| LiveDashboard::restore(worker, state, cx)));
+    cx.update(|cx| assert!(!reopened.read(cx).reply_pending));
+
+    (recording, reopened, second)
+}
+
+/// Hovers `second` on `page`, which no reading the page holds or View it follows names, as the
+/// pointer does, and runs the hover's step.
+fn hover_a_second_no_reading_names(
+    cx: &mut TestAppContext,
+    page: &gpui::Entity<LiveDashboard>,
+    second: u64,
+) {
+    let target = cx.update(|cx| page.read(cx).inspection_target(second));
+    assert_eq!(target.identity, None);
+
+    page.update(cx, |page, cx| {
+        page.set_reading_target("live-cpu-plot".into(), target, Origin::Pointer, cx);
+        page.preview_tick(cx);
+    });
+}
+
+/// Ticks `page` until it waits on no reply from its reader.
+fn tick_until_replied(cx: &mut TestAppContext, page: &gpui::Entity<LiveDashboard>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    for _ in 0..4_000 {
+        page.update(cx, LiveDashboard::tick);
+        if cx.update(|cx| !page.read(cx).reply_pending) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the page's reply never landed"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the page's reply never landed");
+}
+
 fn tick_until_rested(cx: &mut TestAppContext, page: &gpui::Entity<LiveDashboard>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(4);
     for _ in 0..4_000 {

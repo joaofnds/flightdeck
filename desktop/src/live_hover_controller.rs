@@ -204,8 +204,7 @@ impl LiveDashboard {
         }
 
         // A second the reading has no point for is a gap, so the hover shows nothing. Where the
-        // points are left to the View, the page cannot tell a gap from a second the View lacks,
-        // so the hover reads, and a gap there costs one page read.
+        // points are left to the View, the page cannot tell a gap from a second the View lacks.
         if preview.target.identity.is_none() && !points_left_to_view {
             preview.complete = true;
             self.hover_timed();
@@ -227,9 +226,11 @@ impl LiveDashboard {
             return;
         }
 
-        // A rested reader would read the hovered second as a newly opened page, so the hover
-        // asks for the page first and waits for it.
-        if reader_rested {
+        // A rested reader would read the hovered second as a newly opened page, and the reader
+        // reads a second only by the reading that names it, which a second the View lacks has
+        // none of until the page's readings hold their points again. So the hover asks for the
+        // page first and waits for it, and a gap there costs one page read.
+        if reader_rested || preview.target.identity.is_none() {
             if !self.reply_pending {
                 self.request_reading();
             }
@@ -347,6 +348,14 @@ impl LiveDashboard {
         }
         // The hover asked the rested reader for the page before its own read.
         if self.reader_rested() {
+            return true;
+        }
+        // The hover asked for the page in place of a read of a second no reading names.
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| !preview.complete && preview.target.identity.is_none())
+        {
             return true;
         }
 
