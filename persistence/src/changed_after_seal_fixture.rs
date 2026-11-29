@@ -32,10 +32,10 @@ impl Mutants {
         let mut bytes = original.to_vec();
         for _change in 0..=self.below(4) {
             let at = self.below(bytes.len());
-            let old = bytes[at];
+            // Against the original's byte, so a second change at one offset cannot restore it.
             bytes[at] = loop {
                 let new = u8::try_from(self.next() & 0xFF).unwrap();
-                if new != old {
+                if new != original[at] {
                     break new;
                 }
             };
@@ -52,13 +52,7 @@ pub(crate) fn changed_after_seal_reads(
     read: impl Fn() -> io::Result<()>,
 ) -> Vec<String> {
     let original = std::fs::read(path).unwrap();
-    let seed = path
-        .to_string_lossy()
-        .bytes()
-        .fold(0xA5A5_5A5A_u64, |seed, byte| {
-            seed.rotate_left(7) ^ u64::from(byte)
-        });
-    let mut mutants = Mutants(seed);
+    let mut mutants = Mutants(mutant_seed(path));
     let mut misread = Vec::new();
     for mutant in 0..MUTANTS {
         std::fs::write(path, mutants.mutant(&original)).unwrap();
@@ -104,6 +98,18 @@ pub(crate) fn sealed_event_objects(
     found
 }
 
+/// The seed of the mutants of the file at `path`: a constant mixed with the file's name, so a
+/// sweep draws the same mutants of a file on every run, wherever its recording lies.
+fn mutant_seed(path: &Path) -> u64 {
+    path.file_name()
+        .unwrap()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xA5A5_5A5A_u64, |seed, byte| {
+            seed.rotate_left(7) ^ u64::from(*byte)
+        })
+}
+
 /// What reading mutants of each batch of the sealed object of events in `directory` misread,
 /// each read through the sealed batch reader against the CRC its metadata recorded.
 pub(crate) fn changed_after_seal_batch_reads(
@@ -133,4 +139,19 @@ pub(crate) fn changed_after_seal_batch_reads(
         }));
     }
     misread
+}
+
+#[test]
+fn the_mutants_of_a_file_are_the_same_wherever_it_lies() {
+    // Goal: a sweep's mutants are the same on every run, though each run's recording lies in a
+    // directory named for its process.
+    // Method: draw the first mutants of one file's bytes under two directories.
+    let bytes: Vec<u8> = (0_u8..=200).collect();
+    let mut first_run = Mutants(mutant_seed(Path::new("/tmp/run-1/data/ticks.parquet")));
+    let mut second_run = Mutants(mutant_seed(Path::new("/tmp/run-2/data/ticks.parquet")));
+
+    let first: Vec<Vec<u8>> = (0..8).map(|_| first_run.mutant(&bytes)).collect();
+    let second: Vec<Vec<u8>> = (0..8).map(|_| second_run.mutant(&bytes)).collect();
+
+    assert_eq!(first, second);
 }
