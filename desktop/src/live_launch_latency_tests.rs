@@ -101,6 +101,9 @@ mod cost_tests;
 #[path = "live_launch_burst_tests.rs"]
 mod burst_tests;
 
+#[path = "live_launch_held_history_tests.rs"]
+mod held_history_tests;
+
 /// Lets one cell run at a time, since two at once would time each other's work.
 static CELLS: Mutex<()> = Mutex::new(());
 
