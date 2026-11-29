@@ -170,3 +170,36 @@ fn every_batch_of_a_fragment_changed_after_its_seal_is_refused() {
         misread.join("\n")
     );
 }
+
+#[test]
+fn a_batch_that_decodes_and_fails_validation_counts_its_decoded_bytes() {
+    // Goal: a batch read counts the bytes it decoded even where its rows then fail validation,
+    // so a caller's ledger, which it updates before it looks at the result, holds them.
+    // Method: read a terminal's sealed batch against a description whose rows it does not hold.
+    let recording = recording_with_withheld_events();
+    let store = Store::open(&recording.root).unwrap();
+    recording.persist(&store, &mut RunState::default());
+    drop(store);
+    let crate::canonical::metadata::Body::Events(events) = recording.saved_terminal().body else {
+        panic!("a terminal holds events");
+    };
+    let mut objects = std::fs::read_dir(recording.root.join("recovery-data")).unwrap();
+    let ready = objects.next().unwrap().unwrap().path().join("ready");
+    let mut described = events.batches[0];
+    described.rows += 1;
+    let budget = Arc::new(ByteBudget::new(1 << 28));
+    let mut decoded_bytes = 0;
+
+    let read = crate::event_recovery::read::read_batch_file_counted(
+        File::open(ready.join(crate::event_recovery::batch_name(0))).unwrap(),
+        events.batch_crc(0).unwrap(),
+        &described,
+        events.identities,
+        false,
+        &budget,
+        &mut decoded_bytes,
+    );
+
+    assert!(read.is_err());
+    assert!(decoded_bytes > 0);
+}

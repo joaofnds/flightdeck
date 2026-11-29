@@ -141,8 +141,11 @@ pub(crate) fn read_batch_file_counted(
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<DataFrame> {
-    let frame = read_batch_file_with_work(file, crc, batch, identities, associated, budget, None)?;
+    let frame = decode_batch_file(file, crc, identities, budget, None)?;
+    // Counted before the rows are validated, so a batch that decodes and is refused still
+    // shows the work its read cost.
     *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
+    read_batch_validate(&frame, batch, identities, associated)?;
     Ok(frame)
 }
 pub(crate) fn read_batch_file_with_work(
