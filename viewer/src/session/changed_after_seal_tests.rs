@@ -44,3 +44,194 @@ fn a_sealed_table_changed_after_its_seal_refuses_its_minute() {
         "{error:?}"
     );
 }
+
+/// Changes one byte in the middle of the sealed file at `path`, in its place.
+pub(crate) fn sealed_byte_flip(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x40;
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The directory of the sealed window at `index` of the recording at `root`.
+fn sealed_directory(root: &Path, index: usize) -> std::path::PathBuf {
+    let session = Session::open(root).unwrap();
+    root.join(&session.windows[index].data_directory)
+}
+
+/// Whether `error` is the refusal of a saved minute's file changed after it was sealed.
+fn refuses_as_changed(error: &persistence::Error) -> bool {
+    matches!(error, persistence::Error::Io(error) if persistence::changed_after_seal(error))
+}
+
+#[test]
+fn selecting_a_second_beside_a_changed_minute_answers_from_the_ring_and_says_why() {
+    // Goal: a second whose context holds a minute changed after its seal is selected as one
+    // beside a minute that fails verification is: no saved context, and the reason beside it.
+    // Method: write the panicking cpus mutant into the Fixture's sealed minute, open a live
+    // session and select a second the ring holds.
+    let fixture = saved_seconds();
+    let directory = sealed_directory(&fixture.root, 0);
+    changed_after_seal_write(&directory.join("cpus.parquet"), &CPUS_PANICKING);
+    let mut live = crate::LiveSession::open(&fixture.root).unwrap();
+
+    let selection = live.select(1005, 0).unwrap();
+
+    assert!(selection["selected"].is_null());
+    assert_eq!(selection["trends"], serde_json::json!([]));
+    let catalog = live.catalog();
+    let error = catalog["history_error"].as_str().unwrap();
+    assert!(error.contains("changed after it was sealed"), "{error}");
+}
+
+/// The usage of each process of an App history's minutes.
+fn app_history_usage() -> collector::processes::Usage {
+    collector::processes::Usage {
+        awake_ns_at_start: 0,
+        user_ns: 100,
+        system_ns: 200,
+        energy_nj: 300,
+        instructions: 0,
+        super_instructions: 0,
+        cycles: 0,
+        idle_wakeups: 0,
+        interrupt_wakeups: 0,
+        pageins: 0,
+        resident_bytes: 1024,
+        footprint_bytes: 2048,
+        disk_read_bytes: 0,
+        disk_written_bytes: 0,
+    }
+}
+
+/// One test for each table whose change a held second's App history meets.
+macro_rules! an_app_history_beside_a_changed_table {
+    ($($name:ident: $table:literal, $derive:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: an App history of a held second over a minute changed after its seal answers
+            // from the live context with the reason beside it, as for a saved minute that cannot
+            // be read, and never panics.
+            // Method: seal two minutes of usage, change one byte of the first minute's table the
+            // case names, hold a second of the second minute, whose context holds the first, and
+            // ask for an App's history.
+            let mut fixture = crate::live::identity_fixture::Fixture::new();
+            let usage = app_history_usage();
+            fixture.publish_with_usage(1001, &usage);
+            fixture.publish_with_usage(1002, &usage);
+            fixture.seal_minute_derived(0, $derive);
+            fixture.skip_run_ticks(58);
+            fixture.publish_with_usage(1061, &usage);
+            fixture.publish_with_usage(1062, &usage);
+            fixture.seal_minute_derived(1, $derive);
+            collector::recording::Registry {
+                runs: Vec::new(),
+                evictions: 0,
+            }
+            .write(&fixture.root)
+            .unwrap();
+            let changed = sealed_directory(&fixture.root, 0);
+            sealed_byte_flip(&changed.join($table));
+            let mut live = crate::LiveSession::open(&fixture.root).unwrap();
+            live.select(1062, 0).unwrap();
+
+            let history = live
+                .app_history(crate::live_app_response::KeyKind::Bundle, b"/Apps/Current.app")
+                .unwrap();
+
+            assert!(!history["selected"].is_null(), "{history}");
+            let error = history["restoration_error"].as_str().unwrap();
+            assert!(error.contains("changed after it was sealed"), "{error}");
+        }
+    )*};
+}
+
+an_app_history_beside_a_changed_table! {
+    an_app_history_beside_a_changed_processes_table_says_why:
+        "processes.parquet", &crate::live::identity_fixture::Underived;
+    an_app_history_beside_changed_app_parts_says_why:
+        "app_parts.parquet", &persistence::sealed_apps::SealedApps::default();
+}
+
+/// One test for each file of the newest minute whose change a restarted persister meets.
+macro_rules! a_restart_beside_a_changed_newest_minute {
+    ($($name:ident: $file:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a persister restarted within one run on a recording whose newest minute
+            // changed after its seal keeps running and seals the next minute, which reads back.
+            // Method: seal a minute with its derived tables, change one byte of the file the case
+            // names, then seal the next minute through a new Store and read it.
+            let mut fixture = crate::live::identity_fixture::Fixture::new();
+            let derive = persistence::sealed_apps::SealedApps::default();
+            fixture.publish(1001);
+            fixture.seal_minute_derived(0, &derive);
+            sealed_byte_flip(&sealed_directory(&fixture.root, 0).join($file));
+            fixture.skip_run_ticks(59);
+            fixture.publish(1061);
+
+            fixture.seal_minute_derived(1, &derive);
+
+            let session = Session::open(&fixture.root).unwrap();
+            assert_eq!(session.windows.len(), 2);
+            let next = session
+                .windows
+                .iter()
+                .position(|window| window.identity.window == 1)
+                .unwrap();
+            let minute = session.reader().machine_minute(next).unwrap();
+            assert_eq!(minute.ticks.len(), 1);
+        }
+    )*};
+}
+
+a_restart_beside_a_changed_newest_minute! {
+    a_restart_beside_a_changed_processes_table_seals_the_next_minute: "processes.parquet";
+    a_restart_beside_a_changed_event_batch_seals_the_next_minute: "events/0000.parquet";
+}
+
+/// One test for each read of a minute whose event index changed after its seal.
+macro_rules! a_changed_index_refuses {
+    ($($name:ident: $read:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a byte of a minute's event index changed after its seal refuses every read of
+            // that minute's tables, each with the refusal of a changed file.
+            // Method: change one byte of the Fixture's sealed minute's index, then read the
+            // minute as the case names.
+            let fixture = saved_seconds();
+            sealed_byte_flip(&sealed_directory(&fixture.root, 0).join("events/index"));
+            let read: fn(&Path) -> Result<(), persistence::Error> = $read;
+
+            let error = read(&fixture.root).unwrap_err();
+
+            assert!(refuses_as_changed(&error), "{error:?}");
+        }
+    )*};
+}
+
+a_changed_index_refuses! {
+    a_changed_index_refuses_the_machine_tables: |root| {
+        Session::open(root)?.reader().machine_minute(0).map(drop)
+    };
+    a_changed_index_refuses_the_ticks: |root| {
+        Session::open(root)?.reader().minute_ticks(0).map(drop)
+    };
+    a_changed_index_refuses_the_cpus: |root| {
+        Session::open(root)?.reader().minute_cpus(0).map(drop)
+    };
+    a_changed_index_refuses_the_events: |root| {
+        let manifest = Session::open(root)?.windows.remove(0);
+        persistence::event_table::EventTable::open(root, &manifest).map(drop)
+    };
+    a_changed_index_refuses_the_commitment_every_table_read_takes: |root| {
+        let manifest = Session::open(root)?.windows.remove(0);
+        let marker = persistence::commitment_path(root, &manifest);
+        crate::recording::SealedMinute::open(root, &marker)
+            .map(drop)
+            .map_err(|refused| match refused {
+                crate::recording::Refused::Commitment(error) => persistence::Error::Io(error),
+                refused => persistence::Error::Io(std::io::Error::other(format!("{refused:?}"))),
+            })
+    };
+}

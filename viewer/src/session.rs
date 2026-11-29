@@ -1276,7 +1276,7 @@ pub(crate) use app_history::ProcessGroupsReplay;
 pub(crate) use app_history::SourceFileKind;
 pub(crate) use app_history::{KeptAttribution, KeptResident};
 #[cfg(test)]
-mod changed_after_seal_tests;
+pub(crate) mod changed_after_seal_tests;
 mod committed_apps;
 #[cfg(test)]
 mod context_tests;
