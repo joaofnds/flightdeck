@@ -1769,6 +1769,12 @@ impl RowPublication<'_> {
                         .open_directory(&format!("fragment-{candidate}"))?;
                     inner.work.inventory.open_attempts += 1;
                     let file = directory.open_file(&crate::event_recovery::batch_name(ordinal))?;
+                    // A resumed seal's batches must be those its metadata recorded, as an
+                    // ordinary seal's resume checks its files.
+                    manifest
+                        .batch_crc(ordinal)
+                        .ok_or_else(invalid)?
+                        .check_file(&file)?;
                     crate::store::BatchFact::Complete {
                         file: crate::store::FileIdentity::read(&file)?,
                         first: batch.first,

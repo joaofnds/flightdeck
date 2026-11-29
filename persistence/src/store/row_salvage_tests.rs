@@ -3237,3 +3237,57 @@ fn row_publication_native_prepare_read(
     }
     panic!("metadata preparation finite passes");
 }
+
+#[test]
+fn row_publication_resumed_over_a_changed_fragment_batch_is_refused() {
+    // Goal: a fragment seal resumed after its metadata recorded each batch's CRC compares them
+    // with the batches it finds, as an ordinary seal does, and refuses one changed since.
+    // Method: run a fragment seal until its counts are committed, change one byte of its first
+    // batch, resume it, and step it until it refuses.
+    let mut fixture = proof_fixture(false, 1);
+    let store = Store::open(&fixture.root).unwrap();
+    let budget = registration_budget();
+    row_publication_make_derivatives(&fixture);
+    let attempt = row_publication_seed(&mut fixture, &store, &budget);
+    row_publication_copy_derivatives(&attempt, &fixture);
+    let object = fixture
+        .root
+        .join("data")
+        .join(collector::recording::identity_text(attempt.transaction()).to_string());
+    for name in crate::schema::DERIVED_TABLES {
+        fs::remove_file(object.join(format!("pending/{name}.parquet"))).unwrap();
+    }
+    let ledger = PublicationLedger::new(&budget).unwrap();
+    let mut candidates = attempt
+        .row_candidates(fixture.reader(), &budget, &ledger)
+        .unwrap();
+    row_candidates_finish(&mut candidates);
+    drop(candidates);
+    let mut owner = store
+        .resume_row_publication(Some(fixture.reader()), &budget, &ledger)
+        .unwrap()
+        .unwrap();
+    for _ in 0..10000 {
+        owner.step().unwrap();
+        let state =
+            crate::transaction::normal::NormalState::decode(&fixture.slot(), fixture.run.recording)
+                .unwrap();
+        if state.row_plan.is_some_and(|plan| plan.rows == [2, 0]) {
+            break;
+        }
+    }
+    drop(owner);
+    let batch = object.join("fragment-0/0000.parquet");
+    let mut bytes = fs::read(&batch).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x40;
+    fs::write(&batch, bytes).unwrap();
+
+    let mut resumed = store
+        .resume_row_publication(Some(fixture.reader()), &budget, &ledger)
+        .unwrap()
+        .unwrap();
+    let refused = (0..10000).find_map(|_| resumed.step().err()).unwrap();
+
+    assert!(crate::engine::changed_after_seal(&refused), "{refused:?}");
+}
