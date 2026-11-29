@@ -876,7 +876,7 @@ fn spawns() -> MutexGuard<'static, ()> {
     }
 }
 
-/// Waits for the persister to exit, for as long as the collector gives it to finish.
+/// Waits for the persister to exit, for as long as `child::Persister::finish` waits for one.
 fn wait_status(child: &mut Child) -> std::process::ExitStatus {
     let limit = collector::recording::PERSISTER_FINISH_LIMIT;
     let mut status = None;
