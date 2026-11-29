@@ -230,40 +230,43 @@ impl Supervisor {
     /// Ends the workers this recorder started, so a recorder that gives up a stop leaves none
     /// of them running, and adds to `error` what became of each.
     fn step_give_up(&mut self, error: &io::Error) -> io::Error {
-        let collector = self.acquisition.end("collector");
-        let persister = self.persistence.end("persister");
-        let unreaped = self.step_give_up_reap();
+        let ended = [self.acquisition.end(), self.persistence.end()];
+        let endings = self.step_give_up_reap(ended);
         io::Error::new(
             error.kind(),
-            format!("{error}. On giving up it {collector} and {persister}{unreaped}"),
+            format!(
+                "{error}. On giving up it {} and {}",
+                endings[0].describe("collector"),
+                endings[1].describe("persister")
+            ),
         )
     }
 
-    fn step_give_up_reap(&mut self) -> String {
+    /// Reaps each worker in `endings` that was sent SIGKILL, trying every one whatever another's
+    /// reap returns, and gives what became of each.
+    fn step_give_up_reap(&mut self, endings: [Ending; 2]) -> [Ending; 2] {
+        let mut endings = endings;
         let timebase = self.costs.timebase();
         for _poll in 0..GIVE_UP_POLL_COUNT {
-            for worker in [&mut self.acquisition, &mut self.persistence] {
-                if let Err(error) = worker.reap(timebase) {
-                    return format!(", and reaping them failed: {error}");
+            let workers = [&mut self.acquisition, &mut self.persistence];
+            for (worker, ending) in workers.into_iter().zip(endings.iter_mut()) {
+                if let Ending::Killed(pid) = *ending {
+                    *ending = match worker.reap(timebase) {
+                        Ok(Some(_)) => Ending::Reaped(pid),
+                        Ok(None) => Ending::Killed(pid),
+                        Err(error) => Ending::Unreaped(pid, error),
+                    };
                 }
             }
-            if self.acquisition.child.is_none() && self.persistence.child.is_none() {
-                return String::new();
+            if !endings
+                .iter()
+                .any(|ending| matches!(ending, Ending::Killed(_)))
+            {
+                break;
             }
             std::thread::sleep(GIVE_UP_POLL_INTERVAL);
         }
-        let unreaped: Vec<String> = [&self.acquisition, &self.persistence]
-            .into_iter()
-            .filter_map(|worker| worker.child.as_ref())
-            .map(|child| format!("pid {}", child.id()))
-            .collect();
-        format!(
-            ", and {} had not exited {} s later",
-            unreaped.join(" and "),
-            GIVE_UP_POLL_INTERVAL
-                .saturating_mul(GIVE_UP_POLL_COUNT)
-                .as_secs()
-        )
+        endings
     }
 
     fn step_supervise_reap(&mut self, now: u64) -> io::Result<Option<ExitStatus>> {
@@ -545,22 +548,19 @@ impl Worker {
         self.child.is_none() && self.adopted.is_none()
     }
 
-    /// Sends SIGKILL to the child this recorder started, for a recorder that gives up a stop, and
-    /// says what it did. A worker adopted from an earlier recorder is left running, since its
-    /// watch carries no authority to signal a pid that macOS may have given another process.
-    fn end(&mut self, name: &str) -> String {
+    /// Sends SIGKILL to the child this recorder started, for a recorder that gives up a stop. A
+    /// worker adopted from an earlier recorder is left running, since its watch carries no
+    /// authority to signal a pid that macOS may have given another process.
+    fn end(&mut self) -> Ending {
         if let Some(watch) = &self.adopted {
-            return format!(
-                "left {name} pid {} running, since an earlier recorder started it",
-                watch.pid()
-            );
+            return Ending::Adopted(watch.pid());
         }
         let Some(child) = &mut self.child else {
-            return format!("found no {name} running");
+            return Ending::Absent;
         };
         match child.kill() {
-            Ok(()) => format!("ended {name} pid {}", child.id()),
-            Err(error) => format!("could not end {name} pid {}: {error}", child.id()),
+            Ok(()) => Ending::Killed(child.id()),
+            Err(error) => Ending::NotEnded(child.id(), error),
         }
     }
 
@@ -659,6 +659,37 @@ impl Worker {
             }
         }
         Ok(())
+    }
+}
+
+/// What a recorder that gives up a stop did with one worker.
+enum Ending {
+    Absent,
+    Adopted(i32),
+    NotEnded(u32, io::Error),
+    /// Sent SIGKILL and not yet reaped.
+    Killed(u32),
+    Reaped(u32),
+    Unreaped(u32, io::Error),
+}
+
+impl Ending {
+    fn describe(&self, name: &str) -> String {
+        match self {
+            Self::Absent => format!("found no {name} running"),
+            Self::Adopted(pid) => {
+                format!("left {name} pid {pid} running, since an earlier recorder started it")
+            }
+            Self::NotEnded(pid, error) => format!("could not end {name} pid {pid}: {error}"),
+            Self::Killed(pid) => format!(
+                "sent SIGKILL to {name} pid {pid}, which had not exited {:?} later",
+                GIVE_UP_POLL_INTERVAL.saturating_mul(GIVE_UP_POLL_COUNT)
+            ),
+            Self::Reaped(pid) => format!("ended {name} pid {pid}"),
+            Self::Unreaped(pid, error) => {
+                format!("ended {name} pid {pid} and could not reap it: {error}")
+            }
+        }
     }
 }
 
