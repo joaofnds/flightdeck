@@ -362,8 +362,16 @@ thread starts. The recorder launches acquisition with a private cohort authority
 never launches a persister. Each worker keeps its own lifetime lock if the recorder exits.
 
 On Ctrl-C, SIGTERM, the end of a `--seconds` run, or an explicit recorder stop request,
-acquisition finishes its ring and the persister seals the recoverable tail. The recorder
-reaps its children or verifies an adopted worker has exited before releasing ownership.
+acquisition finishes its ring and the persister seals the recoverable tail. The recorder waits
+for its workers to exit and the run to be saved, starting a persister again where one exits
+first, for at most 115 seconds from its first drain step (`DRAIN_LIMIT` in
+`collector/src/recording/mod.rs`), so it has exited 6 seconds before the app ends a recorder it
+stopped with SIGTERM. A recorder that reaches the limit, or that a worker's failure ends while it
+stops, sends SIGKILL to each worker it started, reaps them for up to 2 seconds, and exits with an
+error naming the recording, its ring and what became of each worker. It leaves running, and
+names, a worker it adopted from an earlier recorder, since it signals only processes it started.
+The readings not yet saved stay in the ring's shared memory, and the next recorder on that
+recording saves them before it records again, unless a reboot takes them first.
 Closing the GUI leaves the recording going. A Quit of the user's own window on the default
 recording asks the recorder to stop through the control file, or sends SIGTERM to a recorder it
 started where no control file it reads can carry the stop, and a Quit of any other window
