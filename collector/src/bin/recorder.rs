@@ -272,6 +272,12 @@ impl Supervisor {
         if let Some(status) = collector_exit {
             if status.success() {
                 self.finished = true;
+            } else if self.stop_underway() {
+                // The persister saves what the collector left in its ring, so a collector that
+                // fails as it stops ends no drain.
+                collector::diagnostics::error(format_args!(
+                    "collector exited with {status} while the recorder stopped"
+                ));
             } else {
                 self.acquisition.exited(status, now, &mut self.reporter)?;
             }

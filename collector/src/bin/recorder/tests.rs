@@ -54,7 +54,11 @@ fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
     // Method: stand sleeping children in for both workers, take a stopping step and one a drain
     // limit later, and ask the kernel whether either child is still this process's to reap.
     let root = DrainRoot::new("give-up");
-    let mut fixture = OwnedSupervisor::stopping(&root, Command::new("/bin/sleep").arg("60"));
+    let mut fixture = OwnedSupervisor::stopping(
+        &root,
+        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sleep").arg("60"),
+    );
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
     let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
     let first = fixture.inner.step(false, Ok(at(DRAIN_START_NS)));
@@ -79,13 +83,16 @@ fn a_worker_failure_while_stopping_ends_and_reaps_the_other_worker() {
     // configuration status for the persister, step until the step that reaps it fails, and ask
     // the kernel whether the collector's child is still this process's to reap.
     let root = DrainRoot::new("failed-worker");
-    let mut fixture =
-        OwnedSupervisor::stopping(&root, Command::new("/bin/sh").args(["-c", "exit 2"]));
+    let mut fixture = OwnedSupervisor::stopping(
+        &root,
+        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sh").args(["-c", "exit 2"]),
+    );
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
 
-    let failed = fixture.step_until_error(Duration::from_secs(2));
+    let failed = fixture.step_until(Duration::from_secs(2), |_, stepped| stepped.err());
 
-    assert_eq!(failed.kind(), io::ErrorKind::Other);
+    assert_eq!(failed.unwrap().kind(), io::ErrorKind::Other);
     assert!(fixture.inner.acquisition.idle());
     assert!(reaped(collector));
 }
@@ -97,7 +104,11 @@ fn a_clock_failure_on_a_step_asked_to_stop_ends_and_reaps_the_workers() {
     // Method: give a supervisor sleeping children and no stop word, take a step asked to stop
     // whose clocks failed, and ask the kernel whether either child is still this process's.
     let root = DrainRoot::new("clock-failure");
-    let mut fixture = OwnedSupervisor::with_workers(&root, Command::new("/bin/sleep").arg("60"));
+    let mut fixture = OwnedSupervisor::with_workers(
+        &root,
+        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sleep").arg("60"),
+    );
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
     let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
 
@@ -108,6 +119,37 @@ fn a_clock_failure_on_a_step_asked_to_stop_ends_and_reaps_the_workers() {
     assert_eq!(stepped.unwrap_err().kind(), io::ErrorKind::Interrupted);
     assert!(reaped(collector));
     assert!(reaped(persister));
+}
+
+#[test]
+fn a_collector_failure_while_stopping_leaves_the_persister_saving() {
+    // Goal: a collector that fails as it stops does not take down the persister that saves what
+    // the collector left in its ring.
+    // Method: stand a child that exits with the configuration status in for the collector and a
+    // sleeping child for the persister, step until the collector's child is reaped, and ask the
+    // kernel whether the persister's child still runs.
+    let root = DrainRoot::new("failed-collector");
+    let mut fixture = OwnedSupervisor::stopping(
+        &root,
+        Command::new("/bin/sh").args(["-c", "exit 2"]),
+        Command::new("/bin/sleep").arg("60"),
+    );
+    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+
+    let last = fixture.step_until(Duration::from_secs(2), |supervisor, stepped| {
+        (stepped.is_err() || supervisor.acquisition.idle()).then_some(stepped)
+    });
+
+    assert!(!last.unwrap().unwrap());
+    assert!(running(persister));
+}
+
+/// Whether `pid` is a child of this process that has not exited.
+fn running(pid: u32) -> bool {
+    const WNOHANG: i32 = 1;
+    let mut status = 0;
+
+    unsafe { waitpid(i32::try_from(pid).unwrap(), &raw mut status, WNOHANG) == 0 }
 }
 
 /// Whether `pid` is no longer a child of this process to wait for, as a child the supervisor
@@ -131,39 +173,44 @@ struct OwnedSupervisor {
 }
 
 impl OwnedSupervisor {
-    /// A supervisor whose collector is a sleeping child and whose persister is the child
-    /// `persister` starts, each owned by the fixture from its start.
-    fn with_workers(root: &DrainRoot, persister: &mut Command) -> Self {
+    /// A supervisor whose collector and persister are the children `collector` and
+    /// `persister` start, each owned by the fixture from its start.
+    fn with_workers(root: &DrainRoot, collector: &mut Command, persister: &mut Command) -> Self {
         let mut fixture = Self {
             inner: root.supervisor(),
         };
-        fixture.inner.acquisition.child =
-            Some(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+        fixture.inner.acquisition.child = Some(collector.spawn().unwrap());
         fixture.inner.persistence.child = Some(persister.spawn().unwrap());
         fixture
     }
 
     /// As `with_workers`, with the supervisor's stop word written.
-    fn stopping(root: &DrainRoot, persister: &mut Command) -> Self {
-        let fixture = Self::with_workers(root, persister);
+    fn stopping(root: &DrainRoot, collector: &mut Command, persister: &mut Command) -> Self {
+        let fixture = Self::with_workers(root, collector, persister);
         fixture.inner.reporter.control().request_stop().unwrap();
         fixture
     }
 
-    fn step_until_error(&mut self, limit: Duration) -> io::Error {
+    /// Steps the supervisor about once a millisecond, for at most `limit`, until `outcome`
+    /// gives a result for a step, and returns that result, or None where none came.
+    fn step_until<T>(
+        &mut self,
+        limit: Duration,
+        mut outcome: impl FnMut(&Supervisor, io::Result<bool>) -> Option<T>,
+    ) -> Option<T> {
         assert!(limit <= Duration::from_secs(2));
         let started = std::time::Instant::now();
         for _attempt in 0..2000 {
-            match self.inner.step(false, Clocks::read()) {
-                Ok(stopped) => assert!(!stopped),
-                Err(error) => return error,
+            let stepped = self.inner.step(false, Clocks::read());
+            if let Some(result) = outcome(&self.inner, stepped) {
+                return Some(result);
             }
             if started.elapsed() >= limit {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("no step failed within {limit:?}");
+        None
     }
 
     fn new(root: &DrainRoot) -> Self {
@@ -191,22 +238,16 @@ impl OwnedSupervisor {
     }
 
     fn wait_for_replacement(&mut self, limit: Duration) -> io::Result<Health> {
-        assert!(limit <= Duration::from_secs(2));
-        let started = std::time::Instant::now();
-        for _attempt in 0..2000 {
-            if self.inner.step(false, Clocks::read())? {
-                return Err(io::Error::other("controller ended before replacement"));
-            }
-            let health = self.inner.reporter.control().read(Role::Controller)?;
-            if health.failure == Failure::Launch {
-                return Ok(health);
-            }
-            if started.elapsed() >= limit {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        Err(io::Error::from(io::ErrorKind::TimedOut))
+        self.step_until(limit, |supervisor, stepped| match stepped {
+            Ok(false) => match supervisor.reporter.control().read(Role::Controller) {
+                Ok(health) if health.failure == Failure::Launch => Some(Ok(health)),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            },
+            Ok(true) => Some(Err(io::Error::other("controller ended before replacement"))),
+            Err(error) => Some(Err(error)),
+        })
+        .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::TimedOut)))
     }
 }
 
