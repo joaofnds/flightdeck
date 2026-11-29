@@ -9,7 +9,6 @@ use crate::{Error, Result};
 
 mod decode_profile;
 mod file_input;
-pub(super) use file_input::ReadMapping;
 
 /// Caller accounting for actual descriptor reads and bounded native decode attempts.
 pub(crate) trait RawTableWork {

@@ -23,7 +23,7 @@ pub fn scan(path: &Path, crc: FileCrc) -> Result<LazyFrame> {
 
     let file = File::open(path)?;
     let size = super::admitted_file::file_size(&file, super::admission::FILE_BYTES_MAX)?;
-    let mapping = super::admitted_table::ReadMapping::new(&file, size)?;
+    let mapping = super::read_mapping::ReadMapping::new(&file, size)?;
     crc.check(mapping.bytes())?;
     super::admission::validate_reader(&mut Cursor::new(mapping.bytes()), size)?;
     let buffer = Buffer::from_owner(mapping);

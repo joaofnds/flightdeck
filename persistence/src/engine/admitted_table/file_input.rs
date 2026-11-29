@@ -10,7 +10,6 @@ use polars::prelude::{DataFrame, ParallelStrategy, ParquetReader, SerReader};
 use polars_buffer::Buffer;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 
 pub(super) struct FileInput {
@@ -147,7 +146,7 @@ impl FileInput {
             .lock()
             .map_err(|_| Error::Bound("poisoned raw table decoder"))?;
         self.check(&file)?;
-        let mapping = ReadMapping::new(&file, self.bytes)?;
+        let mapping = crate::engine::read_mapping::ReadMapping::new(&file, self.bytes)?;
         let result = Buffer::with_slice(&self.footer, |footer| {
             let mut metadata = polars_parquet::parquet::read::deserialize_metadata(footer)
                 .map_err(|error| {
@@ -245,83 +244,6 @@ fn select_groups(
     )))
 }
 
-const PROT_READ: i32 = 1;
-const MAP_PRIVATE: i32 = 2;
-
-/// A read-only private mapping of a file's first bytes, which the engine also hands Polars as a
-/// scan's source.
-pub(in crate::engine) struct ReadMapping {
-    address: *mut std::ffi::c_void,
-    length: usize,
-}
-// SAFETY: the mapping is read-only and owned, so another thread may read it or unmap it.
-unsafe impl Send for ReadMapping {}
-// SAFETY: no thread writes through a read-only mapping, so threads may share it.
-unsafe impl Sync for ReadMapping {}
-impl AsRef<[u8]> for ReadMapping {
-    fn as_ref(&self) -> &[u8] {
-        self.bytes()
-    }
-}
-impl ReadMapping {
-    pub(in crate::engine) fn new(file: &File, bytes: u64) -> Result<Self> {
-        #[cfg(test)]
-        let bytes = MAP_TEST_EXTENT.with(std::cell::Cell::take).unwrap_or(bytes);
-        let length = usize::try_from(bytes).map_err(|_| Error::Bound("table mapping"))?;
-        let address = unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                length,
-                PROT_READ,
-                MAP_PRIVATE,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if address.addr() == usize::MAX {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(Self { address, length })
-    }
-    pub(in crate::engine) fn bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.address.cast(), self.length) }
-    }
-    fn retire(mut self) -> Result<()> {
-        let result = unsafe { munmap(self.address, self.length) };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        self.length = 0;
-        Ok(())
-    }
-}
-impl Drop for ReadMapping {
-    fn drop(&mut self) {
-        if self.length > 0 {
-            // Retire also on a decoder error before the explicit retirement point.
-            let result = unsafe { munmap(self.address, self.length) };
-            if result != 0 {
-                collector::diagnostics::error(format_args!(
-                    "table unmap: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-        }
-    }
-}
-
-unsafe extern "C" {
-    fn mmap(
-        address: *mut std::ffi::c_void,
-        length: usize,
-        protection: i32,
-        flags: i32,
-        descriptor: i32,
-        offset: i64,
-    ) -> *mut std::ffi::c_void;
-    fn munmap(address: *mut std::ffi::c_void, length: usize) -> i32;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,7 +262,7 @@ mod tests {
             &budget,
         )
         .unwrap();
-        MAP_TEST_EXTENT.with(|extent| extent.set(Some(u64::MAX)));
+        crate::engine::read_mapping::MAP_TEST_EXTENT.with(|extent| extent.set(Some(u64::MAX)));
         let refused = table.read_slice_metadata_budgeted(&["counter"], 0, 1);
         assert!(matches!(
             refused,
@@ -380,7 +302,8 @@ mod tests {
         eprintln!("DECODER owned fixture={}", cleanup_path.display());
         let file = File::open(&fixture.path).unwrap();
         for _ in 0..32 {
-            let mapping = ReadMapping::new(&file, 2 * 1024 * 1024).unwrap();
+            let mapping =
+                crate::engine::read_mapping::ReadMapping::new(&file, 2 * 1024 * 1024).unwrap();
             let address = mapping.address;
             assert_eq!(&mapping.bytes()[..4], b"PAR1");
             mapping.retire().unwrap();
@@ -422,9 +345,4 @@ mod tests {
         ) -> i32;
         fn mach_port_deallocate(task: u32, name: u32) -> i32;
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static MAP_TEST_EXTENT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }

@@ -8,6 +8,7 @@ mod event_source;
 mod file_crc;
 pub(crate) mod frame_lease;
 mod native_metadata;
+mod read_mapping;
 mod scan;
 mod sources;
 mod startup;
