@@ -841,3 +841,90 @@ fn a_minute_left_out_for_its_damage_reads_no_hour_again_at_once() {
     assert!(!retried);
     assert!(!shared.catch_up.load(std::sync::atomic::Ordering::Acquire));
 }
+
+/// Eleven minutes of one second each, at 100 and every 60 seconds after, sealed as they pass,
+/// more publications than the fixture's eight-slot ring holds.
+fn eleven_sealed_minutes() -> Fixture {
+    let mut fixture = Fixture::new();
+    for minute in 0..=10 {
+        if minute > 0 {
+            fixture.skip_run_ticks(59);
+        }
+        fixture.publish_with_events(100 + minute * 60, &[]);
+        fixture.seal_minute(minute);
+    }
+    fixture
+}
+
+/// The seconds of `eleven_sealed_minutes` but the one of `minute`.
+fn eleven_seconds_without(minute: u64) -> Vec<u64> {
+    (0..=10)
+        .filter(|kept| *kept != minute)
+        .map(|kept| 100 + kept * 60)
+        .collect()
+}
+
+#[test]
+fn a_launch_beside_a_minute_changed_after_its_seal_holds_every_other_minute() {
+    // Goal: the staged startup over a recording with one byte of one minute changed after its
+    // seal leaves that minute out and holds every other minute's readings.
+    // Method: seal eleven minutes, change one byte of the second minute's ticks, and launch.
+    let fixture = eleven_sealed_minutes();
+    crate::session::changed_after_seal_tests::sealed_byte_flip(&minute_ticks(&fixture, 1));
+
+    let store = Store::start(&fixture.root).unwrap();
+    let launched_view = view_where(&store, |view| {
+        launched(view) && seconds_of(view).last() == Some(&700)
+    });
+
+    assert_eq!(launched_view.left_out, Some(super::Failure::Refused));
+    assert_eq!(seconds_of(&launched_view), eleven_seconds_without(1));
+}
+
+#[test]
+fn a_return_beside_a_minute_changed_after_its_seal_holds_every_other_minute() {
+    // Goal: the store's reopen of the hour after a return leaves out a minute sealed while it
+    // was hidden whose byte changed after its seal, and holds every other minute's readings.
+    // Method: hide the store past the ring's reach, change one byte of a minute sealed while it
+    // was hidden, and show it.
+    let (fixture, store) = hidden_past_the_ring();
+    crate::session::changed_after_seal_tests::sealed_byte_flip(&minute_ticks(&fixture, 5));
+
+    store.set_active(true);
+    let returned = view_where(&store, |view| seconds_of(view).last() == Some(&700));
+
+    assert_eq!(returned.left_out, Some(super::Failure::Refused));
+    assert_eq!(seconds_of(&returned), eleven_seconds_without(5));
+}
+
+#[test]
+fn the_stores_read_of_a_minute_changed_after_its_seal_is_refused_as_changed() {
+    // Goal: the store's own read of a minute whose byte changed after its seal is refused as an
+    // input changed after its seal, before any of it decodes.
+    // Method: change one byte of a sealed minute's ticks and open it as the store's loader does.
+    let fixture = eleven_sealed_minutes();
+    let ticks = minute_ticks(&fixture, 1);
+    crate::session::changed_after_seal_tests::sealed_byte_flip(&ticks);
+    let marker = fixture.marker(1);
+    let budget = std::sync::Arc::new(super::ByteBudget::new(256 * 1024 * 1024));
+    let operation = std::sync::Arc::new(crate::cancellation::Cancellation::default())
+        .operation(0)
+        .unwrap();
+
+    let opened = crate::recording::ScopedSealedMinute::open_with_inputs_using(
+        &crate::recording::SealedSource {
+            root: &fixture.root,
+            marker: &marker,
+        },
+        &budget,
+        &operation,
+        &persistence::engine::AdmittedTable::from_file_budgeted,
+    );
+
+    assert!(matches!(
+        opened,
+        Err(crate::recording::Refused::Input(
+            persistence::engine::AdmissionRefusal::ChangedAfterSeal
+        ))
+    ));
+}
