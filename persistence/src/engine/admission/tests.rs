@@ -15,7 +15,7 @@ use polars_parquet_format::{
 };
 
 use super::protocol::BoundedProtocol;
-use super::{COLUMNS_MAX, FOOTER_BYTES_MAX, PAGE_BYTES_MAX, ROWS_MAX, validate};
+use super::{COLUMNS_MAX, FOOTER_BYTES_MAX, PAGE_BYTES_MAX, ROWS_MAX};
 use crate::Error;
 
 struct Directory(PathBuf);
@@ -57,6 +57,11 @@ impl Drop for Directory {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+/// Admits the file at `path` as the engine's scan of a saved file does, through its mapping.
+pub(super) fn validate(path: &Path) -> crate::Result<()> {
+    crate::engine::scan(path, crate::engine::FileCrc::attempt()).map(drop)
 }
 
 #[test]

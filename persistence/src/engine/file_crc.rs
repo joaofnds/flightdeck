@@ -43,14 +43,6 @@ impl FileCrc {
         Self(Check::Attempt)
     }
 
-    /// Whether the read must check the file's bytes.
-    pub(crate) fn recorded_crc(self) -> Option<u32> {
-        match self.0 {
-            Check::Recorded(crc) => Some(crc),
-            Check::Attempt => None,
-        }
-    }
-
     /// Refuses `bytes` unless they are the bytes the seal recorded.
     pub(crate) fn check(self, bytes: &[u8]) -> io::Result<()> {
         match self.0 {

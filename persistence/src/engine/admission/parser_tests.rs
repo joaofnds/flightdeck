@@ -17,8 +17,8 @@ use polars_parquet_format::{
 };
 
 use super::protocol::BoundedProtocol;
-use super::tests::{DeclaredFile, page_header, write_declared_payload};
-use super::{validate, validate_footer, validate_metadata};
+use super::tests::{DeclaredFile, page_header, validate, write_declared_payload};
+use super::{validate_footer, validate_metadata};
 use crate::Error;
 use crate::engine::Engine;
 

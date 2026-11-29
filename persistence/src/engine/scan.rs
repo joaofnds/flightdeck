@@ -3,24 +3,18 @@ use std::io::Cursor;
 use std::path::Path;
 
 use polars::io::HiveOptions;
-use polars::prelude::{LazyFrame, ParallelStrategy, PlRefPath, ScanArgsParquet, ScanSources};
+use polars::prelude::{LazyFrame, ParallelStrategy, ScanArgsParquet, ScanSources};
 use polars_buffer::Buffer;
 use std::sync::Arc;
 
 use super::FileCrc;
-use crate::{Error, Result};
+use crate::Result;
 
-/// A lazy scan of the Parquet file at `path`. A file a seal recorded is mapped, checked whole
-/// against its CRC before its footer is parsed, and scanned from that mapping, so Polars never
-/// reads the path again. An attempt's file is scanned from its path.
+/// A lazy scan of the Parquet file at `path`, mapped read-only, checked whole against its CRC
+/// where a seal recorded one before its footer is parsed, and scanned from that mapping, so
+/// Polars never reads the path again.
 pub fn scan(path: &Path, crc: FileCrc) -> Result<LazyFrame> {
     crate::work::ingestion::record_content(crate::work::ingestion::Kind::NativeScan, 0);
-    if crc.recorded_crc().is_none() {
-        super::admission::validate(path)?;
-        let path = path.to_str().ok_or(Error::Bound("query path encoding"))?;
-        return Ok(LazyFrame::scan_parquet(PlRefPath::new(path), options())?);
-    }
-
     let file = File::open(path)?;
     let size = super::admitted_file::file_size(&file, super::admission::FILE_BYTES_MAX)?;
     let mapping = super::read_mapping::ReadMapping::new(&file, size)?;
