@@ -686,7 +686,7 @@ fn a_restart_on_a_long_run_reads_its_tail_and_not_what_it_saved_before() {
         assert!(newest.is_some());
         registered_assert_entries(&work, 2, windows);
         assert_eq!(work.metadata_admissions, 1);
-        assert_eq!(work.raw_admissions, 4);
+        assert_eq!(work.raw_admissions, 1);
         registered_assert_entries(&exact, 1, windows);
         assert_eq!(exact.metadata_admissions, 1);
         assert_eq!(exact.raw_admissions, 0);
