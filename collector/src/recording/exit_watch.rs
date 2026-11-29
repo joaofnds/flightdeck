@@ -93,6 +93,11 @@ impl ExitWatch {
         })
     }
 
+    #[must_use]
+    pub fn pid(&self) -> i32 {
+        self.pid
+    }
+
     pub fn poll(&self) -> io::Result<Option<ExitStatus>> {
         let mut event = Kevent::default();
         if exchange(&self.descriptor, None, &mut event)? == 0 {

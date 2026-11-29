@@ -49,6 +49,12 @@ struct Options {
 const FAILURE_EPISODE_NS: u64 = 60_000_000_000;
 const _: () = assert!(FAILURE_EPISODE_NS > 5_000_000_000);
 
+/// How often, and how many times, a recorder that gives up a stop looks for the workers it
+/// ended to have exited, within the 2 s the drain limit's margin gives reaping them.
+const GIVE_UP_POLL: Duration = Duration::from_millis(10);
+const GIVE_UP_POLLS: u32 = 200;
+const _: () = assert!(GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS).as_secs() <= 2);
+
 struct Worker {
     child: Option<Child>,
     attempts: u64,
@@ -119,6 +125,13 @@ struct Locks {
 
 impl Supervisor {
     fn step(&mut self, now: u64) -> io::Result<bool> {
+        match self.step_supervise(now) {
+            Err(error) if self.stopping() => Err(self.step_give_up(&error)),
+            result => result,
+        }
+    }
+
+    fn step_supervise(&mut self, now: u64) -> io::Result<bool> {
         self.reporter.refresh()?;
         if (stop::Stop::requested() || self.owner.departed()) && !self.reporter.control().stopping()
         {
@@ -164,7 +177,7 @@ impl Supervisor {
             && collector
                 .as_ref()
                 .is_some_and(|health| health.state == State::Stopped);
-        let stopping = self.reporter.control().stopping() || self.finished;
+        let stopping = self.stopping();
         self.step_costs(collector.as_ref(), persister.as_ref())?;
         self.advance(&Step {
             now,
@@ -179,6 +192,43 @@ impl Supervisor {
             },
             stopping,
         })
+    }
+
+    /// Ends the workers this recorder started, so a recorder that gives up a stop leaves none
+    /// of them running, and adds to `error` what became of each.
+    fn step_give_up(&mut self, error: &io::Error) -> io::Error {
+        let collector = self.acquisition.end("collector");
+        let persister = self.persistence.end("persister");
+        let unreaped = self.step_give_up_reap();
+        io::Error::new(
+            error.kind(),
+            format!("{error}. On giving up it {collector} and {persister}{unreaped}"),
+        )
+    }
+
+    fn step_give_up_reap(&mut self) -> String {
+        let timebase = self.costs.timebase();
+        for _poll in 0..GIVE_UP_POLLS {
+            for worker in [&mut self.acquisition, &mut self.persistence] {
+                if let Err(error) = worker.reap(timebase) {
+                    return format!(", and reaping them failed: {error}");
+                }
+            }
+            if self.acquisition.child.is_none() && self.persistence.child.is_none() {
+                return String::new();
+            }
+            std::thread::sleep(GIVE_UP_POLL);
+        }
+        let unreaped: Vec<String> = [&self.acquisition, &self.persistence]
+            .into_iter()
+            .filter_map(|worker| worker.child.as_ref())
+            .map(|child| format!("pid {}", child.id()))
+            .collect();
+        format!(
+            ", and {} had not exited {} s later",
+            unreaped.join(" and "),
+            GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS).as_secs()
+        )
     }
 
     fn step_reap(&mut self, now: u64) -> io::Result<Option<ExitStatus>> {
@@ -320,6 +370,10 @@ impl Supervisor {
         Ok(false)
     }
 
+    fn stopping(&self) -> bool {
+        self.reporter.control().stopping() || self.finished
+    }
+
     fn current_completed(&self) -> io::Result<bool> {
         let mut buffer: recording::RegistryBuffer = [0; 4097];
         let registry =
@@ -419,6 +473,25 @@ impl Worker {
 
     fn idle(&self) -> bool {
         self.child.is_none() && self.adopted.is_none()
+    }
+
+    /// Sends SIGKILL to the child this recorder started, for a recorder that gives up a stop, and
+    /// says what it did. A worker adopted from an earlier recorder is left running, since its
+    /// watch carries no authority to signal a pid that macOS may have given another process.
+    fn end(&mut self, name: &str) -> String {
+        if let Some(watch) = &self.adopted {
+            return format!(
+                "left {name} pid {} running, since an earlier recorder started it",
+                watch.pid()
+            );
+        }
+        let Some(child) = &mut self.child else {
+            return format!("found no {name} running");
+        };
+        match child.kill() {
+            Ok(()) => format!("ended {name} pid {}", child.id()),
+            Err(error) => format!("could not end {name} pid {}: {error}", child.id()),
+        }
     }
 
     fn watch(&mut self, health: &Health, alive: bool) -> io::Result<()> {

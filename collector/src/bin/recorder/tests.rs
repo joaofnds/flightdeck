@@ -48,11 +48,93 @@ fn a_stalled_owned_worker_has_bounded_wait_and_cleanup() {
     assert!(!health.alive().unwrap());
 }
 
+#[test]
+fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
+    // Goal: a recorder that gives up its drain leaves no worker it started running.
+    // Method: stand sleeping children in for both workers, take a stopping step and one a drain
+    // limit later, and ask the kernel whether either child is still this process's to reap.
+    let root = DrainRoot::new("give-up");
+    let mut fixture = OwnedSupervisor::stopping(&root, Command::new("/bin/sleep").arg("60"));
+    let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
+    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+    let first = fixture.inner.step(DRAIN_START_NS);
+
+    let last = fixture.inner.step(DRAIN_START_NS + drain_limit_ns());
+
+    assert!(!first.unwrap());
+    assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(fixture.inner.acquisition.idle());
+    assert!(fixture.inner.persistence.idle());
+    assert!(reaped(collector));
+    assert!(reaped(persister));
+}
+
+#[test]
+fn a_worker_failure_while_stopping_ends_and_reaps_the_other_worker() {
+    // Goal: a stopping recorder that a worker's configuration failure ends leaves no worker it
+    // started running.
+    // Method: stand a sleeping child in for the collector and a child that exits with the
+    // configuration status for the persister, step until the step that reaps it fails, and ask
+    // the kernel whether the collector's child is still this process's to reap.
+    let root = DrainRoot::new("failed-worker");
+    let mut fixture =
+        OwnedSupervisor::stopping(&root, Command::new("/bin/sh").args(["-c", "exit 2"]));
+    let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
+
+    let failed = fixture.step_until_error(Duration::from_secs(2));
+
+    assert_eq!(failed.kind(), io::ErrorKind::Other);
+    assert!(fixture.inner.acquisition.idle());
+    assert!(reaped(collector));
+}
+
+/// Whether `pid` is no longer a child of this process to wait for, as a child the supervisor
+/// reaped is and a child still running, or exited and not reaped, is not.
+fn reaped(pid: u32) -> bool {
+    const WNOHANG: i32 = 1;
+    const ECHILD: i32 = 10;
+    let mut status = 0;
+
+    let result = unsafe { waitpid(i32::try_from(pid).unwrap(), &raw mut status, WNOHANG) };
+
+    result == -1 && io::Error::last_os_error().raw_os_error() == Some(ECHILD)
+}
+
+unsafe extern "C" {
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+}
+
 struct OwnedSupervisor {
     inner: Supervisor,
 }
 
 impl OwnedSupervisor {
+    /// A supervisor asked to stop, whose collector is a sleeping child and whose persister is
+    /// the child `persister` starts.
+    fn stopping(root: &DrainRoot, persister: &mut Command) -> Self {
+        let mut inner = root.supervisor();
+        inner.acquisition.child = Some(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+        inner.persistence.child = Some(persister.spawn().unwrap());
+        inner.reporter.control().request_stop().unwrap();
+        Self { inner }
+    }
+
+    fn step_until_error(&mut self, limit: Duration) -> io::Error {
+        assert!(limit <= Duration::from_secs(2));
+        let started = std::time::Instant::now();
+        for _attempt in 0..2000 {
+            match self.inner.step(control::now().unwrap()) {
+                Ok(stopped) => assert!(!stopped),
+                Err(error) => return error,
+            }
+            if started.elapsed() >= limit {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("no step failed within {limit:?}");
+    }
+
     fn new(root: &DrainRoot) -> Self {
         let mut inner = root.supervisor();
         inner.persistence.child = Some(
