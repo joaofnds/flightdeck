@@ -98,7 +98,9 @@ refuse a root of an older format rather than convert it in place, and the app's 
 deletes an older recording that no process holds to make a new one. Within one sealed window, Events is one logical table backed by bounded physical
 parts and an index under the same canonical commit. Readers bind each opened part to the
 captured file identity before decoding, then validate row identity and provenance before
-exposing a budgeted frame.
+exposing a budgeted frame. The seal records a CRC32C of each table, the event index and each event
+batch in the window's metadata, and every read of a sealed window checks a file's bytes against it
+before any parser sees them, refusing the window where they differ.
 
 Recovery also preserves events whose observations have left the ring. Such rows retain
 their native identity and event number, with an explicitly unavailable publication. They
