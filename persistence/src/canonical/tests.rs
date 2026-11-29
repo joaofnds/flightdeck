@@ -600,56 +600,6 @@ fn event_frame_of(associated: bool, number: u64) -> polars::prelude::DataFrame {
     )
     .unwrap()
 }
-#[test]
-fn terminal_and_associated_fragment_preserve_the_same_encoded_event_bytes() {
-    // Goal: fragment admission preserves associated rows while terminal admission forbids them.
-    // Method: encode real bounded event files and admit each through its proper canonical gate.
-    for fragment in [false, true] {
-        let fixture = Fixture::new();
-        let metadata = event_metadata(&fixture, fragment);
-        let (raw, _) = fixture.publish(
-            &metadata,
-            if fragment {
-                Namespace::Fragments
-            } else {
-                Namespace::Terminal
-            },
-            &[],
-        );
-        let directory = PrivateDirectory::open(&raw).unwrap();
-        crate::encoder::encode_write(
-            &mut event_frame(fragment),
-            directory.create_file("0000.parquet").unwrap(),
-        )
-        .unwrap();
-        let before = fs::read(raw.join("0000.parquet")).unwrap();
-        let (frontier, work) = fixture.frontier();
-        assert_eq!(frontier.event_end(), 2);
-        assert_eq!(work.raw_admissions, 2);
-        assert_eq!(before, fs::read(raw.join("0000.parquet")).unwrap());
-    }
-}
-#[test]
-fn terminal_rejects_a_valid_associated_fragment_row() {
-    // Goal: the shared validator does not silently erase terminal's null association rule.
-    // Method: use identical event bytes behind an actual terminal metadata gate.
-    let fixture = Fixture::new();
-    let metadata = event_metadata(&fixture, false);
-    let (raw, _) = fixture.publish(&metadata, Namespace::Terminal, &[]);
-    let directory = PrivateDirectory::open(&raw).unwrap();
-    crate::encoder::encode_write(
-        &mut event_frame(true),
-        directory.create_file("0000.parquet").unwrap(),
-    )
-    .unwrap();
-    assert!(
-        fixture
-            .store()
-            .source_frontier(&fixture.run, &budget(), &mut ReadWork::default())
-            .is_err()
-    );
-}
-
 fn ordinary(fixture: &Fixture) -> (CanonicalMetadata, PathBuf) {
     let mut metadata = fixture.metadata(CanonicalKind::Ordinary);
     metadata.canonical_origin = 13;
@@ -1379,7 +1329,7 @@ fn source_frontier_continues_deep_routes_without_changing_its_snapshot() {
     assert_eq!(query.work().metadata_admissions, 2);
 }
 #[test]
-fn ordinary_inner_fields_and_index_origin_cannot_disagree_with_the_prefix() {
+fn ordinary_inner_fields_cannot_disagree_with_the_prefix() {
     // Goal: a valid inner codec cannot override the registered full ownership interval.
     // Method: alter independently encoded inner fields and then narrow the physical event index.
     let fixture = Fixture::new();
@@ -1400,27 +1350,6 @@ fn ordinary_inner_fields_and_index_origin_cannot_disagree_with_the_prefix() {
             "inner offset {offset}"
         );
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .write_all(&original)
-        .unwrap();
-    let index = raw.join("events/index");
-    let mut changed = fs::read(&index).unwrap();
-    changed[72] ^= 1;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(index)
-        .unwrap()
-        .write_all(&changed)
-        .unwrap();
-    assert!(
-        fixture
-            .store()
-            .source_frontier(&fixture.run, &budget(), &mut ReadWork::default())
-            .is_err()
-    );
 }
 
 #[test]

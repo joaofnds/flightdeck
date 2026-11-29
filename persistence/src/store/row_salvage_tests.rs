@@ -1492,7 +1492,7 @@ fn row_publication_canonical_at(
                     &mut ReadWork::default(),
                 )
                 .unwrap();
-                let admitted = crate::canonical::rows::admit(
+                let (admitted, _rows) = crate::canonical::rows::admit_proof(
                     &root,
                     directory.open_file(&key.file_name()).unwrap(),
                     Namespace::Fragments,

@@ -24,19 +24,6 @@ pub(crate) struct AdmittedCanonical {
     pub inode: u64,
     _metadata_reservation: ByteReservation,
 }
-pub(crate) fn admit(
-    root: &PrivateDirectory,
-    gate: File,
-    namespace: Namespace,
-    key: &CanonicalKey,
-    run: &RunIdentity,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<AdmittedCanonical> {
-    let (admitted, directory) = admit_proof(root, gate, namespace, key, run, budget, work)?;
-    verify_rows(&directory, &admitted.metadata, budget, work)?;
-    Ok(admitted)
-}
 /// The proof behind `gate` and the directory of the rows it names, which stay unread.
 pub(crate) fn admit_proof(
     root: &PrivateDirectory,
@@ -89,128 +76,14 @@ fn raw_directory(
     directory = directory.open_directory(metadata.child.name())?;
     Ok(directory)
 }
-fn verify_rows(
-    directory: &PrivateDirectory,
-    metadata: &CanonicalMetadata,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<()> {
-    let _workspace = if matches!(metadata.body, Body::LossOnly) {
-        None
-    } else {
-        Some(
-            budget
-                .reserve(crate::event_recovery::batch::WORKING_BYTES)
-                .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?,
-        )
-    };
-    let (rows, inherited) = match &metadata.body {
-        Body::LossOnly => return Ok(()),
-        Body::Ordinary(manifest) => {
-            verify_rows_ordinary(directory, metadata, manifest, budget, work)?
-        }
-        Body::Events(manifest) => {
-            verify_rows_batches(directory, metadata, &manifest.batches, None, budget, work)?
-        }
-    };
-    let domain = &metadata.loss.inherited;
-    if inherited.checked_add(domain.events) != Some(domain.event_inherited_end - domain.event_start)
-        || (rows - inherited).checked_add(metadata.loss.events_new)
-            != Some(metadata.loss.event_end - domain.event_inherited_end)
-    {
-        return Err(invalid());
-    }
-    Ok(())
-}
-fn verify_rows_ordinary(
-    directory: &PrivateDirectory,
-    metadata: &CanonicalMetadata,
-    manifest: &crate::Manifest,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<(u64, u64)> {
-    let ticks = verify_ticks(directory, metadata, manifest, budget, work, None)?;
-    work.namespace_attempts += 1;
-    work.node_attempts += 1;
-    let events = directory.open_directory("events")?;
-    work.namespace_attempts += 1;
-    work.raw_admissions += 1;
-    let index =
-        crate::event_table::index::Index::read_file(&mut events.open_file("index")?, manifest)
-            .map_err(source_error)?;
-    if index.identities != metadata.captured {
-        return Err(invalid());
-    }
-    verify_rows_batches(
-        &events,
-        metadata,
-        &index.batches,
-        Some(&ticks),
-        budget,
-        work,
-    )
-}
-fn verify_rows_batches(
-    directory: &PrivateDirectory,
-    metadata: &CanonicalMetadata,
-    batches: &[crate::event_recovery::Batch],
-    ticks: Option<&[TickSpan]>,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<(u64, u64)> {
-    let mut rows = 0;
-    let mut inherited = 0;
-    for (ordinal, batch) in batches.iter().enumerate() {
-        let counts = verify_batch(
-            directory,
-            metadata,
-            batch,
-            &BatchMode {
-                ordinal,
-                associated: metadata.kind != crate::transaction::CanonicalKind::Terminal,
-                ticks,
-            },
-            budget,
-            work,
-        )?;
-        rows += counts.0;
-        inherited += counts.1;
-    }
-    Ok((rows, inherited))
-}
 pub(crate) struct TickSpan {
     pub publication: u64,
     pub first: u64,
     pub end: u64,
 }
 pub(crate) struct BatchMode<'ticks> {
-    pub ordinal: usize,
     pub associated: bool,
     pub ticks: Option<&'ticks [TickSpan]>,
-}
-pub(crate) fn verify_batch(
-    directory: &PrivateDirectory,
-    metadata: &CanonicalMetadata,
-    batch: &crate::event_recovery::Batch,
-    mode: &BatchMode<'_>,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<(u64, u64)> {
-    work.namespace_attempts += 1;
-    let file = directory.open_file(&crate::event_recovery::batch_name(mode.ordinal))?;
-    verify_batch_file(file, metadata, batch, mode, budget, work)
-}
-pub(crate) fn verify_batch_file(
-    file: File,
-    metadata: &CanonicalMetadata,
-    batch: &crate::event_recovery::Batch,
-    mode: &BatchMode<'_>,
-    budget: &Arc<ByteBudget>,
-    work: &mut ReadWork,
-) -> io::Result<(u64, u64)> {
-    let (frame, counts) = admit_batch_file(file, metadata, batch, mode, budget, work, None)?;
-    drop(frame);
-    Ok(counts)
 }
 pub(crate) fn admit_batch_file(
     file: File,

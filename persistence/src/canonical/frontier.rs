@@ -116,8 +116,6 @@ pub struct SourceFrontierRead<'root, 'state> {
     ordinary_tail: Option<(u64, Option<u64>)>,
     result: Option<SourceFrontier>,
     failed: bool,
-    /// Whether it reads each proof it finds and leaves the rows the proof names.
-    rows_held: bool,
 }
 impl<'root, 'state> SourceFrontierRead<'root, 'state> {
     pub fn begin(
@@ -153,7 +151,6 @@ impl<'root, 'state> SourceFrontierRead<'root, 'state> {
             ordinary_tail: None,
             result: None,
             failed: false,
-            rows_held: false,
         })
     }
     pub(crate) fn byte_budget(&self) -> &Arc<ByteBudget> {
@@ -237,28 +234,18 @@ impl<'root, 'state> SourceFrontierRead<'root, 'state> {
         let gate = self.cursor.open_gate(key)?;
         let root = self.cursor.root();
         let mut work = ReadWork::default();
-        let candidate = if self.rows_held {
-            super::rows::admit_proof(
-                root,
-                gate,
-                namespace,
-                key,
-                &self.run,
-                &self.budget,
-                &mut work,
-            )
-            .map(|(candidate, _rows)| candidate)
-        } else {
-            super::rows::admit(
-                root,
-                gate,
-                namespace,
-                key,
-                &self.run,
-                &self.budget,
-                &mut work,
-            )
-        };
+        // The proof alone: every field of the frontier comes from its metadata, and the seal
+        // checked the rows against that metadata, whose CRCs now guard them.
+        let candidate = super::rows::admit_proof(
+            root,
+            gate,
+            namespace,
+            key,
+            &self.run,
+            &self.budget,
+            &mut work,
+        )
+        .map(|(candidate, _rows)| candidate);
         self.cursor.add_work(work);
 
         candidate
@@ -317,24 +304,16 @@ impl<'root> SourceFrontierRead<'root, 'static> {
             ordinary_tail: None,
             result: None,
             failed: false,
-            rows_held: false,
         })
-    }
-    /// A read that takes the rows of what it finds as already read, so it costs each proof and not
-    /// every event batch of the newest window. Only an owner of the source's frontier may ask,
-    /// since it read those rows when it took the frontier or proved them when it published them.
-    pub(crate) fn rows_held(mut self) -> Self {
-        self.rows_held = true;
-        self
     }
     /// A read taken to its end, whose result a registration can take over instead of reading the
     /// frontier again, for a worker that has read this source's frontier whole.
-    pub(crate) fn begin_finished_rows_held(
+    pub(crate) fn begin_finished(
         root: &'root PrivateDirectory,
         run: RunIdentity,
         budget: &Arc<ByteBudget>,
     ) -> io::Result<Self> {
-        let mut query = Self::begin_owned(root, run, budget)?.rows_held();
+        let mut query = Self::begin_owned(root, run, budget)?;
         query.step_to_end()?;
 
         Ok(query)

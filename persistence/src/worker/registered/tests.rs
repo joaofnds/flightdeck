@@ -927,8 +927,8 @@ fn an_unavailable_old_table_does_not_stop_a_new_minute() {
 }
 
 #[test]
-fn an_unavailable_frontier_table_stops_the_next_minute_with_its_error() {
-    // Goal: the frontier's own row proves where saving resumes, so losing it is reported.
+fn an_unavailable_frontier_table_leaves_the_next_minute_to_seal() {
+    // Goal: a start reads the newest minute's proof alone, so its tables gone stop nothing.
     // Method: seal a minute, remove its tables, and take a worker step through a new Store.
     let mut recording = Recording::new();
     for minute in 0..3 {
@@ -937,13 +937,14 @@ fn an_unavailable_frontier_table_stops_the_next_minute_with_its_error() {
     let first = Store::open(&recording.root).unwrap();
     recording.persist(&first, &mut RunState::default());
     drop(first);
+    let saved = recording.saved_windows().len();
     assert!(Recording::remove_tables(&recording.saved_windows()) > 0);
     let restarted = Store::open(&recording.root).unwrap();
 
     let result = recording.persist_result(&restarted, &mut RunState::default());
 
-    let refusal = result.err().unwrap();
-    assert!(matches!(refusal, crate::Error::Io(error) if error.kind() == ErrorKind::NotFound));
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert!(recording.saved_windows().len() > saved);
 }
 
 #[test]

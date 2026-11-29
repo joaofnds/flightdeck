@@ -657,8 +657,8 @@ fn a_terminal_charges_its_event_writer_to_the_one_budget_it_was_given() {
 }
 
 #[test]
-fn a_torn_frontier_table_stops_the_next_minute_with_its_error() {
-    // Goal: the frontier's own table torn is reported as its removal is.
+fn a_torn_frontier_table_leaves_the_next_minute_to_seal() {
+    // Goal: a start reads the newest minute's proof alone, so its table torn stops nothing.
     // Method: seal a minute, tear its ticks, and take a worker step through a new Store.
     let mut recording = Recording::new();
     recording.publish_minutes(0..3);
@@ -671,7 +671,7 @@ fn a_torn_frontier_table_stops_the_next_minute_with_its_error() {
 
     let result = recording.persist_result(&restarted, &mut RunState::default());
 
-    assert!(result.is_err());
+    assert!(result.is_ok(), "{:?}", result.err());
 }
 
 #[test]
