@@ -35,8 +35,9 @@ pub struct Finished {
 }
 
 /// Final own-child CPU and the native physical peak sampled while its zombie still exists.
+/// Either may fail to read, and the child is reaped all the same.
 pub struct ReapedChild {
-    pub finished: Finished,
+    pub finished: io::Result<Finished>,
     pub footprint: io::Result<ChildCost>,
 }
 
@@ -54,7 +55,8 @@ pub fn sample_process(pid: i32, timebase: Timebase) -> io::Result<ChildCost> {
 }
 
 /// Reap only a caller-owned, still-unreaped child and retain its final native CPU total.
-/// The caller drops the Child handle on Some and must not call std's wait methods as well.
+/// Some means wait4 consumed the child, even where its totals did not read, so the caller
+/// drops the Child handle on Some and must not call std's wait methods as well.
 pub fn reap_owned(
     child: &std::process::Child,
     timebase: Timebase,
@@ -67,7 +69,7 @@ pub fn reap_owned(
     let reaped =
         native::wait(pid, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
     Ok(Some(ReapedChild {
-        finished: reaped.finished()?,
+        finished: reaped.finished(),
         footprint,
     }))
 }

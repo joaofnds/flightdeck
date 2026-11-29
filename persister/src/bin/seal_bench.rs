@@ -34,7 +34,7 @@ use collector::interfaces::{Interface, Name};
 use collector::machine::{CPUTicks, Memory};
 use collector::processes::{Process, Task, Usage};
 use collector::recording::Registration;
-use collector::recording::child::{PERSISTER_MEMORY_BYTES, ReapedChild};
+use collector::recording::child::{Finished, PERSISTER_MEMORY_BYTES, ReapedChild};
 use collector::recording::private::PrivateDirectory;
 use collector::ring::{
     DictionaryCapacity, Dropped, IdentityObservation, IdentityPublication, ObservationTimes, Place,
@@ -426,9 +426,10 @@ fn run_persister(
         return Err(format!("persister still ran after {PERSISTER_POLLS_MAX} polls").into());
     };
     let elapsed = persister.started.elapsed();
+    let finished = run_persister_finished(&reaped)?;
 
-    if !reaped.finished.successful() {
-        return Err(run_persister_failure(&reaped, options.memory_bytes).into());
+    if !finished.successful() {
+        return Err(run_persister_failure(finished, &reaped, options.memory_bytes).into());
     }
 
     run_persister_cost(reaped, options.memory_bytes, elapsed)
@@ -447,7 +448,8 @@ fn run_persister_killed(
     match run_persister_killed_wait(&mut persister, root, run, windows)? {
         SealedWait::Sealed => {}
         SealedWait::Exited(reaped) => {
-            return Err(run_persister_failure(&reaped, options.memory_bytes).into());
+            let finished = run_persister_finished(&reaped)?;
+            return Err(run_persister_failure(finished, &reaped, options.memory_bytes).into());
         }
         SealedWait::Unsealed => {
             return Err(format!(
@@ -461,9 +463,10 @@ fn run_persister_killed(
         return Err(format!("killed persister still ran after {PERSISTER_POLLS_MAX} polls").into());
     };
     let elapsed = persister.started.elapsed();
+    let finished = run_persister_finished(&reaped)?;
 
-    if ExitStatus::from_raw(reaped.finished.status).signal() != Some(SIGKILL) {
-        return Err(run_persister_failure(&reaped, options.memory_bytes).into());
+    if ExitStatus::from_raw(finished.status).signal() != Some(SIGKILL) {
+        return Err(run_persister_failure(finished, &reaped, options.memory_bytes).into());
     }
 
     run_persister_cost(reaped, options.memory_bytes, elapsed)
@@ -534,10 +537,18 @@ fn run_persister_reap(persister: &mut PersisterChild) -> std::io::Result<Option<
     Ok(None)
 }
 
+/// The status and totals wait4 gave for `reaped`, which is an error where they did not read.
+fn run_persister_finished(reaped: &ReapedChild) -> Result<Finished, Box<dyn std::error::Error>> {
+    match &reaped.finished {
+        Ok(finished) => Ok(*finished),
+        Err(error) => Err(format!("persister exited and its totals did not read: {error}").into()),
+    }
+}
+
 /// How a persister ended that should not have ended so, with the most it held where that
 /// read, since a persister over its memory exits on its own.
-fn run_persister_failure(reaped: &ReapedChild, memory_bytes: u64) -> String {
-    let status = ExitStatus::from_raw(reaped.finished.status);
+fn run_persister_failure(finished: Finished, reaped: &ReapedChild, memory_bytes: u64) -> String {
+    let status = ExitStatus::from_raw(finished.status);
     match &reaped.footprint {
         Ok(cost) => format!(
             "persister {status} footprint_bytes_max={} memory_bytes={memory_bytes}",
@@ -555,6 +566,7 @@ fn run_persister_cost(
     memory_bytes: u64,
     elapsed: Duration,
 ) -> Result<PersisterRun, Box<dyn std::error::Error>> {
+    let finished = run_persister_finished(&reaped)?;
     let footprint_bytes_max = reaped.footprint?.footprint_bytes_max;
     if footprint_bytes_max > memory_bytes {
         return Err(format!(
@@ -565,7 +577,7 @@ fn run_persister_cost(
 
     Ok(PersisterRun {
         memory_bytes,
-        cpu_ns: reaped.finished.cpu_ns,
+        cpu_ns: finished.cpu_ns,
         elapsed_ns: u64::try_from(elapsed.as_nanos())?,
         footprint_bytes_max,
     })
@@ -1444,11 +1456,11 @@ mod tests {
     /// A persister reaped after it exited well, having held `footprint_bytes_max` at most.
     fn reaped(footprint_bytes_max: u64) -> ReapedChild {
         ReapedChild {
-            finished: collector::recording::child::Finished {
+            finished: Ok(Finished {
                 cpu_ns: 7,
                 status: 0,
                 resident_bytes_max: 0,
-            },
+            }),
             footprint: Ok(collector::recording::child::ChildCost {
                 cpu_ns: 7,
                 footprint_bytes: 0,

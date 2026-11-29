@@ -458,10 +458,11 @@ impl Worker {
         };
         let reaped = recording::child::reap_owned(child, timebase)?;
         if let Some(reaped) = reaped {
-            self.cost.finished(&reaped)?;
+            // wait4 consumed the child, so its pid may already name another process.
             let pid = child.id();
-            let finished = reaped.finished;
             self.child = None;
+            self.cost.finished(&reaped)?;
+            let finished = reaped.finished?;
             collector::diagnostics::error(format_args!(
                 "worker reaped pid={pid} status={} cpu_ns={} resident_bytes_max={}",
                 finished.status, finished.cpu_ns, finished.resident_bytes_max

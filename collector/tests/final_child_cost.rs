@@ -35,15 +35,14 @@ mod tests {
             if let Some(reaped) = reap_owned(owned.0.as_ref().unwrap(), timebase).unwrap() {
                 drop(owned.0.take());
                 let sample = reaped.footprint.unwrap();
+                let finished = reaped.finished.unwrap();
                 assert!(sample.footprint_bytes_max >= 16 * 1024 * 1024);
                 assert_eq!(sample.footprint_bytes, 0);
-                assert!(reaped.finished.cpu_ns > 0);
-                assert!(reaped.finished.successful());
+                assert!(finished.cpu_ns > 0);
+                assert!(finished.successful());
                 eprintln!(
                     "final_child_cost native_peak={} cpu_ns={} resident_peak={}",
-                    sample.footprint_bytes_max,
-                    reaped.finished.cpu_ns,
-                    reaped.finished.resident_bytes_max
+                    sample.footprint_bytes_max, finished.cpu_ns, finished.resident_bytes_max
                 );
                 return;
             }

@@ -53,10 +53,16 @@ impl WorkerCost {
     }
 
     pub fn finished(&mut self, reaped: &ReapedChild) -> io::Result<()> {
-        self.exited_ns = self
-            .exited_ns
-            .checked_add(reaped.finished.cpu_ns)
-            .ok_or_else(invalid)?;
+        let cpu_ns = match &reaped.finished {
+            Ok(finished) => finished.cpu_ns,
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("worker's final CPU did not read: {error}"),
+                ));
+            }
+        };
+        self.exited_ns = self.exited_ns.checked_add(cpu_ns).ok_or_else(invalid)?;
         match &reaped.footprint {
             Ok(sample) => self.peak = self.peak.max(sample.footprint_bytes_max),
             Err(error) => {
@@ -409,11 +415,11 @@ mod tests {
         };
         persister
             .finished(&ReapedChild {
-                finished: collector::recording::child::Finished {
+                finished: Ok(collector::recording::child::Finished {
                     cpu_ns: 17,
                     status: 0,
                     resident_bytes_max: 5678,
-                },
+                }),
                 footprint: Err(io::Error::from(io::ErrorKind::PermissionDenied)),
             })
             .unwrap();
