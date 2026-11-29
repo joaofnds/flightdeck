@@ -665,3 +665,91 @@ fn a_catalog_begins_at_the_oldest_second_the_period_covers() {
     assert_eq!(checked.first_known_second, Some(1006));
     assert_eq!(checked.last_known_second, Some(1008));
 }
+
+/// A recording of one sealed minute whose root asks for protocol 3, as the parent of the change
+/// that recorded each file's CRC left every root it wrote.
+fn protocol_3_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.publish(1001);
+    fixture.seal();
+    let identity = std::fs::read_to_string(fixture.root.join("identity")).unwrap();
+    let current = format!(
+        "\n{:08x}\n{:08x}\n",
+        collector::recording::format::READER_PROTOCOL,
+        collector::recording::format::WRITER_PROTOCOL
+    );
+    assert_eq!(identity.matches(&current).count(), 1);
+    let older = identity.replace(&current, "\n00000003\n00000003\n");
+    collector::recording::private::atomic_write(&fixture.root, "identity", older.as_bytes())
+        .unwrap();
+    fixture
+}
+
+/// Every file under `root` with its bytes, by path, read without following a link.
+fn recording_files(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    const ENTRIES_MAX: usize = 1 << 16;
+    let mut files = Vec::new();
+    let mut directories = vec![root.to_path_buf()];
+    for _entry in 0..ENTRIES_MAX {
+        let Some(directory) = directories.pop() else {
+            files.sort();
+            return files;
+        };
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                directories.push(path);
+            } else if kind.is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                files.push((path, bytes));
+            }
+        }
+    }
+    panic!(
+        "more than {ENTRIES_MAX} directories under {}",
+        root.display()
+    );
+}
+
+#[test]
+fn a_recording_of_protocol_3_is_refused_by_every_reader_and_left_unchanged() {
+    // Goal: a root the parent commit wrote is refused as Unsupported by the session, the live
+    // store's load and the persister, and none of them changes a file of it.
+    // Method: seal a minute, write the root's requirements back to protocol 3, keep every file's
+    // bytes, open the root each way, and compare the files.
+    let fixture = protocol_3_fixture();
+    let before = recording_files(&fixture.root);
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+
+    let session = crate::session::Session::open(&fixture.root);
+    let payload = super::load_payload(&fixture.root, &budget, &operation, |_, _, _| {});
+    let persister = persistence::Store::open(&fixture.root);
+
+    assert!(matches!(
+        session,
+        Err(persistence::Error::Io(error)) if error.kind() == ErrorKind::Unsupported
+    ));
+    assert_eq!(
+        payload.unwrap().left_out,
+        Some(Failure::Commits(ErrorKind::Unsupported))
+    );
+    assert!(matches!(persister, Err(error) if error.kind() == ErrorKind::Unsupported));
+    assert_eq!(recording_files(&fixture.root), before);
+}
+
+#[test]
+fn a_recording_of_protocol_3_is_deleted_by_the_default_launch() {
+    // Goal: the app's default launch deletes a root the parent commit wrote that no process
+    // holds, so it can start a new recording there.
+    // Method: write a sealed minute's root back to protocol 3 and delete it as the launch does.
+    let fixture = protocol_3_fixture();
+
+    let deleted = collector::recording::delete_older(&fixture.root).unwrap();
+
+    assert!(deleted);
+    assert!(!fixture.root.exists());
+    // The deletion removed the root and unlinked its ring, all that the fixture's drop would do.
+    std::mem::forget(fixture);
+}
