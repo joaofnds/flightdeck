@@ -14,14 +14,16 @@ const COLUMNS_MAX: usize = 100;
 const FUNCTION_LINES_MAX: usize = 70;
 /// The Polars entry points that read Parquet or run SQL, which only the engine may call, since it
 /// admits and checks the bytes first. Each is split so this file does not name it whole.
-const ENGINE_READS: [&str; 6] = [
+const ENGINE_READS: [&str; 4] = [
     concat!("scan", "_parquet"),
     concat!("Parquet", "Reader"),
     concat!("Scan", "Sources::"),
-    concat!("polars_parquet::", "read"),
-    concat!("polars_parquet::", "parquet::read"),
     concat!("SQL", "Context"),
 ];
+/// The Parquet crate, whose readers sit under several paths and in grouped imports, so the rule
+/// refuses any path into it outside the engine but its writer's.
+const PARQUET_CRATE: &str = concat!("polars", "_parquet");
+const PARQUET_WRITE: &str = concat!("polars", "_parquet::write");
 /// The reads of saved bytes persistence makes with no CRC to check them against: seventeen of a
 /// crash-left attempt's files, before any seal recorded them, and three in test code that lives in
 /// files of their own (the ordinary metric oracle, `from_reader_budgeted` and `file_input`'s
@@ -1381,19 +1383,43 @@ fn unchecked_reads_counts_each_call() {
     assert_eq!(unchecked_reads(&text), 2);
 }
 
-#[test]
-fn engine_reads_reports_a_read_outside_the_engine() {
-    // Goal: a Parquet read or a SQL context outside the engine fails the check.
-    // Method: apply the rule to each entry point in a file outside the engine.
-    for read in ENGINE_READS {
-        let text = format!("fn f() {{\n    {read}();\n}}\n");
+/// One test for each source line that reads Parquet or runs SQL outside the engine.
+macro_rules! engine_reads_reports {
+    ($($name:ident: $line:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a Parquet read or a SQL context outside the engine fails the check, under
+            // whatever path the source names it.
+            // Method: apply the rule to the line the case names in a file outside the engine.
+            let text = format!("fn f() {{\n    {}\n}}\n", $line);
 
-        assert_eq!(
-            engine_reads("viewer/src/recording.rs", &text),
-            vec![2],
-            "{read}"
-        );
-    }
+            assert_eq!(engine_reads("viewer/src/recording.rs", &text), vec![2], "{}", $line);
+        }
+    )*};
+}
+
+engine_reads_reports! {
+    engine_reads_reports_a_lazy_scan:
+        concat!("let frame = LazyFrame::scan", "_parquet(path, args)?;");
+    engine_reads_reports_a_reader: concat!("let reader = Parquet", "Reader::new(file);");
+    engine_reads_reports_scan_sources: concat!("let sources = Scan", "Sources::Paths(paths);");
+    engine_reads_reports_a_sql_context: concat!("let mut context = SQL", "Context::new();");
+    engine_reads_reports_the_crates_reader: concat!("use polars", "_parquet::read::read_metadata;");
+    engine_reads_reports_the_arrow_reader:
+        concat!("use polars", "_parquet::arrow::read::deserialize;");
+    engine_reads_reports_a_grouped_import: concat!("use polars", "_parquet::{arrow::read, write};");
+    engine_reads_reports_the_parquet_reader: concat!(
+        "let rows = polars", "_parquet::parquet::read::read_metadata(file)?;"
+    );
+}
+
+#[test]
+fn engine_reads_passes_the_parquet_writer() {
+    // Goal: the encoder outside the engine may write Parquet through the crate's writer.
+    // Method: apply the rule to an import of the writer in a file outside the engine.
+    let text = concat!("use polars", "_parquet::write::FileWriter;\n");
+
+    assert!(engine_reads("persistence/src/encoder/table_writer.rs", text).is_empty());
 }
 
 #[test]
@@ -1419,7 +1445,10 @@ fn engine_reads(path: &str, text: &str) -> Vec<usize> {
     }
     text.lines()
         .enumerate()
-        .filter(|(_, line)| ENGINE_READS.iter().any(|read| line.contains(read)))
+        .filter(|(_, line)| {
+            ENGINE_READS.iter().any(|read| line.contains(read))
+                || line.matches(PARQUET_CRATE).count() > line.matches(PARQUET_WRITE).count()
+        })
         .map(|(index, _)| index + 1)
         .collect()
 }
