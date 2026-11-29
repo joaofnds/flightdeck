@@ -30,13 +30,7 @@ pub(super) fn admit(
     let scratch = budget
         .reserve(admission::cursor_scratch_bytes().map_err(admitted_file::refuse)? + 8192)
         .ok_or(AdmissionRefusal::Budget)?;
-    // Once, before the footer is parsed. Each later read checks the file's identity around it,
-    // so a write through the file system after this check refuses the read.
-    crc.check_file(&file, budget)
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::OutOfMemory => AdmissionRefusal::Budget,
-            _ => admitted_file::refuse(error.into()),
-        })?;
+    admit_check(crc, &file, budget)?;
     let (table, fingerprint) = admitted_file::capture_verified(&mut file, |file| {
         let maximum = limits.map_or(admission::FILE_BYTES_MAX, |value| value.compressed_bytes);
         let size = admitted_file::file_size(file, maximum).map_err(admitted_file::refuse)?;
@@ -90,6 +84,19 @@ pub(super) fn admit(
         decode_profile: Some(profile),
         captured_file: Some(fingerprint),
     })
+}
+/// Checks a recorded file once, before its footer is parsed. Each later read checks the file's
+/// identity around it, so a write through the file system after this check refuses the read.
+fn admit_check(
+    crc: crate::engine::FileCrc,
+    file: &File,
+    budget: &Arc<ByteBudget>,
+) -> std::result::Result<(), AdmissionRefusal> {
+    crc.check_file(file, budget)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::OutOfMemory => AdmissionRefusal::Budget,
+            _ => admitted_file::refuse(error.into()),
+        })
 }
 fn admit_footer(
     file: &mut (impl Read + Seek),
