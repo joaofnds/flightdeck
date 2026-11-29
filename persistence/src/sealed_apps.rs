@@ -15,9 +15,12 @@ use crate::window_ticks::{WindowTick, WindowTicks};
 use crate::worker::{Derivation, Derive};
 use crate::{Error, Observation, Result, TableManifest};
 
+use reusable::Reusable;
+
 mod parts;
 mod predecessor;
 mod ranks;
+mod reusable;
 
 /// The run's programs the index holds, as many as the collector's dictionary of a run holds. A
 /// reader that derives a sealed minute's Apps by the App rule indexes as many, since the
@@ -90,18 +93,10 @@ impl Default for SealedApps {
 impl Derive for SealedApps {
     fn derive(&self, derivation: &Derivation<'_>) -> Result<Vec<TableManifest>> {
         let mut state = self.state.borrow_mut();
-        state.seed(derivation)?;
-        state.read(derivation.window)?;
+        let tables = state.derive(derivation);
+        state.window.put_away();
 
-        let mut tables = vec![ranks::encode(
-            &state.window,
-            &state.programs,
-            derivation.pending,
-        )?];
-        let parts = parts::encode(&state.window, &state.programs, derivation.pending);
-        tables.extend(derive_parts(parts, derivation)?);
-
-        Ok(tables)
+        tables
     }
 }
 
@@ -117,6 +112,22 @@ struct State {
 }
 
 impl State {
+    /// The ranks and the parts of the derivation's window.
+    fn derive(&mut self, derivation: &Derivation<'_>) -> Result<Vec<TableManifest>> {
+        self.seed(derivation)?;
+        self.read(derivation.window)?;
+
+        let mut tables = vec![ranks::encode(
+            &self.window,
+            &self.programs,
+            derivation.pending,
+        )?];
+        let parts = parts::encode(&self.window, &self.programs, derivation.pending);
+        tables.extend(derive_parts(parts, derivation)?);
+
+        Ok(tables)
+    }
+
     /// Puts the tick saved before the window where its first tick looks for its rates, unless this
     /// derivation read that tick itself. Whatever came before no longer follows, so the index
     /// starts again, and a full index refuses one window and not every one after it. A refusal
@@ -199,15 +210,16 @@ fn derive_parts(
 }
 
 /// The Apps of each tick of one window, as its tables keep them. A derivation reuses it from
-/// window to window.
+/// window to window, and puts its Apps and processes away between windows, since they are
+/// nearly all of its memory.
 #[derive(Default)]
 struct WindowApps {
     ticks: Vec<TickApps>,
     rankings: Vec<RankingRow>,
     /// Every tick's Apps end to end, in key order within a tick.
-    totals: Vec<Totals>,
+    totals: Reusable<Totals>,
     /// Every tick's processes end to end, in order of pid and unique id within a tick.
-    processes: Vec<ProcessTotals>,
+    processes: Reusable<ProcessTotals>,
     /// The rows of the parts table the window's ticks make.
     parts_rows: u64,
     /// The fewest rows the window's ticks can make, counted before any is read.
@@ -247,14 +259,26 @@ struct RankingRow {
 
 impl WindowApps {
     /// Empties the window for the ticks of the next, which make `parts_rows_least` rows of the
-    /// parts or more.
+    /// parts or more, and takes back the pages of its Apps and processes.
     fn start(&mut self, parts_rows_least: u64) {
+        self.totals.take_back();
+        self.processes.take_back();
+
         self.ticks.clear();
         self.rankings.clear();
-        self.totals.clear();
-        self.processes.clear();
+        self.totals.rows_mut().clear();
+        self.processes.rows_mut().clear();
         self.parts_rows = 0;
         self.parts_rows_least = parts_rows_least;
+    }
+
+    /// Empties the window, so nothing indexes the rows put away, and lets the kernel take back
+    /// the pages of its Apps and processes until the next window starts.
+    fn put_away(&mut self) {
+        self.ticks.clear();
+        self.rankings.clear();
+        self.totals.put_away();
+        self.processes.put_away();
     }
 
     /// Whether the window's ticks make more rows than the parts table keeps. A window whose
@@ -277,8 +301,10 @@ impl WindowApps {
         let totals_first = self.totals.len();
         let processes_first = self.processes.len();
         if !self.parts_full() {
-            self.totals.extend_from_slice(apps.totals());
-            self.processes.extend_from_slice(apps.processes());
+            self.totals.rows_mut().extend_from_slice(apps.totals());
+            self.processes
+                .rows_mut()
+                .extend_from_slice(apps.processes());
         }
         self.ticks.push(TickApps {
             observation: tick.observation,

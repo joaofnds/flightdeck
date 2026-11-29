@@ -360,6 +360,108 @@ fn derives_the_ranks_and_the_parts_of_a_window() {
 }
 
 #[test]
+fn seals_each_window_of_a_run_into_the_bytes_of_a_derivation_that_puts_nothing_away() {
+    // Goal: putting a window's Apps and processes away after its seal changes no byte of any
+    // table a later window seals.
+    // Method: derive two windows of one run through one derivation that puts its rows away and
+    // through one that never does, the second window of more processes than the first, so its
+    // rows grow past the room put away, and compare each table's bytes.
+    let mut run = Run::new();
+    let windows = [run.window(0, 200), run.window(1, 400)];
+    let putting_away = SealedApps::default();
+    let mut keeping = state();
+
+    let put_away = windows
+        .each_ref()
+        .map(|window| run.seal(window, |derivation| putting_away.derive(derivation)));
+    let kept = windows
+        .each_ref()
+        .map(|window| run.seal(window, |derivation| keeping.derive(derivation)));
+
+    assert_eq!(put_away, kept);
+}
+
+#[test]
+fn puts_the_processes_of_a_window_away_until_the_next_window_starts() {
+    // Goal: a window's processes leave the memory footprint once it seals and come back before
+    // the next window holds any.
+    // Method: derive a window of processes over many pages, ask the kernel about a page of them,
+    // then start the next window and ask again.
+    let mut run = Run::new();
+    let window = run.window(0, 400);
+    let derive = SealedApps::default();
+    run.seal(&window, |derivation| derive.derive(derivation));
+    let mut state = derive.state.borrow_mut();
+    let page = super::reusable::tests::first_whole_page(&state.window.processes);
+    assert!(state.window.ticks.is_empty());
+    assert!(!super::reusable::tests::page_is_charged(page));
+
+    state.window.start(0);
+
+    assert!(!super::reusable::tests::page_is_reusable(page));
+}
+
+/// A run of windows of one tick each, whose processes name a few programs, sealed into the
+/// pending directories of one recording.
+struct Run {
+    ring: Ring,
+    programs: [collector::ring::ProgramReference; 4],
+    recording: Pending,
+}
+
+impl Run {
+    fn new() -> Self {
+        let mut ring = Ring::with_process_capacity(512);
+        let programs = [
+            ring.intern(b"tool", None),
+            ring.intern(b"helper", Some(b"/Apps/Outer.app")),
+            ring.intern(b"browser", Some(b"/Apps/Browser.app")),
+            ring.intern(b"editor", Some(b"/Apps/Editor.app")),
+        ];
+        Self {
+            ring,
+            programs,
+            recording: Pending::new(),
+        }
+    }
+
+    /// Publishes the tick `run_tick` of `count` processes and stages its window.
+    fn window(&mut self, run_tick: u64, count: i32) -> Window {
+        let programs = self.programs;
+        let program = |pid: i32| programs[usize::try_from(pid).unwrap() % programs.len()];
+        let pids = 1..=count;
+        let processes: Vec<_> = pids
+            .clone()
+            .map(|pid| process(pid, 1000 * (run_tick + 1) + u64::try_from(pid).unwrap()))
+            .collect();
+        let identities: Vec<_> = pids
+            .map(|pid| identity(pid, UsageAvailability::Measured, program(pid)))
+            .collect();
+        self.ring
+            .publish(run_tick, &processes, &identities, &[], &[]);
+
+        let mut window = self.ring.stage(run_tick);
+        window.identity.run.recording = self.recording.1;
+        window
+    }
+
+    /// Derives `window` with `derive` into a pending directory of its own, and returns the bytes
+    /// of the ranks and of the parts it sealed.
+    fn seal(
+        &self,
+        window: &Window,
+        derive: impl FnOnce(&Derivation<'_>) -> crate::Result<Vec<crate::TableManifest>>,
+    ) -> [Vec<u8>; 2] {
+        let sealed = Pending::new();
+
+        derive(&derivation(window, &sealed.directory(), &self.recording.0)).unwrap();
+
+        ["app_ranks", "app_parts"]
+            .map(|table| std::fs::read(sealed.0.join(format!("{table}.parquet"))).unwrap())
+    }
+}
+
+#[test]
 fn removes_the_parts_a_window_failed_to_write() {
     // Goal: a window whose parts failed seals with its ranks and no partial parts table.
     // Method: leave a parts file in a pending directory and hand the derivation a failure.
