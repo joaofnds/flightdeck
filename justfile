@@ -117,6 +117,7 @@ clippy: sweep
     cargo clippy --locked --workspace --all-targets -- --deny warnings
     cargo clippy --locked -p persistence --all-targets --features kill-every-pair,long-recording -- --deny warnings
     cargo clippy --locked -p viewer --all-targets --features read-benchmark -- --deny warnings
+    cargo clippy --locked -p persister --features event-capacity --test event_stream -- --deny warnings
 
 # Test the root workspace.
 test: sweep
@@ -125,7 +126,6 @@ test: sweep
 
 # Opt-in optimized maximum native event fidelity and worker resource observations.
 test-event-capacity: sweep
-    cargo clippy --locked -p persister --features event-capacity --test event_stream -- --deny warnings
     cargo build --release --locked -p collector -p persister --bin collector --bin recorder --bin persister
     cargo test --release --locked -p persister --features event-capacity --test event_stream -- --include-ignored --no-capture --test-threads=1
 

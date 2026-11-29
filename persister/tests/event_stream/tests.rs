@@ -422,18 +422,19 @@ impl Candidate {
                     .read_to_string(&mut log)
                     .unwrap();
                 assert!(log.len() <= 1024 * 1024);
+                let finished = reaped.finished.unwrap();
                 eprintln!(
                     "event_stream binary={} root={} status={} child_wall_ns={} child_cpu_ns={} \
                     resident_bytes_max={} final_footprint={:?}\n{log}",
                     binary.display(),
                     self.root.display(),
-                    reaped.finished.status,
+                    finished.status,
                     elapsed.as_nanos(),
-                    reaped.finished.cpu_ns,
-                    reaped.finished.resident_bytes_max,
+                    finished.cpu_ns,
+                    finished.resident_bytes_max,
                     reaped.footprint,
                 );
-                assert!(reaped.finished.successful());
+                assert!(finished.successful());
                 let footprint = reaped.footprint.unwrap();
                 assert!(footprint.footprint_bytes_max <= collector::u64_from_usize(MEMORY_BYTES));
                 return;
