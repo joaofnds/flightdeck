@@ -5,7 +5,7 @@ use gpui::{Context, SharedString};
 use super::timings::{HoverTiming, HoverTimings};
 use super::{HeldSecond, Origin, Preview, Target};
 use crate::live_dashboard::{ChartHover, LiveDashboard, Picker};
-use crate::live_source::{PointsKeeping, Snapshot, Update};
+use crate::live_source::{ExactInspection, PointsKeeping, Snapshot, Update};
 
 #[cfg(test)]
 #[path = "live_hover_input_tests.rs"]
@@ -230,14 +230,23 @@ impl LiveDashboard {
         // reads a second only by the reading that names it, which a second the View lacks has
         // none of until the page's readings hold their points again. So the hover asks for the
         // page first and waits for it, and a gap there costs one page read.
-        if reader_rested || preview.target.identity.is_none() {
+        let exact_inspection = if reader_rested {
+            None
+        } else {
+            ExactInspection::of(
+                preview.target.second,
+                preview.target.identity.as_ref(),
+                &preview.request,
+            )
+        };
+        let Some(exact_inspection) = exact_inspection else {
             if !self.reply_pending {
                 self.request_reading();
             }
             return;
-        }
+        };
 
-        match self.worker.inspect(preview.request.clone()) {
+        match self.worker.inspect(exact_inspection) {
             Ok(generation) => {
                 preview.generation = Some(generation);
                 self.preview_submissions += 1;

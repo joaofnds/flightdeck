@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Harness, Input, SourceLayout, count, request, source};
 use crate::live_dashboard::ROUTES;
+use crate::live_source::tests::exact_inspection_of;
 use crate::live_source::{Request, Snapshot, Update, Worker};
 
 #[test]
@@ -219,8 +220,10 @@ fn every_page_hovering_a_second_shows_what_the_saved_route_shows() {
         hover.load_app_attribution_history = false;
         hover.load_process_history = false;
         hover.earlier = crate::live_source::Earlier::Skip;
-        let live = pages.harness.inspect_request(hover.clone()).unwrap();
-        let saved = pages.saved(hover.clone(), Worker::inspect);
+        let live = pages.harness.inspect_request(&hover).unwrap();
+        let saved = pages.saved(hover.clone(), |worker, request| {
+            worker.inspect(exact_inspection_of(&request))
+        });
 
         assert_eq!(
             shown(route, &hover, live),
@@ -459,12 +462,11 @@ fn inspecting_a_second_the_stores_context_leaves_out_reads_the_saved_minutes() {
     finished_page(&mut pages.live, request("memory"));
     let mut inspection = OlderPages::held("memory");
     inspection.identity = Some(identity.clone());
-    inspection.load_resident_history = false;
-    inspection.load_app_attribution_history = false;
-    inspection.load_process_history = false;
-    inspection.earlier = crate::live_source::Earlier::Skip;
 
-    let generation = pages.live.inspect(inspection).unwrap();
+    let generation = pages
+        .live
+        .inspect(exact_inspection_of(&inspection))
+        .unwrap();
     let inspected = finished_generation(&mut pages.live, generation);
 
     assert_eq!(inspected.selection["selected"], identity);

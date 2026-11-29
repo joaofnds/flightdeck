@@ -65,6 +65,28 @@ pub struct Request {
     pub executable: Option<String>,
 }
 
+/// A read of the observation a reading names at its second alone, on a page, which keeps the
+/// context the last request read.
+pub struct ExactInspection {
+    second: u64,
+    identity: Value,
+    page: Request,
+}
+
+impl ExactInspection {
+    /// The read of the observation `identity` names at `second` on `page`'s page, or none where
+    /// no reading names one there, which leaves that second to a read of the page.
+    pub fn of(second: u64, identity: Option<&Value>, page: &Request) -> Option<Self> {
+        let identity = identity?.clone();
+
+        Some(Self {
+            second,
+            identity,
+            page: page.clone(),
+        })
+    }
+}
+
 /// What draws the page's chart by App: the worker's reading, or the Store's View the window
 /// draws it from, which leaves the reading no App history of that chart to build. A page that
 /// draws no chart by App, as Network, names the View while it shows the charts it drew from one.
@@ -608,17 +630,22 @@ impl Worker {
         self.submit(request, Context::Select)
     }
 
-    /// Reads the observation `request` names at its second alone, keeping the context the last
-    /// request read, so a hover shows its second without rebuilding the 900 seconds around it.
-    /// The snapshot carries the second's readings and none of the histories over a context,
-    /// since a history read over the kept context would mix it with the inspected second.
-    pub fn inspect(&mut self, request: Request) -> Result<u64, String> {
-        assert!(request.second.is_some());
-        assert!(request.identity.is_some());
-        assert!(!request.load_resident_history);
-        assert!(!request.load_app_attribution_history);
-        assert!(!request.load_process_history);
-        assert_eq!(request.earlier, Earlier::Skip);
+    /// Reads the observation `exact_inspection` names at its second alone, keeping the context
+    /// the last request read, so a hover shows its second without rebuilding the 900 seconds
+    /// around it. The snapshot carries the second's readings and none of the histories over a
+    /// context or the older tail its page loads, since those read over the kept context would mix
+    /// it with the inspected second.
+    pub fn inspect(&mut self, exact_inspection: ExactInspection) -> Result<u64, String> {
+        let request = Request {
+            second: Some(exact_inspection.second),
+            identity: Some(exact_inspection.identity),
+            load_resident_history: false,
+            load_app_attribution_history: false,
+            load_process_history: false,
+            earlier: Earlier::Skip,
+            ..exact_inspection.page
+        };
+
         self.submit(request, Context::Keep)
     }
 

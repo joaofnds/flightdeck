@@ -8,7 +8,7 @@ use collector::ring::{
 use serde_json::json;
 
 use super::SealedRecording;
-use crate::live_source::{AppKey, Request};
+use crate::live_source::{AppKey, Request, Worker};
 
 #[test]
 fn real_named_process_worker_preserves_scope_and_exact_same_second_history() {
@@ -121,15 +121,18 @@ fn real_named_process_preview_retains_context_without_reloading_the_group() {
 fn an_apps_hover_read_brings_the_apps_detail_without_its_history() {
     // Goal: a hover on the Apps page reads the hovered second's App detail and leaves the App's
     // history unread, since the page's charts already hold it.
-    // Method: read the second of three saved observations of a named App as a hover's read
-    // asks for it, through the worker over a real sealed recording.
+    // Method: read the page of a named App at the second of three saved observations, which
+    // loads its process history, then read that second through the page's request as a hover's
+    // read asks for it, through the worker over a sealed recording the user opened.
     let recording = named_recording();
-    let mut request = named_request();
-    request.load_resident_history = false;
-    request.load_app_attribution_history = false;
-    request.load_process_history = false;
+    let request = named_request();
+    let mut worker = Worker::start_recorded(recording.root.clone()).unwrap();
+    SealedRecording::read_through(&mut worker, request.clone(), Worker::request).unwrap();
 
-    let snapshot = recording.inspect(request).unwrap();
+    let snapshot = SealedRecording::read_through(&mut worker, request, |worker, request| {
+        worker.inspect(super::exact_inspection_of(&request))
+    })
+    .unwrap();
 
     assert_eq!(snapshot.selection["selected"]["publication"], 2);
     let detail = snapshot.detail.as_deref().unwrap();

@@ -177,11 +177,7 @@ impl Sequence {
             .as_u64()
             .map(|wall| wall / 1_000_000_000);
         exact.identity = Some(snapshot.selection["selected"].clone());
-        exact.load_resident_history = false;
-        exact.load_app_attribution_history = false;
-        exact.load_process_history = false;
-        exact.earlier = crate::live_source::Earlier::Skip;
-        self.harness.inspect_request(exact).unwrap()
+        self.harness.inspect_request(&exact).unwrap()
     }
 
     fn select_at(

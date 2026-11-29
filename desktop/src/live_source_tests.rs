@@ -87,6 +87,45 @@ fn a_chart_request_carries_the_older_tail_and_a_hover_request_does_not() {
 }
 
 #[test]
+fn an_exact_inspection_reads_none_of_the_histories_or_the_older_tail_its_page_loads() {
+    // Goal: a read of one observation at its second carries none of the histories over a
+    // context or the older tail, which would mix the kept context with that second. Method:
+    // read a page of a sealed recording the user opened, which loads every history and the older
+    // tail, then inspect its newest second through that page's request, as a hover over the page
+    // does.
+    let recording = SealedRecording::with_an_older_minute();
+    let mut page = SealedRecording::request();
+    page.earlier = crate::live_source::Earlier::Load;
+    let mut worker = Worker::start_recorded(recording.root.clone()).unwrap();
+    SealedRecording::read_through(&mut worker, page.clone(), Worker::request).unwrap();
+    let mut hover = page;
+    hover.second = Some(2200);
+    hover.identity = Some(json!({"run":"00000000000000010000000000000002",
+        "boot":"00000000000000030000000000000004", "publication":2}));
+
+    let snapshot = SealedRecording::read_through(&mut worker, hover, |worker, request| {
+        worker.inspect(exact_inspection_of(&request))
+    })
+    .unwrap();
+
+    assert_eq!(snapshot.selection["selected"]["publication"], 2);
+    assert!(snapshot.selection.get("earlier_trends").is_none());
+    assert!(snapshot.resident_history.is_none());
+    assert!(snapshot.overview_app_histories.is_none());
+}
+
+#[test]
+fn a_second_no_reading_names_makes_no_exact_inspection() {
+    // Goal: a second no reading names reaches the reader only as a page's read, never as a read
+    // of an observation. Method: build an exact inspection of a second with no observation.
+    let request = SealedRecording::request();
+
+    let exact_inspection = ExactInspection::of(1001, None, &request);
+
+    assert!(exact_inspection.is_none());
+}
+
+#[test]
 fn a_reading_that_drops_its_points_lets_go_of_its_older_tail() {
     // Goal: a reading whose page is left holds none of the older tail, which the page's next
     // reading brings again. Method: read a recording with a minute sealed long before its newest
@@ -1631,9 +1670,6 @@ fn a_hover_read_brings_its_second_alone_and_keeps_the_context() {
     request.second = Some(1001);
     request.identity = Some(json!({"run":"00000000000000010000000000000002",
         "boot":"00000000000000030000000000000004", "publication":2}));
-    request.load_resident_history = false;
-    request.load_app_attribution_history = false;
-    request.load_process_history = false;
 
     let snapshot = recording.inspect(request).unwrap();
 
@@ -1660,6 +1696,16 @@ fn a_sealed_recording_leaves_a_missing_second_empty() {
     assert_eq!(snapshot.selection["second"], 1001);
     assert!(snapshot.selection["selected"].is_null());
     assert!(snapshot.selection["summary"].is_null());
+}
+
+/// The exact inspection of the observation `request` names at its second, which every request
+/// a test inspects names.
+pub(crate) fn exact_inspection_of(request: &Request) -> ExactInspection {
+    let second = request
+        .second
+        .expect("an inspected request names its second");
+    ExactInspection::of(second, request.identity.as_ref(), request)
+        .expect("an inspected request names its observation")
 }
 
 /// The run of the first minute `seal_minutes_into` saves, each later minute of the run after the
@@ -1919,7 +1965,9 @@ impl SealedRecording {
 
     /// Reads `request` as a hover's read of its second alone.
     fn inspect(&self, request: Request) -> Result<Box<super::Snapshot>, String> {
-        self.read_with(request, Worker::inspect)
+        self.read_with(request, |worker, request| {
+            worker.inspect(exact_inspection_of(&request))
+        })
     }
 
     fn read_with(
@@ -2003,8 +2051,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{
-    Request, Shared, Update, Worker, app_key_bytes, identity_signature, identity_validate,
-    selection_alternative, worker_pause_for, worker_publish,
+    ExactInspection, Request, Shared, Update, Worker, app_key_bytes, identity_signature,
+    identity_validate, selection_alternative, worker_pause_for, worker_publish,
 };
 
 #[test]

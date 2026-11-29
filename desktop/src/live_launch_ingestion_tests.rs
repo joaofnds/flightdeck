@@ -171,8 +171,14 @@ impl Harness {
         panic!("the Store's context never reached publication {publication}");
     }
 
-    fn inspect_request(&mut self, request: Request) -> Result<Box<Snapshot>, String> {
-        let generation = self.backend.as_mut().unwrap().worker.inspect(request)?;
+    fn inspect_request(&mut self, request: &Request) -> Result<Box<Snapshot>, String> {
+        let exact_inspection = crate::live_source::tests::exact_inspection_of(request);
+        let generation = self
+            .backend
+            .as_mut()
+            .unwrap()
+            .worker
+            .inspect(exact_inspection)?;
         self.wait(generation)
     }
 
@@ -666,11 +672,7 @@ fn preserves_pinned_hover_and_resumed_outputs_beside_the_live_store() {
     pinned.identity = Some(identity);
 
     let selected = harness.read_request(pinned.clone()).unwrap();
-    pinned.load_resident_history = false;
-    pinned.load_app_attribution_history = false;
-    pinned.load_process_history = false;
-    pinned.earlier = crate::live_source::Earlier::Skip;
-    let hovered = harness.inspect_request(pinned).unwrap();
+    let hovered = harness.inspect_request(&pinned).unwrap();
     let resumed = harness.read("overview");
     let view = harness.view();
     harness.teardown();

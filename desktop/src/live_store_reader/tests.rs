@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::live_dashboard::input_tests::source_mode::LiveRecording;
+use crate::live_source::tests::exact_inspection_of;
 use crate::live_source::{Earlier, Request, Snapshot, Update, Worker};
 
 #[path = "lifecycle_tests.rs"]
@@ -228,7 +229,10 @@ fn inspect_primary(
     inspection.second = Some(second);
     let publication = identity["publication"].clone();
     inspection.identity = Some(identity);
-    let generation = harness.worker.inspect(inspection).unwrap();
+    let generation = harness
+        .worker
+        .inspect(exact_inspection_of(&inspection))
+        .unwrap();
     hold.release();
     drop(hold);
     let inspected = harness.ready_strict();
@@ -275,7 +279,10 @@ fn a_kept_refresh_waits_for_a_store_behind_the_newest_reading() {
     inspection.second = Some(1063);
     inspection.identity = Some(primary.selection["selected"].clone());
 
-    let generation = harness.worker.inspect(inspection).unwrap();
+    let generation = harness
+        .worker
+        .inspect(exact_inspection_of(&inspection))
+        .unwrap();
     hold.release();
     drop(hold);
 
@@ -365,7 +372,10 @@ fn an_inspected_overview_reading_needs_no_store_caught_up() {
     inspection.second = Some(older["wall_ns"].as_u64().unwrap() / 1_000_000_000);
     inspection.identity = Some(older);
 
-    harness.worker.inspect(inspection).unwrap();
+    harness
+        .worker
+        .inspect(exact_inspection_of(&inspection))
+        .unwrap();
 
     let inspected = harness.ready_strict();
     assert_eq!(inspected.selection["selected"]["publication"], 1);
@@ -593,7 +603,10 @@ mod when_a_reading_reads_no_app_history {
         let mut inspection = request("memory");
         inspection.second = page.selection["second"].as_u64();
         inspection.identity = Some(page.selection["selected"].clone());
-        harness.worker.inspect(inspection).unwrap();
+        harness
+            .worker
+            .inspect(exact_inspection_of(&inspection))
+            .unwrap();
 
         let inspected = harness.ready();
 
@@ -780,7 +793,7 @@ mod the_top_apps_of_each_second {
             "boot": "00000000000000000000000000000001",
             "publication": 1,
         }));
-        harness.worker.inspect(hover).unwrap();
+        harness.worker.inspect(exact_inspection_of(&hover)).unwrap();
         answered(&mut harness);
 
         let (second, _) = cpu_ranks(&mut harness);

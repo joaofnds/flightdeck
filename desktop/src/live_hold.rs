@@ -6,7 +6,7 @@ use gpui::Context;
 
 use super::LiveDashboard;
 use crate::live_hover::{HeldSecond, Origin, Preview, Target};
-use crate::live_source::{Request, Update};
+use crate::live_source::{ExactInspection, Request, Update};
 
 /// The held second's reading, and where the charts were drawn when it was held.
 pub(crate) struct Hold {
@@ -89,20 +89,29 @@ impl LiveDashboard {
         if rested && hold.reading.complete {
             return;
         }
-        if page_unread || rested || hold.reading.target.identity.is_none() {
-            self.request_reading();
+        let reading = &hold.reading;
+        let exact_inspection = if page_unread || rested {
+            None
         } else {
-            self.hold_read();
+            ExactInspection::of(
+                reading.target.second,
+                reading.target.identity.as_ref(),
+                &reading.request,
+            )
+        };
+        match exact_inspection {
+            Some(exact_inspection) => self.hold_read(exact_inspection),
+            None => self.request_reading(),
         }
     }
 
-    /// Asks the reader for the held second's readings.
-    fn hold_read(&mut self) {
+    /// Asks the reader for the held second's readings, through `exact_inspection`.
+    fn hold_read(&mut self, exact_inspection: ExactInspection) {
         let Some(hold) = &mut self.hold else {
             unreachable!("only a hold reads its second");
         };
 
-        match self.worker.inspect(hold.reading.request.clone()) {
+        match self.worker.inspect(exact_inspection) {
             Ok(generation) => hold.reading.generation = Some(generation),
             Err(error) => {
                 hold.reading.failure = Some(error);
@@ -152,11 +161,16 @@ impl LiveDashboard {
             return;
         }
 
-        if hold.reading.target.identity.is_none() {
+        let reading = &hold.reading;
+        let Some(exact_inspection) = ExactInspection::of(
+            reading.target.second,
+            reading.target.identity.as_ref(),
+            &reading.request,
+        ) else {
             hold.reading.complete = true;
             return;
-        }
-        self.hold_read();
+        };
+        self.hold_read(exact_inspection);
     }
 
     /// Whether `update` answers the hold's read of its second.

@@ -100,10 +100,8 @@ fn commands(probe: &mut Probe, route: &str, expected: &Value) {
                 observations: &step["kept_observations"],
             })
             .unwrap();
-            request.load_resident_history = false;
-            request.load_app_attribution_history = false;
-            request.load_process_history = false;
-            probe.worker.inspect(request).unwrap()
+            let exact_inspection = crate::live_source::tests::exact_inspection_of(&request);
+            probe.worker.inspect(exact_inspection).unwrap()
         } else {
             if words[0] == "cancel" {
                 cancel_running(&mut probe.worker, request)
