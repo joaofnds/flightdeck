@@ -257,10 +257,15 @@ impl Fixture {
     }
 
     fn clocks(&self, connection: &Engine, output: &mut Vec<(u64, u64)>) {
+        let ticks = connection
+            .parquet_source(
+                &self.table("ticks"),
+                persistence::engine::FileCrc::unsealed(),
+            )
+            .unwrap();
         let frame = connection
             .query(&format!(
-                "SELECT continuous_ns,awake_ns FROM read_parquet('{}') ORDER BY publication",
-                self.table("ticks").to_str().unwrap(),
+                "SELECT continuous_ns,awake_ns FROM {ticks} ORDER BY publication"
             ))
             .unwrap();
         assert_eq!(frame.height(), 2);

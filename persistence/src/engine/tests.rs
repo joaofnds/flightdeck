@@ -312,3 +312,88 @@ fn native_cancellation_plan(
     .unwrap()
     .without_optimizations()
 }
+
+/// One test for each place a statement can name a table function.
+macro_rules! table_function_refusal {
+    ($name:ident, $sql:literal) => {
+        #[test]
+        fn $name() {
+            // Goal: SQL never reads a file the engine did not admit and check.
+            // Method: plan a statement that names a table function, over a path that is not there.
+            let engine = Engine::new();
+            engine
+                .register(
+                    "ticks",
+                    DataFrame::new(1, vec![Column::new("a".into(), [1_u64])]).unwrap(),
+                )
+                .unwrap();
+
+            let refused = engine.plan($sql);
+
+            assert!(matches!(refused, Err(Error::Bound("SQL table function"))));
+        }
+    };
+}
+
+table_function_refusal!(
+    a_table_function_in_from_is_refused,
+    "SELECT * FROM read_parquet('/nonexistent.parquet')"
+);
+table_function_refusal!(
+    a_table_function_in_a_join_is_refused,
+    "SELECT * FROM ticks JOIN read_parquet('/nonexistent.parquet') AS t ON ticks.a = t.a"
+);
+table_function_refusal!(
+    a_table_function_in_a_subquery_is_refused,
+    "SELECT * FROM (SELECT * FROM read_parquet('/nonexistent.parquet'))"
+);
+table_function_refusal!(
+    a_table_function_under_a_qualified_name_is_refused,
+    "SELECT * FROM read_parquet.x('/nonexistent.parquet')"
+);
+table_function_refusal!(
+    a_table_function_in_capitals_is_refused,
+    "SELECT * FROM READ_PARQUET('/nonexistent.parquet')"
+);
+table_function_refusal!(
+    a_table_function_of_a_feature_left_out_is_refused,
+    "SELECT * FROM read_csv('/nonexistent.csv')"
+);
+
+#[test]
+fn a_statement_over_registered_tables_plans() {
+    // Goal: the refusal of table functions leaves the engine's own statements alone.
+    // Method: plan a statement with a common table expression over a registered table.
+    let engine = Engine::new();
+    engine
+        .register(
+            "ticks",
+            DataFrame::new(1, vec![Column::new("a".into(), [1_u64])]).unwrap(),
+        )
+        .unwrap();
+
+    let planned = engine.plan("WITH t AS (SELECT a FROM ticks) SELECT * FROM t");
+
+    assert!(planned.is_ok());
+}
+
+#[test]
+fn polars_dispatches_no_table_function_the_engine_does_not_name() {
+    // Goal: of the names the engine refuses, Polars dispatches read_parquet alone, and a name
+    // outside them is no table function, so a feature change that compiles another in fails here.
+    // Method: call each name with no arguments through a context of Polars' own, which tells a
+    // function it dispatches from a name it does not without reading a file.
+    let refusal = |function: &str| {
+        let mut context = polars::sql::SQLContext::new();
+        let result = context.execute(&format!("SELECT * FROM {function}()"));
+        result.err().unwrap().to_string()
+    };
+
+    let unsupported = "not a supported table function";
+    for function in super::TABLE_FUNCTIONS {
+        let dispatched = !refusal(function).contains(unsupported);
+
+        assert_eq!(dispatched, function == "read_parquet", "{function}");
+    }
+    assert!(refusal("read_flightdeck").contains(unsupported));
+}

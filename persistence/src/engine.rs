@@ -41,6 +41,28 @@ pub use scan::scan;
 pub use sources::PARQUET_SOURCES_MAX;
 pub use startup::{THREAD_DEFAULTS, ThreadCounts, initialize_process, initialize_process_with};
 
+/// The table functions polars-sql dispatches, which read the file a statement names. It compiles
+/// in only those of the features the workspace enables, `read_parquet` among them, and the engine
+/// refuses all four, so enabling another feature reads no file either.
+const TABLE_FUNCTIONS: [&str; 4] = ["read_csv", "read_ipc", "read_json", "read_parquet"];
+
+/// Refuses `sql` where any part of any relation's name, in any FROM, join or subquery, is a table
+/// function's. polars-sql dispatches a relation with arguments on its first part and lowercases
+/// it, and a name's last part alone would let `read_parquet.x('<path>')` through, so every part
+/// is checked.
+fn plan_table_functions(sql: &str) -> Result<()> {
+    let relations = polars::sql::extract_table_identifiers(sql, true, false)?;
+    for relation in &relations {
+        for part in relation.split('.') {
+            if TABLE_FUNCTIONS.contains(&part.to_lowercase().as_str()) {
+                return Err(Error::Bound("SQL table function"));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub struct Engine {
     context: Mutex<SQLContext>,
     execution: Mutex<()>,
@@ -130,8 +152,11 @@ impl Engine {
         Ok(relation)
     }
 
+    /// Plans `sql`, refusing a statement that names a SQL table function, since that reads a file
+    /// no admission and no CRC check has seen.
     pub fn plan(&self, sql: &str) -> Result<LazyFrame> {
         crate::work::record(|counts| counts.sql_plans += 1);
+        plan_table_functions(sql)?;
         Ok(self
             .context
             .lock()
