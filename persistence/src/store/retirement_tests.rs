@@ -959,3 +959,56 @@ fn a_window_whose_ticks_are_gone_goes_whole() {
     assert_eq!(oldest, second_oldest);
     assert_eq!(windows, 2);
 }
+
+#[test]
+fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
+    // Goal: an expired window whose ticks changed after its seal, on a clock that did not step,
+    // is refused where removal reads its ticks, decoding none of them, and goes whole, so no name
+    // of its readings is left in the trees.
+    // Method: change one byte of the oldest of three windows' ticks in place, read them as
+    // removal does, remove that window, and list the clock's whole range.
+    let mut fixture = Fixture::new(false);
+    let store = retirement_store(&fixture);
+    retirement_windows(&mut fixture, &store, 3);
+    let places = retirement_places(&fixture);
+    let catalog =
+        crate::canonical::catalog::Catalog::open(&fixture.root, &registration_budget()).unwrap();
+    let mut work = ReadWork::default();
+    let second_oldest = catalog.windows_of(&fixture.run, &mut work).unwrap()[1].publication_first;
+    let raw = retirement_raw_of(&fixture, places[0]);
+    let ticks = raw.join("ticks.parquet");
+    let mut bytes = fs::read(&ticks).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x40;
+    fs::write(&ticks, bytes).unwrap();
+    let metadata =
+        crate::canonical::CanonicalMetadata::read(&mut File::open(raw.join("metadata")).unwrap())
+            .unwrap();
+    let crate::canonical::metadata::Body::Ordinary(manifest) = &metadata.body else {
+        panic!("an ordinary window");
+    };
+    let mut read_work = ReadWork::default();
+
+    let read = crate::canonical::rows::observation_keys(
+        &PrivateDirectory::open(&raw).unwrap(),
+        &metadata,
+        manifest.table_crc("ticks").unwrap(),
+        &registration_budget(),
+        &mut read_work,
+        None,
+    );
+    let removed = retirement_pass(
+        &fixture,
+        &store,
+        &[],
+        retirement_clock_keeping(places[1] + 1),
+    )
+    .unwrap();
+
+    // The refusal of changed bytes comes before admission parses the footer, so none decoded.
+    assert!(matches!(&read, Err(error) if crate::engine::changed_after_seal(error)));
+    assert_eq!(removed, 1);
+    let oldest = catalog.oldest_known(&mut work).unwrap().unwrap();
+    assert_eq!(oldest.publication, second_oldest);
+    assert_eq!(catalog.windows_in(0, u64::MAX, &mut work).unwrap().len(), 2);
+}
