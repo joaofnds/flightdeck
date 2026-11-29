@@ -434,7 +434,7 @@ fn a_run_saved_by_the_drain_limit_ends_stopped() {
 const DRAIN_START_NS: u64 = 1_000_000_000_000;
 
 fn drain_limit_ns() -> u64 {
-    u64::try_from(recording::DRAIN_LIMIT.as_nanos()).unwrap()
+    u64::try_from(recording::RECORDER_DRAIN_LIMIT.as_nanos()).unwrap()
 }
 
 struct DrainRoot(PathBuf);

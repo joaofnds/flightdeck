@@ -33,11 +33,19 @@ pub(super) fn exited(pid: i32) -> io::Result<bool> {
             )
         };
         if result == 0 {
-            let pid_bytes = info.0[1].to_ne_bytes();
-            let si_code =
-                i32::from_ne_bytes([pid_bytes[0], pid_bytes[1], pid_bytes[2], pid_bytes[3]]);
-            let si_pid =
-                i32::from_ne_bytes([pid_bytes[4], pid_bytes[5], pid_bytes[6], pid_bytes[7]]);
+            let code_and_pid_bytes = info.0[1].to_ne_bytes();
+            let si_code = i32::from_ne_bytes([
+                code_and_pid_bytes[0],
+                code_and_pid_bytes[1],
+                code_and_pid_bytes[2],
+                code_and_pid_bytes[3],
+            ]);
+            let si_pid = i32::from_ne_bytes([
+                code_and_pid_bytes[4],
+                code_and_pid_bytes[5],
+                code_and_pid_bytes[6],
+                code_and_pid_bytes[7],
+            ]);
             let signal_bytes = info.0[0].to_ne_bytes();
             let si_signo = i32::from_ne_bytes([
                 signal_bytes[0],

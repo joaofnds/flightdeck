@@ -2,8 +2,6 @@
 mod native;
 
 use std::io;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -87,13 +85,6 @@ impl Finished {
 }
 
 impl Persister {
-    /// Runs only at startup; sampling never starts a replacement process.
-    pub fn spawn(executable: &Path, recording: &Path, timebase: Timebase) -> io::Result<Self> {
-        let mut command = Command::new(executable);
-        command.arg("--recording").arg(recording).process_group(0);
-        Self::spawn_command(&mut command, timebase)
-    }
-
     /// Starts a caller-configured child and takes responsibility for its final wait4.
     pub fn spawn_command(command: &mut Command, timebase: Timebase) -> io::Result<Self> {
         let mut child = command.spawn()?;

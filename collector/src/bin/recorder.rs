@@ -54,16 +54,16 @@ const STEP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How often, and how many times, a recorder that gives up a stop looks for the workers it
 /// ended to have exited.
-const GIVE_UP_POLL: Duration = Duration::from_millis(10);
-const GIVE_UP_POLLS: u32 = 200;
+const GIVE_UP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const GIVE_UP_POLL_COUNT: u32 = 200;
 // Its first drain step and the step that gives up each come up to a step late, and reaping the
 // ended workers fits in what is left of the margin.
 const _: () = assert!(
     STEP_INTERVAL
         .saturating_mul(2)
-        .saturating_add(GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS))
+        .saturating_add(GIVE_UP_POLL_INTERVAL.saturating_mul(GIVE_UP_POLL_COUNT))
         .as_millis()
-        <= recording::DRAIN_EXIT_MARGIN.as_millis()
+        <= recording::RECORDER_DRAIN_EXIT_MARGIN.as_millis()
 );
 
 struct Worker {
@@ -137,7 +137,7 @@ struct Locks {
 impl Supervisor {
     fn step(&mut self, now: u64) -> io::Result<bool> {
         match self.step_supervise(now) {
-            Err(error) if self.stopping() => Err(self.step_give_up(&error)),
+            Err(error) if self.stop_underway() => Err(self.step_give_up(&error)),
             result => result,
         }
     }
@@ -148,7 +148,7 @@ impl Supervisor {
         {
             self.reporter.control().request_stop()?;
         }
-        let persister_exit = self.step_reap(now)?;
+        let persister_exit = self.step_supervise_reap(now)?;
         let collector_locked = FileLock::held(&self.options.root.join("collector.lock"))?;
         let persister_locked = FileLock::held(&self.options.root.join("persister.lock"))?;
         let collector = observed(self.reporter.control(), Role::Collector)?;
@@ -188,8 +188,8 @@ impl Supervisor {
             && collector
                 .as_ref()
                 .is_some_and(|health| health.state == State::Stopped);
-        let stopping = self.stopping();
-        self.step_costs(collector.as_ref(), persister.as_ref())?;
+        let stopping = self.stop_underway();
+        self.step_supervise_costs(collector.as_ref(), persister.as_ref())?;
         self.advance(&Step {
             now,
             collector,
@@ -219,7 +219,7 @@ impl Supervisor {
 
     fn step_give_up_reap(&mut self) -> String {
         let timebase = self.costs.timebase();
-        for _poll in 0..GIVE_UP_POLLS {
+        for _poll in 0..GIVE_UP_POLL_COUNT {
             for worker in [&mut self.acquisition, &mut self.persistence] {
                 if let Err(error) = worker.reap(timebase) {
                     return format!(", and reaping them failed: {error}");
@@ -228,7 +228,7 @@ impl Supervisor {
             if self.acquisition.child.is_none() && self.persistence.child.is_none() {
                 return String::new();
             }
-            std::thread::sleep(GIVE_UP_POLL);
+            std::thread::sleep(GIVE_UP_POLL_INTERVAL);
         }
         let unreaped: Vec<String> = [&self.acquisition, &self.persistence]
             .into_iter()
@@ -238,11 +238,13 @@ impl Supervisor {
         format!(
             ", and {} had not exited {} s later",
             unreaped.join(" and "),
-            GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS).as_secs()
+            GIVE_UP_POLL_INTERVAL
+                .saturating_mul(GIVE_UP_POLL_COUNT)
+                .as_secs()
         )
     }
 
-    fn step_reap(&mut self, now: u64) -> io::Result<Option<ExitStatus>> {
+    fn step_supervise_reap(&mut self, now: u64) -> io::Result<Option<ExitStatus>> {
         let collector_exit = self.acquisition.reap(self.costs.timebase())?;
         let persister_exit = self.persistence.reap(self.costs.timebase())?;
         if let Some(status) = collector_exit {
@@ -260,7 +262,7 @@ impl Supervisor {
         Ok(persister_exit)
     }
 
-    fn step_costs(
+    fn step_supervise_costs(
         &mut self,
         collector: Option<&Health>,
         persister: Option<&Health>,
@@ -335,7 +337,7 @@ impl Supervisor {
             self.reporter.control().request_stop()?;
         }
         self.reporter.set_state(State::Stopping)?;
-        let started_ns = *self.drain_started_ns.get_or_insert(step.now);
+        let drain_started_ns = *self.drain_started_ns.get_or_insert(step.now);
         let persistence_idle = !step.persisting && self.persistence.idle() && !step.locks.persister;
         let workers_idle = persistence_idle
             && !step.collecting
@@ -354,17 +356,17 @@ impl Supervisor {
             self.reporter.set_state(State::Stopped)?;
             return Ok(true);
         }
-        let drained_ns = step.now.checked_sub(started_ns).ok_or_else(|| {
+        let drained_ns = step.now.checked_sub(drain_started_ns).ok_or_else(|| {
             io::Error::other("the recorder's clock went back while it waited to stop")
         })?;
-        if Duration::from_nanos(drained_ns) >= recording::DRAIN_LIMIT {
+        if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
                     "stopped waiting for {} to be saved after {} s, so the readings not yet \
                      saved wait in ring {} for the next recorder, or are lost at a reboot",
                     self.options.root.display(),
-                    recording::DRAIN_LIMIT.as_secs(),
+                    recording::RECORDER_DRAIN_LIMIT.as_secs(),
                     self.options.ring
                 ),
             ));
@@ -381,7 +383,7 @@ impl Supervisor {
         Ok(false)
     }
 
-    fn stopping(&self) -> bool {
+    fn stop_underway(&self) -> bool {
         self.reporter.control().stopping() || self.finished
     }
 

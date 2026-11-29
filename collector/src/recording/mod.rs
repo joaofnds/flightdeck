@@ -21,31 +21,24 @@ pub const BUILD: u64 = include!(concat!(env!("OUT_DIR"), "/build"));
 /// How long a collector may take to finish once asked to stop, after which it is ended, so a
 /// collector still finishing lets go of its recording within this many seconds.
 pub const STOP_LIMIT_SECONDS: u32 = 150;
+/// `STOP_LIMIT_SECONDS` as a duration.
+pub const STOP_LIMIT: Duration = Duration::from_secs(1).saturating_mul(STOP_LIMIT_SECONDS);
 
 /// How long a recorder asked to stop waits, from its first drain step, for its run to be saved,
 /// after which it ends the workers it started and exits, so a quit ends before the app ends it.
-pub const DRAIN_LIMIT: Duration = Duration::from_secs(115);
+pub const RECORDER_DRAIN_LIMIT: Duration = Duration::from_secs(115);
 /// How long after the drain limit a recorder that gives up has exited: its first drain step
 /// comes within a second of the stop, the step that gives up within a second of the limit, and
 /// reaping the workers it ended takes the rest.
-pub const DRAIN_EXIT_MARGIN: Duration = Duration::from_secs(4);
+pub const RECORDER_DRAIN_EXIT_MARGIN: Duration = Duration::from_secs(4);
 // A recorder that gives up has exited before a stop signal's alarm would end it alone.
 const _: () = assert!(
-    DRAIN_LIMIT.as_secs() + DRAIN_EXIT_MARGIN.as_secs()
-        <= Duration::from_secs(1)
-            .saturating_mul(STOP_LIMIT_SECONDS)
-            .as_secs()
+    RECORDER_DRAIN_LIMIT.as_secs() + RECORDER_DRAIN_EXIT_MARGIN.as_secs() <= STOP_LIMIT.as_secs()
 );
 
 /// How long `child::Persister::finish` waits for a persister to seal what the collector left
 /// before it ends the persister. Only tests wait so, since no collector waits for its persister.
 pub const PERSISTER_FINISH_LIMIT: Duration = Duration::from_mins(2);
-const _: () = assert!(
-    PERSISTER_FINISH_LIMIT.as_secs() + 30
-        <= Duration::from_secs(1)
-            .saturating_mul(STOP_LIMIT_SECONDS)
-            .as_secs()
-);
 
 use std::ffi::{c_char, c_int, c_void};
 use std::io;

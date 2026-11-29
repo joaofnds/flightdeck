@@ -9,14 +9,16 @@ pub(super) const KILL_LIMIT: Duration = Duration::from_secs(2);
 pub(super) const ATTACHED_HEALTH_INTERVAL: Duration = Duration::from_millis(900);
 const _: () = assert!(ATTACHED_HEALTH_INTERVAL.as_millis() < DISCOVERY_LIMIT.as_millis());
 /// How long a collector still finishing may keep the recording, which its own deadline bounds.
-pub(super) const FINISHING_LIMIT: Duration =
-    Duration::from_secs(1).saturating_mul(collector::recording::STOP_LIMIT_SECONDS);
-// A stopping recorder that gives up has exited 6 s before this app ends it, and the app ends it
+pub(super) const FINISHING_LIMIT: Duration = collector::recording::STOP_LIMIT;
+/// How long before this app ends a recorder it stopped a recorder that gave up its drain has
+/// exited, room for steps that run late.
+const GIVE_UP_MARGIN: Duration = Duration::from_secs(6);
+// The app ends a stopping recorder only after it could have given up and exited, and it ends it
 // before the next launch stops waiting for it.
 const _: () = assert!(
-    collector::recording::DRAIN_LIMIT.as_secs()
-        + collector::recording::DRAIN_EXIT_MARGIN.as_secs()
-        + 6
+    collector::recording::RECORDER_DRAIN_LIMIT.as_secs()
+        + collector::recording::RECORDER_DRAIN_EXIT_MARGIN.as_secs()
+        + GIVE_UP_MARGIN.as_secs()
         <= SHUTDOWN_LIMIT.as_secs()
 );
 const _: () = assert!(SHUTDOWN_LIMIT.as_secs() <= FINISHING_LIMIT.as_secs());
