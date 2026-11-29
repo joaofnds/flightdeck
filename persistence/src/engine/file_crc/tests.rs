@@ -1,4 +1,4 @@
-use super::{crc32c, crc32c_append};
+use super::{PIECE_BYTES, crc32c, crc32c_append, crc32c_of_file};
 
 /// One test for each of RFC 3720's CRC32C examples, B.4, and the check value of "123456789".
 macro_rules! crc32c_known_answer {
@@ -64,4 +64,23 @@ fn bytes_read_in_pieces_give_the_crc_of_the_whole() {
             "split at {split}"
         );
     }
+}
+
+#[test]
+fn a_file_longer_than_one_piece_gives_the_crc_of_its_bytes() {
+    // Goal: the read-back of a file in pieces carries the CRC across them, so a seal records the
+    // CRC32C of the whole file.
+    // Method: write a file two and a half pieces long and compare the read-back's CRC with the
+    // CRC of its bytes at once.
+    let bytes: Vec<u8> = (0..PIECE_BYTES * 5 / 2)
+        .map(|index| u8::try_from(index % 251).unwrap())
+        .collect();
+    let path = std::env::temp_dir().join(format!("file-crc-pieces-{}", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let budget = std::sync::Arc::new(crate::resources::ByteBudget::new(1 << 20));
+
+    let crc = crc32c_of_file(&std::fs::File::open(&path).unwrap(), &budget).unwrap();
+
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(crc, crc32c(&bytes));
 }
