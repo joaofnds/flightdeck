@@ -307,7 +307,7 @@ impl Supervisor {
         if step.stopping {
             return self.drain(step);
         }
-        // Stopping is never undone, so every drain step counts from the one drain's first.
+        // A begun drain keeps the recorder stopping, so every drain step counts from its first.
         assert!(self.drain_started_awake_ns.is_none());
         if !step.collecting
             && self.acquisition.idle()
@@ -408,8 +408,11 @@ impl Supervisor {
         Ok(false)
     }
 
+    /// Whether this recorder is stopping. A drain once begun stays one, since the control
+    /// file's stop word is shared with every writer that asks for a stop, and one naming another
+    /// boot clears it for a moment before it sets it again.
     fn stop_underway(&self) -> bool {
-        self.reporter.control().stopping() || self.finished
+        self.drain_started_awake_ns.is_some() || self.reporter.control().stopping() || self.finished
     }
 
     fn current_completed(&self) -> io::Result<bool> {

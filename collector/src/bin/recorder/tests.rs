@@ -483,6 +483,31 @@ fn the_drain_limit_counts_only_the_time_the_mac_is_awake() {
     assert_eq!(supervisor.persistence.attempts, 2);
 }
 
+#[test]
+fn a_drain_once_begun_goes_on_while_the_stop_word_reads_clear() {
+    // Goal: another writer clearing the control file's stop word for a moment, as a stop request
+    // naming another boot does, cannot turn a draining recorder back nor abort it.
+    // Method: begin a drain of a run nothing retires on a supervisor whose stop word was never
+    // written, which reads as a cleared word does, and take a step.
+    let root = DrainRoot::new("word-cleared");
+    root.register_empty();
+    let mut supervisor = root.supervisor();
+    supervisor.drain_started_awake_ns = Some(DRAIN_START_NS);
+
+    let stepped = supervisor.step(false, Ok(at(DRAIN_START_NS + 1_000_000_000)));
+
+    assert!(!stepped.unwrap());
+    assert_eq!(
+        supervisor
+            .reporter
+            .control()
+            .read(Role::Controller)
+            .unwrap()
+            .state,
+        State::Stopping
+    );
+}
+
 /// When the drain tests' first drain step runs, far from zero so no subtraction can wrap.
 const DRAIN_START_NS: u64 = 1_000_000_000_000;
 
