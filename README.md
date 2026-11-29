@@ -122,9 +122,10 @@ older version wrote to start a new one, as the
 [desktop guide](desktop/README.md) describes. Closing the window leaves the
 app in the menu bar and the recorder and its workers running. Quit from the menu bar asks them
 to stop, and they save what they hold and exit on their own, until the app's next launch starts
-them again. A recorder that has not saved everything within 115 seconds ends its workers and
-exits anyway, and the next launch saves what was left before it records again, unless the Mac
-restarts first. A default launch that finds a recorder another build started asks it to stop the same
+them again. A recorder that has not saved everything within about two minutes ends the workers it
+started and exits anyway. The next launch saves what was left before it records again, so a
+launch whose persister cannot start records nothing, and a restart of the Mac before then loses
+those readings. A default launch that finds a recorder another build started asks it to stop the same
 way, waits up to 150 seconds for its workers to finish, then starts its own. To stop them
 without quitting, run `Flightdeck.app/Contents/Helpers/recorder --recording PATH --stop yes`,
 using the recording's path. `--recording PATH` on the app opens a

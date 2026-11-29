@@ -324,8 +324,10 @@ delivery can proceed, and the desktop reports those gaps rather than treating a 
 cost report as a zero-cost interval. If the writer itself blocks, diagnostic delivery can
 stop while ring publication and persistence continue.
 
-Normal recorder exit drains recording resources and reaps or verifies worker exit before allowing up to
-100 ms for final diagnostics. It then exits without waiting indefinitely for the writer.
+A recorder that stops normally drains its recording resources and reaps or verifies the exit of
+every worker, while one that gives up a stop ends the workers it started and leaves running one
+it adopted, as Stopping and failing describes. Either then allows up to 100 ms for final
+diagnostics. It then exits without waiting indefinitely for the writer.
 A fatal watchdog exit makes a nonwaiting reporting attempt and exits immediately.
 Diagnostic delivery is therefore best-effort; recorded readings use the ring and sealed
 files, not this queue.
@@ -364,14 +366,18 @@ never launches a persister. Each worker keeps its own lifetime lock if the recor
 On Ctrl-C, SIGTERM, the end of a `--seconds` run, or an explicit recorder stop request,
 acquisition finishes its ring and the persister seals the recoverable tail. The recorder waits
 for its workers to exit and the run to be saved, starting a persister again where one exits
-first, for at most 115 seconds from its first drain step (`DRAIN_LIMIT` in
-`collector/src/recording/mod.rs`), so it has exited 6 seconds before the app ends a recorder it
-stopped with SIGTERM. A recorder that reaches the limit, or that a worker's failure ends while it
-stops, sends SIGKILL to each worker it started, reaps them for up to 2 seconds, and exits with an
-error naming the recording, its ring and what became of each worker. It leaves running, and
-names, a worker it adopted from an earlier recorder, since it signals only processes it started.
-The readings not yet saved stay in the ring's shared memory, and the next recorder on that
-recording saves them before it records again, unless a reboot takes them first.
+first, for at most 115 seconds of awake time from its first drain step (`RECORDER_DRAIN_LIMIT`
+in `collector/src/recording/mod.rs`), so it has exited about 6 seconds before the app ends a
+recorder it stopped with SIGTERM, a deadline that also counts only awake time. A collector that
+fails as it stops ends no drain, since the persister saves what it left. A recorder that reaches
+the limit, or whose step fails in any other way while it stops, such as on a persister's
+configuration or invariant exit or a failed kernel call, sends SIGKILL to each worker it
+started, reaps them for up to 2 seconds, and exits with an error naming the run it left unsaved
+and what became of each worker. It leaves running, and names, a worker it adopted from an
+earlier recorder, since it signals only processes it started. The readings not yet saved stay
+in the ring's shared memory until the next recorder on that recording saves them, which it does
+before it records again, so a recorder whose persister cannot start at all records nothing. A
+reboot before then loses them.
 Closing the GUI leaves the recording going. A Quit of the user's own window on the default
 recording asks the recorder to stop through the control file, or sends SIGTERM to a recorder it
 started where no control file it reads can carry the stop, and a Quit of any other window

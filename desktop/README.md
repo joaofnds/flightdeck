@@ -115,8 +115,9 @@ launch that opens a recording read-only, runs for `--seconds` or listens on
 `--control` still quits with its last window. Closing the window leaves recording running.
 Quit on a live launch of the default recording asks that recording to stop and does not wait
 for it, while quitting any other launch leaves its recording running. A recorder asked to stop
-that has not saved its run 115 seconds later ends the workers it started and exits, and the next
-launch saves what was left before it records again. Its diagnostic socket
+that has not saved its run 115 seconds of awake time later ends the workers it started and exits.
+The next launch saves what was left before it records again, so a launch whose persister cannot
+start records nothing. Its diagnostic socket
 readers close on quit; the workers' bounded diagnostic
 queues handle delivery failure without blocking acquisition or durable health. The Self
 page includes recorder, collector and persister CPU, and individual footprint charges.
