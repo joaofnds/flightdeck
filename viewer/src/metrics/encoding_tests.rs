@@ -128,7 +128,18 @@ impl Recording {
         )
         .unwrap();
         let commitment = crate::live::identity_fixture::saved_commitment(&self.root, &run, 0);
-        adjust(commitment.parent().unwrap());
+        let ready = commitment.parent().unwrap();
+        adjust(ready);
+        // The sealed tables the adjustment rewrote, which their proof records.
+        for entry in std::fs::read_dir(ready).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "parquet")
+            {
+                persistence::canonical::ready_fixture::reseal(&path).unwrap();
+            }
+        }
     }
 }
 

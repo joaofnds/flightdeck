@@ -14,9 +14,13 @@ fn captured_part_refuses_a_factory_that_returns_another_files_bytes() {
     let copy = fixture.0.join("other.parquet");
     std::fs::copy(part.path(), &copy).unwrap();
 
-    let result = part.capture_with(&budget, |file, budget| {
+    let result = part.capture_with(&budget, |file, _crc, budget| {
         drop(file);
-        AdmittedTable::from_file_budgeted(File::open(&copy).unwrap(), budget)
+        AdmittedTable::from_file_budgeted(
+            File::open(&copy).unwrap(),
+            crate::engine::FileCrc::attempt(),
+            budget,
+        )
     });
 
     assert!(matches!(
@@ -41,8 +45,8 @@ fn captured_part_refuses_an_input_charged_to_a_different_ledger() {
     let result = table
         .part(0)
         .unwrap()
-        .capture_with(&budget, |file, _budget| {
-            AdmittedTable::from_file_budgeted(file, &other)
+        .capture_with(&budget, |file, crc, _budget| {
+            AdmittedTable::from_file_budgeted(file, crc, &other)
         });
 
     assert!(matches!(

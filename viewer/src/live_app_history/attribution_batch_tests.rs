@@ -377,7 +377,12 @@ fn batch_reads_again_the_facts_of_parts_rewritten_since_the_session_read_them() 
 
     let result = kept_batch(&session, &History::new(), 6, BYTES_MAX);
 
-    assert!(matches!(result, Err(Error::Bound("sealed parts Apps"))));
+    // The window's proof records the rewritten parts, so the session refuses its commitment.
+    assert!(
+        matches!(result, Err(Error::Bound("changed commitment"))),
+        "{:?}",
+        result.err()
+    );
 }
 
 #[test]
@@ -577,7 +582,7 @@ fn batch_reports_the_cell_of_an_app_row_out_of_order() {
     // Method: seal the minutes with their parts, move each App row one place on and empty its
     // members, and take the batch.
     let fixture = kept_fixture([true; 4]);
-    let rewriting = Session::open(&fixture.root).unwrap();
+    let mut rewriting = Session::open(&fixture.root).unwrap();
     rewriting.misorder_kept_apps();
     rewriting.null_kept_column("members");
     drop(rewriting);
@@ -1101,7 +1106,7 @@ fn replayed_batch(session: Session, fixture: &Fixture, publication: u64) -> ([Va
 /// The batch at `selected` from a session opened in place of `session` once each window's
 /// parts are of a version this build does not read, and the saved sources that session read.
 fn replayed_batch_at(
-    session: Session,
+    mut session: Session,
     fixture: &Fixture,
     selected: &Selected,
 ) -> ([Value; 3], u64) {

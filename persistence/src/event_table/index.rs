@@ -10,7 +10,9 @@ use crate::{Error, Manifest, Result, WindowIdentity};
 const HEADER_WORDS: usize = 14;
 const BATCHES_MAX: usize = crate::event_recovery::metadata::BATCHES_MAX;
 const BYTES_MAX: usize = (HEADER_WORDS + BATCHES_MAX * 3) * 8;
-pub(crate) const WORKING_BYTES: usize = 2 * BYTES_MAX + 16 * 1024;
+/// The index's bytes and batches read back, the CRC of each batch, and room for the rest.
+pub(crate) const WORKING_BYTES: usize =
+    2 * BYTES_MAX + 16 * 1024 + size_of::<crate::engine::FileCrc>() * BATCHES_MAX;
 const MAGIC: u64 = u64::from_le_bytes(*b"FDEVTBL1");
 
 pub(crate) struct Index {
@@ -27,8 +29,17 @@ impl Index {
         Self::read_file(&mut private::open_private_file(path, false)?, expected)
     }
 
+    /// The index of the sealed window `expected` describes, whose bytes must be those its seal
+    /// recorded before they are parsed.
     pub(crate) fn read_file(file: &mut std::fs::File, expected: &Manifest) -> Result<Self> {
-        let index = Self::read_attempt_file(file, &expected.identity, None)?;
+        let bytes = Self::read_bytes(file)?;
+        let crc = expected
+            .table_crc("events")
+            .ok_or(Error::Bound("missing event table"))?;
+        if crc.check(&bytes).is_err() {
+            return Err(crate::engine::changed_after_seal_error().into());
+        }
+        let index = Self::parse(&bytes, &expected.identity, None)?;
         index.validate_manifest(expected)?;
         Ok(index)
     }
@@ -63,9 +74,17 @@ impl Index {
         identity: &WindowIdentity,
         identities: Option<bool>,
     ) -> Result<Self> {
+        Self::parse(&Self::read_bytes(file)?, identity, identities)
+    }
+
+    fn read_bytes(file: &mut std::fs::File) -> Result<Vec<u8>> {
         let mut bytes = Vec::with_capacity(BYTES_MAX + 1);
         file.take(collector::u64_from_usize(BYTES_MAX + 1))
             .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn parse(bytes: &[u8], identity: &WindowIdentity, identities: Option<bool>) -> Result<Self> {
         if bytes.len() < HEADER_WORDS * 8
             || bytes.len() > BYTES_MAX
             || !bytes.len().is_multiple_of(8)

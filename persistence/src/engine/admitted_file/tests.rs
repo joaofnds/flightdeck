@@ -26,7 +26,7 @@ fn file_capture_refuses_a_source_changed_before_its_identity_check_finishes() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
     let result = super::capture_verified(&mut file, |file| {
-        let input = capture_budgeted(file, size, &budget)?;
+        let input = capture_budgeted(file, crate::engine::FileCrc::attempt(), size, &budget)?;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&fixture.path)
@@ -115,7 +115,12 @@ fn retains_only_compressed_charge_until_the_final_input_owner_drops() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
     let (opened, admission_allocations) = allocation::observe(&budget, || {
-        AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget)
+        AdmittedFile::open_budgeted(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            1024 * 1024,
+            &budget,
+        )
     });
     assert_eq!(budget.used(), size);
     assert_eq!(
@@ -158,7 +163,12 @@ fn destroys_malformed_parser_errors_and_input_before_releasing_their_charges() {
         retained.bytes() + bytes.len() + super::admission::cursor_scratch_bytes().unwrap();
 
     let (result, observation) = allocation::observe(&budget, || {
-        AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget)
+        AdmittedFile::open_budgeted(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            1024 * 1024,
+            &budget,
+        )
     });
 
     assert!(matches!(
@@ -226,7 +236,12 @@ fn preserves_static_bound_context_without_retaining_failed_input() {
     std::fs::write(&fixture.path, b"PAR1\xff\xff\xff\xffPAR1").unwrap();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let result = AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget);
+    let result = AdmittedFile::open_budgeted(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+        &budget,
+    );
 
     assert!(matches!(
         result,
@@ -244,7 +259,12 @@ fn preserves_open_failure_io_kind_and_raw_status() {
     let expected = std::fs::File::open(&fixture.path).unwrap_err();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let result = AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget);
+    let result = AdmittedFile::open_budgeted(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+        &budget,
+    );
 
     assert!(
         matches!(result, Err(AdmissionRefusal::Io { kind, raw_os_error })
@@ -263,8 +283,14 @@ fn refuses_exhausted_shared_budget_before_allocating_or_reading_input() {
     let (file, size) = open_file(&fixture.path, 1024 * 1024).unwrap();
     let mut reader = CountedReader { file, calls: 0 };
 
-    let (result, observation) =
-        allocation::observe(&budget, || capture_budgeted(&mut reader, size, &budget));
+    let (result, observation) = allocation::observe(&budget, || {
+        capture_budgeted(
+            &mut reader,
+            crate::engine::FileCrc::attempt(),
+            size,
+            &budget,
+        )
+    });
 
     assert!(matches!(result, Err(AdmissionRefusal::Budget)));
     assert_eq!(reader.calls, 0);
@@ -283,8 +309,14 @@ fn refuses_input_when_only_scratch_fits_before_allocating_or_reading() {
     let budget = Arc::new(ByteBudget::new(maximum));
     let mut reader = CountedReader { file, calls: 0 };
 
-    let (result, observation) =
-        allocation::observe(&budget, || capture_budgeted(&mut reader, size, &budget));
+    let (result, observation) = allocation::observe(&budget, || {
+        capture_budgeted(
+            &mut reader,
+            crate::engine::FileCrc::attempt(),
+            size,
+            &budget,
+        )
+    });
 
     assert!(matches!(result, Err(AdmissionRefusal::Budget)));
     assert_eq!(reader.calls, 0);

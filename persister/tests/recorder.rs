@@ -1254,7 +1254,11 @@ mod tests {
                 .join("ticks.parquet");
             let engine = persistence::engine::Engine::new();
             engine
-                .register_lazy("ticks", persistence::engine::scan(&data).unwrap())
+                .register_lazy(
+                    "ticks",
+                    persistence::engine::scan(&data, persistence::engine::FileCrc::unsealed())
+                        .unwrap(),
+                )
                 .unwrap();
             let rows = engine
                 .query("SELECT publication FROM ticks ORDER BY publication")

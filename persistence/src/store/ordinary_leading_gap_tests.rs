@@ -299,6 +299,7 @@ fn leading_gap_check(
     assert!(index.validate_manifest(&wrong_origin).is_err());
     let rows = crate::event_recovery::read::read_batch_file(
         File::open(object.join("ready/events/0000.parquet")).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &index.batches[0],
         fixture.input(false).captured,
         true,

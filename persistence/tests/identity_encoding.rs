@@ -366,6 +366,7 @@ mod tests {
                 table,
                 persistence::query::TableSource::Parquet(
                     &pending.join(format!("{}.parquet", table.name())),
+                    persistence::engine::FileCrc::unsealed(),
                 ),
             )
             .unwrap()

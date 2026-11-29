@@ -218,6 +218,7 @@ fn supplemental_check(object: &Path, budget: &Arc<crate::resources::ByteBudget>)
         }
         let table = crate::engine::AdmittedTable::from_file_budgeted(
             File::open(object.join("ready").join(format!("{name}.parquet"))).unwrap(),
+            crate::engine::FileCrc::attempt(),
             budget,
         )
         .unwrap();

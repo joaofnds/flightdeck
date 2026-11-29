@@ -10,8 +10,15 @@ use crate::metadata::invalid;
 
 pub(super) fn validate(path: &Path, manifest: &Manifest) -> io::Result<()> {
     private::verify_directory(path)?;
+    // A changed index keeps the refusal every changed file of the minute gives, and any other
+    // failure reads as the damage it read as before.
     let index =
-        crate::event_table::index::Index::read(&path.join("index"), manifest).map_err(invalid)?;
+        crate::event_table::index::Index::read(&path.join("index"), manifest).map_err(|error| {
+            match error {
+                crate::Error::Io(error) if crate::engine::changed_after_seal(&error) => error,
+                error => invalid(error),
+            }
+        })?;
     let expected = index.batches.len() + 1;
     let mut entries = fs::read_dir(path)?;
     for count in 0..=expected {

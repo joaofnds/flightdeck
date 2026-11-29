@@ -155,7 +155,11 @@ fn capture_ticks(
         false,
     )
     .unwrap();
-    persistence::engine::AdmittedTable::from_file_budgeted(file, budget)
+    persistence::engine::AdmittedTable::from_file_budgeted(
+        file,
+        persistence::engine::FileCrc::unsealed(),
+        budget,
+    )
 }
 
 fn staged_small_span(

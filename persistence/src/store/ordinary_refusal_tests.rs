@@ -47,9 +47,12 @@ fn failure(owner: &mut OrdinaryRecovery<'_>) -> io::Error {
 }
 fn rewrite(path: &Path, mutate: impl FnOnce(&mut DataFrame)) {
     let budget = registration_budget();
-    let table =
-        crate::engine::AdmittedTable::from_file_budgeted(File::open(path).unwrap(), &budget)
-            .unwrap();
+    let table = crate::engine::AdmittedTable::from_file_budgeted(
+        File::open(path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let names: Vec<_> = table.fields().map(|(name, _)| name).collect();
     let mut frame = table.read_metadata_budgeted(&names, None).unwrap();
     mutate(&mut frame);

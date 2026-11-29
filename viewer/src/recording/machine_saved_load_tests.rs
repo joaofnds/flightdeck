@@ -210,7 +210,7 @@ fn read_saved_load(
 fn replace_saved_load(root: &Path, marker: &Path, one: f64) -> DataFrame {
     let manifest = persistence::read_committed(root, marker).unwrap();
     let path = root.join(manifest.data_directory).join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path)
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .with_column(lit(one).alias("load_average_1"))
         .with_column(lit(Null {}).cast(DataType::Float64).alias("load_average_5"))
@@ -238,6 +238,7 @@ fn replace_saved_load(root: &Path, marker: &Path, one: f64) -> DataFrame {
         .with_context_info(None)
         .finish(&mut frame)
         .unwrap();
-    std::fs::rename(replacement, path).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    persistence::canonical::ready_fixture::reseal(&path).unwrap();
     frame
 }

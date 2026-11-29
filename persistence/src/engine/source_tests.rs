@@ -15,7 +15,12 @@ fn decodes_the_admitted_bytes_after_the_source_is_replaced() {
     // Goal: decoding cannot read different bytes from those admission checked.
     // Method: admit a real file, replace it, and read the original value from its owner.
     let fixture = Fixture::new();
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     let replacement = fixture.root.join("replacement.parquet");
     write_counter(&replacement, 19);
     std::fs::rename(&replacement, &fixture.path).unwrap();
@@ -30,7 +35,12 @@ fn decodes_the_admitted_bytes_after_the_same_file_is_overwritten() {
     // Goal: retaining an open file cannot substitute for immutable captured contents.
     // Method: overwrite the original inode after admission and read its original value.
     let fixture = Fixture::new();
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     std::fs::write(&fixture.path, b"overwritten in place").unwrap();
 
     let frame = admitted.read(&["counter"]).unwrap();
@@ -48,7 +58,12 @@ fn decodes_separate_projections_from_one_admitted_file_after_removal() {
     let mut stored = DataFrame::new(2, vec![counter.clone(), other.clone()]).unwrap();
     std::fs::remove_file(&fixture.path).unwrap();
     write_frame(&fixture.path, &mut stored);
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     std::fs::remove_file(&fixture.path).unwrap();
 
     let first = admitted.read(&["counter"]).unwrap();
@@ -66,7 +81,8 @@ fn refuses_a_file_larger_than_its_compressed_byte_allowance() {
     let fixture = Fixture::new();
     let size = std::fs::metadata(&fixture.path).unwrap().len();
 
-    let result = super::AdmittedFile::open(&fixture.path, size - 1);
+    let result =
+        super::AdmittedFile::open(&fixture.path, crate::engine::FileCrc::attempt(), size - 1);
 
     assert!(matches!(
         result,
@@ -84,7 +100,11 @@ fn refuses_an_invalid_footer_in_owned_bytes_before_decoding() {
     bytes.extend_from_slice(b"PAR1");
     std::fs::write(&fixture.path, bytes).unwrap();
 
-    let result = super::AdmittedFile::open(&fixture.path, 1024 * 1024);
+    let result = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    );
 
     assert!(matches!(
         result,
@@ -97,7 +117,12 @@ fn refuses_duplicate_projection_columns() {
     // Goal: repeated names cannot reach a native DataFrame requiring unique columns.
     // Method: request the same stored counter twice through the admitted owner.
     let fixture = Fixture::new();
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let result = admitted.read(&["counter", "counter"]);
 
@@ -112,7 +137,12 @@ fn refuses_projection_names_longer_than_an_admitted_field_name() {
     // Goal: a projection cannot copy names larger than any admitted schema permits.
     // Method: request a name one byte beyond the stored schema's name limit.
     let fixture = Fixture::new();
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     let name = "x".repeat(129);
 
     let result = admitted.read(&[&name]);
@@ -141,7 +171,12 @@ fn decodes_only_the_requested_columns_in_projection_order() {
     .unwrap();
     std::fs::remove_file(&fixture.path).unwrap();
     write_frame(&fixture.path, &mut stored);
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let actual = admitted.read(&["other", "counter"]).unwrap();
 
@@ -165,11 +200,21 @@ fn does_not_decode_an_unrequested_damaged_column() {
     write_frame(&fixture.path, &mut stored);
     damage_column_body(&fixture.path, 1);
 
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     let selected = admitted.read(&["counter"]).unwrap();
     assert_eq!(Row::new(&selected, 0).unwrap().get::<u64>(0).unwrap(), 42);
 
-    let admitted = super::AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = super::AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     assert!(admitted.read(&["damaged"]).is_err());
 }
 
@@ -260,7 +305,7 @@ fn reads_only_stored_columns_under_hive_shaped_parent_directories() {
     let source = crate::query::table_source(
         &engine,
         crate::schema::Table::Fans,
-        crate::query::TableSource::Parquet(&fixture.path),
+        crate::query::TableSource::Parquet(&fixture.path, crate::engine::FileCrc::attempt()),
     )
     .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {source}")).unwrap();
@@ -279,8 +324,12 @@ fn keeps_equal_file_names_as_distinct_saved_relations() {
     std::fs::create_dir(other.parent().unwrap()).unwrap();
     write_counter(&other, 19);
     let engine = Engine::new();
-    let first = engine.parquet_source(&fixture.path).unwrap();
-    let second = engine.parquet_source(&other).unwrap();
+    let first = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
+    let second = engine
+        .parquet_source(&other, crate::engine::FileCrc::attempt())
+        .unwrap();
 
     let frame = engine
         .query(&format!(
@@ -300,14 +349,20 @@ fn rebinds_an_unchanged_source_with_the_same_alias_after_cache_eviction() {
     // Method: evict one real source, then request the unchanged file and execute its old SQL.
     let fixture = Fixture::new();
     let engine = Engine::new();
-    let original = engine.parquet_source(&fixture.path).unwrap();
+    let original = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
     let sql = format!("SELECT * FROM {original}");
     for index in 0..PARQUET_SOURCES_MAX {
-        engine.parquet_source(&fixture.copy(index)).unwrap();
+        engine
+            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .unwrap();
     }
     assert!(engine.query(&sql).is_err());
 
-    let rebound = engine.parquet_source(&fixture.path).unwrap();
+    let rebound = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
     let frame = engine.query(&sql).unwrap();
 
     assert_eq!(rebound, original);
@@ -320,15 +375,26 @@ fn retains_the_most_recently_used_source_when_the_cache_reaches_its_bound() {
     // Method: fill 128 entries, reuse the first, add one, then check the oldest untouched alias.
     let fixture = Fixture::new();
     let engine = Engine::new();
-    let first = engine.parquet_source(&fixture.path).unwrap();
-    let oldest = engine.parquet_source(&fixture.copy(0)).unwrap();
+    let first = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
+    let oldest = engine
+        .parquet_source(&fixture.copy(0), crate::engine::FileCrc::attempt())
+        .unwrap();
     for index in 1..PARQUET_SOURCES_MAX - 1 {
-        engine.parquet_source(&fixture.copy(index)).unwrap();
+        engine
+            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .unwrap();
     }
-    engine.parquet_source(&fixture.path).unwrap();
+    engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
 
     engine
-        .parquet_source(&fixture.copy(PARQUET_SOURCES_MAX))
+        .parquet_source(
+            &fixture.copy(PARQUET_SOURCES_MAX),
+            crate::engine::FileCrc::attempt(),
+        )
         .unwrap();
 
     assert!(engine.query(&format!("SELECT * FROM {first}")).is_ok());
@@ -341,12 +407,16 @@ fn changes_the_source_alias_when_a_file_is_replaced() {
     // Method: replace a saved file with another inode and request its relation again.
     let fixture = Fixture::new();
     let engine = Engine::new();
-    let first = engine.parquet_source(&fixture.path).unwrap();
+    let first = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
     let replacement = fixture.root.join("replacement.parquet");
     write_counter(&replacement, 19);
     std::fs::rename(&replacement, &fixture.path).unwrap();
 
-    let second = engine.parquet_source(&fixture.path).unwrap();
+    let second = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {second}")).unwrap();
 
     assert_ne!(first, second);
@@ -361,13 +431,21 @@ fn shares_one_immutable_registration_between_hard_links() {
     let second = fixture.root.join("linked.parquet");
     std::fs::hard_link(&fixture.path, &second).unwrap();
     let engine = Engine::new();
-    let first = engine.parquet_source(&fixture.path).unwrap();
-    let linked = engine.parquet_source(&second).unwrap();
+    let first = engine
+        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .unwrap();
+    let linked = engine
+        .parquet_source(&second, crate::engine::FileCrc::attempt())
+        .unwrap();
     for index in 0..PARQUET_SOURCES_MAX - 1 {
-        engine.parquet_source(&fixture.copy(index)).unwrap();
+        engine
+            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .unwrap();
     }
 
-    let retained = engine.parquet_source(&second).unwrap();
+    let retained = engine
+        .parquet_source(&second, crate::engine::FileCrc::attempt())
+        .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {retained}")).unwrap();
 
     assert_eq!(first, linked);
@@ -385,11 +463,13 @@ fn refuses_a_redirected_plan_path_when_another_name_retains_the_original_file() 
     let replacement = fixture.root.join("other.parquet");
     write_counter(&replacement, 19);
     let engine = Engine::new();
-    engine.parquet_source(&redirected).unwrap();
+    engine
+        .parquet_source(&redirected, crate::engine::FileCrc::attempt())
+        .unwrap();
     std::fs::remove_file(&redirected).unwrap();
     std::os::unix::fs::symlink(&replacement, &redirected).unwrap();
 
-    let result = engine.parquet_source(&fixture.path);
+    let result = engine.parquet_source(&fixture.path, crate::engine::FileCrc::attempt());
 
     assert!(matches!(
         result,
@@ -409,8 +489,18 @@ fn derives_a_relation_once_while_its_unchanged_file_is_retained() {
         Ok(format!("(SELECT counter + 1 AS counter FROM {source})"))
     };
 
-    let first = engine.parquet_relation(&fixture.path, "counters", derive);
-    let second = engine.parquet_relation(&fixture.path, "counters", derive);
+    let first = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
+    let second = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
 
     assert_eq!(derivations.get(), 1);
     assert_eq!(counter(&engine, &second.unwrap()), 43);
@@ -429,14 +519,24 @@ fn derives_the_relation_again_when_a_file_is_replaced() {
         Ok(source.to_owned())
     };
     engine
-        .parquet_relation(&fixture.path, "counters", derive)
+        .parquet_relation(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            "counters",
+            derive,
+        )
         .unwrap();
     let replacement = fixture.root.join("replacement.parquet");
     write_counter(&replacement, 19);
     std::fs::rename(&replacement, &fixture.path).unwrap();
 
     let relation = engine
-        .parquet_relation(&fixture.path, "counters", derive)
+        .parquet_relation(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            "counters",
+            derive,
+        )
         .unwrap();
 
     assert_eq!(derivations.get(), 2);
@@ -456,10 +556,20 @@ fn derives_the_relation_again_for_another_table_kind() {
     };
 
     engine
-        .parquet_relation(&fixture.path, "counters", derive)
+        .parquet_relation(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            "counters",
+            derive,
+        )
         .unwrap();
     engine
-        .parquet_relation(&fixture.path, "gauges", derive)
+        .parquet_relation(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            "gauges",
+            derive,
+        )
         .unwrap();
 
     assert_eq!(derivations.get(), 2);
@@ -479,9 +589,19 @@ fn derives_the_relation_again_after_a_refused_derivation() {
         }
         Ok(source.to_owned())
     };
-    let refused = engine.parquet_relation(&fixture.path, "counters", derive);
+    let refused = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
 
-    let accepted = engine.parquet_relation(&fixture.path, "counters", derive);
+    let accepted = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
 
     assert!(matches!(
         refused,
@@ -502,17 +622,32 @@ fn derives_the_relation_again_after_its_derivation_evicts_the_file() {
         derivations.set(derivations.get() + 1);
         if derivations.get() == 1 {
             for index in 0..PARQUET_SOURCES_MAX {
-                engine.parquet_source(&fixture.copy(index))?;
+                engine.parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())?;
             }
         }
         Ok(format!("(SELECT counter FROM {source})"))
     };
     let evicted = engine
-        .parquet_relation(&fixture.path, "counters", derive)
+        .parquet_relation(
+            &fixture.path,
+            crate::engine::FileCrc::attempt(),
+            "counters",
+            derive,
+        )
         .unwrap();
 
-    let rederived = engine.parquet_relation(&fixture.path, "counters", derive);
-    let retained = engine.parquet_relation(&fixture.path, "counters", derive);
+    let rederived = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
+    let retained = engine.parquet_relation(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        "counters",
+        derive,
+    );
 
     assert!(engine.query(&format!("SELECT * FROM {evicted}")).is_ok());
     assert_eq!(derivations.get(), 2);

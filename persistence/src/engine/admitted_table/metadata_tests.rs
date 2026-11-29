@@ -17,8 +17,12 @@ fn insufficient_metadata_room_refuses_before_any_native_allocation() {
     for slice in [false, true] {
         let fixture = Fixture::new();
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-        let table =
-            AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+        let table = AdmittedTable::from_file_budgeted(
+            File::open(&fixture.path).unwrap(),
+            crate::engine::FileCrc::attempt(),
+            &budget,
+        )
+        .unwrap();
         let input_bytes = budget.used();
         let retained = budget.reserve(budget.maximum() - input_bytes - 1).unwrap();
 
@@ -41,8 +45,12 @@ fn metadata_charge_precedes_native_requests_and_ends_after_metadata_destruction(
     for slice in [false, true] {
         let fixture = Fixture::new();
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-        let table =
-            AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+        let table = AdmittedTable::from_file_budgeted(
+            File::open(&fixture.path).unwrap(),
+            crate::engine::FileCrc::attempt(),
+            &budget,
+        )
+        .unwrap();
         let input_bytes = budget.used();
         let charge = input_bytes + table.metadata_bytes;
 
@@ -74,8 +82,12 @@ fn native_metadata_failure_drops_its_rich_message_before_releasing_the_lease() {
         let fixture = Fixture::new();
         replace_codec(&fixture.path);
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-        let table =
-            AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+        let table = AdmittedTable::from_file_budgeted(
+            File::open(&fixture.path).unwrap(),
+            crate::engine::FileCrc::attempt(),
+            &budget,
+        )
+        .unwrap();
         let input_bytes = budget.used();
         let charge = input_bytes + table.metadata_bytes;
 

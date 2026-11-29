@@ -998,10 +998,13 @@ impl Reader<'_> {
             .join(format!("{name}.parquet"));
         let _observation =
             persistence::work::ingestion::minute_source(manifest, Some(table.name()));
+        let crc = manifest
+            .table_crc(table.name())
+            .ok_or(Error::Bound("missing saved table"))?;
         persistence::query::table_source(
             self.connection,
             table,
-            persistence::query::TableSource::Parquet(&path),
+            persistence::query::TableSource::Parquet(&path, crc),
         )
     }
 
@@ -1255,6 +1258,9 @@ fn minute_refusal(refused: Refused) -> Error {
         Refused::Decode(error) => error,
         Refused::Input(AdmissionRefusal::Budget) => Error::Bound("machine read budget"),
         Refused::Input(AdmissionRefusal::Bound(reason)) => Error::Bound(reason),
+        Refused::Input(AdmissionRefusal::ChangedAfterSeal) => {
+            Error::Io(persistence::engine::changed_after_seal_error())
+        }
         Refused::Input(AdmissionRefusal::Io { kind, raw_os_error }) => Error::Io(
             raw_os_error.map_or_else(|| io::Error::from(kind), io::Error::from_raw_os_error),
         ),

@@ -22,10 +22,16 @@ pub(super) struct FileInput {
 }
 pub(super) fn admit(
     mut file: File,
+    crc: crate::engine::FileCrc,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn RawTableWork>,
     limits: Option<&super::DecodeLimits>,
 ) -> std::result::Result<AdmittedTable, AdmissionRefusal> {
+    // Once, before the footer is parsed. Each later read checks the file's identity around it,
+    // so a write through the file system after this check refuses the read.
+    crc.check_file(&file)
+        .map_err(Error::from)
+        .map_err(admitted_file::refuse)?;
     let scratch = budget
         .reserve(admission::cursor_scratch_bytes().map_err(admitted_file::refuse)? + 8192)
         .ok_or(AdmissionRefusal::Budget)?;
@@ -233,12 +239,23 @@ fn select_groups(
 const PROT_READ: i32 = 1;
 const MAP_PRIVATE: i32 = 2;
 
-struct ReadMapping {
+/// A read-only private mapping of a file's first bytes, which the engine also hands Polars as a
+/// scan's source.
+pub(in crate::engine) struct ReadMapping {
     address: *mut std::ffi::c_void,
     length: usize,
 }
+// SAFETY: the mapping is read-only and owned, so another thread may read it or unmap it.
+unsafe impl Send for ReadMapping {}
+// SAFETY: no thread writes through a read-only mapping, so threads may share it.
+unsafe impl Sync for ReadMapping {}
+impl AsRef<[u8]> for ReadMapping {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
 impl ReadMapping {
-    fn new(file: &File, bytes: u64) -> Result<Self> {
+    pub(in crate::engine) fn new(file: &File, bytes: u64) -> Result<Self> {
         #[cfg(test)]
         let bytes = MAP_TEST_EXTENT.with(std::cell::Cell::take).unwrap_or(bytes);
         let length = usize::try_from(bytes).map_err(|_| Error::Bound("table mapping"))?;
@@ -257,7 +274,7 @@ impl ReadMapping {
         }
         Ok(Self { address, length })
     }
-    fn bytes(&self) -> &[u8] {
+    pub(in crate::engine) fn bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.address.cast(), self.length) }
     }
     fn retire(mut self) -> Result<()> {
@@ -308,8 +325,12 @@ mod tests {
         let cleanup_path = fixture.path.clone();
         eprintln!("DECODER owned fixture={}", cleanup_path.display());
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-        let table = AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget)
-            .unwrap();
+        let table = AdmittedTable::from_file_streaming(
+            File::open(&fixture.path).unwrap(),
+            crate::engine::FileCrc::attempt(),
+            &budget,
+        )
+        .unwrap();
         MAP_TEST_EXTENT.with(|extent| extent.set(Some(u64::MAX)));
         let refused = table.read_slice_metadata_budgeted(&["counter"], 0, 1);
         assert!(matches!(

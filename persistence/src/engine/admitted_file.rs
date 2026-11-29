@@ -7,7 +7,7 @@ use polars::prelude::{DataFrame, ParallelStrategy, ParquetReader, SerReader};
 use polars_buffer::Buffer;
 use polars_parquet::parquet::metadata::FileMetadata;
 
-use super::admission;
+use super::{FileCrc, admission};
 use crate::resources::{ByteBudget, ByteReservation};
 use crate::{Error, Result};
 
@@ -26,6 +26,8 @@ pub struct AdmittedFile {
 pub enum AdmissionRefusal {
     Budget,
     Bound(&'static str),
+    /// The file's bytes are not those its seal recorded.
+    ChangedAfterSeal,
     Io {
         kind: std::io::ErrorKind,
         raw_os_error: Option<i32>,
@@ -49,10 +51,10 @@ pub(super) fn capture_verified<T>(
 impl AdmittedFile {
     /// Reads the file once, within the caller's compressed-byte allowance and admission's limits.
     /// The caller must separately bound concurrent readers and their decoded results.
-    pub fn open(path: &Path, compressed_bytes_max: u64) -> Result<Self> {
+    pub fn open(path: &Path, crc: FileCrc, compressed_bytes_max: u64) -> Result<Self> {
         let (mut file, size) = open_file(path, compressed_bytes_max)?;
         Ok(Self {
-            bytes: capture(&mut file, size)?,
+            bytes: capture(&mut file, crc, size)?,
             reservation: None,
         })
     }
@@ -62,11 +64,12 @@ impl AdmittedFile {
     /// Success retains only the compressed charge; read's decoded output needs its own budget.
     pub fn open_budgeted(
         path: &Path,
+        crc: FileCrc,
         compressed_bytes_max: u64,
         budget: &Arc<ByteBudget>,
     ) -> std::result::Result<Self, AdmissionRefusal> {
         let (mut file, size) = open_file(path, compressed_bytes_max).map_err(refuse)?;
-        capture_budgeted(&mut file, size, budget)
+        capture_budgeted(&mut file, crc, size, budget)
     }
 
     /// Decodes named columns while retaining the admitted bytes for subsequent projections.
@@ -190,8 +193,12 @@ pub(super) fn file_size(file: &File, compressed_bytes_max: u64) -> Result<u64> {
     Ok(size)
 }
 
-fn capture(file: &mut impl Read, size: u64) -> Result<Vec<u8>> {
+fn capture(file: &mut impl Read, crc: FileCrc, size: u64) -> Result<Vec<u8>> {
     let bytes = capture_bytes(file, size)?;
+    // Before admission parses the footer, so a parser sees only the bytes the seal recorded.
+    if crc.check(&bytes).is_err() {
+        return Err(super::changed_after_seal_error().into());
+    }
     admission::validate_reader(&mut Cursor::new(&bytes), size)?;
 
     Ok(bytes)
@@ -220,6 +227,7 @@ pub(super) fn capture_bytes(file: &mut impl Read, size: u64) -> Result<Vec<u8>> 
 
 fn capture_budgeted(
     file: &mut impl Read,
+    crc: FileCrc,
     size: u64,
     budget: &Arc<ByteBudget>,
 ) -> std::result::Result<AdmittedFile, AdmissionRefusal> {
@@ -230,7 +238,7 @@ fn capture_budgeted(
         usize::try_from(size).map_err(|_| AdmissionRefusal::Bound("parquet file bytes"))?;
     let input = budget.reserve(length).ok_or(AdmissionRefusal::Budget)?;
 
-    let result = capture(file, size)
+    let result = capture(file, crc, size)
         .map_err(refuse)
         .map(|bytes| AdmittedFile {
             bytes,
@@ -245,6 +253,7 @@ fn capture_budgeted(
 pub(super) fn refuse(error: Error) -> AdmissionRefusal {
     match error {
         Error::Bound(context) => AdmissionRefusal::Bound(context),
+        Error::Io(error) if super::changed_after_seal(&error) => AdmissionRefusal::ChangedAfterSeal,
         Error::Io(error) => AdmissionRefusal::Io {
             kind: error.kind(),
             raw_os_error: error.raw_os_error(),

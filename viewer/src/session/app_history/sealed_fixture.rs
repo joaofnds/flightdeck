@@ -15,14 +15,19 @@ pub fn range(second: u64) -> ContextRange {
 
 /// Rewrites the derived table `name` of each sealed window that holds it in place through
 /// `change`.
-pub fn rewrite(session: &Session, name: &'static str, mut change: impl FnMut(&mut DataFrame)) {
-    for manifest in &session.windows {
+pub fn rewrite(session: &mut Session, name: &'static str, mut change: impl FnMut(&mut DataFrame)) {
+    for index in 0..session.windows.len() {
+        let manifest = &session.windows[index];
         if manifest.tables.iter().any(|table| table.name == name) {
             let path = session
                 .root
                 .join(&manifest.data_directory)
                 .join(format!("{name}.parquet"));
-            let mut frame = persistence::engine::scan(&path).unwrap().collect().unwrap();
+            let mut frame =
+                persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+                    .unwrap()
+                    .collect()
+                    .unwrap();
             change(&mut frame);
             let staging = session.root.with_extension("rewrite");
             collector::recording::private::create_private_dir(&staging).unwrap();
@@ -34,6 +39,10 @@ pub fn rewrite(session: &Session, name: &'static str, mut change: impl FnMut(&mu
             // Writing into the sealed file keeps the private mode a session checks on open.
             let encoded = std::fs::read(staging.join(format!("{name}.parquet"))).unwrap();
             std::fs::write(&path, encoded).unwrap();
+            persistence::canonical::ready_fixture::reseal(&path).unwrap();
+            // The session reads the window's commitment as the proof now records it.
+            let marker = persistence::commitment_path(&session.root, &session.windows[index]);
+            session.windows[index] = persistence::read_committed(&session.root, &marker).unwrap();
             std::fs::remove_dir_all(&staging).unwrap();
         }
     }
@@ -42,7 +51,7 @@ pub fn rewrite(session: &Session, name: &'static str, mut change: impl FnMut(&mu
 impl Session {
     /// Rewrites the parts each sealed window keeps to a version this build does not read, so a
     /// session opened afterwards replays their minutes.
-    pub(crate) fn unread_kept_parts(&self) {
+    pub(crate) fn unread_kept_parts(&mut self) {
         rewrite(self, APP_PARTS, |frame| {
             let version = vec![PARTS_VERSION + 1; frame.height()];
             frame
@@ -53,7 +62,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps to version 2, the last that kept no GPU
     /// time, so a build that reads it as its own fails on the columns it lacks.
-    pub(crate) fn previous_version_kept_parts(&self) {
+    pub(crate) fn previous_version_kept_parts(&mut self) {
         const { assert!(PARTS_VERSION > 2) };
         rewrite(self, APP_PARTS, |frame| {
             let version = vec![2_u8; frame.height()];
@@ -75,7 +84,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so the facts of every observation count one
     /// App more than the window keeps for it.
-    pub(crate) fn overcount_kept_apps(&self) {
+    pub(crate) fn overcount_kept_apps(&mut self) {
         rewrite(self, APP_PARTS, |frame| {
             let raised: Vec<Option<u64>> = frame
                 .column("app_count")
@@ -93,7 +102,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so every cell of column `name` is null, in
     /// the type the column holds.
-    pub(crate) fn null_kept_column(&self, name: &str) {
+    pub(crate) fn null_kept_column(&mut self, name: &str) {
         rewrite(self, APP_PARTS, |frame| {
             let column = frame.column(name).unwrap();
             let nulls = Column::full_null(name.into(), frame.height(), column.dtype());
@@ -103,7 +112,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so column `name` holds its values as 64-bit
     /// integers, a type no build writes it in.
-    pub(crate) fn widen_kept_column(&self, name: &str) {
+    pub(crate) fn widen_kept_column(&mut self, name: &str) {
         rewrite(self, APP_PARTS, |frame| {
             let widened = frame.column(name).unwrap().cast(&DataType::UInt64).unwrap();
             frame.replace(name, widened).unwrap();
@@ -112,7 +121,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so each row's App key ends in zero bytes up
     /// to `length` bytes, which keeps the keys apart and in their order.
-    pub(crate) fn pad_kept_app_keys(&self, length: usize) {
+    pub(crate) fn pad_kept_app_keys(&mut self, length: usize) {
         rewrite(self, APP_PARTS, |frame| {
             let padded: Vec<Option<Vec<u8>>> = frame
                 .column("app_key")
@@ -138,7 +147,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so each App row names the place after its
     /// own among its observation's Apps.
-    pub(crate) fn misorder_kept_apps(&self) {
+    pub(crate) fn misorder_kept_apps(&mut self) {
         rewrite(self, APP_PARTS, |frame| {
             let shifted: Vec<Option<u32>> = frame
                 .column("app_index")
@@ -156,7 +165,7 @@ impl Session {
 
     /// Rewrites the parts each sealed window keeps so each App row says the opposite of what
     /// it said of whether the App's membership is complete.
-    pub(crate) fn invert_kept_memberships(&self) {
+    pub(crate) fn invert_kept_memberships(&mut self) {
         rewrite(self, APP_PARTS, |frame| {
             let inverted: Vec<Option<bool>> = frame
                 .column("app_membership_complete")

@@ -52,6 +52,7 @@ struct TableInputs<'input> {
 
 pub(crate) type InputCapture<'input> = dyn Fn(
         std::fs::File,
+        persistence::engine::FileCrc,
         &std::sync::Arc<persistence::resources::ByteBudget>,
     ) -> Result<persistence::engine::AdmittedTable, persistence::engine::AdmissionRefusal>
     + Send
@@ -163,6 +164,11 @@ impl ScopedSealedMinute<'_> {
             .root
             .join(&self.manifest.data_directory)
             .join(format!("{name}.parquet"));
+        // A table the seal did not record is a file the minute does not hold, as its absence is.
+        let crc = self
+            .manifest
+            .table_crc(name)
+            .ok_or_else(|| Refused::Commitment(std::io::ErrorKind::NotFound.into()))?;
         if let Some(inputs) = &self.inputs {
             inputs.operation.check()?;
 
@@ -170,7 +176,7 @@ impl ScopedSealedMinute<'_> {
                 .map_err(Refused::Commitment)?;
 
             inputs.operation.check()?;
-            let input = (inputs.capture)(file, inputs.budget).map_err(Refused::Input)?;
+            let input = (inputs.capture)(file, crc, inputs.budget).map_err(Refused::Input)?;
             inputs.operation.check()?;
             let (plan, columns) = input.into_scan()?;
 
@@ -183,7 +189,7 @@ impl ScopedSealedMinute<'_> {
             });
         }
 
-        let mut plan = persistence::engine::scan(&path)?;
+        let mut plan = persistence::engine::scan(&path, crc)?;
         let schema = plan.collect_schema().map_err(persistence::Error::from)?;
         Ok(SealedTable {
             plan,

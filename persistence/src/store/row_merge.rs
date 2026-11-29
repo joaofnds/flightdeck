@@ -93,6 +93,7 @@ impl MergeBatch {
         let mut decoded = 0;
         let result = read::read_batch_file_counted(
             file.try_clone()?,
+            crate::engine::FileCrc::attempt(),
             fact,
             captured,
             true,
@@ -567,6 +568,7 @@ impl<'store> RowMerge<'store> {
             let mut decoded = 0;
             let result = read::read_batch_file_counted(
                 file,
+                crate::engine::FileCrc::attempt(),
                 &Batch { first, end, rows },
                 input.captured,
                 true,

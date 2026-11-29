@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use polars::prelude::DataFrame;
 
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, EventSourcePin};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, EventSourcePin, FileCrc};
 use crate::resources::{ByteBudget, ByteReservation};
 use crate::{Error, Manifest, Result};
 
@@ -19,6 +19,8 @@ pub struct EventTable {
     directory: PathBuf,
     rows: u64,
     index: index::Index,
+    /// The CRC the seal recorded of each batch, in the order of the index's batches.
+    crcs: Vec<FileCrc>,
     budget: Arc<ByteBudget>,
     pin: EventSourcePin,
     _reservation: ByteReservation,
@@ -26,6 +28,7 @@ pub struct EventTable {
 
 pub struct EventPart {
     path: PathBuf,
+    crc: FileCrc,
     rows: u64,
     events: Range<u64>,
     identities: bool,
@@ -101,10 +104,15 @@ impl EventTable {
         if !pin.validate()? {
             return Err(Error::Bound("changed event source identity").into());
         }
+        let crcs = (0..index.batches.len())
+            .map(|ordinal| manifest.batch_crc(ordinal))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Error::Bound("event batch CRC"))?;
         Ok(Self {
             directory,
             rows,
             index,
+            crcs,
             budget: Arc::clone(budget),
             pin: pin.clone(),
             _reservation: reservation,
@@ -136,6 +144,7 @@ impl EventTable {
                 .directory
                 .join("events")
                 .join(crate::event_recovery::batch_name(index)),
+            crc: self.crcs[index],
             rows: batch.rows,
             events: batch.first..batch.end,
             identities: self.index.identities,
@@ -153,6 +162,7 @@ impl EventPart {
         budget: &Arc<ByteBudget>,
         capture: impl FnOnce(
             std::fs::File,
+            FileCrc,
             &Arc<ByteBudget>,
         )
             -> std::result::Result<crate::engine::AdmittedTable, AdmissionRefusal>,

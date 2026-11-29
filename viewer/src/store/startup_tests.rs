@@ -1080,9 +1080,9 @@ fn sealed_minutes_release_each_completion_before_decoding_the_next() {
     let budget = Arc::new(ByteBudget::new(maximum));
     let mut results = Vec::with_capacity(3);
     let captures = AtomicUsize::new(0);
-    let capture = |file, budget: &Arc<ByteBudget>| {
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
         let entry = budget.used();
-        let input = persistence::engine::AdmittedTable::from_file_budgeted(file, budget)?;
+        let input = persistence::engine::AdmittedTable::from_file_budgeted(file, crc, budget)?;
         if input.contains_column("wall_ns") {
             assert_eq!(
                 entry, 0,
@@ -1250,9 +1250,9 @@ fn consumed_completions_release_displaced_payloads_but_preserve_readers() {
         charges[0] + charges[2],
     ];
     let captures = AtomicUsize::new(0);
-    let capture = |file, budget: &Arc<ByteBudget>| {
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
         let entry = budget.used();
-        let input = persistence::engine::AdmittedTable::from_file_budgeted(file, budget)?;
+        let input = persistence::engine::AdmittedTable::from_file_budgeted(file, crc, budget)?;
         if input.contains_column("wall_ns") {
             let index = captures.fetch_add(1, Ordering::Relaxed);
             assert_eq!(

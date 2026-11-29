@@ -49,7 +49,7 @@ fn admitted_app_parts_reuse_one_source_for_version_and_payload_after_replacement
     let legacy = SealedMinute::open(source.root, source.marker).unwrap();
     let mut expected = AppMinute::default();
     assert_eq!(read_apps(&legacy, &mut expected).unwrap(), AppParts::Read);
-    let mut changed = persistence::engine::scan(&path)
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .with_column((col("wall_ns") + lit(9_u64)).alias("wall_ns"))
         .collect()
@@ -59,8 +59,8 @@ fn admitted_app_parts_reuse_one_source_for_version_and_payload_after_replacement
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let captures = AtomicUsize::new(0);
-    let capture = |file, budget: &Arc<ByteBudget>| {
-        let input = AdmittedTable::from_file_budgeted(file, budget)?;
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
+        let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
         if input.contains_column("version") {
             captures.fetch_add(1, Ordering::Relaxed);
             std::fs::rename(&replacement, &path).unwrap();
@@ -102,9 +102,9 @@ fn a_minute_its_caller_verified_takes_each_table_it_reads_through_admission() {
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let captures = AtomicUsize::new(0);
-    let capture = |file, budget: &Arc<ByteBudget>| {
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
         captures.fetch_add(1, Ordering::Relaxed);
-        AdmittedTable::from_file_budgeted(file, budget)
+        AdmittedTable::from_file_budgeted(file, crc, budget)
     };
     let minute =
         ScopedSealedMinute::committed_using(&source, &manifest, &budget, &operation, &capture)
@@ -131,7 +131,7 @@ fn incompatible_app_parts_version_skips_a_key_page_that_cannot_decode() {
     };
     let path = parts_path(&source);
     let version = persistence::app_tables::PARTS_VERSION + 1;
-    let mut changed = persistence::engine::scan(&path)
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .with_column(
             lit(version)
@@ -145,8 +145,12 @@ fn incompatible_app_parts_version_skips_a_key_page_that_cannot_decode() {
     parts_write(&path, &mut changed);
     parts_damage_key(&path, key);
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let input =
-        AdmittedTable::from_file_budgeted(std::fs::File::open(&path).unwrap(), &budget).unwrap();
+    let input = AdmittedTable::from_file_budgeted(
+        std::fs::File::open(&path).unwrap(),
+        persistence::engine::FileCrc::unsealed(),
+        &budget,
+    )
+    .unwrap();
     let (plan, names) = input.into_scan().unwrap();
     assert!(plan.select([col("app_key")]).collect().is_err());
     drop(names);
@@ -236,6 +240,9 @@ fn parts_damage_key(path: &Path, key: usize) {
         .unwrap();
     bytes[start + compressed..start + compressed + 4].fill(0);
     std::fs::write(path, bytes).unwrap();
+    if path.with_file_name("metadata").exists() {
+        persistence::canonical::ready_fixture::reseal(path).unwrap();
+    }
 }
 
 fn parts_write(path: &Path, frame: &mut DataFrame) {
@@ -262,4 +269,7 @@ fn parts_write(path: &Path, frame: &mut DataFrame) {
         .with_context_info(None)
         .finish(frame)
         .unwrap();
+    if path.with_file_name("metadata").exists() {
+        persistence::canonical::ready_fixture::reseal(path).unwrap();
+    }
 }

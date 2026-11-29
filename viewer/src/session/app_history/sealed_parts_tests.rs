@@ -57,7 +57,7 @@ fn a_window_keeps_every_app_of_each_observation_as_its_sample_gave_it() {
         .root
         .join(&window.data_directory)
         .join(format!("{APP_PARTS}.parquet"));
-    let plan = persistence::engine::scan(&path).unwrap();
+    let plan = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed()).unwrap();
     let first = samples[0].selected.stamp.publication;
     let mut expected = AppMinute::default();
     for sample in &samples {
@@ -251,7 +251,10 @@ fn raw_tables(fixture: &Fixture) -> Vec<(String, DataFrame)> {
         }
         files.sort();
         for (name, path) in files {
-            let frame = persistence::engine::scan(&path).unwrap().collect().unwrap();
+            let frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+                .unwrap()
+                .collect()
+                .unwrap();
             tables.push((name, frame));
         }
     }
@@ -990,9 +993,9 @@ fn a_window_keeps_no_parts_from_a_table_of_another_version() {
     // Method: rewrite a sealed window's parts with the next version, keeping its rows, and read
     // the parts the window keeps of an App it holds.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
-    rewrite(&session, APP_PARTS, |frame| {
+    rewrite(&mut session, APP_PARTS, |frame| {
         let version = vec![PARTS_VERSION + 1; frame.height()];
         frame
             .replace("version", Column::new("version".into(), version))
@@ -1010,9 +1013,9 @@ fn a_window_whose_parts_lack_a_row_its_seal_counted_is_refused() {
     // processes.
     // Method: rewrite a sealed window's parts without their last row, and read them.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
-    rewrite(&session, APP_PARTS, |frame| {
+    rewrite(&mut session, APP_PARTS, |frame| {
         *frame = frame.head(Some(frame.height() - 1));
     });
 
@@ -1028,14 +1031,14 @@ fn a_window_whose_app_lost_a_process_to_another_key_is_refused() {
     // Method: rewrite a sealed window's parts with a process of one App under another App's
     // key, and read the parts of the App that lost it.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let keys = app_keys(&replayed_samples(&session, 1001)[1]);
     let own = &keys[0];
     let other = keys
         .iter()
         .find(|key| key.kind == own.kind && key.bytes != own.bytes)
         .unwrap();
-    rewrite(&session, APP_PARTS, |frame| {
+    rewrite(&mut session, APP_PARTS, |frame| {
         move_process(frame, own, other);
     });
 
@@ -1051,9 +1054,9 @@ fn a_window_whose_app_counts_more_members_in_a_measure_than_it_has_is_refused() 
     // Method: rewrite a sealed window's parts with one more unavailable member in each App's
     // CPU measure than the App has, and read the parts of one of its Apps.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
-    rewrite(&session, APP_PARTS, overcount_members);
+    rewrite(&mut session, APP_PARTS, overcount_members);
 
     let result = session.visit_sealed_parts(range(1001), key.kind, &key.bytes, |_part| Ok(()));
 
@@ -1105,7 +1108,7 @@ fn a_read_decodes_the_parts_of_each_window_once_for_all_its_visits() {
     // Method: begin a read of an App, visit its parts, rewrite the window's parts to a version
     // this build does not read, and visit them again within the read.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
     session.parts_read_begin(key.kind, &key.bytes);
     let decoded = kept_parts(&session, 1001, &key);
@@ -1124,7 +1127,7 @@ fn a_visit_after_its_read_ends_decodes_the_window_again() {
     // Method: visit an App's parts within a read and end it, rewrite the window's parts to a
     // version this build does not read, and visit them again.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
     session.parts_read_begin(key.kind, &key.bytes);
     let decoded = kept_parts(&session, 1001, &key);
@@ -1164,7 +1167,7 @@ fn a_read_decodes_again_the_parts_of_an_app_other_than_its_own() {
     // Method: begin a read of one App, visit another App's parts, rewrite the window's parts
     // to a version this build does not read, and visit both Apps' parts again.
     let mut fixture = Fixture::new();
-    let session = sealed_seconds_with_parts(&mut fixture);
+    let mut session = sealed_seconds_with_parts(&mut fixture);
     let keys = app_keys(&replayed_samples(&session, 1001)[1]);
     session.parts_read_begin(keys[0].kind, &keys[0].bytes);
     let decoded = kept_parts(&session, 1001, &keys[1]);
@@ -1193,7 +1196,7 @@ fn a_read_decodes_again_the_parts_past_its_bound() {
     fixture.publish_with_system_rows(1061);
     fixture.seal_minute_derived(0, &persistence::sealed_apps::SealedApps::default());
     fixture.seal_minute_derived(1, &persistence::sealed_apps::SealedApps::default());
-    let session = Session::open(&fixture.root).unwrap();
+    let mut session = Session::open(&fixture.root).unwrap();
     let key = app_keys(&replayed_samples(&session, 1001)[1]).remove(0);
     let first_minute = kept_parts_bytes(&session, 1001, &key);
     session.parts_read_begin_bounded(key.kind, &key.bytes, first_minute);
@@ -1366,7 +1369,10 @@ fn kept_runs(session: &Session) -> Vec<(RowSeries, Vec<u64>)> {
         .root
         .join(&session.windows[0].data_directory)
         .join(format!("{APP_PARTS}.parquet"));
-    let frame = persistence::engine::scan(&path).unwrap().collect().unwrap();
+    let frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
 
     let mut runs: Vec<(RowSeries, Vec<u64>)> = Vec::new();
     for index in 0..frame.height() {

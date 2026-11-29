@@ -457,7 +457,10 @@ pub(crate) fn saved_window(root: &Path, run: &RunIdentity, window: u64) -> persi
 pub(crate) fn saved_clocks_rewrite(commitment: &Path, observations: &[persistence::Observation]) {
     type Clock = fn(&persistence::Observation) -> Option<u64>;
     let path = commitment.with_file_name("ticks.parquet");
-    let mut ticks = persistence::engine::scan(&path).unwrap().collect().unwrap();
+    let mut ticks = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
     let publications: Vec<u64> = ticks
         .column("publication")
         .unwrap()
@@ -493,6 +496,7 @@ pub(crate) fn saved_clocks_rewrite(commitment: &Path, observations: &[persistenc
     polars::prelude::ParquetWriter::new(private::open_private_file(&path, true).unwrap())
         .finish(&mut ticks)
         .unwrap();
+    persistence::canonical::ready_fixture::reseal(&path).unwrap();
 }
 
 /// Derives no table, as the persister of a build before derived tables sealed every window.

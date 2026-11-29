@@ -33,6 +33,7 @@ pub mod worker;
 
 pub use owned_identity::IdentitySource;
 
+pub use engine::changed_after_seal;
 pub use metadata::{Losses, Manifest, TimeBounds};
 pub use reader::{require_numeric_source, tick_buffer};
 pub use store::{

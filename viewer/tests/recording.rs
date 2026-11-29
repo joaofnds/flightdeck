@@ -45,7 +45,11 @@ mod tests {
             engine
                 .register_lazy(
                     "source",
-                    scan(&directory.join("processes.parquet")).unwrap(),
+                    scan(
+                        &directory.join("processes.parquet"),
+                        persistence::engine::FileCrc::unsealed(),
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
             let version = self.version;

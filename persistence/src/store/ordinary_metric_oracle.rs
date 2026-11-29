@@ -29,6 +29,7 @@ pub(super) fn check(
         let expected = expected(name, captured, count);
         let table = crate::engine::AdmittedTable::from_file_budgeted(
             File::open(object.join("ready").join(format!("{name}.parquet"))).unwrap(),
+            crate::engine::FileCrc::attempt(),
             budget,
         )
         .unwrap();

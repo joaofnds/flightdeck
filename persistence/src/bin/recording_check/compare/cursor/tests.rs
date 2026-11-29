@@ -17,9 +17,14 @@ fn reads_ordered_windows_incrementally_without_losing_boundary_rows() {
     // Method: supply reversed manifests, then create the later file only after consuming a row.
     let directory = Directory::new();
     let reference = reference();
-    let mut manifests = [manifest("later", 4..6), manifest("earlier", 1..4)];
+    let earlier = [(3, 1), (1, 2), (2, 2), (2, 0)];
+    let later = [(5, 7), (4, 9)];
+    let mut manifests = [
+        manifest_of("later", 4..6, &later),
+        manifest_of("earlier", 1..4, &earlier),
+    ];
     discover_order(&mut manifests, &reference.identity).unwrap();
-    directory.write("earlier", &[(3, 1), (1, 2), (2, 2), (2, 0)]);
+    directory.write("earlier", &earlier);
     let connection = Engine::new();
     let mut actual = Cursor::new(
         &connection,
@@ -38,7 +43,7 @@ fn reads_ordered_windows_incrementally_without_losing_boundary_rows() {
         first.0.get::<u64>(0).unwrap(),
         first.0.get::<u32>(1).unwrap(),
     )];
-    directory.write("later", &[(5, 7), (4, 9)]);
+    directory.write("later", &later);
     let mut complete = false;
     for _row in 0..8 {
         let Some((row, columns)) = actual.next().unwrap() else {
@@ -76,7 +81,7 @@ fn refuses_rows_outside_the_window_publication_range() {
     let directory = Directory::new();
     directory.write("later", &[(2, 1)]);
     let reference = reference();
-    let manifests = [manifest("later", 3..6)];
+    let manifests = [manifest_of("later", 3..6, &[(2, 1)])];
     let connection = Engine::new();
     let mut actual = Cursor::new(
         &connection,
@@ -114,6 +119,17 @@ fn reference() -> Reference {
         tick_seen: true,
         wall_ns: 4_000_000_000,
     }
+}
+
+/// The manifest of a window whose cpus table holds `values`, with the CRC its seal records.
+fn manifest_of(
+    directory: &str,
+    publications: std::ops::Range<u64>,
+    values: &[(u64, u32)],
+) -> Manifest {
+    let mut manifest = manifest(directory, publications);
+    manifest.file_crcs = vec![persistence::engine::crc32c(&Directory::encoded(values))];
+    manifest
 }
 
 fn manifest(directory: &str, publications: std::ops::Range<u64>) -> Manifest {
@@ -164,6 +180,17 @@ impl Directory {
             .mode(0o700)
             .create(&directory)
             .unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(directory.join("cpus.parquet"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, &Self::encoded(values)).unwrap();
+    }
+
+    /// The bytes of a cpus table that holds `values`.
+    fn encoded(values: &[(u64, u32)]) -> Vec<u8> {
         let mut frame = DataFrame::new(
             values.len(),
             vec![
@@ -182,14 +209,10 @@ impl Directory {
             ],
         )
         .unwrap();
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(directory.join("cpus.parquet"))
-            .unwrap();
-        let bytes = ParquetWriter::new(file).finish(&mut frame).unwrap();
-        assert!(bytes > 0);
+        let mut bytes = Vec::new();
+        ParquetWriter::new(&mut bytes).finish(&mut frame).unwrap();
+        assert!(!bytes.is_empty());
+        bytes
     }
 }
 

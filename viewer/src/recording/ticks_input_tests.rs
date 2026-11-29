@@ -30,7 +30,7 @@ fn captured_optional_columns_override_an_incomplete_replacement_schema() {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let frame = persistence::engine::scan(&ticks)
+    let frame = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -70,12 +70,15 @@ fn captured_optional_columns_override_an_incomplete_replacement_schema() {
 
     assert_eq!(machine.ticks[0].cpu_celsius, Some(5.0));
     assert_eq!(machine.ticks[0].gpu_celsius, Some(7.0));
-    assert!(matches!(
-        refused,
-        Err(super::Refused::Decode(persistence::Error::Bound(
-            "incomplete column group"
-        )))
-    ));
+    // A reader that rereads the replaced ticks meets bytes their seal never recorded.
+    assert!(
+        matches!(
+            &refused,
+            Err(super::Refused::Decode(persistence::Error::Io(error)))
+                if persistence::changed_after_seal(error)
+        ),
+        "{refused:?}"
+    );
     assert!(budget.used() > 0);
     drop(minute);
     assert_eq!(budget.used(), 0);
@@ -141,7 +144,7 @@ fn process_endpoints_reuse_the_machine_ticks_after_the_source_path_is_replaced()
         },
         &budget,
         &operation,
-        |file, budget| captures.capture(file, budget),
+        |file, _crc, budget| captures.capture(file, budget),
     )
     .unwrap();
     let mut machine = MachineMinute::default();
@@ -317,7 +320,7 @@ fn replace_ticks_count(fixture: &Fixture, count: u64) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let row = persistence::engine::scan(&ticks)
+    let row = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -369,7 +372,7 @@ fn assert_captured_group(count: u8) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let complete = persistence::engine::scan(&ticks)
+    let complete = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .collect()
         .unwrap()
@@ -440,7 +443,7 @@ fn input_budget_denial_completes_no_capture_and_preserves_existing_usage() {
         },
         &budget,
         &operation,
-        |file, budget| captures.capture(file, budget),
+        |file, _crc, budget| captures.capture(file, budget),
     );
 
     assert!(matches!(
@@ -497,7 +500,11 @@ impl CountedCapture {
         self.attempts.set(self.attempts.get() + 1);
         assert!(self.descriptor.borrow().is_none());
         *self.descriptor.borrow_mut() = Some(file.try_clone().unwrap());
-        let result = AdmittedTable::from_file_budgeted(file, budget);
+        let result = AdmittedTable::from_file_budgeted(
+            file,
+            persistence::engine::FileCrc::unsealed(),
+            budget,
+        );
         if result.is_ok() {
             self.completed.set(self.completed.get() + 1);
         }
@@ -518,7 +525,10 @@ impl CountedCapture {
 fn prepare_replacement(root: &Path, ticks: &Path) -> PathBuf {
     // Prepare outside the data directory before observation; no fixture writes join capture counts.
     // Keep publication numbers so process endpoint interpretation succeeds and exposes bad clocks.
-    let frame = persistence::engine::scan(ticks).unwrap().collect().unwrap();
+    let frame = persistence::engine::scan(ticks, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
     let frame: DataFrame = frame
         .lazy()
         .with_columns([
@@ -534,6 +544,7 @@ fn prepare_replacement(root: &Path, ticks: &Path) -> PathBuf {
     replacement
 }
 
+/// Writes `frame` as a ticks table at `path`.
 pub(super) fn write_ticks(path: &Path, mut frame: DataFrame) {
     let file = private::open_private_file(path, true).unwrap();
     ParquetWriter::new(file)
@@ -554,4 +565,8 @@ pub(super) fn write_ticks(path: &Path, mut frame: DataFrame) {
         .with_context_info(None)
         .finish(&mut frame)
         .unwrap();
+    // A table written where a seal left one is a sealed table rewritten, which its proof records.
+    if path.with_file_name("metadata").exists() {
+        persistence::canonical::ready_fixture::reseal(path).unwrap();
+    }
 }

@@ -9,6 +9,93 @@ mod tests;
 #[cfg(not(all(target_arch = "aarch64", target_feature = "crc")))]
 compile_error!("the CRC32C of a sealed minute's files needs the aarch64 CRC instructions");
 
+/// What a read of a saved file checks the file's bytes against before a parser sees them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileCrc(Check);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Check {
+    /// The CRC32C the seal recorded of a sealed minute's file, which only a manifest a seal
+    /// wrote holds.
+    Recorded(u32),
+    /// A file of an attempt, which no seal has recorded yet, so it is read as it is.
+    Attempt,
+}
+
+impl FileCrc {
+    pub(crate) fn recorded(crc: u32) -> Self {
+        Self(Check::Recorded(crc))
+    }
+
+    /// The check of a file an attempt wrote, for the routes that read an attempt's files before
+    /// any seal recorded their CRCs. The tidy test counts these calls.
+    pub(crate) fn attempt() -> Self {
+        Self(Check::Attempt)
+    }
+
+    /// A file no seal recorded, for another crate's tests, which read files they wrote.
+    #[cfg(feature = "fixtures")]
+    #[must_use]
+    pub fn unsealed() -> Self {
+        Self(Check::Attempt)
+    }
+
+    /// Whether the read must check the file's bytes.
+    pub(crate) fn recorded_crc(self) -> Option<u32> {
+        match self.0 {
+            Check::Recorded(crc) => Some(crc),
+            Check::Attempt => None,
+        }
+    }
+
+    /// Refuses `bytes` unless they are the bytes the seal recorded.
+    pub(crate) fn check(self, bytes: &[u8]) -> Result<(), super::AdmissionRefusal> {
+        match self.0 {
+            Check::Recorded(crc) if crc32c(bytes) != crc => {
+                Err(super::AdmissionRefusal::ChangedAfterSeal)
+            }
+            Check::Recorded(_) | Check::Attempt => Ok(()),
+        }
+    }
+
+    /// Refuses `file` unless its bytes, read whole, are the bytes the seal recorded.
+    pub(crate) fn check_file(self, file: &File) -> io::Result<()> {
+        match self.0 {
+            Check::Recorded(crc) if crc32c_of_file(file)? != crc => Err(changed_after_seal_error()),
+            Check::Recorded(_) | Check::Attempt => Ok(()),
+        }
+    }
+}
+
+/// A saved minute's file whose bytes are not those its seal recorded.
+#[derive(Debug)]
+pub struct ChangedAfterSeal;
+
+impl std::fmt::Display for ChangedAfterSeal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a saved minute's file changed after it was sealed")
+    }
+}
+
+impl std::error::Error for ChangedAfterSeal {}
+
+/// The refusal of a saved minute's file whose bytes changed after its seal, the one error every
+/// read of such a file returns.
+#[must_use]
+pub fn changed_after_seal_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, ChangedAfterSeal)
+}
+
+/// Whether `error` refuses a saved minute's file whose bytes changed after its seal, which no
+/// parser returns.
+#[must_use]
+pub fn changed_after_seal(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidData
+        && error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<ChangedAfterSeal>)
+}
+
 /// The bytes a file's CRC is read in at a time, so the read's memory does not grow with the file.
 const PIECE_BYTES: usize = 64 * 1024;
 

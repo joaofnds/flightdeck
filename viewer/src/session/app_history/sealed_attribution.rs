@@ -16,6 +16,7 @@ use persistence::{Result, WindowIdentity};
 pub(super) struct KeptWindow {
     pub window: usize,
     pub path: PathBuf,
+    pub crc: persistence::engine::FileCrc,
     /// The source the facts of its observations were read from, which a later read of its
     /// parts reads too, so a file replaced since is refused.
     pub source: String,
@@ -85,8 +86,11 @@ impl Session {
         self.visit_derived(
             *range,
             APP_PARTS,
-            |kept| Ok((kept.path.to_owned(), self.every_app_kept_headers(kept)?)),
-            |window, (path, (source, headers))| {
+            |kept| {
+                let headers = self.every_app_kept_headers(kept)?;
+                Ok(((kept.path.to_owned(), kept.crc), headers))
+            },
+            |window, ((path, crc), (source, headers))| {
                 let Some(headers) = headers else {
                     return Ok(());
                 };
@@ -107,6 +111,7 @@ impl Session {
                     output.push(KeptWindow {
                         window,
                         path,
+                        crc,
                         source,
                         observations,
                     });
@@ -121,7 +126,7 @@ impl Session {
     /// The source of the parts of `kept`, and the facts of each observation they keep, in
     /// publication order, or none where this build does not read its parts.
     fn every_app_kept_headers(&self, kept: &Kept<'_>) -> Result<(String, Option<Vec<Header>>)> {
-        let source = self.connection.parquet_source(kept.path)?;
+        let source = self.connection.parquet_source(kept.path, kept.crc)?;
         if let Some(file) = self.app_history_kept_headers.borrow().files.get(kept.path) {
             // A file replaced since its facts were read registers as another source.
             if file.source == source {
@@ -150,7 +155,7 @@ impl Session {
         ResidentPin {
             manifest: self.windows[kept.window].clone(),
             files: vec![ResidentFile {
-                kind: super::SourceFileKind::Parquet(kept.path.clone()),
+                kind: super::SourceFileKind::Parquet(kept.path.clone(), kept.crc),
                 alias: kept.source.clone(),
             }],
         }

@@ -16,7 +16,11 @@ fn underreported_expansion_is_refused_before_native_decode() {
     let fixture = underreported_fixture();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let result = AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget);
+    let result = AdmittedTable::from_file_budgeted(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    );
 
     assert!(matches!(
         result,
@@ -32,7 +36,11 @@ fn streaming_underreported_expansion_is_refused_before_native_decode() {
     let fixture = underreported_fixture();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let result = AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget);
+    let result = AdmittedTable::from_file_streaming(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    );
 
     assert!(matches!(
         result,
@@ -57,7 +65,11 @@ fn streaming_refuses_an_oversized_group_before_native_decode() {
     rewrite_footer(&fixture.path, bytes, &metadata);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let result = AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget);
+    let result = AdmittedTable::from_file_streaming(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    );
 
     assert!(matches!(
         result,
@@ -118,8 +130,12 @@ fn profiled_slice_reserves_only_whole_intersecting_groups_before_decode() {
     std::fs::remove_file(&fixture.path).unwrap();
     write_groups(&fixture.path, &mut frame);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_streaming(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let first = table.reserve_slice_work(0, 1).unwrap();
     let second = table.reserve_slice_work(62, 1).unwrap();
     let both = table.reserve_slice_work(61, 2).unwrap();
@@ -178,6 +194,7 @@ fn strict_expansion_refusal_precedes_native_decode_and_releases_every_charge() {
 
     let table = AdmittedTable::from_file_budgeted_with_limits(
         File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
         &limits,
     )
@@ -187,6 +204,7 @@ fn strict_expansion_refusal_precedes_native_decode_and_releases_every_charge() {
     assert_eq!(budget.used(), 0);
     let refused = AdmittedTable::from_file_budgeted_with_limits(
         File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
         &super::DecodeLimits {
             expanded_bytes: expanded - 1,
@@ -259,8 +277,12 @@ fn prefix_does_not_decode_a_damaged_later_selected_row_group() {
     write_groups(&fixture.path, &mut frame);
     damage_second_group(&fixture.path);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_budgeted(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
 
     assert_eq!(table.row_count(), 124);
     let prefix = table.read(&["counter"], Some(62)).unwrap();
@@ -332,8 +354,9 @@ fn captures_from_zero_and_retains_exact_input_and_column_storage_until_drop() {
     let size = usize::try_from(file.metadata().unwrap().len()).unwrap();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
-    let (result, allocations) =
-        observe(&budget, || AdmittedTable::from_file_budgeted(file, &budget));
+    let (result, allocations) = observe(&budget, || {
+        AdmittedTable::from_file_budgeted(file, crate::engine::FileCrc::attempt(), &budget)
+    });
     let table = result.unwrap();
     let frame = table.read(&["counter"], Some(1)).unwrap();
 
@@ -369,8 +392,9 @@ fn denial_preserves_a_nonzero_file_position_without_allocating_or_reading() {
     let budget = Arc::new(ByteBudget::new(1024));
     let retained = budget.reserve(1024).unwrap();
 
-    let (result, allocations) =
-        observe(&budget, || AdmittedTable::from_file_budgeted(file, &budget));
+    let (result, allocations) = observe(&budget, || {
+        AdmittedTable::from_file_budgeted(file, crate::engine::FileCrc::attempt(), &budget)
+    });
 
     assert!(matches!(result, Err(AdmissionRefusal::Budget)));
     assert_eq!(observed.stream_position().unwrap(), 7);
@@ -391,8 +415,9 @@ fn refuses_name_storage_before_its_allocation_and_releases_parser_input_owners()
     let maximum = size + super::super::admission::cursor_scratch_bytes().unwrap();
     let budget = Arc::new(ByteBudget::new(maximum));
 
-    let (result, allocations) =
-        observe(&budget, || AdmittedTable::from_file_budgeted(file, &budget));
+    let (result, allocations) = observe(&budget, || {
+        AdmittedTable::from_file_budgeted(file, crate::engine::FileCrc::attempt(), &budget)
+    });
 
     assert!(matches!(result, Err(AdmissionRefusal::Budget)));
     assert_eq!(allocations.allocated_bytes, allocations.deallocated_bytes);
@@ -444,8 +469,12 @@ fn streaming_slice_boundary(offset: u64, expected: u32) {
     crate::encoder::encode_write(&mut frame, File::create(&fixture.path).unwrap()).unwrap();
     drop(frame);
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_streaming(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let count = table.bounded_slice_count(offset, 64).unwrap();
     assert_eq!(count, expected);
     let _workspace = table
@@ -528,8 +557,12 @@ fn streaming_skips_damaged_preceding_dictionary() {
     bytes[body..body + usize::try_from(header.compressed_page_size).unwrap()].fill(0);
     std::fs::write(&fixture.path, bytes).unwrap();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_streaming(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_streaming(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     assert_eq!(
         table
             .read_slice_metadata_budgeted(&["native"], 0, 0)

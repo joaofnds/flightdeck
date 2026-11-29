@@ -944,7 +944,10 @@ fn record_untimed_reading(writer: &mut Writer) {
 fn saved_query(path: &std::path::Path, sql: &str) -> polars::prelude::DataFrame {
     let engine = persistence::engine::Engine::new();
     engine
-        .register_lazy("saved", persistence::engine::scan(path).unwrap())
+        .register_lazy(
+            "saved",
+            persistence::engine::scan(path, persistence::engine::FileCrc::unsealed()).unwrap(),
+        )
         .unwrap();
 
     engine.query(sql).unwrap()

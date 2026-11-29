@@ -82,7 +82,7 @@ fn a_minute_whose_files_are_refused_fails_the_launch_at_that_minute() {
     // minute, turn until the launch fails, and check the failure and the minutes installed.
     let mut run = history_run(history_fixture());
     let refused = minute_files(&run.fixture.marker(3));
-    run.stage.startup.capture = Box::leak(Box::new(move |file: std::fs::File, budget: &_| {
+    run.stage.startup.capture = Box::leak(Box::new(move |file: std::fs::File, crc, budget: &_| {
         let inode = std::os::unix::fs::MetadataExt::ino(&file.metadata().unwrap());
         if refused.contains(&inode) {
             return Err(AdmissionRefusal::Io {
@@ -90,7 +90,7 @@ fn a_minute_whose_files_are_refused_fails_the_launch_at_that_minute() {
                 raw_os_error: None,
             });
         }
-        AdmittedTable::from_file_budgeted(file, budget)
+        AdmittedTable::from_file_budgeted(file, crc, budget)
     }));
     run.reach_phase(Phase::History);
     for _ in 0..3 {
@@ -416,9 +416,9 @@ fn seal_changing_capture(fixture: &Fixture, minute: u64) -> &'static InputCaptur
     let marker = fixture.marker(minute);
     let files = minute_files(&marker);
     let read = Mutex::new(HashSet::with_capacity(MINUTE_FILES_READ));
-    Box::leak(Box::new(move |file: std::fs::File, budget: &_| {
+    Box::leak(Box::new(move |file: std::fs::File, crc, budget: &_| {
         let inode = std::os::unix::fs::MetadataExt::ino(&file.metadata().unwrap());
-        let input = AdmittedTable::from_file_budgeted(file, budget)?;
+        let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
         let mut read = read.lock().unwrap();
         if files.contains(&inode) && read.insert(inode) && read.len() == MINUTE_FILES_READ {
             crate::store::tests::change_saved_manifest(&root, &marker);
@@ -444,13 +444,13 @@ impl Reading {
     }
 
     fn capture(&'static self) -> &'static InputCapture<'static> {
-        Box::leak(Box::new(move |file, budget: &Arc<ByteBudget>| {
+        Box::leak(Box::new(move |file, crc, budget: &Arc<ByteBudget>| {
             if self.on.load(Ordering::Acquire) {
                 let thread = std::thread::current();
                 let name = thread.name().unwrap_or_default().to_owned();
                 self.threads.lock().unwrap().push((name, thread.id()));
             }
-            AdmittedTable::from_file_budgeted(file, budget)
+            AdmittedTable::from_file_budgeted(file, crc, budget)
         }))
     }
 }

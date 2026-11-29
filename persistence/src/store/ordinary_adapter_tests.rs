@@ -73,6 +73,7 @@ fn adapter_captured_limit(fixture: &Fixture) {
     let budget = registration_budget();
     let result = crate::engine::AdmittedTable::from_file_budgeted(
         File::open(fixture.base.join("raw/processes.parquet")).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
     );
     assert!(matches!(
@@ -402,6 +403,7 @@ fn adapter_child(root: &Path) {
     }
     let table = crate::engine::AdmittedTable::from_file_streaming(
         File::open(root.join("raw/processes.parquet")).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
     )
     .unwrap();

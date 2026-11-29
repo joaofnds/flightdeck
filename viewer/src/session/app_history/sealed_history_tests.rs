@@ -302,7 +302,7 @@ fn group_points(values: &[TracePoint]) -> Result<Value> {
 /// The history of `target` at `selected` that a replay gives, from a session opened in place
 /// of `session` once each window's parts are of a version this build does not read.
 fn replayed_history(
-    session: Session,
+    mut session: Session,
     selected: &Observation,
     target: &dyn Selection,
     consume: fn(&[TracePoint]) -> Result<Value>,

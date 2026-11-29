@@ -294,7 +294,17 @@ impl Store {
             })
             .and_then(|object| object.open_directory(metadata.child.name()))
             .and_then(|raw| {
-                rows::observation_keys(&raw, metadata, budget, &mut ReadWork::default(), None)
+                let ticks = manifest
+                    .table_crc("ticks")
+                    .ok_or_else(|| crate::metadata::invalid("ticks CRC"))?;
+                rows::observation_keys(
+                    &raw,
+                    metadata,
+                    ticks,
+                    budget,
+                    &mut ReadWork::default(),
+                    None,
+                )
             });
         let mut names = match readings {
             Ok(readings) => readings,

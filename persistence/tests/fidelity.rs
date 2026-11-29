@@ -649,7 +649,8 @@ mod tests {
     #[test]
     fn detects_omitted_independent_event_identity() {
         // Goal: an event row gone from a saved window cannot pass independent source fidelity.
-        // Method: seal the window, whose proof counts its events, then remove the row.
+        // Method: seal the window, whose proof records the CRC of each batch, then remove the
+        // row.
         let recording = Recording::new();
         let reference = recording.0.join("source.reference");
         let saved = recording.encode_identity(&reference, |_| {});
@@ -661,7 +662,7 @@ mod tests {
             matches!(
                 &result,
                 Err(persistence::Error::Engine(error))
-                    if error.to_string().contains("event physical row count")
+                    if error.to_string().contains("changed after it was sealed")
             ),
             "{result:?}"
         );
@@ -670,7 +671,8 @@ mod tests {
     #[test]
     fn detects_extra_independent_event_identity() {
         // Goal: an event row added to a saved window cannot pass independent source fidelity.
-        // Method: seal the window, whose proof counts its events, then repeat a row.
+        // Method: seal the window, whose proof records the CRC of each batch, then repeat a
+        // row.
         let recording = Recording::new();
         let reference = recording.0.join("source.reference");
         let saved = recording.encode_identity(&reference, |_| {});
@@ -686,7 +688,7 @@ mod tests {
             matches!(
                 &result,
                 Err(persistence::Error::Engine(error))
-                    if error.to_string().contains("event physical row count")
+                    if error.to_string().contains("changed after it was sealed")
             ),
             "{result:?}"
         );
@@ -990,7 +992,7 @@ mod tests {
         selection: &str,
     ) {
         let original = directory.join(format!("{}.parquet", table.name()));
-        let types = persistence::engine::scan(&original)
+        let types = persistence::engine::scan(&original, persistence::engine::FileCrc::unsealed())
             .unwrap()
             .collect_schema()
             .unwrap();
@@ -1013,7 +1015,11 @@ mod tests {
         let original = directory.join(format!("{}.parquet", table.name()));
         let engine = persistence::engine::Engine::new();
         engine
-            .register_lazy("source", persistence::engine::scan(&original).unwrap())
+            .register_lazy(
+                "source",
+                persistence::engine::scan(&original, persistence::engine::FileCrc::unsealed())
+                    .unwrap(),
+            )
             .unwrap();
         let mut frame = engine.query(selection).unwrap();
 
@@ -1043,7 +1049,11 @@ mod tests {
         engine
             .register_lazy(
                 "source",
-                persistence::engine::scan(&events.join("0000.parquet")).unwrap(),
+                persistence::engine::scan(
+                    &events.join("0000.parquet"),
+                    persistence::engine::FileCrc::unsealed(),
+                )
+                .unwrap(),
             )
             .unwrap();
         let mut frame = engine.query(selection).unwrap();

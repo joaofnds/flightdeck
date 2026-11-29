@@ -669,6 +669,7 @@ impl<'store> NormalPublication<'store> {
             self.links = rows::observation_keys(
                 &attempt.directory,
                 metadata,
+                crate::engine::FileCrc::attempt(),
                 &self.budget,
                 &mut self.work.canonical,
                 self.ledger
@@ -1809,9 +1810,14 @@ fn validate_table(
     work.full_syncs += 1;
     private::full_sync(&file)?;
     let table = if let Some(ledger) = ledger {
-        crate::engine::AdmittedTable::from_file_streaming_counted(file, budget, ledger)
+        let crc = crate::engine::FileCrc::attempt();
+        crate::engine::AdmittedTable::from_file_streaming_counted(file, crc, budget, ledger)
     } else {
-        crate::engine::AdmittedTable::from_file_streaming(file, budget)
+        crate::engine::AdmittedTable::from_file_streaming(
+            file,
+            crate::engine::FileCrc::attempt(),
+            budget,
+        )
     }
     .map_err(rows::admission_error)?;
     if table.row_count() != expected.rows {

@@ -1002,6 +1002,7 @@ pub(super) fn write_batch(
             ledger.update(|work| work.inventory.raw_file_clones += 1);
             let result = read::read_batch_file_counted(
                 file.try_clone()?,
+                crate::engine::FileCrc::attempt(),
                 &batch,
                 captured,
                 true,

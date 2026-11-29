@@ -238,7 +238,7 @@ impl Session {
     fn visit_sealed_parts_read(&self, kept: &Kept<'_>, key: &PartKey<'_>) -> Result<Vec<AppPart>> {
         #[cfg(test)]
         self.parts_decodes.set(self.parts_decodes.get() + 1);
-        let source = self.connection.parquet_source(kept.path)?;
+        let source = self.connection.parquet_source(kept.path, kept.crc)?;
         if !self.kept_parts_readable(kept, &source)? {
             return Ok(Vec::new());
         }

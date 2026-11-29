@@ -286,7 +286,7 @@ fn saved_computer_labels_keep_the_legacy_text_domain_through_the_store_loader() 
         .join(manifest.data_directory)
         .join("ticks.parquet");
     let model = "m".repeat(65);
-    let mut changed = persistence::engine::scan(&path)
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .with_column(lit(model.clone()).alias("machine_model"))
         .with_column(lit("").alias("machine_chip"))
@@ -294,7 +294,8 @@ fn saved_computer_labels_keep_the_legacy_text_domain_through_the_store_loader() 
         .unwrap();
     let replacement = fixture.root.join("changed-ticks.parquet");
     events_loader_write(&replacement, &mut changed);
-    std::fs::rename(replacement, path).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    persistence::canonical::ready_fixture::reseal(&path).unwrap();
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
     let mut summaries = Vec::new();
@@ -397,7 +398,8 @@ fn terminal_bound_recording(oversized_publication: u64) -> Fixture {
     let mut damaged = terminal_bound_rows(&processes, oversized_publication);
     let replacement = fixture.root.join("oversized-processes.parquet");
     events_loader_write(&replacement, &mut damaged);
-    std::fs::rename(replacement, processes).unwrap();
+    std::fs::rename(replacement, &processes).unwrap();
+    persistence::canonical::ready_fixture::reseal(&processes).unwrap();
 
     fixture
 }
@@ -407,7 +409,7 @@ fn terminal_bound_rows(
     oversized_publication: u64,
 ) -> polars::prelude::DataFrame {
     use polars::prelude::{IntoLazy, col, lit, when};
-    let original = persistence::engine::scan(processes)
+    let original = persistence::engine::scan(processes, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -468,8 +470,8 @@ fn actual_minute_loader_reuses_capture_for_both_exact_sibling_consumers() {
         &mut replay_decoder,
         &budget,
         &operation,
-        &|file, budget| {
-            let input = AdmittedTable::from_file_budgeted(file, budget)?;
+        &|file, crc, budget| {
+            let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
             if input.contains_column("wall_ns") {
                 captures.fetch_add(1, Ordering::Relaxed);
                 std::fs::rename(&replacement, &ticks).unwrap();
@@ -553,7 +555,7 @@ fn prepare_changed_ticks(source: &crate::recording::SealedSource<'_>) -> std::pa
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path)
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .collect()
         .unwrap()
@@ -946,8 +948,8 @@ fn actual_minute_loader_keeps_original_events_after_private_path_replacement() {
         root: &fixture.root,
         marker: &found[0].marker,
     };
-    let manifest = persistence::read_committed(source.root, source.marker).unwrap();
     events_loader_make_ungrouped(&source);
+    let manifest = persistence::read_committed(source.root, source.marker).unwrap();
     let replacement = events_loader_prepare_replacement(&source);
     let events = crate::live::saved_events(source.root, &manifest);
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
@@ -964,10 +966,10 @@ fn actual_minute_loader_keeps_original_events_after_private_path_replacement() {
         &mut replay_decoder,
         &budget,
         &operation,
-        &|file, budget| {
+        &|file, crc, budget| {
             use std::os::unix::fs::MetadataExt;
             let inode = file.metadata().unwrap().ino();
-            let input = AdmittedTable::from_file_budgeted(file, budget)?;
+            let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
             captures.lock().unwrap().push(inode);
             if input.contains_column("event") {
                 events_captures.fetch_add(1, Ordering::Relaxed);
@@ -1069,7 +1071,7 @@ fn events_loader_make_ungrouped(source: &crate::recording::SealedSource<'_>) {
         .root
         .join(manifest.data_directory)
         .join("processes.parquet");
-    let mut frame = persistence::engine::scan(&path)
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
         .unwrap()
         .with_columns([
             when(col("pid").eq(lit(1_i32)))
@@ -1089,7 +1091,8 @@ fn events_loader_make_ungrouped(source: &crate::recording::SealedSource<'_>) {
         .unwrap();
     let replacement = source.root.join("ungrouped-processes.parquet");
     events_loader_write(&replacement, &mut frame);
-    std::fs::rename(replacement, path).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    persistence::canonical::ready_fixture::reseal(&path).unwrap();
 }
 
 fn events_loader_prepare_replacement(
@@ -1098,7 +1101,10 @@ fn events_loader_prepare_replacement(
     use polars::prelude::{IntoLazy, UInt64Type, col, lit};
     let manifest = persistence::read_committed(source.root, source.marker).unwrap();
     let path = crate::live::saved_events(source.root, &manifest);
-    let original = persistence::engine::scan(&path).unwrap().collect().unwrap();
+    let original = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
     let numbers = persistence::engine::Cells::<UInt64Type>::named(&original, "event").unwrap();
     let numbers: Vec<_> = (0..original.height())
         .map(|row| numbers.get(row).unwrap())
@@ -1277,14 +1283,14 @@ fn events_capture_budget_denial_remains_typed_without_legacy_retry() {
         &mut replay_decoder,
         &budget,
         &operation,
-        &|file, budget| {
+        &|file, crc, budget| {
             if file.metadata().unwrap().ino() == inode {
                 attempts.fetch_add(1, Ordering::Relaxed);
                 *held.lock().unwrap() =
                     Some(budget.reserve(budget.maximum() - budget.used()).unwrap());
             }
 
-            AdmittedTable::from_file_budgeted(file, budget)
+            AdmittedTable::from_file_budgeted(file, crc, budget)
         },
     );
 
@@ -1325,8 +1331,8 @@ fn cancellation_after_real_events_capture_discards_the_input_and_all_results() {
         &mut replay_decoder,
         &budget,
         &operation,
-        &|file, budget| {
-            let input = AdmittedTable::from_file_budgeted(file, budget)?;
+        &|file, crc, budget| {
+            let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
             if input.contains_column("event") {
                 captures.fetch_add(1, Ordering::Relaxed);
                 cancellation.cancel().unwrap();
@@ -1521,9 +1527,9 @@ fn a_continued_load_takes_no_rates_from_a_predecessor_removed_while_it_is_read()
         .unwrap()
         .ino();
     let removed = AtomicBool::new(false);
-    let capture = |file: std::fs::File, budget: &Arc<ByteBudget>| {
+    let capture = |file: std::fs::File, crc, budget: &Arc<ByteBudget>| {
         let inode = file.metadata().unwrap().ino();
-        let input = AdmittedTable::from_file_budgeted(file, budget)?;
+        let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
         if inode == events && !removed.swap(true, Ordering::Relaxed) {
             std::fs::remove_file(&ticks).unwrap();
         }
@@ -1670,19 +1676,21 @@ fn name_one_process_twice_in_publication_2(fixture: &Fixture) {
         .root
         .join(publication_2_manifest(fixture).data_directory)
         .join("processes.parquet");
-    let mut damaged = persistence::engine::scan(&processes)
-        .unwrap()
-        .with_column(
-            when(col("publication").eq(lit(2_u64)))
-                .then(lit(7_i32))
-                .otherwise(col("pid"))
-                .alias("pid"),
-        )
-        .collect()
-        .unwrap();
+    let mut damaged =
+        persistence::engine::scan(&processes, persistence::engine::FileCrc::unsealed())
+            .unwrap()
+            .with_column(
+                when(col("publication").eq(lit(2_u64)))
+                    .then(lit(7_i32))
+                    .otherwise(col("pid"))
+                    .alias("pid"),
+            )
+            .collect()
+            .unwrap();
     let replacement = fixture.root.join("damaged-processes.parquet");
     events_loader_write(&replacement, &mut damaged);
-    std::fs::rename(replacement, processes).unwrap();
+    std::fs::rename(replacement, &processes).unwrap();
+    persistence::canonical::ready_fixture::reseal(&processes).unwrap();
 }
 
 /// The seconds of publication 4 of `catch_up_fixture`, as a load that continues from
@@ -1936,8 +1944,8 @@ fn late_full_decoder_refusal_releases_its_index_and_preserves_an_earlier_reader(
         .join(manifest.data_directory)
         .join("ticks.parquet");
     let trace = crate::store::payload::NameTrace::new(4, &observer);
-    let capture = |file, budget: &Arc<ByteBudget>| {
-        let input = AdmittedTable::from_file_budgeted(file, budget)?;
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
+        let input = AdmittedTable::from_file_budgeted(file, crc, budget)?;
         if input.contains_column("event") {
             std::fs::set_permissions(&ticks, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
@@ -2623,10 +2631,10 @@ fn the_first_second_of_a_load_from_no_second_has_no_rates() {
 /// order the reads began. The load must replace the store's seconds.
 fn threads_reading(fixture: &Fixture, window: &super::super::LoadWindow<'_>) -> Vec<String> {
     let threads = Mutex::new(Vec::new());
-    let capture = |file, budget: &Arc<ByteBudget>| {
+    let capture = |file, crc, budget: &Arc<ByteBudget>| {
         let thread = std::thread::current().name().unwrap_or_default().to_owned();
         threads.lock().unwrap().push(thread);
-        AdmittedTable::from_file_budgeted(file, budget)
+        AdmittedTable::from_file_budgeted(file, crc, budget)
     };
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let operation = Arc::new(Cancellation::default()).operation(0).unwrap();

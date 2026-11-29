@@ -548,6 +548,7 @@ fn verify_rows(
                 false,
             )
             .unwrap(),
+            crate::engine::FileCrc::attempt(),
             batch,
             metadata.captured,
             true,

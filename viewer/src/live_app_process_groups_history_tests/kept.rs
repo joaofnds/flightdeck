@@ -126,11 +126,11 @@ fn replayed_groups(
 /// What `read` gives a session opened in place of `session` once each window's parts are of a
 /// version this build does not read.
 fn replayed(
-    session: LiveSession,
+    mut session: LiveSession,
     fixture: &Fixture,
     read: impl FnOnce(&mut LiveSession) -> Box<AppProcessGroupsHistory>,
 ) -> Box<AppProcessGroupsHistory> {
-    session.history.as_ref().unwrap().unread_kept_parts();
+    session.history.as_mut().unwrap().unread_kept_parts();
     drop(session);
     let mut replaying = LiveSession::open(&fixture.root).unwrap();
 

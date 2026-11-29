@@ -50,7 +50,7 @@ impl Session {
 
     fn visit_sealed_ranks_read(&self, kept: &Kept<'_>, output: &mut Vec<Ranks>) -> Result<()> {
         assert!(output.is_empty());
-        let source = self.connection.parquet_source(kept.path)?;
+        let source = self.connection.parquet_source(kept.path, kept.crc)?;
         let version = self
             .connection
             .query(&format!("SELECT version FROM {source} LIMIT 1"))?;

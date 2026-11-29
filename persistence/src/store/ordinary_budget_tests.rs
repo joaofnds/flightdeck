@@ -43,6 +43,7 @@ fn process_chunks_replace_workspace_under_pressure(captured: bool) {
     let directory = PrivateDirectory::open(&object.join("ready")).unwrap();
     let processes = crate::engine::AdmittedTable::from_file_budgeted(
         directory.open_file("processes.parquet").unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
     )
     .unwrap();

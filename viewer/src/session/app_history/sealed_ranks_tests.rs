@@ -173,8 +173,8 @@ fn a_window_keeps_no_ranks_from_a_table_of_another_version() {
     fixture.publish_with_system_rows(1000);
     fixture.publish_with_system_rows(1001);
     fixture.seal_derived(&[], &persistence::sealed_apps::SealedApps::default());
-    let session = Session::open(&fixture.root).unwrap();
-    rewrite(&session, APP_RANKS, |frame| {
+    let mut session = Session::open(&fixture.root).unwrap();
+    rewrite(&mut session, APP_RANKS, |frame| {
         let version = vec![RANKS_VERSION + 1; frame.height()];
         frame
             .replace("version", Column::new("version".into(), version))
@@ -197,8 +197,8 @@ fn a_window_keeps_no_ranks_from_a_table_of_the_version_that_ranked_no_gpu_time()
     fixture.publish_with_system_rows(1000);
     fixture.publish_with_system_rows(1001);
     fixture.seal_derived(&[], &persistence::sealed_apps::SealedApps::default());
-    let session = Session::open(&fixture.root).unwrap();
-    rewrite(&session, APP_RANKS, |frame| {
+    let mut session = Session::open(&fixture.root).unwrap();
+    rewrite(&mut session, APP_RANKS, |frame| {
         let gpu = metric_code(model::ranks::Metric::Gpu);
         let ranked = polars::prelude::ChunkCompareEq::not_equal(
             frame.column("metric").unwrap().u8().unwrap(),
@@ -224,8 +224,8 @@ fn a_window_whose_ranks_lack_a_row_its_seal_counted_is_refused() {
     fixture.publish_with_system_rows(1000);
     fixture.publish_with_system_rows(1001);
     fixture.seal_derived(&[], &persistence::sealed_apps::SealedApps::default());
-    let session = Session::open(&fixture.root).unwrap();
-    rewrite(&session, APP_RANKS, |frame| {
+    let mut session = Session::open(&fixture.root).unwrap();
+    rewrite(&mut session, APP_RANKS, |frame| {
         *frame = frame.head(Some(frame.height() - 1));
     });
 
@@ -244,8 +244,8 @@ fn a_window_whose_ranks_skip_a_position_is_refused() {
     fixture.publish_with_system_rows(1000);
     fixture.publish_with_system_rows(1001);
     fixture.seal_derived(&[], &persistence::sealed_apps::SealedApps::default());
-    let session = Session::open(&fixture.root).unwrap();
-    rewrite(&session, APP_RANKS, |frame| {
+    let mut session = Session::open(&fixture.root).unwrap();
+    rewrite(&mut session, APP_RANKS, |frame| {
         let positions: Vec<Option<u8>> = (0..frame.height())
             .map(|index| {
                 let position: Option<u8> = Row::new(frame, index).unwrap().get(13).unwrap();

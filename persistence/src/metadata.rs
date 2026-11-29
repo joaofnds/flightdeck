@@ -251,6 +251,28 @@ impl Manifest {
 }
 
 impl Manifest {
+    /// The CRC the seal recorded of the table `name`'s file, where the events table's is its
+    /// index file's, or `None` where the window holds no such table.
+    #[must_use]
+    pub fn table_crc(&self, name: &str) -> Option<crate::engine::FileCrc> {
+        let position = self.tables.iter().position(|table| table.name == name)?;
+        Some(crate::engine::FileCrc::recorded(
+            self.sealed_crcs()[position],
+        ))
+    }
+
+    /// The CRC the seal recorded of the event batch at `ordinal`, or `None` where the window
+    /// holds fewer batches.
+    #[must_use]
+    pub fn batch_crc(&self, ordinal: usize) -> Option<crate::engine::FileCrc> {
+        if ordinal >= collector::usize_from_u32(self.event_batches) {
+            return None;
+        }
+        Some(crate::engine::FileCrc::recorded(
+            self.sealed_crcs()[self.tables.len() + ordinal],
+        ))
+    }
+
     /// Records the CRC of every file, in the order `file_crcs` describes, once the seal has
     /// read back each file after its last full sync.
     pub(crate) fn record_crcs(&mut self, crcs: Vec<u32>) {
@@ -261,6 +283,12 @@ impl Manifest {
     /// The files the window's CRCs cover, a table each and an event batch each.
     pub(crate) fn files(&self) -> usize {
         self.tables.len() + collector::usize_from_u32(self.event_batches)
+    }
+
+    /// The CRCs of a manifest a seal recorded them in, which only a sealed window's is.
+    fn sealed_crcs(&self) -> &[u32] {
+        assert_eq!(self.file_crcs.len(), self.files());
+        &self.file_crcs
     }
 }
 

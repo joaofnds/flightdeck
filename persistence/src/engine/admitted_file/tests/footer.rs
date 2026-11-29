@@ -19,7 +19,13 @@ fn a_small_projection_does_not_copy_the_captured_file_for_its_footer() {
     let size = usize::try_from(std::fs::metadata(&fixture.path).unwrap().len()).unwrap();
     assert!(size < 65_536);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let admitted = AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget).unwrap();
+    let admitted = AdmittedFile::open_budgeted(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+        &budget,
+    )
+    .unwrap();
     drop(admitted.read(&["counter"]).unwrap());
 
     let (result, allocations) = observe(&budget, || admitted.read(&["counter"]));
@@ -39,7 +45,13 @@ fn a_large_footer_needs_neither_prefetch_nor_a_second_footer_buffer() {
     let footer_bytes = extend_footer(&fixture, 131_073);
     assert!(footer_bytes > 2 * 65_536);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let admitted = AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget).unwrap();
+    let admitted = AdmittedFile::open_budgeted(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+        &budget,
+    )
+    .unwrap();
     drop(admitted.read(&["counter"]).unwrap());
 
     let (result, allocations) = observe(&budget, || admitted.read(&["counter"]));
@@ -60,7 +72,13 @@ fn schema_inference_does_not_copy_unused_file_metadata_values() {
     let padding_bytes = 131_073;
     extend_footer(&fixture, padding_bytes);
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let admitted = AdmittedFile::open_budgeted(&fixture.path, 1024 * 1024, &budget).unwrap();
+    let admitted = AdmittedFile::open_budgeted(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+        &budget,
+    )
+    .unwrap();
     drop(admitted.read(&["counter"]).unwrap());
 
     let (result, allocations) = observe(&budget, || admitted.read(&["counter"]));
@@ -108,7 +126,12 @@ fn schema_filter_preserves_the_last_valued_arrow_override_in_original_order() {
             value: Some("unrelated".into()),
         });
     });
-    let admitted = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let actual = admitted.read(&["counter"]).unwrap();
 
@@ -131,7 +154,12 @@ fn string_results_survive_the_borrowed_footer_and_input_owners() {
     .unwrap();
     std::fs::remove_file(&fixture.path).unwrap();
     write_frame(&fixture.path, &mut expected.clone());
-    let admitted = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let frame = admitted.read(&["label"]).unwrap();
     drop(admitted);
@@ -156,7 +184,12 @@ fn binary_results_survive_the_borrowed_footer_and_input_owners() {
     .unwrap();
     std::fs::remove_file(&fixture.path).unwrap();
     write_frame(&fixture.path, &mut expected.clone());
-    let admitted = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let frame = admitted.read(&["bytes"]).unwrap();
     drop(admitted);
@@ -187,7 +220,12 @@ fn arrow_schema_precedence_is_preserved_over_unannotated_integer_storage() {
         metadata.schema[1].converted_type = None;
         metadata.schema[1].logical_type = None;
     });
-    let overridden = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let overridden = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
     rewrite_footer(&fixture, |metadata| {
         metadata
             .key_value_metadata
@@ -195,7 +233,12 @@ fn arrow_schema_precedence_is_preserved_over_unannotated_integer_storage() {
             .unwrap()
             .retain(|entry| entry.key != "ARROW:schema");
     });
-    let physical = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let physical = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let unsigned = overridden.read(&["counter"]).unwrap();
     let signed = physical.read(&["counter"]).unwrap();
@@ -217,7 +260,12 @@ fn a_missing_column_error_outlives_the_metadata_and_input() {
     // Goal: native error ownership cannot retain the scoped borrowed footer.
     // Method: request an absent column, release the captured file, then inspect the rich error.
     let fixture = Fixture::new();
-    let admitted = AdmittedFile::open(&fixture.path, 1024 * 1024).unwrap();
+    let admitted = AdmittedFile::open(
+        &fixture.path,
+        crate::engine::FileCrc::attempt(),
+        1024 * 1024,
+    )
+    .unwrap();
 
     let error = admitted.read(&["absent"]).unwrap_err();
     drop(admitted);

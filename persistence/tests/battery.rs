@@ -282,7 +282,11 @@ mod tests {
         let path = directory.0.join("ticks.parquet");
         saved::write(&mut tables.frame("ticks"), &path);
 
-        let result = table_source(&tables, Table::Ticks, TableSource::Parquet(&path));
+        let result = table_source(
+            &tables,
+            Table::Ticks,
+            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+        );
 
         assert!(
             matches!(result, Err(persistence::Error::Bound(_))),
@@ -353,7 +357,12 @@ mod tests {
         let saved_tables = Encoder.encode(&window, &directory.0).unwrap();
         let staged = table_source(&tables, Table::Ticks, TableSource::Staged).unwrap();
         let path = directory.0.join("ticks.parquet");
-        let saved = table_source(&tables, Table::Ticks, TableSource::Parquet(&path)).unwrap();
+        let saved = table_source(
+            &tables,
+            Table::Ticks,
+            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+        )
+        .unwrap();
 
         assert_eq!(saved_tables.len(), 10);
         assert_eq!(read_battery(&staged, ""), expected_reading());
@@ -404,8 +413,12 @@ mod tests {
             ]
         );
         let path = directory.0.join("ticks.parquet");
-        let normalized =
-            table_source(&Tables::new(), Table::Ticks, TableSource::Parquet(&path)).unwrap();
+        let normalized = table_source(
+            &Tables::new(),
+            Table::Ticks,
+            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+        )
+        .unwrap();
         let expected = vec![AnyValue::Null; 12];
         assert_eq!(read_battery(&normalized, ""), expected);
     }

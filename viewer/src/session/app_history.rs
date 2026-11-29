@@ -75,7 +75,7 @@ struct SourceFile {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum SourceFileKind {
-    Parquet(PathBuf),
+    Parquet(PathBuf, persistence::engine::FileCrc),
     EventParts(persistence::engine::EventSourcePin),
 }
 
@@ -106,7 +106,7 @@ impl SourceQuery {
 impl SourceFileKind {
     pub(crate) fn bytes(&self) -> usize {
         match self {
-            Self::Parquet(path) => path.capacity(),
+            Self::Parquet(path, _) => path.capacity(),
             // The shared pin keeps its own charge in the Session event ledger.
             Self::EventParts(_) => 0,
         }
@@ -129,12 +129,12 @@ impl SourceFileKind {
         expected_alias: &str,
     ) -> Result<bool> {
         let table = match self {
-            Self::Parquet(path) => path.file_stem().and_then(|name| name.to_str()),
+            Self::Parquet(path, _) => path.file_stem().and_then(|name| name.to_str()),
             Self::EventParts(_) => Some("events"),
         };
         let _observation = session.source_scope(window, table);
         let alias = match self {
-            Self::Parquet(path) => session.connection.parquet_source(path)?,
+            Self::Parquet(path, crc) => session.connection.parquet_source(path, *crc)?,
             Self::EventParts(expected) => {
                 if !expected.validate()? {
                     return Ok(false);
@@ -665,10 +665,13 @@ impl Session {
                 .root
                 .join(&self.windows[window].data_directory)
                 .join(format!("{name}.parquet"));
-            let alias = self.connection.parquet_source(&path)?;
+            let crc = self.windows[window]
+                .table_crc(name)
+                .ok_or(Error::Bound("saved table CRC"))?;
+            let alias = self.connection.parquet_source(&path, crc)?;
 
             files.push(SourceFile {
-                kind: SourceFileKind::Parquet(path),
+                kind: SourceFileKind::Parquet(path, crc),
                 alias,
             });
         }
@@ -1037,7 +1040,10 @@ mod source_cache_tests {
         for index in 0..persistence::engine::PARQUET_SOURCES_MAX {
             let copied = fixture.root.join(format!("query-source-{index}.parquet"));
             std::fs::copy(&path, &copied).unwrap();
-            session.connection.parquet_source(&copied).unwrap();
+            session
+                .connection
+                .parquet_source(&copied, persistence::engine::FileCrc::unsealed())
+                .unwrap();
         }
         assert!(session.connection.query(&sql).is_err());
 

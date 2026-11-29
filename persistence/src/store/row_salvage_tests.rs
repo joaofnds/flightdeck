@@ -192,6 +192,7 @@ fn registered_survivors_oracle(
     };
     let actual = crate::event_recovery::read::read_batch_file(
         private::open_private_file(&object.join("fragment-0/0000.parquet"), false).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &manifest.batches[0],
         captured,
         true,
@@ -808,6 +809,7 @@ fn row_candidates_check_union(
 ) {
     let actual = crate::event_recovery::read::read_batch_file(
         private::open_private_file(&object.join("fragment-0/0000.parquet"), false).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 5,
@@ -982,6 +984,7 @@ fn row_candidates_check_numbered_files(object: &Path, maximum: usize, budget: &A
             .join(crate::event_recovery::batch_name(index));
         let actual = crate::event_recovery::read::read_batch_file(
             private::open_private_file(&path, false).unwrap(),
+            crate::engine::FileCrc::attempt(),
             &fact,
             false,
             true,
@@ -1532,6 +1535,7 @@ fn row_publication_canonical_batches(
                 false,
             )
             .unwrap(),
+            crate::engine::FileCrc::attempt(),
             batch,
             captured,
             true,
@@ -1650,6 +1654,7 @@ fn row_publication_source_free_case(captured: bool, committed: bool) {
         .join(collector::recording::identity_text(attempt.transaction()).to_string());
     let expected = crate::event_recovery::read::read_batch_file(
         private::open_private_file(&object.join("pending/events/4095.parquet"), false).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,
@@ -2189,6 +2194,7 @@ fn row_publication_native_expected(
     let file = private::open_private_file(&object.join(name), false).unwrap();
     crate::event_recovery::read::read_batch_file(
         file,
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,
@@ -2926,6 +2932,7 @@ fn row_publication_torn_metadata_case(captured: bool, length: u64) {
         .unwrap();
     let expected = crate::event_recovery::read::read_batch_file(
         private::open_private_file(&source, false).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &batch,
         captured,
         true,

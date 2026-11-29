@@ -64,7 +64,7 @@ impl ReadyWindow {
                 Vec::new(),
             )
         } else {
-            let mut ordered = crate::engine::scan(&single)?
+            let mut ordered = crate::engine::scan(&single, crate::engine::FileCrc::attempt())?
                 .sort(["event"], SortMultipleOptions::new())
                 .collect()?;
             crate::encoder::encode_write(
@@ -114,9 +114,13 @@ impl ReadyWindow {
         let proof = self.directory.join("metadata");
         let budget = Arc::new(ByteBudget::new(1 << 28));
         let directory = private::PrivateDirectory::open(&self.directory)?;
+        let ticks = manifest
+            .table_crc("ticks")
+            .ok_or(Error::Bound("ticks CRC"))?;
         let mut keys = rows::observation_keys(
             &directory,
             &metadata,
+            ticks,
             &budget,
             &mut ReadWork::default(),
             None,
@@ -275,4 +279,70 @@ fn publish_window_extended(
 fn publish_events(window: &Window) -> std::ops::Range<u64> {
     let events = window.event_range();
     if events == (0..0) { 1..1 } else { events }
+}
+
+/// Records, in the proof of the sealed window or object that holds the file at `path`, the CRC
+/// of that file as it now stands, for a test that rewrites a sealed file on purpose so a reader
+/// meets its new bytes rather than the refusal of a file changed after its seal. The proof is
+/// written in place, so every name that links it reads the new CRC.
+pub fn reseal(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(invalid)?;
+    let parent = path.parent().ok_or_else(invalid)?;
+    let in_events = parent.file_name().is_some_and(|parent| parent == "events");
+    let directory = if in_events {
+        parent.parent().ok_or_else(invalid)?
+    } else {
+        parent
+    };
+    let proof = directory.join("metadata");
+    let metadata = CanonicalMetadata::read(&mut fs::File::open(&proof)?)?;
+    let crc = crate::engine::crc32c(&fs::read(path)?);
+    let ordinal = || {
+        name.strip_suffix(".parquet")
+            .and_then(|stem| stem.parse::<usize>().ok())
+    };
+    let (offset, bytes) = match &metadata.body {
+        Body::Ordinary(manifest) => {
+            let position = if in_events && name == "index" {
+                manifest
+                    .tables
+                    .iter()
+                    .position(|table| table.name == "events")
+            } else if in_events {
+                ordinal().map(|ordinal| manifest.tables.len() + ordinal)
+            } else {
+                let stem = name.strip_suffix(".parquet").ok_or_else(invalid)?;
+                manifest.tables.iter().position(|table| table.name == stem)
+            }
+            .ok_or_else(invalid)?;
+            let inner = fs::metadata(&proof)?.len() - 512;
+            let files = collector::u64_from_usize(manifest.files() - position);
+            (
+                512 + inner - 8 * files,
+                u64::from(crc).to_le_bytes().to_vec(),
+            )
+        }
+        Body::Events(_) => {
+            let word = 16 + 3 * ordinal().ok_or_else(invalid)? + 2;
+            (
+                512 + collector::u64_from_usize(word) * 8 + 4,
+                crc.to_le_bytes().to_vec(),
+            )
+        }
+        Body::LossOnly => return Err(invalid()),
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&proof)?
+        .write_all_at(&bytes, offset)?;
+
+    let resealed = CanonicalMetadata::read(&mut fs::File::open(&proof)?)?;
+    assert!(resealed.recorded_crcs().contains(&crc));
+    Ok(())
 }

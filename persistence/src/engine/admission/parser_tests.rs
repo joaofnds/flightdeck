@@ -413,7 +413,9 @@ impl Fixture {
 
     fn query(&self) -> DataFrame {
         let engine = Engine::new();
-        let source = engine.parquet_source(&self.path).unwrap();
+        let source = engine
+            .parquet_source(&self.path, crate::engine::FileCrc::attempt())
+            .unwrap();
         engine.query(&format!("SELECT * FROM {source}")).unwrap()
     }
 
@@ -604,7 +606,7 @@ fn run_refusal_child() {
         }));
         let engine = Engine::new();
         let result = engine
-            .parquet_source(&PathBuf::from(path))
+            .parquet_source(&PathBuf::from(path), crate::engine::FileCrc::attempt())
             .and_then(|source| engine.query(&format!("SELECT * FROM {source}")));
         assert!(result.is_err());
         std::process::exit(CHILD_SUCCESS);

@@ -20,7 +20,8 @@ pub struct Second {
 
 #[derive(Clone, Copy)]
 pub enum TableSource<'a> {
-    Parquet(&'a Path),
+    /// A saved table's file, and what a read checks its bytes against.
+    Parquet(&'a Path, crate::engine::FileCrc),
     Staged,
 }
 
@@ -34,8 +35,8 @@ pub enum TableSource<'a> {
 /// files must not change after they are first read.
 pub fn table_source(connection: &Engine, table: Table, source: TableSource<'_>) -> Result<String> {
     match source {
-        TableSource::Parquet(path) => {
-            connection.parquet_relation(path, table.name(), |connection, source| {
+        TableSource::Parquet(path, crc) => {
+            connection.parquet_relation(path, crc, table.name(), |connection, source| {
                 table_source_normalize(connection, table, source)
             })
         }
@@ -123,10 +124,13 @@ fn query_window(root: &Path, manifest: &Manifest, second: u64) -> Result<Vec<(i3
         if matches!(table, Table::Events) {
             return connection.event_source(root, manifest, &budget);
         }
+        let crc = manifest
+            .table_crc(table.name())
+            .ok_or(crate::Error::Bound("missing saved table"))?;
         table_source(
             &connection,
             table,
-            TableSource::Parquet(&directory.join(format!("{}.parquet", table.name()))),
+            TableSource::Parquet(&directory.join(format!("{}.parquet", table.name())), crc),
         )
     };
 

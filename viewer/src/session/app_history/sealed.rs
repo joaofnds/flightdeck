@@ -13,6 +13,8 @@ pub(super) use crate::recording::apps::{kind_code, kind_of};
 /// A sealed window's derived table, and what its seal recorded of it.
 pub(super) struct Kept<'manifest> {
     pub path: &'manifest Path,
+    /// What the seal recorded of the table at `path`.
+    pub crc: persistence::engine::FileCrc,
     pub run: &'manifest RunIdentity,
     pub publications: Range<u64>,
     pub rows: u64,
@@ -49,11 +51,15 @@ impl Session {
 
             let _observation = self.source_scope(window, Some(name));
             self.validate_commitment(window)?;
+            let crc = manifest
+                .table_crc(name)
+                .ok_or(persistence::Error::Bound("derived table CRC"))?;
             let value = read(&Kept {
                 path: &self
                     .root
                     .join(&manifest.data_directory)
                     .join(format!("{name}.parquet")),
+                crc,
                 run: &manifest.identity.run,
                 publications: manifest.publication_first..manifest.publication_end,
                 rows: table.rows,

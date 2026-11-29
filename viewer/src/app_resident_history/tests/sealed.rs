@@ -152,8 +152,8 @@ fn resident_history_refuses_parts_whose_window_marker_disappeared() {
     // Method: seal four minutes with their parts, remove the first window's marker, and take
     // the history.
     let fixture = sealed_minutes([true; 4]);
-    let session = resident_at(&fixture, 1005);
-    let saved = session.history.as_ref().unwrap();
+    let mut session = resident_at(&fixture, 1005);
+    let saved = session.history.as_mut().unwrap();
     let marker = fixture.marker(saved.windows[0].identity.window);
     std::fs::remove_file(&marker).unwrap();
 
@@ -306,8 +306,8 @@ fn resident_history_refuses_parts_holding_a_null_resident_cell() {
     // Method: seal four minutes with their parts, empty the resident memory of every App row,
     // and take the history.
     let fixture = sealed_minutes([true; 4]);
-    let session = resident_at(&fixture, 1005);
-    let saved = session.history.as_ref().unwrap();
+    let mut session = resident_at(&fixture, 1005);
+    let saved = session.history.as_mut().unwrap();
     saved.null_kept_column("app_resident_bytes_known");
     drop(session);
     let session = resident_at(&fixture, 1005);
@@ -327,10 +327,10 @@ fn resident_history_replays_the_windows_whose_parts_an_earlier_build_sealed() {
     // Method: seal four minutes with their parts, rewrite them to the earlier version, and
     // compare the history and the saved sources it read with a replay's.
     let fixture = sealed_minutes([true; 4]);
-    let session = resident_at(&fixture, 1005);
+    let mut session = resident_at(&fixture, 1005);
     session
         .history
-        .as_ref()
+        .as_mut()
         .unwrap()
         .previous_version_kept_parts();
     drop(session);
@@ -442,15 +442,15 @@ fn without_cache_bytes(mut history: Value) -> Value {
 fn pad_kept_app_keys(fixture: &Fixture, length: usize) {
     resident_at(fixture, 1005)
         .history
-        .as_ref()
+        .as_mut()
         .unwrap()
         .pad_kept_app_keys(length);
 }
 
 /// The resident history at `second` from a session opened in place of `session` once each
 /// window's parts are of a version this build does not read, and the saved sources it read.
-fn replayed_at(session: LiveSession, fixture: &Fixture, second: u64) -> (Value, u64) {
-    session.history.as_ref().unwrap().unread_kept_parts();
+fn replayed_at(mut session: LiveSession, fixture: &Fixture, second: u64) -> (Value, u64) {
+    session.history.as_mut().unwrap().unread_kept_parts();
     drop(session);
     let replaying = resident_at(fixture, second);
 

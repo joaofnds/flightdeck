@@ -233,7 +233,10 @@ mod tests {
                 .collect::<Schema>();
             let path = directory.0.join(format!("{}.parquet", table.name()));
 
-            let actual = scan(&path).unwrap().collect_schema().unwrap();
+            let actual = scan(&path, persistence::engine::FileCrc::unsealed())
+                .unwrap()
+                .collect_schema()
+                .unwrap();
 
             assert_eq!(*actual, expected, "saved schema for {}", table.name());
         }
@@ -384,7 +387,12 @@ mod tests {
     fn count(directory: &Directory, table: &str, condition: &str) -> u64 {
         let engine = Engine::new();
         let path = directory.0.join(format!("{table}.parquet"));
-        engine.register_lazy("saved", scan(&path).unwrap()).unwrap();
+        engine
+            .register_lazy(
+                "saved",
+                scan(&path, persistence::engine::FileCrc::unsealed()).unwrap(),
+            )
+            .unwrap();
 
         let frame = engine
             .query(&format!("SELECT count(*) FROM saved WHERE {condition}"))

@@ -68,6 +68,8 @@ fn a_raw_page_formats_only_its_visible_rows() {
     session.select(SECOND, 0).unwrap();
 
     typed_damage(&fixture, "cpus", |frame| typed_repeated(&frame, 8 * 1024));
+    // The open session reads the window's commitment as the proof now records it.
+    session.windows = Session::open(&fixture.root).unwrap().windows;
     let measured = persistence::work::observe();
 
     let page = session.page("cpus", 0).unwrap();

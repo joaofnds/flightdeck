@@ -1114,7 +1114,10 @@ fn assert_exact_window(
                 .join(&manifest.data_directory)
                 .join(format!("{table}.parquet"));
             engine
-                .register_lazy(table, crate::engine::scan(&file).unwrap())
+                .register_lazy(
+                    table,
+                    crate::engine::scan(&file, crate::engine::FileCrc::attempt()).unwrap(),
+                )
                 .unwrap();
             table.to_owned()
         };

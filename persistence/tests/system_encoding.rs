@@ -358,7 +358,12 @@ mod tests {
             collector::recording::private::create_private_dir(&pending).unwrap();
             Encoder.encode(window, &pending).unwrap();
             let path = pending.join(format!("{}.parquet", table.name()));
-            normalize(&Engine::new(), table, TableSource::Parquet(&path)).unwrap()
+            normalize(
+                &Engine::new(),
+                table,
+                TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+            )
+            .unwrap()
         }
     }
 

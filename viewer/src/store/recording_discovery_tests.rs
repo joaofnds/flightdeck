@@ -173,8 +173,8 @@ fn a_registry_change_during_loading_revokes_the_checked_catalog() {
         &fixture.root,
         &budget,
         &operation,
-        &|file, budget| {
-            let input = persistence::engine::AdmittedTable::from_file_budgeted(file, budget)?;
+        &|file, crc, budget| {
+            let input = persistence::engine::AdmittedTable::from_file_budgeted(file, crc, budget)?;
             if !changed.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 collector::recording::Registry {
                     runs: Vec::new(),

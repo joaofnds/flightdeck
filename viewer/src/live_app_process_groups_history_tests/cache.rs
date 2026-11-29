@@ -288,7 +288,7 @@ fn refuses_the_parts_of_a_window_whose_groups_were_replayed() {
     // both, so parts that become readable while the groups are read are refused.
     // Method: seal two observations with their Apps' parts of a version the session does not
     // read, make those parts readable before the groups are projected, and ask for the groups.
-    let cold = kept_cold();
+    let mut cold = kept_cold();
     let path = cold
         .fixture
         .root
@@ -307,10 +307,12 @@ fn refuses_the_parts_of_a_window_whose_groups_were_replayed() {
 
     let result = call(&cold, 2, BYTES_MAX);
 
-    assert!(matches!(
-        result,
-        Err(persistence::Error::Bound("process group kept windows"))
-    ));
+    // The parts rewritten while their groups are read are bytes their seal never recorded.
+    let changed = matches!(
+        &result,
+        Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
+    );
+    assert!(changed, "{:?}", result.as_ref().err());
 }
 
 #[test]
@@ -320,7 +322,7 @@ fn refuses_a_window_whose_parts_become_unreadable_while_its_groups_are_read() {
     // members.
     // Method: seal two observations with their Apps' parts, turn those parts to a version the
     // session does not read before the groups are projected, and ask for the groups.
-    let cold = kept_cold();
+    let mut cold = kept_cold();
     let path = cold
         .fixture
         .root
@@ -341,10 +343,12 @@ fn refuses_a_window_whose_parts_become_unreadable_while_its_groups_are_read() {
 
     let result = call(&cold, 2, BYTES_MAX);
 
-    assert!(matches!(
-        result,
-        Err(persistence::Error::Bound("process group kept windows"))
-    ));
+    // The parts rewritten while their groups are read are bytes their seal never recorded.
+    let changed = matches!(
+        &result,
+        Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
+    );
+    assert!(changed, "{:?}", result.as_ref().err());
 }
 
 /// A recording of two observations of an App running two executables, sealed with its Apps'

@@ -1640,7 +1640,12 @@ fn replayed_frames(fixture: &Fixture) -> Vec<Frame> {
                 .unwrap();
         }
         let path = directory.join(format!("{}.parquet", table.name()));
-        table_source(&connection, table, TableSource::Parquet(&path)).unwrap()
+        table_source(
+            &connection,
+            table,
+            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+        )
+        .unwrap()
     };
     let ticks = connection
         .query(&format!(
@@ -1757,7 +1762,10 @@ fn damage_table(fixture: &Fixture, name: &str, damage: fn(DataFrame) -> DataFram
 }
 
 pub(crate) fn damage_table_file(path: &std::path::Path, damage: fn(DataFrame) -> DataFrame) {
-    let frame = persistence::engine::scan(path).unwrap().collect().unwrap();
+    let frame = persistence::engine::scan(path, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
     let mut damaged = damage(frame);
 
     std::fs::remove_file(path).unwrap();
@@ -1780,6 +1788,7 @@ pub(crate) fn damage_table_file(path: &std::path::Path, damage: fn(DataFrame) ->
         .with_context_info(None)
         .finish(&mut damaged)
         .unwrap();
+    persistence::canonical::ready_fixture::reseal(path).unwrap();
 }
 
 /// `frame` with the column `column` names replaced by `column`.

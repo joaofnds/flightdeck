@@ -221,7 +221,10 @@ fn shared_fixture() -> (Fixture, PathBuf) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path).unwrap().collect().unwrap();
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+        .unwrap()
+        .collect()
+        .unwrap();
     frame
         .with_column(Column::new("processes_gone".into(), [7_u32, 5, 3]))
         .unwrap();

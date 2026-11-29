@@ -653,6 +653,7 @@ fn captured_original_keeps_binary_programs_nulls_and_publication_association() {
     assert_eq!(retained, bytes);
     let actual = crate::event_recovery::read::read_batch_file(
         census.reopen_batch(4001).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 8,
             end: 9,
@@ -983,6 +984,7 @@ fn canonical_decoder_and_census_share_the_exact_owned_payload_boundary() {
         let memory = budget();
         let decoded = crate::event_recovery::read::read_batch_file(
             file,
+            crate::engine::FileCrc::attempt(),
             &crate::event_recovery::Batch {
                 first: 1,
                 end: 16_385,

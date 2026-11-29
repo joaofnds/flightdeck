@@ -30,9 +30,9 @@ fn multipart_capture_refuses_oversized_inputs_before_the_forwarding_factory() {
         let result = table
             .part(0)
             .unwrap()
-            .capture_with(&budget, |file, budget| {
+            .capture_with(&budget, |file, crc, budget| {
                 calls += 1;
-                crate::engine::AdmittedTable::from_file_budgeted(file, budget)
+                crate::engine::AdmittedTable::from_file_budgeted(file, crc, budget)
             });
 
         assert!(matches!(
@@ -71,7 +71,9 @@ fn evict(engine: &Engine, fixture: &Fixture) {
         let mut frame = DataFrame::new(1, vec![Column::new("number".into(), [1_u64])]).unwrap();
         crate::encoder::encode_write(&mut frame, private::open_private_file(&path, true).unwrap())
             .unwrap();
-        engine.parquet_source(&path).unwrap();
+        engine
+            .parquet_source(&path, crate::engine::FileCrc::attempt())
+            .unwrap();
     }
 }
 

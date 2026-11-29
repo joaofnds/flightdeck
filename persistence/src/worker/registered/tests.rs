@@ -2526,9 +2526,15 @@ fn batch_event_numbers(
     associated: bool,
     budget: &Arc<ByteBudget>,
 ) -> Vec<u64> {
-    let rows =
-        crate::event_recovery::read::read_batch_file(file, batch, captured, associated, budget)
-            .unwrap();
+    let rows = crate::event_recovery::read::read_batch_file(
+        file,
+        crate::engine::FileCrc::attempt(),
+        batch,
+        captured,
+        associated,
+        budget,
+    )
+    .unwrap();
     let numbers = rows.column("event").unwrap().u64().unwrap();
     numbers.into_no_null_iter().collect()
 }
@@ -2928,6 +2934,7 @@ fn a_proof_refuses_a_batch_whose_rows_are_invalid_past_their_event_numbers() {
     let batch = Recording::only_event_batch(&pending);
     let table = crate::engine::AdmittedTable::from_file_budgeted(
         std::fs::File::open(&batch).unwrap(),
+        crate::engine::FileCrc::attempt(),
         &budget,
     )
     .unwrap();
@@ -3158,6 +3165,7 @@ fn the_search_for_a_windows_readings_finds_its_own_and_none_of_a_run_beside_it()
     let named_by_ticks = crate::canonical::rows::observation_keys(
         &PrivateDirectory::open(&raw_path).unwrap(),
         &metadata,
+        crate::engine::FileCrc::attempt(),
         &budget,
         &mut ReadWork::default(),
         None,

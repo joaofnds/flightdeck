@@ -332,6 +332,7 @@ fn check_metrics(
     for (name, column, expected) in [("memory", "total_bytes", 1), ("coalitions", "cpu_ns", 3)] {
         let table = crate::engine::AdmittedTable::from_file_budgeted(
             directory.open_file(&format!("{name}.parquet")).unwrap(),
+            crate::engine::FileCrc::attempt(),
             budget,
         )
         .unwrap();
@@ -353,6 +354,7 @@ fn check_metrics(
     }
     let table = crate::engine::AdmittedTable::from_file_budgeted(
         directory.open_file("processes.parquet").unwrap(),
+        crate::engine::FileCrc::attempt(),
         budget,
     )
     .unwrap();
@@ -391,6 +393,7 @@ fn check_metrics_events(
             .unwrap()
             .open_file("0000.parquet")
             .unwrap(),
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,

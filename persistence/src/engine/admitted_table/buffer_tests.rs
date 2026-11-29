@@ -14,8 +14,12 @@ fn buffer_wrapping_preserves_the_original_backing_and_identifies_native_wrappers
     // Method: observe wrapping separately from schema/collect, then free the original pointer.
     let fixture = Fixture::new();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_budgeted(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let pointer = table.input.bytes.as_ptr();
     let capacity = table.input.bytes.capacity();
     drop(table.names);
@@ -58,8 +62,12 @@ fn lazy_clones_and_original_byte_slices_retain_the_compressed_charge() {
     // Method: retain a plan and byte slice, remove the path, collect, then drop every alias.
     let fixture = Fixture::new();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_budgeted(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let capacity = table.input.bytes.capacity();
     let pointer = table.input.bytes.as_ptr();
     drop(table.names);
@@ -111,8 +119,12 @@ fn copied_primitive_results_survive_final_input_and_name_owner_release() {
     // Method: collect a retained public scan clone after removal, then drop its final plan.
     let fixture = Fixture::new();
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
-    let table =
-        AdmittedTable::from_file_budgeted(File::open(&fixture.path).unwrap(), &budget).unwrap();
+    let table = AdmittedTable::from_file_budgeted(
+        File::open(&fixture.path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        &budget,
+    )
+    .unwrap();
     let input_bytes = table.input.bytes.capacity();
     let name_bytes = table.names.reservation.bytes();
     let (initial, names) = table.into_scan().unwrap();

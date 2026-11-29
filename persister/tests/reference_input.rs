@@ -964,7 +964,11 @@ mod tests {
                     .unwrap()
             } else {
                 let data = self.directory.join(&tick.minute.data_directory);
-                persistence::engine::scan(&data.join(format!("{table}.parquet"))).unwrap()
+                persistence::engine::scan(
+                    &data.join(format!("{table}.parquet")),
+                    persistence::engine::FileCrc::unsealed(),
+                )
+                .unwrap()
             };
 
             query_frame(
@@ -1275,7 +1279,10 @@ mod tests {
     }
 
     fn query(path: &Path, sql: &str) -> polars::prelude::DataFrame {
-        query_frame(persistence::engine::scan(path).unwrap(), sql)
+        query_frame(
+            persistence::engine::scan(path, persistence::engine::FileCrc::unsealed()).unwrap(),
+            sql,
+        )
     }
 
     /// The rows `sql` selects from `saved`, a saved table.

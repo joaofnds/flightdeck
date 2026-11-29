@@ -21,6 +21,8 @@ pub(super) struct Sources {
 
 struct Source {
     fingerprint: Fingerprint,
+    /// What the registration was checked against, which a later caller must name.
+    crc: Option<super::FileCrc>,
     event_budget: Option<Arc<ByteBudget>>,
     event_pin: Option<EventSourcePin>,
     alias: String,
@@ -52,7 +54,12 @@ impl Sources {
         }
     }
 
-    pub fn parquet_source(&mut self, context: &mut SQLContext, path: &Path) -> Result<String> {
+    pub fn parquet_source(
+        &mut self,
+        context: &mut SQLContext,
+        path: &Path,
+        crc: super::FileCrc,
+    ) -> Result<String> {
         assert!(self.entries.len() <= PARQUET_SOURCES_MAX);
         crate::query::validate_root(path)?;
 
@@ -63,6 +70,10 @@ impl Sources {
             .position(|entry| entry.fingerprint == fingerprint && entry.event_budget.is_none())
         {
             let cached = &self.entries[index];
+            // A hard link is the same bytes, so another CRC is a check passed for another file.
+            if cached.crc != Some(crc) {
+                return Err(super::changed_after_seal_error().into());
+            }
             if cached.path.as_path() != path {
                 if cached.fingerprint != Fingerprint::from(&cached.path.metadata()?) {
                     return Err(Error::Bound("changed cached query source"));
@@ -79,7 +90,7 @@ impl Sources {
             return Ok(alias);
         }
 
-        let frame = super::scan::scan(path)?;
+        let frame = super::scan::scan(path, crc)?;
         if fingerprint != Fingerprint::from(&path.metadata()?) {
             return Err(Error::Bound("changed query source"));
         }
@@ -97,6 +108,7 @@ impl Sources {
         context.register(&alias, frame);
         self.entries.push_back(Source {
             fingerprint,
+            crc: Some(crc),
             event_budget: None,
             event_pin: None,
             alias: alias.clone(),
@@ -153,6 +165,7 @@ impl Sources {
         context.register(&alias, frame);
         self.entries.push_back(Source {
             fingerprint,
+            crc: None,
             event_budget: Some(Arc::clone(budget)),
             event_pin: Some(pin.clone()),
             alias: alias.clone(),

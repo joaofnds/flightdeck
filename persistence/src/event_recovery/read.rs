@@ -5,7 +5,7 @@ use collector::ring::RunIdentity;
 use polars::prelude::*;
 
 use super::{EventPage, Manifest};
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCrc};
 use crate::event_observation::{BATCH_BYTES_MAX, BATCH_ROWS_MAX};
 use crate::resources::ByteBudget;
 use crate::{Error, Result};
@@ -116,62 +116,62 @@ fn read_batch(
     let batch = &manifest.batches[index];
     let path = directory.join(super::batch_name(index));
     let file = collector::recording::private::open_private_file(&path, false)?;
-    read_batch_file(file, batch, manifest.identities, false, budget)
+    let crc = manifest
+        .batch_crc(index)
+        .ok_or(Error::Bound("terminal batch CRC"))?;
+    read_batch_file(file, crc, batch, manifest.identities, false, budget)
 }
 
 pub(crate) fn read_batch_file(
     file: std::fs::File,
+    crc: FileCrc,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
     budget: &Arc<ByteBudget>,
 ) -> Result<DataFrame> {
-    read_batch_file_counted(file, batch, identities, associated, budget, &mut 0)
+    read_batch_file_counted(file, crc, batch, identities, associated, budget, &mut 0)
 }
 pub(crate) fn read_batch_file_counted(
     file: std::fs::File,
+    crc: FileCrc,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<DataFrame> {
-    read_batch_file_with_work(
-        file,
-        batch,
-        identities,
-        associated,
-        budget,
-        decoded_bytes,
-        None,
-    )
+    let frame = read_batch_file_with_work(file, crc, batch, identities, associated, budget, None)?;
+    *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
+    Ok(frame)
 }
 pub(crate) fn read_batch_file_with_work(
     file: std::fs::File,
+    crc: FileCrc,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
     budget: &Arc<ByteBudget>,
-    decoded_bytes: &mut u64,
     work: Option<&dyn crate::engine::RawTableWork>,
 ) -> Result<DataFrame> {
-    let frame = decode_batch_file(file, identities, budget, work)?;
-    *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
+    let frame = decode_batch_file(file, crc, identities, budget, work)?;
     read_batch_validate(&frame, batch, identities, associated)?;
     Ok(frame)
 }
 
 fn decode_batch_file(
     file: std::fs::File,
+    crc: FileCrc,
     identities: bool,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn crate::engine::RawTableWork>,
 ) -> Result<DataFrame> {
-    decode_batch_file_columns(file, identities, false, budget, work)
+    decode_batch_file_columns(file, crc, identities, false, budget, work)
 }
 
 fn decode_batch_file_columns(
     file: std::fs::File,
+    crc: FileCrc,
     identities: bool,
     numbers_only: bool,
     budget: &Arc<ByteBudget>,
@@ -184,7 +184,7 @@ fn decode_batch_file_columns(
         row_groups: 1,
         columns: model::catalog::EVENTS.column_count(),
     };
-    let admitted = AdmittedTable::from_file_limited_counted(file, budget, &limits, work)
+    let admitted = AdmittedTable::from_file_limited_counted(file, crc, budget, &limits, work)
         .map_err(admission_error)?;
     if admitted.row_count() == 0 {
         return Err(Error::Bound("empty physical event batch"));
@@ -233,7 +233,8 @@ pub(crate) fn read_original_batch_file(
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<super::Batch> {
-    let frame = decode_batch_file(file, identities, budget, None)?;
+    // An original batch is an attempt's, which no seal recorded yet.
+    let frame = decode_batch_file(file, FileCrc::attempt(), identities, budget, None)?;
     *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
     let batch = read_original_batch_extent(&frame)?;
     read_batch_validate(&frame, &batch, identities, associated)?;
@@ -252,7 +253,8 @@ pub(crate) fn read_original_batch_numbers(
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<super::Batch> {
-    let frame = decode_batch_file_columns(file, identities, true, budget, None)?;
+    let frame =
+        decode_batch_file_columns(file, FileCrc::attempt(), identities, true, budget, None)?;
     *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
     let batch = read_original_batch_extent(&frame)?;
     if batch.first == 0 {
@@ -338,6 +340,7 @@ fn admission_error(error: AdmissionRefusal) -> Error {
     match error {
         AdmissionRefusal::Budget => std::io::Error::from(std::io::ErrorKind::OutOfMemory).into(),
         AdmissionRefusal::Bound(message) => Error::Bound(message),
+        AdmissionRefusal::ChangedAfterSeal => Error::Io(crate::engine::changed_after_seal_error()),
         AdmissionRefusal::Io { kind, raw_os_error } => Error::Io(raw_os_error.map_or_else(
             || std::io::Error::from(kind),
             std::io::Error::from_raw_os_error,

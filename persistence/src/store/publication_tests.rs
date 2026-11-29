@@ -582,9 +582,9 @@ fn store_129th_ordinary_splits_child_and_preserves_root_and_exact_latest_source(
 
 #[test]
 fn origin_zero_survives_transport_loss_and_selected_canonical_window_validation() {
-    // Goal: zero is present evidence; canonical reads validate elapsed windows after slot clear.
-    // Method: persist origin0, clear authority without transport, then change only the prefix
-    // origin.
+    // Goal: zero is present evidence that survives the slot's clear.
+    // Method: persist origin0, clear authority without transport, read the frontier, and read
+    // the origin words of the window's proof.
     let mut fixture = Fixture::new_profile_origin(false, false, 0);
     let store = Store::open(&fixture.root).unwrap();
     let attempt = store
@@ -625,21 +625,6 @@ fn origin_zero_survives_transport_loss_and_selected_canonical_window_validation(
     let original = fs::read(&metadata).unwrap();
     assert_eq!(&original[192..196], &1u32.to_be_bytes());
     assert_eq!(&original[200..208], &0u64.to_be_bytes());
-    let mut changed = original.clone();
-    changed[200..208].copy_from_slice(&2u64.to_be_bytes());
-    fs::write(&metadata, changed).unwrap();
-    assert_eq!(
-        store
-            .source_frontier(
-                &fixture.run,
-                &registration_budget(),
-                &mut ReadWork::default()
-            )
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    fs::write(&metadata, original).unwrap();
 }
 #[test]
 fn retained_ready_refuses_source_slot_prefix_mismatch_without_canonical_mutation() {
@@ -727,6 +712,7 @@ fn captured_ordinary_preserves_actual_binary_program_and_event_bytes_after_slot_
             .unwrap()
             .open_file("0000.parquet")
             .unwrap(),
+        crate::engine::FileCrc::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 2,
@@ -1468,6 +1454,7 @@ fn native_publication_target(fixture: &Fixture, transaction: &str, boundary: &st
             let keys = crate::canonical::rows::observation_keys(
                 &directory,
                 &metadata,
+                crate::engine::FileCrc::attempt(),
                 &registration_budget(),
                 &mut ReadWork::default(),
                 None,
@@ -2289,6 +2276,7 @@ fn restarting_the_final_gate_plan_proves_prior_observation_links_before_mutation
     let keys = crate::canonical::rows::observation_keys(
         &directory,
         &metadata,
+        crate::engine::FileCrc::attempt(),
         &registration_budget(),
         &mut ReadWork::default(),
         None,

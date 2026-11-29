@@ -218,7 +218,10 @@ impl Fixture {
         let source = persistence::query::table_source(
             connection,
             persistence::schema::Table::Processes,
-            persistence::query::TableSource::Parquet(&path),
+            persistence::query::TableSource::Parquet(
+                &path,
+                persistence::engine::FileCrc::unsealed(),
+            ),
         )
         .unwrap();
         let frame = connection

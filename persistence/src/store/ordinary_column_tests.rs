@@ -58,9 +58,12 @@ fn column_pressure_stage(captured: bool) -> (Fixture, PathBuf, Arc<crate::resour
 }
 
 fn column_pressure_allowance(path: &Path, budget: &Arc<crate::resources::ByteBudget>) -> usize {
-    let table =
-        crate::engine::AdmittedTable::from_file_streaming(File::open(path).unwrap(), budget)
-            .unwrap();
+    let table = crate::engine::AdmittedTable::from_file_streaming(
+        File::open(path).unwrap(),
+        crate::engine::FileCrc::attempt(),
+        budget,
+    )
+    .unwrap();
     let count = table.bounded_slice_count(0, 64).unwrap();
     let full = table.slice_work_shape(0, count).unwrap().0;
     let metadata = table.reserve_native_metadata().unwrap().bytes();

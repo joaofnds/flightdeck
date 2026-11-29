@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::sync::Arc;
 
-use persistence::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable};
+use persistence::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, FileCrc};
 use persistence::resources::ByteBudget;
 use polars::prelude::DataFrame;
 
@@ -10,6 +10,9 @@ use super::{
     require_columns,
 };
 use crate::cancellation::Operation;
+
+/// What a capture of a sealed table gives.
+type Captured = Result<AdmittedTable, AdmissionRefusal>;
 
 pub(super) struct TicksInput {
     table: AdmittedTable,
@@ -101,7 +104,7 @@ impl<'input> SealedMinute<'input> {
         source: &SealedSource<'_>,
         budget: &Arc<ByteBudget>,
         operation: &Operation,
-        capture: impl FnOnce(File, &Arc<ByteBudget>) -> Result<AdmittedTable, AdmissionRefusal>,
+        capture: impl FnOnce(File, FileCrc, &Arc<ByteBudget>) -> Captured,
     ) -> Result<Self, Refused> {
         operation.check()?;
 
@@ -112,7 +115,7 @@ impl<'input> SealedMinute<'input> {
         mut self,
         budget: &Arc<ByteBudget>,
         operation: &Operation,
-        capture: impl FnOnce(File, &Arc<ByteBudget>) -> Result<AdmittedTable, AdmissionRefusal>,
+        capture: impl FnOnce(File, FileCrc, &Arc<ByteBudget>) -> Captured,
     ) -> Result<Self, Refused> {
         let _observation =
             persistence::work::ingestion::minute_source(&self.manifest, Some("ticks"));
@@ -124,8 +127,12 @@ impl<'input> SealedMinute<'input> {
         let file = collector::recording::private::open_private_file(&path, false)
             .map_err(Refused::Commitment)?;
 
+        let crc = self
+            .manifest
+            .table_crc("ticks")
+            .ok_or_else(|| Refused::Commitment(std::io::ErrorKind::NotFound.into()))?;
         operation.check()?;
-        let table = capture(file, budget).map_err(Refused::Input)?;
+        let table = capture(file, crc, budget).map_err(Refused::Input)?;
         operation.check()?;
         self.ticks = Some(TicksInput {
             table,

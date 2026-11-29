@@ -459,6 +459,7 @@ impl<'store> RowPublication<'store> {
                     .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
                 let frame = read::read_batch_file_counted(
                     file.try_clone()?,
+                    crate::engine::FileCrc::attempt(),
                     &Batch {
                         first,
                         end,
@@ -478,7 +479,6 @@ impl<'store> RowPublication<'store> {
                     .map_err(|error| io::Error::other(error.to_string()))?
                     .u64()
                     .map_err(|error| io::Error::other(error.to_string()))?;
-                let total = count;
                 let old = collector::u64_from_usize(
                     events
                         .into_no_null_iter()
@@ -488,7 +488,7 @@ impl<'store> RowPublication<'store> {
                 inner.work.full_syncs += 1;
                 private::full_sync(&file)?;
                 sync_directory(&directory, &mut inner.work)?;
-                self.counts[candidate][0] += total;
+                self.counts[candidate][0] += count;
                 self.counts[candidate][1] += old;
                 self.scan += 1;
                 return Ok(());
@@ -1275,6 +1275,7 @@ impl<'store> RowPublication<'store> {
             self.comparison = Some(
                 read::read_batch_file_counted(
                     directory.open_file(&crate::event_recovery::batch_name(ordinal))?,
+                    crate::engine::FileCrc::attempt(),
                     fact,
                     attempt.input.captured,
                     true,

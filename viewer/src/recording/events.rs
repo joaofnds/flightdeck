@@ -48,11 +48,11 @@ fn associated_read(minute: &ScopedSealedMinute<'_>) -> Result<DataFrame, Refused
         associated_check(minute)?;
         let part = table.part(index).map_err(associated_refused)?;
         let part = part
-            .capture_with(&budget, |file, budget| {
+            .capture_with(&budget, |file, crc, budget| {
                 if let Some(inputs) = &minute.inputs {
-                    (inputs.capture)(file, budget)
+                    (inputs.capture)(file, crc, budget)
                 } else {
-                    AdmittedTable::from_file_budgeted(file, budget)
+                    AdmittedTable::from_file_budgeted(file, crc, budget)
                 }
             })
             .map_err(associated_refused)?;

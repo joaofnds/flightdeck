@@ -1,6 +1,6 @@
 use super::metadata::{Body, CanonicalMetadata};
 use super::tree::{CanonicalKey, Namespace, ReadWork, invalid};
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCrc};
 use crate::resources::{ByteBudget, ByteReservation};
 use collector::recording::private::PrivateDirectory;
 use collector::ring::RunIdentity;
@@ -95,13 +95,14 @@ pub(crate) fn admit_batch_file(
     raw_work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<(polars::prelude::DataFrame, (u64, u64))> {
     work.raw_admissions += 1;
+    // Only the seal admits a batch this way, of its own attempt, before it records the CRC.
     let frame = crate::event_recovery::read::read_batch_file_with_work(
         file,
+        FileCrc::attempt(),
         batch,
         metadata.captured,
         mode.associated,
         budget,
-        &mut 0,
         raw_work,
     )
     .map_err(source_error)?;
@@ -147,19 +148,28 @@ pub(crate) fn verify_ticks(
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<Vec<TickSpan>> {
-    let frame = tick_frame(directory, manifest, budget, work, raw_work)?;
+    // Only the seal verifies ticks, of its own attempt, before it records their CRC.
+    let frame = tick_frame(
+        directory,
+        manifest,
+        FileCrc::attempt(),
+        budget,
+        work,
+        raw_work,
+    )?;
     verify_ticks_frame(&frame, metadata, manifest)
 }
 fn tick_frame(
     directory: &PrivateDirectory,
     manifest: &crate::Manifest,
+    crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<polars::prelude::DataFrame> {
     work.namespace_attempts += 1;
     work.raw_admissions += 1;
-    let table = admit_tick_file(directory.open_file("ticks.parquet")?, budget, raw_work)?;
+    let table = admit_tick_file(directory.open_file("ticks.parquet")?, crc, budget, raw_work)?;
     let count = manifest
         .tables
         .iter()
@@ -173,6 +183,7 @@ fn tick_frame(
 }
 pub(crate) fn admit_tick_file(
     file: File,
+    crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<AdmittedTable> {
@@ -183,7 +194,7 @@ pub(crate) fn admit_tick_file(
         row_groups: 1,
         columns: crate::schema::TICK_COLUMNS_MAX,
     };
-    let table = AdmittedTable::from_file_limited_counted(file, budget, &limits, work)
+    let table = AdmittedTable::from_file_limited_counted(file, crc, budget, &limits, work)
         .map_err(admission_error)?;
     validate_tick_schema(&table)?;
     Ok(table)
@@ -215,7 +226,8 @@ pub(crate) fn zero_table_file(
     work: &mut ReadWork,
 ) -> io::Result<bool> {
     work.raw_admissions += 1;
-    let table = AdmittedTable::from_file_budgeted(file, budget).map_err(admission_error)?;
+    let table = AdmittedTable::from_file_budgeted(file, FileCrc::attempt(), budget)
+        .map_err(admission_error)?;
     Ok(table.row_count() == 0)
 }
 /// Proves absence of tick rows using the same physical/schema admission as canonical reads.
@@ -225,7 +237,7 @@ pub(crate) fn zero_tick_file(
     work: &mut ReadWork,
 ) -> io::Result<bool> {
     work.raw_admissions += 1;
-    let table = admit_tick_file(file, budget, None)?;
+    let table = admit_tick_file(file, FileCrc::attempt(), budget, None)?;
     if table.row_count() != 0 {
         return Ok(false);
     }
@@ -347,6 +359,7 @@ pub(crate) fn admission_error(error: AdmissionRefusal) -> io::Error {
     match error {
         AdmissionRefusal::Budget => io::Error::from(io::ErrorKind::OutOfMemory),
         AdmissionRefusal::Bound(message) => crate::metadata::invalid(message),
+        AdmissionRefusal::ChangedAfterSeal => crate::engine::changed_after_seal_error(),
         AdmissionRefusal::Io { kind, raw_os_error } => {
             raw_os_error.map_or_else(|| io::Error::from(kind), io::Error::from_raw_os_error)
         }
@@ -363,6 +376,7 @@ pub(crate) fn read_error(error: AdmittedReadRefusal) -> io::Error {
 pub(crate) fn observation_keys(
     directory: &PrivateDirectory,
     metadata: &CanonicalMetadata,
+    ticks: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
@@ -370,7 +384,7 @@ pub(crate) fn observation_keys(
     let Body::Ordinary(manifest) = &metadata.body else {
         return Ok(Vec::new());
     };
-    let frame = tick_frame(directory, manifest, budget, work, raw_work)?;
+    let frame = tick_frame(directory, manifest, ticks, budget, work, raw_work)?;
     verify_ticks_frame(&frame, metadata, manifest)?;
     let publications = tick_column(&frame, "publication")?;
     let clocks = tick_column(&frame, "wall_ns")?;

@@ -34,7 +34,9 @@ pub use admitted_table::{AdmittedColumns, AdmittedReadRefusal, AdmittedTable, De
 pub use cells::{Cells, FromCell, Row};
 pub use event_source::EventSourcePin;
 pub(crate) use file_crc::crc32c_of_file;
-pub use file_crc::{crc32c, crc32c_append};
+pub use file_crc::{
+    ChangedAfterSeal, FileCrc, changed_after_seal, changed_after_seal_error, crc32c, crc32c_append,
+};
 pub use scan::scan;
 pub use sources::PARQUET_SOURCES_MAX;
 pub use startup::{THREAD_DEFAULTS, ThreadCounts, initialize_process, initialize_process_with};
@@ -84,7 +86,7 @@ impl Engine {
 
     /// Returns a stable SQL relation for one admitted immutable file, without Hive inference.
     /// The context retains at most 128 saved scan relations; call again before reusing old SQL.
-    pub fn parquet_source(&self, path: &Path) -> Result<String> {
+    pub fn parquet_source(&self, path: &Path, crc: FileCrc) -> Result<String> {
         // Other context operations acquire no source lock, so this order cannot be reversed.
         let mut sources = self
             .sources
@@ -95,7 +97,7 @@ impl Engine {
             .lock()
             .map_err(|_| Error::Bound("query context poisoned"))?;
 
-        sources.parquet_source(&mut context, path)
+        sources.parquet_source(&mut context, path, crc)
     }
 
     /// Returns the relation `derive` builds over one admitted immutable file for `kind`.
@@ -104,10 +106,11 @@ impl Engine {
     pub fn parquet_relation(
         &self,
         path: &Path,
+        crc: FileCrc,
         kind: &'static str,
         derive: impl FnOnce(&Self, &str) -> Result<String>,
     ) -> Result<String> {
-        let source = self.parquet_source(path)?;
+        let source = self.parquet_source(path, crc)?;
         let retained = self
             .sources
             .lock()

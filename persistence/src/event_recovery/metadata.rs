@@ -157,4 +157,12 @@ impl Manifest {
         manifest.validate()?;
         Ok(manifest)
     }
+
+    /// The CRC the seal recorded of the batch at `ordinal`, or `None` where the object holds
+    /// fewer batches.
+    pub(crate) fn batch_crc(&self, ordinal: usize) -> Option<crate::engine::FileCrc> {
+        assert_eq!(self.crcs.len(), self.batches.len());
+        let crc = self.crcs.get(ordinal)?;
+        Some(crate::engine::FileCrc::recorded(*crc))
+    }
 }

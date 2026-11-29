@@ -78,7 +78,10 @@ mod tests {
         let saved = table_source(
             &tables,
             Table::Ticks,
-            TableSource::Parquet(&directory.0.join("ticks.parquet")),
+            TableSource::Parquet(
+                &directory.0.join("ticks.parquet"),
+                persistence::engine::FileCrc::unsealed(),
+            ),
         )
         .unwrap();
 

@@ -39,7 +39,7 @@ pub(super) fn slice(
     let file = collector::recording::private::open_private_file(part.path(), false)?;
     part.pin.validate_part_file(part.index, &file)?;
     let identity = file.try_clone()?;
-    let table = AdmittedTable::from_file_budgeted_with_limits(file, budget, &limits())
+    let table = AdmittedTable::from_file_budgeted_with_limits(file, part.crc, budget, &limits())
         .map_err(AdmittedReadRefusal::Admission)?;
     let result = captured_slice(part, &table, offset, count, budget)?;
     part.pin.validate_part_file(part.index, &identity)?;
@@ -51,6 +51,7 @@ pub(super) fn capture(
     budget: &Arc<ByteBudget>,
     capture: impl FnOnce(
         std::fs::File,
+        crate::engine::FileCrc,
         &Arc<ByteBudget>,
     ) -> std::result::Result<AdmittedTable, AdmissionRefusal>,
 ) -> std::result::Result<CapturedEventPart, AdmittedReadRefusal> {
@@ -63,7 +64,7 @@ pub(super) fn capture(
         )));
     }
 
-    let mut input = capture(file, budget).map_err(AdmittedReadRefusal::Admission)?;
+    let mut input = capture(file, part.crc, budget).map_err(AdmittedReadRefusal::Admission)?;
     if !input.uses_budget(budget) {
         return Err(Error::Bound("event input budget").into());
     }
@@ -276,6 +277,9 @@ pub(super) fn ordinary_error(error: AdmittedReadRefusal) -> Error {
             Error::Bound("event table budget")
         }
         AdmittedReadRefusal::Admission(AdmissionRefusal::Bound(message)) => Error::Bound(message),
+        AdmittedReadRefusal::Admission(AdmissionRefusal::ChangedAfterSeal) => {
+            Error::Io(crate::engine::changed_after_seal_error())
+        }
         AdmittedReadRefusal::Admission(AdmissionRefusal::Io { kind, raw_os_error }) => {
             Error::Io(raw_os_error.map_or_else(
                 || std::io::Error::from(kind),
