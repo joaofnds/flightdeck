@@ -13,6 +13,12 @@ const P_PID: u32 = 1;
 const WEXITED: i32 = 4;
 const WNOWAIT: i32 = 0x20;
 const SIGCHLD: i32 = 20;
+const CLD_EXITED: i32 = 1;
+const CLD_KILLED: i32 = 2;
+const CLD_DUMPED: i32 = 3;
+const CLD_TRAPPED: i32 = 4;
+const CLD_STOPPED: i32 = 5;
+const CLD_CONTINUED: i32 = 6;
 
 /// Observes exit without reaping, so native lifetime footprint remains readable.
 pub(super) fn exited(pid: i32) -> io::Result<bool> {
@@ -28,6 +34,8 @@ pub(super) fn exited(pid: i32) -> io::Result<bool> {
         };
         if result == 0 {
             let pid_bytes = info.0[1].to_ne_bytes();
+            let si_code =
+                i32::from_ne_bytes([pid_bytes[0], pid_bytes[1], pid_bytes[2], pid_bytes[3]]);
             let si_pid =
                 i32::from_ne_bytes([pid_bytes[4], pid_bytes[5], pid_bytes[6], pid_bytes[7]]);
             let signal_bytes = info.0[0].to_ne_bytes();
@@ -43,7 +51,13 @@ pub(super) fn exited(pid: i32) -> io::Result<bool> {
             if si_pid != pid || si_signo != SIGCHLD {
                 return Err(io::Error::from(io::ErrorKind::InvalidData));
             }
-            return Ok(true);
+            // macOS reports a child that stopped or continued to WEXITED as well, and wait4 has
+            // nothing to reap for it.
+            return match si_code {
+                CLD_EXITED | CLD_KILLED | CLD_DUMPED => Ok(true),
+                CLD_TRAPPED | CLD_STOPPED | CLD_CONTINUED => Ok(false),
+                _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
+            };
         }
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(EINTR) {
@@ -56,7 +70,8 @@ pub(super) fn exited(pid: i32) -> io::Result<bool> {
 #[derive(Default)]
 #[repr(C)]
 // Same opaque native declaration as processes::child_that_has_exited. Darwin's
-// sys/signal.h places si_signo at byte0 and si_pid at byte12 of this 104-byte record.
+// sys/signal.h places si_signo at byte0, si_code at byte8 and si_pid at byte12 of this
+// 104-byte record.
 struct Siginfo([u64; 13]);
 
 const _: () = assert!(size_of::<Siginfo>() == 104);

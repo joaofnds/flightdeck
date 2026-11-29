@@ -203,6 +203,38 @@ mod tests {
     const ECHILD: i32 = 10;
 
     #[test]
+    fn a_stopped_child_is_not_reaped() {
+        // Goal: a worker held with SIGSTOP is still running, so a recorder finds nothing to reap
+        // rather than failing on a wait that returns no child.
+        // Method: stop a sleeping child, wait until ps shows it stopped, and reap it.
+        const SIGSTOP: i32 = 17;
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        assert_eq!(0, unsafe { kill(pid, SIGSTOP) });
+        wait_until_stopped(pid);
+
+        let reaped = reap_owned(&child, Timebase::read().unwrap());
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(reaped.unwrap().is_none());
+    }
+
+    fn wait_until_stopped(pid: i32) {
+        for _attempt in 0..1000 {
+            let state = Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            if state.stdout.starts_with(b"T") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("child {pid} never stopped");
+    }
+
+    #[test]
     fn reaps_a_failed_child_with_its_final_cpu_usage() {
         // Goal: a failed persister cannot become an unreaped zombie or reported success.
         // Method: launch a real failing executable and collect its final wait4 CPU totals.
