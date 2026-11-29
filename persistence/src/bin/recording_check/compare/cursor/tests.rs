@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use collector::ring::{Identity, RunIdentity};
 use persistence::engine::Engine;
-use persistence::{Error, Losses, Manifest, TableManifest, WindowIdentity};
+use persistence::{Error, Manifest, TableManifest, WindowIdentity};
 use polars::prelude::{Column, DataFrame, ParquetWriter};
 
 use super::super::{ComparisonTable, Reference, discover_order};
@@ -127,33 +127,24 @@ fn manifest_of(
     publications: std::ops::Range<u64>,
     values: &[(u64, u32)],
 ) -> Manifest {
-    let mut manifest = manifest(directory, publications);
-    manifest.file_crcs = vec![persistence::engine::crc32c(&Directory::encoded(values))];
-    manifest
+    manifest(directory, publications).with_file_crcs(vec![persistence::engine::crc32c(
+        &Directory::encoded(values),
+    )])
 }
 
 fn manifest(directory: &str, publications: std::ops::Range<u64>) -> Manifest {
-    Manifest {
-        event_batches: 0,
-        file_crcs: Vec::new(),
-        identity: WindowIdentity {
+    Manifest::fixture(
+        WindowIdentity {
             run: reference().identity,
             window: publications.start,
         },
-        publication_first: publications.start,
-        publication_end: publications.end,
-        events_first: 0,
-        events_end: 0,
-        wall_ns: None,
-        continuous_ns: None,
-        awake_ns: None,
-        losses: Losses::default(),
-        data_directory: directory.to_owned(),
-        tables: vec![TableManifest {
+        publications,
+        directory.to_owned(),
+        vec![TableManifest {
             name: "cpus",
             rows: 4,
         }],
-    }
+    )
 }
 
 struct Directory(PathBuf);

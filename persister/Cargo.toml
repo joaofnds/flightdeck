@@ -16,6 +16,8 @@ collector = { path = "../collector" }
 persistence = { path = "../persistence" }
 
 [dev-dependencies]
+# The tests build a sealed window's manifest through what other crates' tests use.
+persistence = { path = "../persistence", features = ["fixtures"] }
 polars = { workspace = true }
 
 [lints]

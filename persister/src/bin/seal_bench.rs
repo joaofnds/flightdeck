@@ -1511,9 +1511,8 @@ mod tests {
 
     /// A sealed window of one run, with the rows its tables of ticks and of processes hold.
     fn sealed(window: u64, publications: Range<u64>, rows: [u64; 2]) -> Manifest {
-        Manifest {
-            file_crcs: Vec::new(),
-            identity: persistence::WindowIdentity {
+        Manifest::fixture(
+            persistence::WindowIdentity {
                 run: RunIdentity {
                     recording: collector::ring::Identity([1, 2]),
                     run: collector::ring::Identity([3, 4]),
@@ -1521,16 +1520,9 @@ mod tests {
                 },
                 window,
             },
-            publication_first: publications.start,
-            publication_end: publications.end,
-            events_first: 0,
-            events_end: 0,
-            wall_ns: None,
-            continuous_ns: None,
-            awake_ns: None,
-            losses: Losses::default(),
-            data_directory: String::new(),
-            tables: vec![
+            publications,
+            String::new(),
+            vec![
                 persistence::TableManifest {
                     name: Table::Ticks.name(),
                     rows: rows[0],
@@ -1540,8 +1532,7 @@ mod tests {
                     rows: rows[1],
                 },
             ],
-            event_batches: 0,
-        }
+        )
     }
 
     fn two_windows_of_900_processes() -> Options {

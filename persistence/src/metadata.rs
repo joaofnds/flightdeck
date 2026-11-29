@@ -22,7 +22,7 @@ pub struct Manifest {
     /// The CRC32C the seal recorded of each file of the window: one for each entry of `tables`,
     /// in its order, where the events entry's is its index file's, then one for each event
     /// batch, in ordinal order. Empty until the seal records them.
-    pub file_crcs: Vec<u32>,
+    pub(crate) file_crcs: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,6 +289,43 @@ impl Manifest {
     fn sealed_crcs(&self) -> &[u32] {
         assert_eq!(self.file_crcs.len(), self.files());
         &self.file_crcs
+    }
+}
+
+#[cfg(feature = "fixtures")]
+impl Manifest {
+    /// A window of `tables` over `publications`, with no events, clocks or losses and no CRC
+    /// recorded, for another crate's tests, which cannot build a manifest field by field.
+    #[must_use]
+    pub fn fixture(
+        identity: WindowIdentity,
+        publications: std::ops::Range<u64>,
+        data_directory: String,
+        tables: Vec<TableManifest>,
+    ) -> Self {
+        Self {
+            identity,
+            publication_first: publications.start,
+            publication_end: publications.end,
+            events_first: 0,
+            events_end: 0,
+            wall_ns: None,
+            continuous_ns: None,
+            awake_ns: None,
+            losses: Losses::default(),
+            data_directory,
+            tables,
+            event_batches: 0,
+            file_crcs: Vec::new(),
+        }
+    }
+
+    /// This manifest with `crcs` recorded as its seal records them, one for each of its files,
+    /// for another crate's tests.
+    #[must_use]
+    pub fn with_file_crcs(mut self, crcs: Vec<u32>) -> Self {
+        self.record_crcs(crcs);
+        self
     }
 }
 
