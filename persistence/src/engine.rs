@@ -34,9 +34,7 @@ pub use admitted_table::{AdmittedColumns, AdmittedReadRefusal, AdmittedTable, De
 pub use cells::{Cells, FromCell, Row};
 pub use event_source::EventSourcePin;
 pub(crate) use file_crc::crc32c_of_file;
-pub use file_crc::{
-    ChangedAfterSeal, FileCrc, changed_after_seal, changed_after_seal_error, crc32c, crc32c_append,
-};
+pub use file_crc::{FileCrc, changed_after_seal, changed_after_seal_error, crc32c};
 pub use scan::scan;
 pub use sources::PARQUET_SOURCES_MAX;
 pub use startup::{THREAD_DEFAULTS, ThreadCounts, initialize_process, initialize_process_with};
