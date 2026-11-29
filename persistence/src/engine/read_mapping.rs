@@ -90,5 +90,6 @@ unsafe extern "C" {
 #[cfg(test)]
 thread_local! {
     // The extent the next mapping takes in place of the file's, for a test of a refused mapping.
-    pub(in crate::engine) static MAP_TEST_EXTENT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(in crate::engine) static MAP_TEST_EXTENT: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
 }
