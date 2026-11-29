@@ -1,7 +1,7 @@
 //! One paced owner of recording workers; its death leaves their independent locks intact.
 use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use collector::recording::{
     control::{self, Control, Failure, Health, Reporter, Role, State},
     private::{self, FileLock},
 };
-use collector::ring::{Identity, Place};
+use collector::ring::{Identity, Place, RunIdentity};
 
 #[path = "../owner.rs"]
 mod owner;
@@ -391,16 +391,7 @@ impl Supervisor {
                 io::Error::other("the recorder's clock went back while it waited to stop")
             })?;
         if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "stopped waiting for {} to be saved after {} s, so the readings not yet \
-                     saved wait in ring {} for the next recorder, or are lost at a reboot",
-                    self.options.root.display(),
-                    recording::RECORDER_DRAIN_LIMIT.as_secs(),
-                    self.options.ring
-                ),
-            ));
+            return Err(self.drain_limit_error()?);
         }
         if persistence_idle {
             self.persistence.start(
@@ -421,17 +412,48 @@ impl Supervisor {
         self.drain_started_awake_ns.is_some() || self.reporter.control().stopping() || self.finished
     }
 
+    /// The error of a drain that reached its limit, naming the run it left unsaved.
+    fn drain_limit_error(&self) -> io::Result<io::Error> {
+        let unsaved = latest_run(&self.options.root, |run| {
+            Ok(match run {
+                Some((identity, ring_name)) => format!(
+                    "run {} in ring {ring_name}",
+                    recording::identity_text(identity.run)
+                ),
+                None => "a run not yet registered".to_owned(),
+            })
+        })?;
+        Ok(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "stopped waiting for {} to save {unsaved} after {:?}, so its readings not yet \
+                 saved wait in shared memory for the next recorder, or are lost at a reboot",
+                self.options.root.display(),
+                recording::RECORDER_DRAIN_LIMIT
+            ),
+        ))
+    }
+
     fn current_completed(&self) -> io::Result<bool> {
-        let mut buffer: recording::RegistryBuffer = [0; 4097];
-        let registry =
-            recording::Registry::read_into(&self.options.root.join("runs"), &mut buffer)?;
-        match registry.runs().last().transpose()? {
-            Some(run) => {
-                recording::Registry::completed(&self.options.root, &run.identity, run.ring_name)
+        latest_run(&self.options.root, |run| match run {
+            Some((identity, ring_name)) => {
+                recording::Registry::completed(&self.options.root, identity, ring_name)
             }
             None => Ok(true),
-        }
+        })
     }
+}
+
+/// Reads the latest run the recording at `root` registered, with its ring's name, and hands it
+/// to `read`.
+fn latest_run<T>(
+    root: &Path,
+    read: impl FnOnce(Option<(&RunIdentity, &str)>) -> io::Result<T>,
+) -> io::Result<T> {
+    let mut buffer: recording::RegistryBuffer = [0; 4097];
+    let registry = recording::Registry::read_into(&root.join("runs"), &mut buffer)?;
+    let latest = registry.runs().last().transpose()?;
+    read(latest.as_ref().map(|run| (&run.identity, run.ring_name)))
 }
 
 /// Whether a persister's exit means it did all it can, which is so only for a success, since it

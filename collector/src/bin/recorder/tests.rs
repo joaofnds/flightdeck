@@ -506,6 +506,23 @@ fn a_run_saved_by_the_drain_limit_ends_stopped() {
 }
 
 #[test]
+fn a_drain_given_up_names_the_run_it_left_unsaved() {
+    // Goal: the error a recorder that gives up exits with names the run whose readings it
+    // left unsaved, so a reader can find that run in the recording.
+    // Method: give up the drain of a run nothing retires, and read the error.
+    let root = DrainRoot::new("named-run");
+    let (identity, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    step.now += drain_limit_ns();
+    step.awake_ns += drain_limit_ns();
+
+    let message = supervisor.drain(&step).unwrap_err().to_string();
+
+    assert!(!first.unwrap());
+    assert!(message.contains(&recording::identity_text(identity.run).to_string()));
+}
+
+#[test]
 fn the_drain_limit_counts_only_the_time_the_mac_is_awake() {
     // Goal: a Mac that sleeps through a quit does not end its persister on waking, since the
     // app's own deadlines count only the time the Mac is awake.
@@ -576,7 +593,7 @@ impl DrainRoot {
         Self(root)
     }
 
-    fn register_empty(&self) -> collector::ring::RunIdentity {
+    fn register_empty(&self) -> RunIdentity {
         let place = Place {
             lock_path: self.0.join("ring.lock"),
             name_prefix: "/fd.".to_owned(),
@@ -627,7 +644,7 @@ impl DrainRoot {
 
     /// A supervisor at its first drain step over a registered run no persister has saved, with
     /// a persister launch due and no persister beside the test binary to launch.
-    fn unsaved(&self) -> (collector::ring::RunIdentity, Supervisor, Step) {
+    fn unsaved(&self) -> (RunIdentity, Supervisor, Step) {
         assert!(
             !std::env::current_exe()
                 .unwrap()
