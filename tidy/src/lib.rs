@@ -12,6 +12,22 @@ use std::str;
 
 const COLUMNS_MAX: usize = 100;
 const FUNCTION_LINES_MAX: usize = 70;
+/// The Polars entry points that read Parquet or run SQL, which only the engine may call, since it
+/// admits and checks the bytes first. Each is split so this file does not name it whole.
+const ENGINE_READS: [&str; 6] = [
+    concat!("scan", "_parquet"),
+    concat!("Parquet", "Reader"),
+    concat!("Scan", "Sources::"),
+    concat!("polars_parquet::", "read"),
+    concat!("polars_parquet::", "parquet::read"),
+    concat!("SQL", "Context"),
+];
+/// The reads of saved bytes persistence makes with no CRC to check them against: seventeen of a
+/// crash-left attempt's files, before any seal recorded them, and three in test code that lives in
+/// files of their own (the ordinary metric oracle, `from_reader_budgeted` and `file_input`'s
+/// tests). A new one changes this number.
+const UNCHECKED_READS: usize = 20;
+const UNCHECKED_READ: &str = concat!("FileCrc::", "attempt(");
 
 #[test]
 fn repository_is_tidy() {
@@ -226,6 +242,11 @@ fn file_findings(path: &str, bytes: &[u8]) -> Vec<String> {
                     findings.push(format!("{path}:{number}: over {COLUMNS_MAX} columns"));
                 }
                 if extension == Some("rs") {
+                    for number in engine_reads(path, text) {
+                        findings.push(format!(
+                            "{path}:{number}: reads Parquet or runs SQL outside the engine"
+                        ));
+                    }
                     for number in discards(text) {
                         findings.push(format!("{path}:{number}: discards a value"));
                     }
@@ -1329,4 +1350,93 @@ fn package_name(manifest: &str) -> &str {
         }
     }
     panic!("a member's manifest names no package");
+}
+
+#[test]
+fn unchecked_reads_of_saved_bytes_are_the_ones_counted() {
+    // Goal: no read of saved bytes skips its CRC check unless someone counts it on purpose.
+    // Method: count the unchecked reads in persistence's source outside its test files, and
+    // compare the count with the number kept here.
+    let root = repository_root();
+    let mut count = 0;
+    for path in repository_paths(&root) {
+        let rust = Path::new(&path).extension() == Some(OsStr::new("rs"));
+        if path.starts_with("persistence/src/") && rust && !test_file(&path) {
+            count += unchecked_reads(&read_text(&root.join(&path)));
+        }
+    }
+
+    assert_eq!(
+        count, UNCHECKED_READS,
+        "an unchecked read was added or removed"
+    );
+}
+
+#[test]
+fn unchecked_reads_counts_each_call() {
+    // Goal: the count above sees a read added beside another.
+    // Method: count the calls in text that holds two.
+    let text = format!("let a = {UNCHECKED_READ});\nlet b = crate::engine::{UNCHECKED_READ});\n");
+
+    assert_eq!(unchecked_reads(&text), 2);
+}
+
+#[test]
+fn engine_reads_reports_a_read_outside_the_engine() {
+    // Goal: a Parquet read or a SQL context outside the engine fails the check.
+    // Method: apply the rule to each entry point in a file outside the engine.
+    for read in ENGINE_READS {
+        let text = format!("fn f() {{\n    {read}();\n}}\n");
+
+        assert_eq!(
+            engine_reads("viewer/src/recording.rs", &text),
+            vec![2],
+            "{read}"
+        );
+    }
+}
+
+#[test]
+fn engine_reads_passes_the_engine_and_test_files() {
+    // Goal: the engine and tests, which read what the encoder wrote on purpose, may read.
+    // Method: apply the rule to a read in the engine and in each kind of test file.
+    let text = format!("{}();\n", ENGINE_READS[0]);
+    for path in [
+        "persistence/src/engine/scan.rs",
+        "viewer/src/recording/table_input_tests.rs",
+        "persistence/src/encoder/tests.rs",
+        "persistence/tests/encoder.rs",
+        "viewer/src/live_fixture.rs",
+    ] {
+        assert!(engine_reads(path, &text).is_empty(), "{path}");
+    }
+}
+
+/// The line numbers of `text`, the file at `path`, that call a Polars read outside the engine.
+fn engine_reads(path: &str, text: &str) -> Vec<usize> {
+    if path.starts_with("persistence/src/engine") || test_file(path) {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| ENGINE_READS.iter().any(|read| line.contains(read)))
+        .map(|(index, _)| index + 1)
+        .collect()
+}
+
+/// The unchecked reads of saved bytes `text` makes.
+fn unchecked_reads(text: &str) -> usize {
+    text.matches(UNCHECKED_READ).count()
+}
+
+/// Whether `path` is a file of tests, by the names the route searches leave out: a name holding
+/// "tests" or "fixture", a file named tests.rs, or a file under a tests directory.
+fn test_file(path: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or(path);
+    name.contains("tests")
+        || name.contains("fixture")
+        || path.split('/').any(|part| part == "tests")
 }
