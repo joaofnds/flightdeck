@@ -49,11 +49,22 @@ struct Options {
 const FAILURE_EPISODE_NS: u64 = 60_000_000_000;
 const _: () = assert!(FAILURE_EPISODE_NS > 5_000_000_000);
 
+/// How long a recorder waits between steps.
+const STEP_INTERVAL: Duration = Duration::from_secs(1);
+
 /// How often, and how many times, a recorder that gives up a stop looks for the workers it
-/// ended to have exited, within the 2 s the drain limit's margin gives reaping them.
+/// ended to have exited.
 const GIVE_UP_POLL: Duration = Duration::from_millis(10);
 const GIVE_UP_POLLS: u32 = 200;
-const _: () = assert!(GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS).as_secs() <= 2);
+// Its first drain step and the step that gives up each come up to a step late, and reaping the
+// ended workers fits in what is left of the margin.
+const _: () = assert!(
+    STEP_INTERVAL
+        .saturating_mul(2)
+        .saturating_add(GIVE_UP_POLL.saturating_mul(GIVE_UP_POLLS))
+        .as_millis()
+        <= recording::DRAIN_EXIT_MARGIN.as_millis()
+);
 
 struct Worker {
     child: Option<Child>,
@@ -90,7 +101,7 @@ fn run() -> io::Result<()> {
         if supervisor.step(control::now()?)? {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(STEP_INTERVAL);
     }
     unreachable!("recorder exhausted its process-lifetime step bound");
 }

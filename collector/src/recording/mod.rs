@@ -25,10 +25,13 @@ pub const STOP_LIMIT_SECONDS: u32 = 150;
 /// How long a recorder asked to stop waits, from its first drain step, for its run to be saved,
 /// after which it ends the workers it started and exits, so a quit ends before the app ends it.
 pub const DRAIN_LIMIT: Duration = Duration::from_secs(115);
-// The first drain step comes within a second of the stop, the step that gives up within a second
-// of the limit, and reaping the ended workers within 2 s, all before a stop signal's alarm.
+/// How long after the drain limit a recorder that gives up has exited: its first drain step
+/// comes within a second of the stop, the step that gives up within a second of the limit, and
+/// reaping the workers it ended takes the rest.
+pub const DRAIN_EXIT_MARGIN: Duration = Duration::from_secs(4);
+// A recorder that gives up has exited before a stop signal's alarm would end it alone.
 const _: () = assert!(
-    DRAIN_LIMIT.as_secs() + 4
+    DRAIN_LIMIT.as_secs() + DRAIN_EXIT_MARGIN.as_secs()
         <= Duration::from_secs(1)
             .saturating_mul(STOP_LIMIT_SECONDS)
             .as_secs()
