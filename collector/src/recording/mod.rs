@@ -22,9 +22,21 @@ pub const BUILD: u64 = include!(concat!(env!("OUT_DIR"), "/build"));
 /// collector still finishing lets go of its recording within this many seconds.
 pub const STOP_LIMIT_SECONDS: u32 = 150;
 
-/// How long the persister may take to seal what the collector left, once the collector finishes.
+/// How long a recorder asked to stop waits, from its first drain step, for its run to be saved,
+/// after which it ends the workers it started and exits, so a quit ends before the app ends it.
+pub const DRAIN_LIMIT: Duration = Duration::from_secs(115);
+// The first drain step comes within a second of the stop, the step that gives up within a second
+// of the limit, and reaping the ended workers within 2 s, all before a stop signal's alarm.
+const _: () = assert!(
+    DRAIN_LIMIT.as_secs() + 4
+        <= Duration::from_secs(1)
+            .saturating_mul(STOP_LIMIT_SECONDS)
+            .as_secs()
+);
+
+/// How long `child::Persister::finish` waits for a persister to seal what the collector left
+/// before it ends the persister. Only tests wait so, since no collector waits for its persister.
 pub const PERSISTER_FINISH_LIMIT: Duration = Duration::from_mins(2);
-// A collector asked to stop ends its tick and waits out the persister well before its deadline.
 const _: () = assert!(
     PERSISTER_FINISH_LIMIT.as_secs() + 30
         <= Duration::from_secs(1)

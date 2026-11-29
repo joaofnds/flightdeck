@@ -12,7 +12,7 @@ fn replacement_waits_for_the_previous_owned_persister_to_exit() {
     recording::Registry::retire(&root.0, &current).unwrap();
     let mut fixture = OwnedSupervisor::new(&root);
 
-    let waiting = fixture.inner.step();
+    let waiting = fixture.inner.step(control::now().unwrap());
     let before_exit = fixture.inner.reporter.control().read(Role::Controller);
     drop(
         fixture
@@ -81,7 +81,7 @@ impl OwnedSupervisor {
         assert!(limit <= Duration::from_secs(2));
         let started = std::time::Instant::now();
         for _attempt in 0..2000 {
-            if self.inner.step()? {
+            if self.inner.step(control::now()?)? {
                 return Err(io::Error::other("controller ended before replacement"));
             }
             let health = self.inner.reporter.control().read(Role::Controller)?;
@@ -131,11 +131,11 @@ fn replacement_waits_for_the_previous_adopted_persister_to_exit() {
     };
     supervisor.persistence.watch(&health, true).unwrap();
 
-    let waiting = supervisor.step();
+    let waiting = supervisor.step(control::now().unwrap());
     let before_exit = supervisor.reporter.control().read(Role::Controller);
     drop(child.child.stdin.take());
     let exited = child.wait(Duration::from_secs(2));
-    let after_exit = supervisor.step();
+    let after_exit = supervisor.step(control::now().unwrap());
 
     assert!(!waiting.unwrap());
     assert_eq!(before_exit.unwrap().failure, Failure::None);
@@ -162,10 +162,10 @@ fn replacement_waits_for_persister_ownership_without_readable_health() {
     let mut supervisor = root.supervisor();
     let ownership = FileLock::try_lock(&root.0.join("persister.lock")).unwrap();
 
-    let waiting = supervisor.step();
+    let waiting = supervisor.step(control::now().unwrap());
     let before_release = supervisor.reporter.control().read(Role::Controller);
     drop(ownership);
-    let after_release = supervisor.step();
+    let after_release = supervisor.step(control::now().unwrap());
 
     assert!(!waiting.unwrap());
     assert_eq!(before_release.unwrap().failure, Failure::None);
@@ -290,6 +290,71 @@ fn a_collector_registering_its_replacement_prevents_final_receipt_read() {
     assert!(!supervisor.drain(&step).unwrap());
 }
 
+#[test]
+fn a_drain_at_its_limit_starts_no_persister_and_gives_up() {
+    // Goal: a recorder whose run is never saved stops starting persisters at the drain limit.
+    // Method: drain a run nothing retires, from a test binary with no persister beside it, at
+    // the first drain step and a drain limit later, and count the launches attempted.
+    let root = DrainRoot::new("limit");
+    let (_, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    step.now += drain_limit_ns();
+
+    let last = supervisor.drain(&step);
+
+    assert!(!first.unwrap());
+    assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(supervisor.persistence.attempts, 1);
+}
+
+#[test]
+fn a_drain_just_before_its_limit_still_starts_a_persister() {
+    // Goal: the limit ends no drain early, so the step just before it may still save the run.
+    // Method: as at the limit, but take the second drain step a nanosecond before the limit.
+    let root = DrainRoot::new("before-limit");
+    let (_, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    step.now += drain_limit_ns() - 1;
+
+    let last = supervisor.drain(&step);
+
+    assert!(!first.unwrap());
+    assert!(!last.unwrap());
+    assert_eq!(supervisor.persistence.attempts, 2);
+}
+
+#[test]
+fn a_run_saved_by_the_drain_limit_ends_stopped() {
+    // Goal: a run saved by the step at the limit ends the recorder as stopped, not given up.
+    // Method: retire the drained run before the drain step a drain limit after the first.
+    let root = DrainRoot::new("saved-at-limit");
+    let (identity, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    recording::Registry::retire(&root.0, &identity).unwrap();
+    step.now += drain_limit_ns();
+
+    let last = supervisor.drain(&step);
+
+    assert!(!first.unwrap());
+    assert!(last.unwrap());
+    assert_eq!(
+        supervisor
+            .reporter
+            .control()
+            .read(Role::Controller)
+            .unwrap()
+            .state,
+        State::Stopped
+    );
+}
+
+/// When the drain tests' first drain step runs, far from zero so no subtraction can wrap.
+const DRAIN_START_NS: u64 = 1_000_000_000_000;
+
+fn drain_limit_ns() -> u64 {
+    u64::try_from(recording::DRAIN_LIMIT.as_nanos()).unwrap()
+}
+
 struct DrainRoot(PathBuf);
 
 impl DrainRoot {
@@ -346,9 +411,27 @@ impl DrainRoot {
             acquisition: Worker::new(),
             persistence,
             finished: false,
+            drain_started_ns: None,
             costs: resources::Accounting::new().unwrap(),
             owner: owner::Owner::bind(None).unwrap(),
         }
+    }
+
+    /// A supervisor at its first drain step over a registered run no persister has saved, with
+    /// a persister launch due and no persister beside the test binary to launch.
+    fn unsaved(&self) -> (collector::ring::RunIdentity, Supervisor, Step) {
+        assert!(
+            !std::env::current_exe()
+                .unwrap()
+                .with_file_name("persister")
+                .exists()
+        );
+        let identity = self.register_empty();
+        let mut supervisor = self.supervisor();
+        supervisor.persistence.due = 0;
+        let mut step = Self::step(identity.run);
+        step.now = DRAIN_START_NS;
+        (identity, supervisor, step)
     }
 
     fn step(previous: Identity) -> Step {

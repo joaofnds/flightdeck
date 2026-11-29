@@ -11,6 +11,11 @@ const _: () = assert!(ATTACHED_HEALTH_INTERVAL.as_millis() < DISCOVERY_LIMIT.as_
 /// How long a collector still finishing may keep the recording, which its own deadline bounds.
 pub(super) const FINISHING_LIMIT: Duration =
     Duration::from_secs(1).saturating_mul(collector::recording::STOP_LIMIT_SECONDS);
+// A stopping recorder gives up at its drain limit and exits within 4 s more, which leaves 6 s
+// before this app ends it, and the app ends it before the next launch stops waiting for it.
+const _: () =
+    assert!(collector::recording::DRAIN_LIMIT.as_secs() + 4 + 6 <= SHUTDOWN_LIMIT.as_secs());
+const _: () = assert!(SHUTDOWN_LIMIT.as_secs() <= FINISHING_LIMIT.as_secs());
 pub(super) const UNANNOUNCED_FAILURE: &str = "A collector holds this recording without naming \
      its build, since it predates this Flightdeck or could not register its run. Stop the \
      recording with the version that started it, then retry.";

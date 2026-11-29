@@ -76,11 +76,12 @@ fn run() -> io::Result<()> {
         acquisition: Worker::new(),
         persistence: Worker::new(),
         finished: false,
+        drain_started_ns: None,
         costs: resources::Accounting::new()?,
         owner,
     };
     for _step in 0..u64::MAX {
-        if supervisor.step()? {
+        if supervisor.step(control::now()?)? {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -94,6 +95,8 @@ struct Supervisor {
     acquisition: Worker,
     persistence: Worker,
     finished: bool,
+    /// When the first drain step ran, from which the drain limit counts.
+    drain_started_ns: Option<u64>,
     costs: resources::Accounting,
     owner: owner::Owner,
 }
@@ -115,8 +118,7 @@ struct Locks {
 }
 
 impl Supervisor {
-    fn step(&mut self) -> io::Result<bool> {
-        let now = control::now()?;
+    fn step(&mut self, now: u64) -> io::Result<bool> {
         self.reporter.refresh()?;
         if (stop::Stop::requested() || self.owner.departed()) && !self.reporter.control().stopping()
         {
@@ -220,6 +222,8 @@ impl Supervisor {
         if step.stopping {
             return self.drain(step);
         }
+        // Stopping is never undone, so every drain step counts from the one drain's first.
+        assert!(self.drain_started_ns.is_none());
         if !step.collecting
             && self.acquisition.idle()
             && !step.locks.collector
@@ -270,6 +274,7 @@ impl Supervisor {
             self.reporter.control().request_stop()?;
         }
         self.reporter.set_state(State::Stopping)?;
+        let started_ns = *self.drain_started_ns.get_or_insert(step.now);
         let persistence_idle = !step.persisting && self.persistence.idle() && !step.locks.persister;
         let workers_idle = persistence_idle
             && !step.collecting
@@ -279,15 +284,6 @@ impl Supervisor {
         // Read the latest receipt only after no worker can still register another source.
         let completed = workers_idle
             && (finished_every_run(step.persister_exit) || self.current_completed()?);
-        if persistence_idle && !completed {
-            self.persistence.start(
-                &self.options,
-                Role::Persister,
-                self.reporter.control().authority(),
-                step.now,
-                &mut self.reporter,
-            )?;
-        }
         if completed {
             self.costs.report(
                 "tail",
@@ -296,6 +292,30 @@ impl Supervisor {
             )?;
             self.reporter.set_state(State::Stopped)?;
             return Ok(true);
+        }
+        let drained_ns = step.now.checked_sub(started_ns).ok_or_else(|| {
+            io::Error::other("the recorder's clock went back while it waited to stop")
+        })?;
+        if Duration::from_nanos(drained_ns) >= recording::DRAIN_LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "stopped waiting for {} to be saved after {} s, so the readings not yet \
+                     saved wait in ring {} for the next recorder, or are lost at a reboot",
+                    self.options.root.display(),
+                    recording::DRAIN_LIMIT.as_secs(),
+                    self.options.ring
+                ),
+            ));
+        }
+        if persistence_idle {
+            self.persistence.start(
+                &self.options,
+                Role::Persister,
+                self.reporter.control().authority(),
+                step.now,
+                &mut self.reporter,
+            )?;
         }
         Ok(false)
     }
