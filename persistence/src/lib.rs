@@ -5,6 +5,8 @@ mod allocation_tests;
 pub mod app_tables;
 mod battery;
 pub mod canonical;
+#[cfg(test)]
+mod changed_after_seal_fixture;
 pub mod disks;
 mod encoder;
 pub mod engine;

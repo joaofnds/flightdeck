@@ -2684,3 +2684,40 @@ mod finite_frontier_tests;
 
 #[path = "finite_review_tests.rs"]
 mod finite_review_tests;
+
+#[test]
+fn every_batch_of_a_finite_object_changed_after_its_seal_is_refused() {
+    // Goal: a byte changed after the seal in a finite object's event batch refuses the read of
+    // that batch with no panic. No route pages a finite object, so the read is the one that reads
+    // every sealed batch of an object of events, checked against the CRC the object recorded.
+    // Method: seal a finite object of the events a run's lost publications kept, then write
+    // mutants of each of its batches in place and read each.
+    let (fixture, input) = inherited_fixture(false);
+    let store = Store::open(&fixture.root).unwrap();
+    let budget = registration_budget();
+    inherited_register(&store, &fixture, &input, &budget);
+    drop(store);
+    let recovered: Vec<_> = fs::read_dir(fixture.root.join("recovery-data"))
+        .unwrap()
+        .map(|object| object.unwrap().path())
+        .collect();
+    let objects = crate::changed_after_seal_fixture::sealed_event_objects(&recovered, "fragment");
+    assert_eq!(objects.len(), 1);
+    assert_eq!(
+        objects[0].1.kind,
+        crate::transaction::CanonicalKind::FiniteEvents
+    );
+
+    let misread = crate::changed_after_seal_fixture::changed_after_seal_batch_reads(
+        &objects[0].0,
+        &objects[0].1,
+        &budget,
+    );
+
+    assert!(
+        misread.is_empty(),
+        "{} misread:\n{}",
+        misread.len(),
+        misread.join("\n")
+    );
+}

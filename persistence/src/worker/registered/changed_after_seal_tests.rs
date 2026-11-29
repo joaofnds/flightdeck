@@ -1,86 +1,18 @@
 //! What every read of a sealed minute's files returns once their bytes change after the seal.
 use std::fs::File;
-use std::io;
-use std::path::Path;
 use std::sync::Arc;
 
 use super::{Recording, recording_with_withheld_events};
 use crate::canonical::ReadWork;
 use crate::canonical::catalog::Catalog;
-use crate::engine::{AdmittedTable, changed_after_seal};
+use crate::changed_after_seal_fixture::{
+    changed_after_seal_batch_reads, changed_after_seal_reads, io_error, sealed_event_objects,
+};
+use crate::engine::AdmittedTable;
 use crate::event_table::EventTable;
 use crate::resources::ByteBudget;
 use crate::worker::RunState;
 use crate::{Error, Manifest, Store};
-
-/// The mutants of each file, each of one to four changed bytes.
-const MUTANTS: usize = 1500;
-
-/// A fixed sequence of numbers for the mutants, so every run changes the same bytes.
-struct Mutants(u64);
-
-impl Mutants {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        value ^ (value >> 31)
-    }
-
-    fn below(&mut self, count: usize) -> usize {
-        usize::try_from(self.next() % u64::try_from(count).unwrap()).unwrap()
-    }
-
-    /// `original` with one to four of its bytes changed, each to a byte other than its own.
-    fn mutant(&mut self, original: &[u8]) -> Vec<u8> {
-        let mut bytes = original.to_vec();
-        for _change in 0..=self.below(4) {
-            let at = self.below(bytes.len());
-            let old = bytes[at];
-            bytes[at] = loop {
-                let new = u8::try_from(self.next() & 0xFF).unwrap();
-                if new != old {
-                    break new;
-                }
-            };
-        }
-        assert_ne!(bytes, original);
-        bytes
-    }
-}
-
-/// Writes each mutant of the file at `path` in its place, reads it through `read`, and returns
-/// a description of each read that did not refuse it as changed after its seal.
-fn changed_after_seal_reads(path: &Path, read: impl Fn() -> io::Result<()>) -> Vec<String> {
-    let original = std::fs::read(path).unwrap();
-    let seed = path
-        .to_string_lossy()
-        .bytes()
-        .fold(0xA5A5_5A5A_u64, |seed, byte| {
-            seed.rotate_left(7) ^ u64::from(byte)
-        });
-    let mut mutants = Mutants(seed);
-    let mut misread = Vec::new();
-    for mutant in 0..MUTANTS {
-        std::fs::write(path, mutants.mutant(&original)).unwrap();
-        match read() {
-            Err(error) if changed_after_seal(&error) => {}
-            outcome => misread.push(format!("{} mutant {mutant}: {outcome:?}", path.display())),
-        }
-    }
-    std::fs::write(path, &original).unwrap();
-    read().unwrap();
-    misread
-}
-
-/// The error a persistence read returned, as the `io::Error` a refusal of changed bytes is.
-fn io_error(error: Error) -> io::Error {
-    match error {
-        Error::Io(error) => error,
-        error => io::Error::other(error.to_string()),
-    }
-}
 
 /// The sealed windows of `recording`'s run that hold event batches.
 fn sealed_windows(recording: &Recording) -> Vec<Manifest> {
@@ -204,4 +136,37 @@ fn every_batch_of_a_terminal_changed_after_its_seal_is_refused() {
 /// The error a read of an event part returned, as persistence reports it.
 fn read_error(error: crate::engine::AdmittedReadRefusal) -> Error {
     crate::event_table::query::ordinary_error(error)
+}
+
+#[test]
+fn every_batch_of_a_fragment_changed_after_its_seal_is_refused() {
+    // Goal: a byte changed after the seal in a fragment's event batch refuses the read of that
+    // batch with no panic. No route pages a fragment, so the read is the one that reads every
+    // sealed batch of an object of events, checked against the CRC the fragment recorded.
+    // Method: keep a minute's rows as a fragment by interrupting its seal before its index, save
+    // on, then write mutants of each of the fragment's batches in place and read each.
+    let mut recording = Recording::new();
+    super::publish_three_minutes(&mut recording);
+    let first = Store::open(&recording.root).unwrap();
+    recording.interrupted_seal(&first, super::Interruption::EventIndexAbsent);
+    drop(first);
+    recording.publish_minutes(3..13);
+    let restarted = Store::open(&recording.root).unwrap();
+    recording.persist(&restarted, &mut RunState::default());
+    drop(restarted);
+    let budget = Arc::new(ByteBudget::new(1 << 28));
+    let objects = sealed_event_objects(&recording.saved_windows(), "fragment");
+    assert!(!objects.is_empty());
+    let mut misread = Vec::new();
+
+    for (directory, metadata) in &objects {
+        misread.extend(changed_after_seal_batch_reads(directory, metadata, &budget));
+    }
+
+    assert!(
+        misread.is_empty(),
+        "{} misread:\n{}",
+        misread.len(),
+        misread.join("\n")
+    );
 }
