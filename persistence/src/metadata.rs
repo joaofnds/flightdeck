@@ -63,13 +63,12 @@ const MAGIC: &[u8; 8] = b"FDSEAL01";
 pub(crate) const ENCODING_VERSION: u64 = 3;
 /// The bytes of a manifest: what version 2 bounded at 4096, and a word for the CRC of each of
 /// the most tables and the most event batches.
-pub(crate) const METADATA_BYTES_MAX: usize = 4096 + 8 * (16 + 4096);
+pub(crate) const METADATA_BYTES_MAX: usize =
+    4096 + 8 * (TABLES_MAX + crate::event_recovery::metadata::BATCHES_MAX);
 const TABLES_MAX: usize = 16;
 const DIRECTORY_BYTES_MAX: usize = 256;
 const _: () = {
     assert!(crate::schema::TABLES.len() + crate::schema::DERIVED_TABLES.len() <= TABLES_MAX);
-    assert!(TABLES_MAX == 16);
-    assert!(crate::event_recovery::metadata::BATCHES_MAX == 4096);
 };
 
 impl Manifest {

@@ -24,9 +24,7 @@ pub fn scan(path: &Path, crc: FileCrc) -> Result<LazyFrame> {
     let file = File::open(path)?;
     let size = super::admitted_file::file_size(&file, super::admission::FILE_BYTES_MAX)?;
     let mapping = super::admitted_table::ReadMapping::new(&file, size)?;
-    if crc.check(mapping.bytes()).is_err() {
-        return Err(super::changed_after_seal_error().into());
-    }
+    crc.check(mapping.bytes())?;
     super::admission::validate_reader(&mut Cursor::new(mapping.bytes()), size)?;
     let buffer = Buffer::from_owner(mapping);
     Ok(LazyFrame::scan_parquet_sources(

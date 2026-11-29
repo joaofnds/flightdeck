@@ -52,11 +52,9 @@ impl FileCrc {
     }
 
     /// Refuses `bytes` unless they are the bytes the seal recorded.
-    pub(crate) fn check(self, bytes: &[u8]) -> Result<(), super::AdmissionRefusal> {
+    pub(crate) fn check(self, bytes: &[u8]) -> io::Result<()> {
         match self.0 {
-            Check::Recorded(crc) if crc32c(bytes) != crc => {
-                Err(super::AdmissionRefusal::ChangedAfterSeal)
-            }
+            Check::Recorded(crc) if crc32c(bytes) != crc => Err(changed_after_seal_error()),
             Check::Recorded(_) | Check::Attempt => Ok(()),
         }
     }

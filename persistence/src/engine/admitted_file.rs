@@ -196,9 +196,7 @@ pub(super) fn file_size(file: &File, compressed_bytes_max: u64) -> Result<u64> {
 fn capture(file: &mut impl Read, crc: FileCrc, size: u64) -> Result<Vec<u8>> {
     let bytes = capture_bytes(file, size)?;
     // Before admission parses the footer, so a parser sees only the bytes the seal recorded.
-    if crc.check(&bytes).is_err() {
-        return Err(super::changed_after_seal_error().into());
-    }
+    crc.check(&bytes)?;
     admission::validate_reader(&mut Cursor::new(&bytes), size)?;
 
     Ok(bytes)

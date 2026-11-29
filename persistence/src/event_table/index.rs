@@ -36,9 +36,7 @@ impl Index {
         let crc = expected
             .table_crc("events")
             .ok_or(Error::Bound("missing event table"))?;
-        if crc.check(&bytes).is_err() {
-            return Err(crate::engine::changed_after_seal_error().into());
-        }
+        crc.check(&bytes)?;
         let index = Self::parse(&bytes, &expected.identity, None)?;
         index.validate_manifest(expected)?;
         Ok(index)

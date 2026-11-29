@@ -444,7 +444,9 @@ impl AdmittedTable {
             .map_err(admitted_file::refuse)?;
         let bytes = admitted_file::capture_bytes(&mut file, size).map_err(admitted_file::refuse)?;
         // Before admission parses the footer, so a parser sees only the bytes the seal recorded.
-        crc.check(&bytes)?;
+        crc.check(&bytes)
+            .map_err(Error::from)
+            .map_err(admitted_file::refuse)?;
         let input = AdmittedFile {
             bytes,
             reservation: Some(input),
