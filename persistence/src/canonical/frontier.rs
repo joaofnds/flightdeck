@@ -234,8 +234,9 @@ impl<'root, 'state> SourceFrontierRead<'root, 'state> {
         let gate = self.cursor.open_gate(key)?;
         let root = self.cursor.root();
         let mut work = ReadWork::default();
-        // The proof alone: every field of the frontier comes from its metadata, and the seal
-        // checked the rows against that metadata, whose CRCs now guard them.
+        // The proof alone, and none of its rows: every field of the frontier comes from the
+        // metadata, the seal checked the rows against it, and their CRCs refuse any later change,
+        // so a start never decodes the newest minute's rows.
         let candidate = super::rows::admit_proof(
             root,
             gate,

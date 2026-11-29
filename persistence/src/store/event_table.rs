@@ -10,8 +10,9 @@ use crate::metadata::invalid;
 
 pub(super) fn validate(path: &Path, manifest: &Manifest) -> io::Result<()> {
     private::verify_directory(path)?;
-    // A changed index keeps the refusal every changed file of the minute gives, and any other
-    // failure reads as the damage it read as before.
+    // A changed index refuses as every changed file of the minute does. Every other failure of
+    // the index is damage, the InvalidData read_committed reports, which a mapping of I/O
+    // errors as they come would change for the readers that tell damage from a failed read.
     let index =
         crate::event_table::index::Index::read(&path.join("index"), manifest).map_err(|error| {
             match error {
