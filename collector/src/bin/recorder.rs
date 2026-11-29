@@ -93,7 +93,7 @@ fn run() -> io::Result<()> {
         acquisition: Worker::new(),
         persistence: Worker::new(),
         finished: false,
-        drain_started_ns: None,
+        drain_started_awake_ns: None,
         costs: resources::Accounting::new()?,
     };
     for _step in 0..u64::MAX {
@@ -112,27 +112,32 @@ struct Supervisor {
     acquisition: Worker,
     persistence: Worker,
     finished: bool,
-    /// When the first drain step ran, from which the drain limit counts.
-    drain_started_ns: Option<u64>,
+    /// When the first drain step ran on awake time, from which the drain limit counts, since
+    /// the app's deadlines for a recorder it stopped count only awake time too.
+    drain_started_awake_ns: Option<u64>,
     costs: resources::Accounting,
 }
 
-/// What the clocks read before a step: continuous time, which counts the Mac's sleep.
+/// What the clocks read before a step: continuous time, which counts the Mac's sleep, and
+/// awake time, which does not.
 #[derive(Clone, Copy)]
 struct Clocks {
     now: u64,
+    awake_ns: u64,
 }
 
 impl Clocks {
     fn read() -> io::Result<Self> {
         Ok(Self {
             now: control::now()?,
+            awake_ns: control::awake_now()?,
         })
     }
 }
 
 struct Step {
     now: u64,
+    awake_ns: u64,
     collector: Option<Health>,
     persister: Option<Health>,
     collecting: bool,
@@ -208,6 +213,7 @@ impl Supervisor {
         self.step_supervise_costs(collector.as_ref(), persister.as_ref())?;
         self.advance(&Step {
             now,
+            awake_ns: clocks.awake_ns,
             collector,
             persister,
             collecting,
@@ -302,7 +308,7 @@ impl Supervisor {
             return self.drain(step);
         }
         // Stopping is never undone, so every drain step counts from the one drain's first.
-        assert!(self.drain_started_ns.is_none());
+        assert!(self.drain_started_awake_ns.is_none());
         if !step.collecting
             && self.acquisition.idle()
             && !step.locks.collector
@@ -353,7 +359,7 @@ impl Supervisor {
             self.reporter.control().request_stop()?;
         }
         self.reporter.set_state(State::Stopping)?;
-        let drain_started_ns = *self.drain_started_ns.get_or_insert(step.now);
+        let drain_started_awake_ns = *self.drain_started_awake_ns.get_or_insert(step.awake_ns);
         let persistence_idle = !step.persisting && self.persistence.idle() && !step.locks.persister;
         let workers_idle = persistence_idle
             && !step.collecting
@@ -372,9 +378,12 @@ impl Supervisor {
             self.reporter.set_state(State::Stopped)?;
             return Ok(true);
         }
-        let drained_ns = step.now.checked_sub(drain_started_ns).ok_or_else(|| {
-            io::Error::other("the recorder's clock went back while it waited to stop")
-        })?;
+        let drained_ns = step
+            .awake_ns
+            .checked_sub(drain_started_awake_ns)
+            .ok_or_else(|| {
+                io::Error::other("the recorder's clock went back while it waited to stop")
+            })?;
         if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,

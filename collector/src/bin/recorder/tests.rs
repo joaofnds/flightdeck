@@ -412,6 +412,7 @@ fn a_drain_at_its_limit_starts_no_persister_and_gives_up() {
     let (_, mut supervisor, mut step) = root.unsaved();
     let first = supervisor.drain(&step);
     step.now += drain_limit_ns();
+    step.awake_ns += drain_limit_ns();
 
     let last = supervisor.drain(&step);
 
@@ -428,6 +429,7 @@ fn a_drain_just_before_its_limit_still_starts_a_persister() {
     let (_, mut supervisor, mut step) = root.unsaved();
     let first = supervisor.drain(&step);
     step.now += drain_limit_ns() - 1;
+    step.awake_ns += drain_limit_ns() - 1;
 
     let last = supervisor.drain(&step);
 
@@ -445,6 +447,7 @@ fn a_run_saved_by_the_drain_limit_ends_stopped() {
     let first = supervisor.drain(&step);
     recording::Registry::retire(&root.0, &identity).unwrap();
     step.now += drain_limit_ns();
+    step.awake_ns += drain_limit_ns();
 
     let last = supervisor.drain(&step);
 
@@ -461,12 +464,34 @@ fn a_run_saved_by_the_drain_limit_ends_stopped() {
     );
 }
 
+#[test]
+fn the_drain_limit_counts_only_the_time_the_mac_is_awake() {
+    // Goal: a Mac that sleeps through a quit does not end its persister on waking, since the
+    // app's own deadlines count only the time the Mac is awake.
+    // Method: drain a run nothing retires, take the next drain step a drain limit later on
+    // continuous time but a second later on awake time, and count the launches attempted.
+    let root = DrainRoot::new("asleep");
+    let (_, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    step.now += drain_limit_ns();
+    step.awake_ns += 1_000_000_000;
+
+    let last = supervisor.drain(&step);
+
+    assert!(!first.unwrap());
+    assert!(!last.unwrap());
+    assert_eq!(supervisor.persistence.attempts, 2);
+}
+
 /// When the drain tests' first drain step runs, far from zero so no subtraction can wrap.
 const DRAIN_START_NS: u64 = 1_000_000_000_000;
 
-/// Clocks that read `ns`.
+/// Clocks that both read `ns`.
 fn at(ns: u64) -> Clocks {
-    Clocks { now: ns }
+    Clocks {
+        now: ns,
+        awake_ns: ns,
+    }
 }
 
 fn drain_limit_ns() -> u64 {
@@ -529,7 +554,7 @@ impl DrainRoot {
             acquisition: Worker::new(),
             persistence,
             finished: false,
-            drain_started_ns: None,
+            drain_started_awake_ns: None,
             costs: resources::Accounting::new().unwrap(),
         }
     }
@@ -548,6 +573,7 @@ impl DrainRoot {
         supervisor.persistence.due = 0;
         let mut step = Self::step(identity.run);
         step.now = DRAIN_START_NS;
+        step.awake_ns = DRAIN_START_NS;
         (identity, supervisor, step)
     }
 
@@ -559,6 +585,7 @@ impl DrainRoot {
         };
         Step {
             now: 0,
+            awake_ns: 0,
             collector: None,
             persister: Some(health),
             collecting: false,

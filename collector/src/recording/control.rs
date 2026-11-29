@@ -561,6 +561,11 @@ pub fn now() -> io::Result<u64> {
     crate::clock::Timebase::read()?.nanoseconds(unsafe { mach_continuous_time() })
 }
 
+/// Nanoseconds on the clock that stops while the Mac sleeps, as the app's deadlines count.
+pub fn awake_now() -> io::Result<u64> {
+    crate::clock::Timebase::read()?.nanoseconds(unsafe { mach_absolute_time() })
+}
+
 fn own_start_error(unreadable: crate::processes::Unreadable) -> io::Error {
     io::Error::from(match unreadable {
         crate::processes::Unreadable::Refused => io::ErrorKind::PermissionDenied,
