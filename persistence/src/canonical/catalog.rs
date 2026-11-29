@@ -540,6 +540,7 @@ impl Catalog {
                 },
                 identities: false,
                 batches: Vec::new(),
+                crcs: Vec::new(),
             },
             Body::Ordinary(_) => return Err(invalid()),
         };

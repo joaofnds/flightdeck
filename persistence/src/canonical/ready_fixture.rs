@@ -145,6 +145,8 @@ impl ReadyWindow {
 
     fn prove_metadata(&self, mut manifest: Manifest) -> Result<(Manifest, CanonicalMetadata)> {
         manifest.data_directory = format!("data/{}/ready", identity_text(self.transaction));
+        let directory = private::PrivateDirectory::open(&self.directory)?;
+        manifest.file_crcs = Body::Ordinary(manifest.clone()).read_crcs(&directory)?;
         let metadata = ordinary_metadata(self.transaction, &manifest);
         metadata.write(&mut private::open_private_file(
             &self.directory.join("metadata"),

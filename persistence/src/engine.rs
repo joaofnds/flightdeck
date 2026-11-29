@@ -33,6 +33,7 @@ pub(crate) use admitted_table::RawTableWork;
 pub use admitted_table::{AdmittedColumns, AdmittedReadRefusal, AdmittedTable, DecodeLimits};
 pub use cells::{Cells, FromCell, Row};
 pub use event_source::EventSourcePin;
+pub(crate) use file_crc::crc32c_of_file;
 pub use file_crc::{crc32c, crc32c_append};
 pub use scan::scan;
 pub use sources::PARQUET_SOURCES_MAX;

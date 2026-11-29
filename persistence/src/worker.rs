@@ -665,6 +665,7 @@ pub(crate) fn seal_manifest(
         data_directory: String::new(),
         tables,
         event_batches,
+        file_crcs: Vec::new(),
     }
 }
 

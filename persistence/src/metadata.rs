@@ -19,6 +19,10 @@ pub struct Manifest {
     pub tables: Vec<TableManifest>,
     /// The bounded physical parts the window's event table is stored as.
     pub event_batches: u32,
+    /// The CRC32C the seal recorded of each file of the window: one for each entry of `tables`,
+    /// in its order, where the events entry's is its index file's, then one for each event
+    /// batch, in ordinal order. Empty until the seal records them.
+    pub file_crcs: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +59,17 @@ pub(crate) fn clock_bounds(values: impl Iterator<Item = Option<u64>>) -> Option<
 }
 
 const MAGIC: &[u8; 8] = b"FDSEAL01";
-const ENCODING_VERSION: u64 = 2;
-const METADATA_BYTES_MAX: u64 = 4096;
+/// Version 3 records a CRC32C of each file. A reader accepts this version only.
+pub(crate) const ENCODING_VERSION: u64 = 3;
+/// The bytes of a manifest: what version 2 bounded at 4096, and a word for the CRC of each of
+/// the most tables and the most event batches.
+pub(crate) const METADATA_BYTES_MAX: usize = 4096 + 8 * (16 + 4096);
 const TABLES_MAX: usize = 16;
 const DIRECTORY_BYTES_MAX: usize = 256;
 const _: () = {
     assert!(crate::schema::TABLES.len() + crate::schema::DERIVED_TABLES.len() <= TABLES_MAX);
+    assert!(TABLES_MAX == 16);
+    assert!(crate::event_recovery::metadata::BATCHES_MAX == 4096);
 };
 
 impl Manifest {
@@ -105,14 +114,20 @@ impl Manifest {
             file.write_all(&table.rows.to_le_bytes())?;
         }
         file.write_all(&u64::from(self.event_batches).to_le_bytes())?;
+        // A seal writes its manifest only once it has recorded the CRC of every file.
+        assert_eq!(self.file_crcs.len(), self.files());
+        for crc in &self.file_crcs {
+            file.write_all(&u64::from(*crc).to_le_bytes())?;
+        }
 
         Ok(())
     }
 
     pub(crate) fn read(file: &mut impl Read) -> io::Result<Self> {
-        let mut bytes = Vec::with_capacity(usize::try_from(METADATA_BYTES_MAX).map_err(invalid)?);
-        file.take(METADATA_BYTES_MAX + 1).read_to_end(&mut bytes)?;
-        if u64::try_from(bytes.len()).map_err(invalid)? > METADATA_BYTES_MAX {
+        let mut bytes = Vec::with_capacity(METADATA_BYTES_MAX + 1);
+        file.take(collector::u64_from_usize(METADATA_BYTES_MAX) + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > METADATA_BYTES_MAX {
             return Err(invalid("metadata size"));
         }
         let mut decoder = Decoder {
@@ -153,6 +168,7 @@ impl Manifest {
             data_directory: decoder.string()?.to_owned(),
             tables: Vec::with_capacity(TABLES_MAX),
             event_batches: 0,
+            file_crcs: Vec::new(),
         };
         let count = decoder.word()?;
         if count > u64::try_from(TABLES_MAX).map_err(invalid)? {
@@ -166,11 +182,26 @@ impl Manifest {
             });
         }
         manifest.event_batches = u32::try_from(decoder.word()?).map_err(invalid)?;
+        manifest.file_crcs = Self::read_crcs(&mut decoder, &manifest)?;
         if decoder.position != bytes.len() {
             return Err(invalid("trailing metadata"));
         }
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// The CRC words that follow the count of event batches, one for each file of `manifest`.
+    fn read_crcs(decoder: &mut Decoder<'_>, manifest: &Self) -> io::Result<Vec<u32>> {
+        if manifest.event_batches
+            > u32::try_from(crate::event_recovery::metadata::BATCHES_MAX).map_err(invalid)?
+        {
+            return Err(invalid("event table batches"));
+        }
+        let mut crcs = Vec::with_capacity(manifest.files());
+        for _file in 0..manifest.files() {
+            crcs.push(u32::try_from(decoder.word()?).map_err(|_| invalid("file CRC"))?);
+        }
+        Ok(crcs)
     }
 
     pub(crate) fn validate(&self) -> io::Result<()> {
@@ -216,6 +247,20 @@ impl Manifest {
             }
         }
         Ok(())
+    }
+}
+
+impl Manifest {
+    /// Records the CRC of every file, in the order `file_crcs` describes, once the seal has
+    /// read back each file after its last full sync.
+    pub(crate) fn record_crcs(&mut self, crcs: Vec<u32>) {
+        assert_eq!(crcs.len(), self.files());
+        self.file_crcs = crcs;
+    }
+
+    /// The files the window's CRCs cover, a table each and an event batch each.
+    pub(crate) fn files(&self) -> usize {
+        self.tables.len() + collector::usize_from_u32(self.event_batches)
     }
 }
 

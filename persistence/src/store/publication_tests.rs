@@ -40,6 +40,7 @@ fn encode_original_payload(
         .unwrap()
         .rows = index.rows;
     Manifest {
+        file_crcs: Vec::new(),
         identity,
         publication_first: publication,
         publication_end: publication + 1,

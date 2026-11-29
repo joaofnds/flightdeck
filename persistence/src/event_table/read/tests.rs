@@ -276,6 +276,7 @@ impl Fixture {
         drop(
             ready
                 .prove(Manifest {
+                    file_crcs: Vec::new(),
                     identity,
                     publication_first: 1,
                     publication_end: 2,

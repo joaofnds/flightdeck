@@ -28,6 +28,7 @@ fn terminal_after(fixture: &Fixture, prior: &CanonicalMetadata) -> CanonicalMeta
         unknown_flags: 0,
     };
     terminal.body = Body::Events(crate::event_recovery::Manifest {
+        crcs: Vec::new(),
         recovery: crate::event_recovery::Recovery {
             run: fixture.run,
             events_first: prior.loss.event_end,

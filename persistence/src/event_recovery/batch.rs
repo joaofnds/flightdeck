@@ -140,6 +140,7 @@ pub(crate) fn write_tail_into<File: std::io::Write>(
         },
         identities: captured,
         batches: Vec::with_capacity(BATCHES_MAX),
+        crcs: Vec::new(),
     };
     let source = TailSource {
         name: &name,

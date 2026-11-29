@@ -66,6 +66,7 @@ impl Fixture {
         index.write(&events.join("index")).unwrap();
         let manifest = ready
             .prove(Manifest {
+                file_crcs: Vec::new(),
                 identity,
                 publication_first: 1,
                 publication_end: 8,

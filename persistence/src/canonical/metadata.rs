@@ -1,5 +1,6 @@
 use super::tree::{CanonicalKey, Namespace, invalid};
 use crate::transaction::{CanonicalKind, LossTransfer, Predecessor};
+use collector::recording::private::PrivateDirectory;
 use collector::ring::{Identity, RunIdentity};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -154,6 +155,75 @@ pub(crate) enum Body {
     Events(crate::event_recovery::Manifest),
     LossOnly,
 }
+impl Body {
+    /// The CRC32C of each file the body names in the attempt's `directory`, in the order it
+    /// records them, read back whole, recorded for a derived table that is not there as the CRC
+    /// of no bytes.
+    pub(crate) fn read_crcs(&self, directory: &PrivateDirectory) -> io::Result<Vec<u32>> {
+        let crcs = self.read_crcs_present(directory)?;
+        Ok(crcs
+            .into_iter()
+            .map(|crc| crc.unwrap_or(crate::engine::crc32c(&[])))
+            .collect())
+    }
+
+    /// Whether the files in `directory` are those `recorded` describes, where a derived table
+    /// that is no longer there matches, since a seal keeps none of them as authority.
+    pub(crate) fn crcs_match(
+        &self,
+        directory: &PrivateDirectory,
+        recorded: &[u32],
+    ) -> io::Result<bool> {
+        let crcs = self.read_crcs_present(directory)?;
+        if crcs.len() != recorded.len() {
+            return Ok(false);
+        }
+        Ok(crcs
+            .iter()
+            .zip(recorded)
+            .all(|(crc, recorded)| crc.is_none_or(|crc| crc == *recorded)))
+    }
+
+    /// The CRC32C of each file the body names, `None` for a derived table that is not there.
+    fn read_crcs_present(&self, directory: &PrivateDirectory) -> io::Result<Vec<Option<u32>>> {
+        match self {
+            Body::Ordinary(manifest) => {
+                let events = directory.open_directory("events")?;
+                let mut crcs = Vec::with_capacity(manifest.files());
+                for table in &manifest.tables {
+                    let opened = if table.name == "events" {
+                        events.open_file("index")
+                    } else {
+                        directory.open_file(&format!("{}.parquet", table.name))
+                    };
+                    let crc = match opened {
+                        Ok(file) => Some(crate::engine::crc32c_of_file(&file)?),
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound
+                                && crate::schema::DERIVED_TABLES.contains(&table.name) =>
+                        {
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    crcs.push(crc);
+                }
+                for ordinal in 0..collector::usize_from_u32(manifest.event_batches) {
+                    let file = events.open_file(&crate::event_recovery::batch_name(ordinal))?;
+                    crcs.push(Some(crate::engine::crc32c_of_file(&file)?));
+                }
+                Ok(crcs)
+            }
+            Body::Events(manifest) => (0..manifest.batches.len())
+                .map(|ordinal| {
+                    let file = directory.open_file(&crate::event_recovery::batch_name(ordinal))?;
+                    crate::engine::crc32c_of_file(&file).map(Some)
+                })
+                .collect(),
+            Body::LossOnly => Ok(Vec::new()),
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanonicalMetadata {
     pub(crate) run: RunIdentity,
@@ -176,6 +246,26 @@ pub struct CanonicalMetadata {
     pub(crate) body: Body,
 }
 impl CanonicalMetadata {
+    /// Records the CRC of each file the body names, in the order `recorded_crcs` gives them.
+    pub(crate) fn record_crcs(&mut self, crcs: Vec<u32>) {
+        match &mut self.body {
+            Body::Ordinary(manifest) => manifest.record_crcs(crcs),
+            Body::Events(manifest) => {
+                assert_eq!(crcs.len(), manifest.batches.len());
+                manifest.crcs = crcs;
+            }
+            Body::LossOnly => assert!(crcs.is_empty()),
+        }
+    }
+    /// The CRCs the body records of its files: a table each then a batch each for an ordinary
+    /// window, a batch each for an object of events.
+    pub(crate) fn recorded_crcs(&self) -> &[u32] {
+        match &self.body {
+            Body::Ordinary(manifest) => &manifest.file_crcs,
+            Body::Events(manifest) => &manifest.crcs,
+            Body::LossOnly => &[],
+        }
+    }
     pub(crate) fn loss_routes(&self) -> io::Result<[Option<Namespace>; 2]> {
         if self.kind == CanonicalKind::FiniteEventLoss {
             return Ok([Some(Namespace::Fragments), None]);
@@ -242,13 +332,14 @@ impl CanonicalMetadata {
 
         let body = match small(&bytes, 184)? {
             0 if inner_length == 0 => Body::LossOnly,
-            1 if inner_length <= 4096 => {
-                let mut inner = [0; 4096];
-                file.read_exact(&mut inner[..inner_length])?;
-                if inner_length < 24 || &inner[16..24] != 2_u64.to_le_bytes().as_slice() {
+            1 if inner_length <= crate::metadata::METADATA_BYTES_MAX => {
+                let mut inner = vec![0; inner_length];
+                file.read_exact(&mut inner)?;
+                let version = crate::metadata::ENCODING_VERSION.to_le_bytes();
+                if inner_length < 24 || inner[16..24] != version {
                     return Err(invalid());
                 }
-                Body::Ordinary(crate::Manifest::read(&mut &inner[..inner_length])?)
+                Body::Ordinary(crate::Manifest::read(&mut inner.as_slice())?)
             }
             2 if (128..=128 + 24 * 4096).contains(&inner_length) => {
                 Body::Events(crate::event_recovery::Manifest::read(file)?)

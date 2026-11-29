@@ -572,7 +572,8 @@ impl<'store> RowPublication<'store> {
             if self.counts[candidate][0] == 0 {
                 continue;
             }
-            let metadata = self.build_metadata(candidate, publication_end, proved)?;
+            let mut metadata = self.build_metadata(candidate, publication_end, proved)?;
+            metadata.record_crcs(self.fragment_crcs(candidate)?);
             self.metadata.push(metadata);
         }
         if self
@@ -683,7 +684,28 @@ impl<'store> RowPublication<'store> {
             },
             identities: input.captured,
             batches: self.metadata_batches(candidate),
+            crcs: Vec::new(),
         }))
+    }
+    /// The CRC of each batch the fragment `candidate` saves, read back after the sync that ended
+    /// its admission, in the order its metadata lists them.
+    fn fragment_crcs(&mut self, candidate: usize) -> io::Result<Vec<u32>> {
+        let inner = self.inner.as_mut().ok_or_else(invalid)?;
+        let attempt = inner.attempt.as_ref().ok_or_else(invalid)?;
+        let directory = Self::object(attempt, &mut inner.work)?
+            .open_directory(&format!("fragment-{candidate}"))?;
+        let facts = &self.facts[candidate * 4096..(candidate + 1) * 4096];
+        let mut crcs = Vec::new();
+        for (ordinal, fact) in facts.iter().enumerate() {
+            if let crate::store::BatchFact::Complete { file: expected, .. } = fact {
+                let file = directory.open_file(&crate::event_recovery::batch_name(ordinal))?;
+                if crate::store::FileIdentity::read(&file)? != *expected {
+                    return Err(invalid());
+                }
+                crcs.push(crate::engine::crc32c_of_file(&file)?);
+            }
+        }
+        Ok(crcs)
     }
     fn metadata_batches(&self, candidate: usize) -> Vec<Batch> {
         self.facts[candidate * 4096..(candidate + 1) * 4096]

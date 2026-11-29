@@ -172,6 +172,7 @@ impl RegisteredAttempt<'_> {
                 recovery: *recovery,
                 identities: self.input.captured,
                 batches: batches.to_vec(),
+                crcs: Vec::new(),
             }),
         };
         metadata.validate()?;
@@ -207,12 +208,13 @@ impl RegisteredAttempt<'_> {
                 unknown: self.input.losses.unknown.is_some(),
             },
         };
-        let metadata = self.terminal_draft(
+        let mut metadata = self.terminal_draft(
             &recovery,
             batches,
             Lifecycle::Active,
             EndpointEvidence::SurvivingRow,
         )?;
+        metadata.record_crcs(metadata.body.read_crcs(&self.directory)?);
         let mut file = self.directory.create_file("metadata")?;
         metadata.write(&mut file)?;
         private::full_sync(&file)?;
@@ -723,6 +725,17 @@ impl<'store> NormalPublication<'store> {
     }
     fn step_validation_metadata(&mut self) -> io::Result<()> {
         let attempt = self.attempt.as_ref().ok_or_else(invalid)?;
+        let metadata = self.metadata.as_mut().ok_or_else(invalid)?;
+        // Every file is synced by now, so the CRCs are of the bytes a reader will find.
+        if self.proof.is_some() {
+            let crcs = metadata.body.read_crcs(&attempt.directory)?;
+            metadata.record_crcs(crcs);
+        } else if !metadata
+            .body
+            .crcs_match(&attempt.directory, metadata.recorded_crcs())?
+        {
+            return Err(invalid());
+        }
         let metadata = self.metadata.as_ref().ok_or_else(invalid)?;
         let witness = self.witness.as_ref().ok_or_else(invalid)?;
         if self.proof.is_some() {

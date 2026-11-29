@@ -117,6 +117,17 @@ impl Fixture {
             .join(metadata.child.name());
         private::create_private_dir(raw.parent().unwrap()).unwrap();
         private::create_private_dir(&raw).unwrap();
+        // These tests write a minute's files after its metadata, and read none of them through a
+        // check of its CRCs, so a CRC of each file stands in as zero.
+        let mut metadata = metadata.clone();
+        let files = match &metadata.body {
+            Body::Ordinary(manifest) => manifest.files(),
+            Body::Events(manifest) => manifest.batches.len(),
+            Body::LossOnly => 0,
+        };
+        if metadata.recorded_crcs().len() != files {
+            metadata.record_crcs(vec![0; files]);
+        }
         metadata
             .write(&mut private::open_private_file(&raw.join("metadata"), true).unwrap())
             .unwrap_or_else(|error| panic!("metadata {metadata:?}: {error:?}"));
@@ -226,7 +237,11 @@ fn proof_manifest() -> crate::Manifest {
             rows: if table.name() == "events" { 4 } else { 3 },
         })
         .collect();
+    let crcs = (0..=crate::schema::TABLES.len())
+        .map(|file| 0xC0DE_0000 + u32::try_from(file).unwrap())
+        .collect();
     let mut manifest = crate::Manifest {
+        file_crcs: crcs,
         identity: crate::WindowIdentity {
             run: RunIdentity {
                 recording: Identity([1, 2]),
@@ -257,8 +272,9 @@ fn proof_manifest() -> crate::Manifest {
 
     manifest
 }
-/// The bytes of the manifest every window now proves, whose last word counts its event batches and
-/// whose third word names its encoding.
+/// The bytes of the manifest every window now proves, whose third word names its encoding, and
+/// whose last words are the CRC of each of its tables and its one event batch, after the word
+/// that counts its event batches.
 fn manifest_bytes() -> Vec<u8> {
     let mut bytes = Vec::new();
     proof_manifest().write(&mut bytes).unwrap();
@@ -282,8 +298,8 @@ fn a_manifest_naming_no_event_batches_is_refused() {
     // Goal: a window keeps its events in batches, so no manifest may say it holds one events file.
     // Method: write the word that used to mean one events file over the count of batches.
     let mut bytes = manifest_bytes();
-    let count = bytes.len() - size_of::<u64>();
-    bytes[count..].copy_from_slice(&u64::MAX.to_le_bytes());
+    let count = bytes.len() - (manifest_files() + 1) * size_of::<u64>();
+    bytes[count..count + 8].copy_from_slice(&u64::MAX.to_le_bytes());
 
     let error = crate::Manifest::read(&mut bytes.as_slice()).unwrap_err();
 
@@ -292,15 +308,52 @@ fn a_manifest_naming_no_event_batches_is_refused() {
 
 #[test]
 fn a_manifest_of_the_older_encoding_is_refused() {
-    // Goal: the encoding that had no count of batches is no longer a way to read a window.
-    // Method: rewrite a manifest as that encoding wrote it, naming it and leaving the count out.
+    // Goal: the encoding that recorded no CRC of a window's files is no longer a way to read one.
+    // Method: rewrite a manifest as version 2 wrote it, naming it and leaving the CRCs out.
     let mut bytes = manifest_bytes();
-    bytes.truncate(bytes.len() - size_of::<u64>());
-    bytes[16..24].copy_from_slice(&1_u64.to_le_bytes());
+    bytes.truncate(bytes.len() - manifest_files() * size_of::<u64>());
+    bytes[16..24].copy_from_slice(&2_u64.to_le_bytes());
 
     let error = crate::Manifest::read(&mut bytes.as_slice()).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+/// One test for each way a manifest's CRCs can fail to describe its files.
+macro_rules! manifest_crc_refusal {
+    ($name:ident, $change:expr) => {
+        #[test]
+        fn $name() {
+            // Goal: a manifest whose CRCs do not stand one for each file is refused.
+            // Method: change the bytes as the case names, and read them.
+            let mut bytes = manifest_bytes();
+            let change: fn(&mut Vec<u8>) = $change;
+            change(&mut bytes);
+
+            let error = crate::Manifest::read(&mut bytes.as_slice()).unwrap_err();
+
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+    };
+}
+
+manifest_crc_refusal!(a_manifest_missing_a_file_crc_is_refused, |bytes| {
+    bytes.truncate(bytes.len() - size_of::<u64>());
+});
+manifest_crc_refusal!(
+    a_manifest_with_a_file_crc_past_32_bits_is_refused,
+    |bytes| {
+        let last = bytes.len() - 1;
+        bytes[last] = 1;
+    }
+);
+manifest_crc_refusal!(a_manifest_with_a_word_after_its_crcs_is_refused, |bytes| {
+    bytes.extend_from_slice(&0_u64.to_le_bytes());
+});
+
+/// The files `proof_manifest`'s CRCs cover, its tables and its one event batch.
+fn manifest_files() -> usize {
+    crate::schema::TABLES.len() + 1
 }
 
 #[test]
@@ -501,6 +554,7 @@ fn event_metadata(fixture: &Fixture, fragment: bool) -> CanonicalMetadata {
     });
     metadata.loss.events_new = 0;
     metadata.body = Body::Events(crate::event_recovery::Manifest {
+        crcs: Vec::new(),
         recovery: crate::event_recovery::Recovery {
             run: fixture.run,
             events_first: 1,
@@ -644,6 +698,7 @@ fn ordinary_encoded(
         .write_file(&mut events.create_file("index").unwrap())
         .unwrap();
     metadata.body = Body::Ordinary(crate::Manifest {
+        file_crcs: Vec::new(),
         identity,
         publication_first: metadata.canonical_origin,
         publication_end: metadata.original_end,

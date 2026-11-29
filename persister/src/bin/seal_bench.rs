@@ -1512,6 +1512,7 @@ mod tests {
     /// A sealed window of one run, with the rows its tables of ticks and of processes hold.
     fn sealed(window: u64, publications: Range<u64>, rows: [u64; 2]) -> Manifest {
         Manifest {
+            file_crcs: Vec::new(),
             identity: persistence::WindowIdentity {
                 run: RunIdentity {
                     recording: collector::ring::Identity([1, 2]),

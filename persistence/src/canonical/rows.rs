@@ -9,8 +9,14 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
-const _: () =
-    assert!((128 + 24 * 4096) * 2 + size_of::<CanonicalMetadata>() + 4097 + 512 < 256 * 1024);
+const _: () = assert!(
+    (128 + 24 * 4096) * 2
+        + size_of::<CanonicalMetadata>()
+        + crate::metadata::METADATA_BYTES_MAX
+        + 1
+        + 512
+        < 256 * 1024
+);
 
 pub(crate) struct AdmittedCanonical {
     pub metadata: CanonicalMetadata,

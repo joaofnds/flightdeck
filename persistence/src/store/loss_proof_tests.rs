@@ -29,6 +29,7 @@ fn encode_payload(
         .unwrap()
         .rows = index.rows;
     Manifest {
+        file_crcs: Vec::new(),
         identity,
         publication_first: publication,
         publication_end: publication + 1,
@@ -984,7 +985,9 @@ fn native_proof_admission_and_metadata_retry_keep_the_shared_resource_bounds() {
         publish_captured_pair_at(&mut fixture, 2, 2);
         let manifest = encode_payload(&attempt, &fixture, 2, false);
         publish_at(&mut fixture.writer, 1);
-        manifest
+        let mut written = manifest.clone();
+        written.file_crcs = vec![0; manifest.files()];
+        written
             .write(&mut File::create(fixture.base.join("manifest")).unwrap())
             .unwrap();
         let pending = metadata_path(&fixture, &attempt)

@@ -506,6 +506,7 @@ impl<'store> OrdinaryRecovery<'store> {
             ),
             tables,
             event_batches: u32::try_from(index.batches.len()).map_err(|_| invalid())?,
+            file_crcs: Vec::new(),
         })
     }
     fn finish(&mut self) -> io::Result<()> {

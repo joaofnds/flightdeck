@@ -9,12 +9,21 @@ pub(crate) const BATCHES_MAX: usize = super::batch::BATCHES_MAX;
 const HEADER_WORDS: usize = 16;
 const WORDS_MAX: usize = HEADER_WORDS + BATCHES_MAX * 3;
 const MAGIC: u64 = u64::from_le_bytes(*b"FDEVENT1");
+/// Protocol 2 records each batch file's CRC32C in the upper half of its rows word. A reader
+/// accepts this protocol only.
+const PROTOCOL: u64 = 2;
+const ROWS_MASK: u64 = 0xFFFF_FFFF;
+// A batch's rows fit the lower half of the word its CRC shares.
+const _: () = assert!(crate::event_observation::BATCH_ROWS_MAX <= 0xFFFF_FFFF);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Manifest {
     pub recovery: Recovery,
     pub identities: bool,
     pub batches: Vec<Batch>,
+    /// The CRC32C the seal recorded of each batch file, in the order of `batches`. Empty until
+    /// the seal records them.
+    pub crcs: Vec<u32>,
 }
 
 impl Manifest {
@@ -63,7 +72,7 @@ impl Manifest {
         let value = &self.recovery;
         let words = [
             MAGIC,
-            1,
+            PROTOCOL,
             value.run.recording.0[0],
             value.run.recording.0[1],
             value.run.run.0[0],
@@ -82,8 +91,11 @@ impl Manifest {
         for word in words {
             file.write_all(&word.to_le_bytes())?;
         }
-        for batch in &self.batches {
-            for word in [batch.first, batch.end, batch.rows] {
+        // A seal writes its manifest only once it has recorded the CRC of every batch.
+        assert_eq!(self.crcs.len(), self.batches.len());
+        for (batch, crc) in self.batches.iter().zip(&self.crcs) {
+            let rows = batch.rows | (u64::from(*crc) << 32);
+            for word in [batch.first, batch.end, rows] {
                 file.write_all(&word.to_le_bytes())?;
             }
         }
@@ -103,7 +115,7 @@ impl Manifest {
                 .ok_or_else(|| invalid("terminal metadata word"))?;
             Ok(u64::from_le_bytes(bytes.try_into().map_err(invalid)?))
         };
-        if word(0)? != MAGIC || word(1)? != 1 || word(13)? > 1 || word(14)? > 1 {
+        if word(0)? != MAGIC || word(1)? != PROTOCOL || word(13)? > 1 || word(14)? > 1 {
             return Err(invalid("terminal metadata protocol"));
         }
         let count = usize::try_from(word(15)?).map_err(invalid)?;
@@ -111,13 +123,16 @@ impl Manifest {
             return Err(invalid("terminal metadata batches"));
         }
         let mut batches = Vec::with_capacity(count);
+        let mut crcs = Vec::with_capacity(count);
         for index in 0..count {
             let offset = HEADER_WORDS + index * 3;
+            let rows = word(offset + 2)?;
             batches.push(Batch {
                 first: word(offset)?,
                 end: word(offset + 1)?,
-                rows: word(offset + 2)?,
+                rows: rows & ROWS_MASK,
             });
+            crcs.push(u32::try_from(rows >> 32).map_err(invalid)?);
         }
         let manifest = Self {
             recovery: Recovery {
@@ -137,6 +152,7 @@ impl Manifest {
             },
             identities: word(14)? == 1,
             batches,
+            crcs,
         };
         manifest.validate()?;
         Ok(manifest)

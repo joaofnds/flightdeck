@@ -239,6 +239,7 @@ fn complete_payload(attempt: &RegisteredAttempt<'_>, fixture: &Fixture, count: u
         rows: index.rows,
     });
     Manifest {
+        file_crcs: Vec::new(),
         identity,
         publication_first: 2,
         publication_end: 2 + collector::u64_from_usize(count),

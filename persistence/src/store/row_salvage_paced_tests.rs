@@ -87,6 +87,9 @@ fn metadata_census_repack(object: &Path, rows: &[crate::event_recovery::batch::R
             rows: 1,
         });
     }
+    let fragment = PrivateDirectory::open(&object.join("fragment-0")).unwrap();
+    let crcs = metadata.body.read_crcs(&fragment).unwrap();
+    metadata.record_crcs(crcs);
     let mut file =
         private::open_private_file_writable(&object.join("fragment-0/metadata")).unwrap();
     file.set_len(0).unwrap();
