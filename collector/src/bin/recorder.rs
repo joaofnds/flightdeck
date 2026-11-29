@@ -391,7 +391,10 @@ impl Supervisor {
             .awake_ns
             .checked_sub(drain_started_awake_ns)
             .ok_or_else(|| {
-                io::Error::other("the recorder's clock went back while it waited to stop")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the recorder's awake clock went back while it waited to stop",
+                )
             })?;
         if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
             return Err(self.drain_limit_error()?);

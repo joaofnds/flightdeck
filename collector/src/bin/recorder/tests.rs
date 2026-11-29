@@ -144,6 +144,71 @@ fn a_collector_failure_while_stopping_leaves_the_persister_saving() {
     assert!(running(persister));
 }
 
+#[test]
+fn giving_up_leaves_an_adopted_worker_running_and_names_it() {
+    // Goal: a recorder that gives up signals no worker an earlier recorder started, since a pid
+    // it only watches may name another process by then, and it says which worker it left.
+    // Method: adopt a sleeping child of the test as the persister, give up the drain at its
+    // limit, and ask the kernel whether the child still runs.
+    let root = DrainRoot::new("adopted-left");
+    let mut supervisor = root.supervisor();
+    let child = process::OwnedChild::spawn(Command::new("/bin/sleep").arg("60"));
+    let pid = i32::try_from(child.child.id()).unwrap();
+    let mut creation = Err(collector::programs::CreationError::NotRead);
+    collector::programs::read_creation(pid, false, &mut creation);
+    let health = Health {
+        pid,
+        creation: creation.unwrap(),
+        ..Health::default()
+    };
+    supervisor.persistence.watch(&health, true).unwrap();
+    supervisor.reporter.control().request_stop().unwrap();
+    let first = supervisor.step(false, Ok(at(DRAIN_START_NS)));
+
+    let last = supervisor.step(false, Ok(at(DRAIN_START_NS + drain_limit_ns())));
+
+    assert!(!first.unwrap());
+    assert!(
+        last.unwrap_err()
+            .to_string()
+            .contains(&format!("left persister pid {pid} running"))
+    );
+    assert!(running(child.child.id()));
+}
+
+#[test]
+fn a_finished_run_left_unsaved_gives_up_and_ends_its_persister() {
+    // Goal: a --seconds run whose time is up drains on the path a quit takes, so its recorder
+    // gives up at the limit and leaves no worker it started running.
+    // Method: give a --seconds supervisor a collector child that exits at once with success and
+    // a sleeping persister child, step until the collector is reaped, take a step a drain limit
+    // later, and ask the kernel whether the persister's child is still this process's.
+    let root = DrainRoot::new("finished");
+    let mut fixture = OwnedSupervisor::with_workers(
+        &root,
+        &mut Command::new("/usr/bin/true"),
+        Command::new("/bin/sleep").arg("60"),
+    );
+    fixture.inner.options.seconds = Some(1);
+    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+    let collected = fixture.step_until(Duration::from_secs(2), |supervisor, stepped| {
+        (stepped.is_err() || supervisor.acquisition.idle()).then_some(stepped)
+    });
+    let clocks = Clocks::read().unwrap();
+
+    let last = fixture.inner.step(
+        false,
+        Ok(Clocks {
+            now: clocks.now + drain_limit_ns(),
+            awake_ns: clocks.awake_ns + drain_limit_ns(),
+        }),
+    );
+
+    assert!(!collected.unwrap().unwrap());
+    assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(reaped(persister));
+}
+
 /// Whether `pid` is a child of this process that has not exited.
 fn running(pid: u32) -> bool {
     const WNOHANG: i32 = 1;
@@ -520,6 +585,21 @@ fn a_drain_given_up_names_the_run_it_left_unsaved() {
 
     assert!(!first.unwrap());
     assert!(message.contains(&recording::identity_text(identity.run).to_string()));
+}
+
+#[test]
+fn a_drain_whose_awake_clock_goes_back_fails() {
+    // Goal: a clock that runs backwards fails the drain rather than restarting its limit.
+    // Method: take the second drain step a nanosecond before the first on awake time.
+    let root = DrainRoot::new("clock-back");
+    let (_, mut supervisor, mut step) = root.unsaved();
+    let first = supervisor.drain(&step);
+    step.awake_ns -= 1;
+
+    let last = supervisor.drain(&step);
+
+    assert!(!first.unwrap());
+    assert_eq!(last.unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]
