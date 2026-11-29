@@ -4,12 +4,13 @@ use std::ffi::{c_int, c_void};
 use std::io;
 use std::ops::{Deref, Range};
 
+use crate::aligned_pages::page_bytes;
+
 // <sys/mman.h>, checked against the macOS 27.2 SDK.
 const MADV_FREE_REUSABLE: c_int = 7;
 const MADV_FREE_REUSE: c_int = 8;
 
 unsafe extern "C" {
-    fn getpagesize() -> c_int;
     fn madvise(address: *mut c_void, length: usize, advice: c_int) -> c_int;
 }
 
@@ -109,13 +110,10 @@ impl<T> Drop for Reusable<T> {
 ///
 /// # Errors
 ///
-/// Returns the error of `madvise` where the kernel refuses, and an error of kind `InvalidData`
-/// where the page size the kernel reports is no power of two.
+/// Returns the error of `madvise` where the kernel refuses, and the error of `page_bytes` where
+/// the page size the kernel reports is unusable.
 fn advise<T>(rows: &mut Vec<T>, advice: c_int) -> io::Result<()> {
-    let page_bytes = usize::try_from(unsafe { getpagesize() }).map_err(io::Error::other)?;
-    if !page_bytes.is_power_of_two() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    let page_bytes = page_bytes()?;
 
     let room = rows.as_mut_ptr().cast::<u8>();
     let pages = whole_pages(room.addr(), rows.capacity() * size_of::<T>(), page_bytes);

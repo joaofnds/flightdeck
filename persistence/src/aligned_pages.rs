@@ -170,8 +170,20 @@ pub fn shared_zeros_resident_page_count() -> io::Result<usize> {
     resident_page_count(zeros.as_ptr(), zeros.len())
 }
 
-fn page_bytes() -> io::Result<usize> {
-    usize::try_from(unsafe { getpagesize() }).map_err(io::Error::other)
+/// The bytes of one page, as the kernel reports them.
+///
+/// # Errors
+///
+/// Returns an error where the kernel reports a negative size, and an error of kind
+/// `InvalidData` where it reports a size that is no power of two.
+pub(crate) fn page_bytes() -> io::Result<usize> {
+    let page_bytes = usize::try_from(unsafe { getpagesize() }).map_err(io::Error::other)?;
+
+    if page_bytes.is_power_of_two() {
+        Ok(page_bytes)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 /// The count of the pages holding the `bytes` at `block` that the kernel holds resident.
