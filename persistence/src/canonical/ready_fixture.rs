@@ -308,7 +308,7 @@ pub fn reseal(path: &Path) -> std::io::Result<()> {
         name.strip_suffix(".parquet")
             .and_then(|stem| stem.parse::<usize>().ok())
     };
-    let (offset, bytes) = match &metadata.body {
+    let (slot, offset, bytes) = match &metadata.body {
         Body::Ordinary(manifest) => {
             let position = if in_events && name == "index" {
                 manifest
@@ -325,13 +325,16 @@ pub fn reseal(path: &Path) -> std::io::Result<()> {
             let inner = fs::metadata(&proof)?.len() - 512;
             let files = collector::u64_from_usize(manifest.files() - position);
             (
+                position,
                 512 + inner - 8 * files,
                 u64::from(crc).to_le_bytes().to_vec(),
             )
         }
         Body::Events(_) => {
-            let word = 16 + 3 * ordinal().ok_or_else(invalid)? + 2;
+            let ordinal = ordinal().ok_or_else(invalid)?;
+            let word = 16 + 3 * ordinal + 2;
             (
+                ordinal,
                 512 + collector::u64_from_usize(word) * 8 + 4,
                 crc.to_le_bytes().to_vec(),
             )
@@ -344,6 +347,7 @@ pub fn reseal(path: &Path) -> std::io::Result<()> {
         .write_all_at(&bytes, offset)?;
 
     let resealed = CanonicalMetadata::read(&mut fs::File::open(&proof)?)?;
-    assert!(resealed.recorded_crcs().contains(&crc));
+    // The slot the file owns, so a CRC written into another file's slot fails here.
+    assert_eq!(resealed.recorded_crcs()[slot], crc);
     Ok(())
 }
