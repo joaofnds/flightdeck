@@ -661,8 +661,7 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(persistence::Error::Engine(error))
-                    if error.to_string().contains("changed after it was sealed")
+                Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
             ),
             "{result:?}"
         );
@@ -687,8 +686,7 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(persistence::Error::Engine(error))
-                    if error.to_string().contains("changed after it was sealed")
+                Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
             ),
             "{result:?}"
         );

@@ -77,8 +77,30 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl From<polars::error::PolarsError> for Error {
     fn from(error: polars::error::PolarsError) -> Self {
+        if from_changed_after_seal(&error) {
+            return Self::Io(engine::changed_after_seal_error());
+        }
         Self::Engine(error)
     }
+}
+
+/// Whether `error`, inside the contexts Polars wraps a scan's error in, refuses a saved minute's
+/// file changed after its seal, so that refusal reaches every consumer as one kind.
+fn from_changed_after_seal(error: &polars::error::PolarsError) -> bool {
+    use polars::error::PolarsError;
+    // More contexts than a plan wraps one scan's error in.
+    const CONTEXTS_MAX: usize = 64;
+    let mut current = error;
+    for _context in 0..CONTEXTS_MAX {
+        match current {
+            PolarsError::IO { error, .. } => return changed_after_seal(error),
+            PolarsError::Context { error, .. } | PolarsError::ExprContext { error, .. } => {
+                current = error;
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {

@@ -301,7 +301,15 @@ impl AnonymousScan for EventScan {
 
     fn scan(&self, options: AnonymousScanArgs) -> PolarsResult<DataFrame> {
         self.scan_budgeted(&options)
-            .map_err(|error| PolarsError::ComputeError(ordinary_error(error).to_string().into()))
+            .map_err(|error| match ordinary_error(error) {
+                // Kept as an I/O error, so persistence::Error's conversion finds the refusal of
+                // changed bytes again and every consumer meets the one refusal kind.
+                Error::Io(error) if crate::engine::changed_after_seal(&error) => PolarsError::IO {
+                    error: Arc::new(error),
+                    msg: None,
+                },
+                error => PolarsError::ComputeError(error.to_string().into()),
+            })
     }
 
     fn allows_predicate_pushdown(&self) -> bool {

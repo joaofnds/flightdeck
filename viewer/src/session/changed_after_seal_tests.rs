@@ -235,3 +235,19 @@ a_changed_index_refuses! {
             })
     };
 }
+
+#[test]
+fn a_changed_event_batch_refuses_the_events_relation_as_changed() {
+    // Goal: a batch changed after its seal, read through the events relation the session's
+    // queries take, is refused with the one refusal of a changed file, not an engine error.
+    // Method: change one byte of the Fixture's sealed minute's first event batch, then page the
+    // minute's events through a session that selected a second of it.
+    let fixture = saved_seconds();
+    sealed_byte_flip(&sealed_directory(&fixture.root, 0).join("events/0000.parquet"));
+    let mut session = Session::open(&fixture.root).unwrap();
+    session.select(1005, 0).unwrap();
+
+    let error = session.page("events", 0).unwrap_err();
+
+    assert!(refuses_as_changed(&error), "{error:?}");
+}
