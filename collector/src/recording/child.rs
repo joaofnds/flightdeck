@@ -193,27 +193,48 @@ mod tests {
     use crate::clock::Timebase;
     use std::process::Command;
     use std::time::Duration;
+
     const ECHILD: i32 = 10;
 
     #[test]
-    fn a_stopped_child_is_not_reaped() {
+    fn a_stopped_child_is_reaped_only_once_killed() {
         // Goal: a worker held with SIGSTOP is still running, so a recorder finds nothing to reap
-        // rather than failing on a wait that returns no child.
-        // Method: stop a sleeping child, wait until ps shows it stopped, and reap it.
+        // rather than failing on a wait that returns no child, and reaps it once it ends it.
+        // Method: stop a sleeping child, wait until ps shows it stopped, reap it, then send it
+        // SIGKILL and reap it within the 2 s a recorder that gives up waits.
         const SIGSTOP: i32 = 17;
-        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let pid = i32::try_from(child.id()).unwrap();
+        let child = Owned(Command::new("/bin/sleep").arg("30").spawn().unwrap());
+        let pid = i32::try_from(child.0.id()).unwrap();
         assert_eq!(0, unsafe { kill(pid, SIGSTOP) });
-        wait_until_stopped(pid);
+        a_stopped_child_is_reaped_only_once_killed_wait(pid);
+        let timebase = Timebase::read().unwrap();
+        let while_stopped = reap_owned(&child.0, timebase);
+        assert_eq!(0, unsafe { kill(pid, SIGKILL) });
 
-        let reaped = reap_owned(&child, Timebase::read().unwrap());
+        let once_killed = a_stopped_child_is_reaped_only_once_killed_reap(&child.0, timebase);
 
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(reaped.unwrap().is_none());
+        assert!(while_stopped.unwrap().is_none());
+        assert!(once_killed.is_some());
     }
 
-    fn wait_until_stopped(pid: i32) {
+    /// A test's child, ended and reaped however the test ends unless the test reaped it.
+    struct Owned(std::process::Child);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                if let Err(error) = self.0.kill() {
+                    eprintln!("child {} was not ended: {error}", self.0.id());
+                }
+                if let Err(error) = self.0.wait() {
+                    eprintln!("child {} was not reaped: {error}", self.0.id());
+                }
+            }
+        }
+    }
+
+    /// Waits until ps shows `pid` stopped, which leaves the stop for waitid to report.
+    fn a_stopped_child_is_reaped_only_once_killed_wait(pid: i32) {
         for _attempt in 0..1000 {
             let state = Command::new("/bin/ps")
                 .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -225,6 +246,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("child {pid} never stopped");
+    }
+
+    fn a_stopped_child_is_reaped_only_once_killed_reap(
+        child: &std::process::Child,
+        timebase: Timebase,
+    ) -> Option<ReapedChild> {
+        for _attempt in 0..200 {
+            if let Some(reaped) = reap_owned(child, timebase).unwrap() {
+                return Some(reaped);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
     }
 
     #[test]

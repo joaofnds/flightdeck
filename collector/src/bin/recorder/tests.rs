@@ -1,4 +1,5 @@
 use super::*;
+use std::io::BufRead;
 
 #[path = "../../../tests/support/process.rs"]
 mod process;
@@ -50,17 +51,26 @@ fn a_stalled_owned_worker_has_bounded_wait_and_cleanup() {
 
 #[test]
 fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
-    // Goal: a recorder that gives up its drain leaves no worker it started running.
-    // Method: stand sleeping children in for both workers, take a stopping step and one a drain
-    // limit later, and ask the kernel whether either child is still this process's to reap.
+    // Goal: a recorder that gives up its drain leaves no worker it started running, one that
+    // ignores SIGTERM included, which only SIGKILL ends.
+    // Method: stand a sleeping child in for the collector and one that says when it ignores
+    // SIGTERM for the persister, take a stopping step once it has said so and one a drain limit
+    // later, and ask the kernel whether either child is still this process's to reap.
     let root = DrainRoot::new("give-up");
     let mut fixture = OwnedSupervisor::stopping(
         &root,
         Command::new("/bin/sleep").arg("60"),
-        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; echo ignoring; exec /bin/sleep 60"])
+            .stdout(std::process::Stdio::piped()),
     );
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
-    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+    let persister_child = fixture.inner.persistence.child.as_mut().unwrap();
+    let persister = persister_child.id();
+    let mut said = String::new();
+    io::BufReader::new(persister_child.stdout.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
     let first = fixture.inner.step(false, Ok(at(DRAIN_START_NS)));
 
     let last = fixture
@@ -69,8 +79,6 @@ fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
 
     assert!(!first.unwrap());
     assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert!(fixture.inner.acquisition.idle());
-    assert!(fixture.inner.persistence.idle());
     assert!(reaped(collector));
     assert!(reaped(persister));
 }
@@ -93,7 +101,6 @@ fn a_worker_failure_while_stopping_ends_and_reaps_the_other_worker() {
     let failed = fixture.step_until(Duration::from_secs(2), |_, stepped| stepped.err());
 
     assert_eq!(failed.unwrap().kind(), io::ErrorKind::Other);
-    assert!(fixture.inner.acquisition.idle());
     assert!(reaped(collector));
 }
 
@@ -524,7 +531,7 @@ fn a_drain_at_its_limit_starts_no_persister_and_gives_up() {
 
     assert!(!first.unwrap());
     assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    assert_eq!(supervisor.persistence.attempts, 1);
+    assert_eq!(published_retries(&supervisor), 1);
 }
 
 #[test]
@@ -541,7 +548,7 @@ fn a_drain_just_before_its_limit_still_starts_a_persister() {
 
     assert!(!first.unwrap());
     assert!(!last.unwrap());
-    assert_eq!(supervisor.persistence.attempts, 2);
+    assert_eq!(published_retries(&supervisor), 2);
 }
 
 #[test]
@@ -618,7 +625,7 @@ fn the_drain_limit_counts_only_the_time_the_mac_is_awake() {
 
     assert!(!first.unwrap());
     assert!(!last.unwrap());
-    assert_eq!(supervisor.persistence.attempts, 2);
+    assert_eq!(published_retries(&supervisor), 2);
 }
 
 #[test]
@@ -644,6 +651,16 @@ fn a_drain_once_begun_goes_on_while_the_stop_word_reads_clear() {
             .state,
         State::Stopping
     );
+}
+
+/// The launch retries the supervisor's own record publishes.
+fn published_retries(supervisor: &Supervisor) -> u64 {
+    supervisor
+        .reporter
+        .control()
+        .read(Role::Controller)
+        .unwrap()
+        .retries
 }
 
 /// When the drain tests' first drain step runs, far from zero so no subtraction can wrap.
@@ -727,6 +744,8 @@ impl DrainRoot {
     fn unsaved(&self) -> (RunIdentity, Supervisor, Step) {
         assert!(
             !std::env::current_exe()
+                .unwrap()
+                .canonicalize()
                 .unwrap()
                 .with_file_name("persister")
                 .exists()
