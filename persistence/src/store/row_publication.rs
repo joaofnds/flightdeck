@@ -702,7 +702,7 @@ impl<'store> RowPublication<'store> {
                 if crate::store::FileIdentity::read(&file)? != *expected {
                     return Err(invalid());
                 }
-                crcs.push(crate::engine::crc32c_of_file(&file)?);
+                crcs.push(crate::engine::crc32c_of_file(&file, &self.budget)?);
             }
         }
         Ok(crcs)
@@ -1774,7 +1774,7 @@ impl RowPublication<'_> {
                     manifest
                         .batch_crc(ordinal)
                         .ok_or_else(invalid)?
-                        .check_file(&file)?;
+                        .check_file(&file, &self.budget)?;
                     crate::store::BatchFact::Complete {
                         file: crate::store::FileIdentity::read(&file)?,
                         first: batch.first,

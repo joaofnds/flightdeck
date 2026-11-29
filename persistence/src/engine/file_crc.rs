@@ -2,6 +2,9 @@
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::sync::Arc;
+
+use crate::resources::ByteBudget;
 
 #[cfg(test)]
 mod tests;
@@ -59,9 +62,11 @@ impl FileCrc {
     }
 
     /// Refuses `file` unless its bytes, read whole, are the bytes the seal recorded.
-    pub(crate) fn check_file(self, file: &File) -> io::Result<()> {
+    pub(crate) fn check_file(self, file: &File, budget: &Arc<ByteBudget>) -> io::Result<()> {
         match self.0 {
-            Check::Recorded(crc) if crc32c_of_file(file)? != crc => Err(changed_after_seal_error()),
+            Check::Recorded(crc) if crc32c_of_file(file, budget)? != crc => {
+                Err(changed_after_seal_error())
+            }
             Check::Recorded(_) | Check::Attempt => Ok(()),
         }
     }
@@ -99,10 +104,14 @@ pub fn changed_after_seal(error: &io::Error) -> bool {
 /// The bytes a file's CRC is read in at a time, so the read's memory does not grow with the file.
 const PIECE_BYTES: usize = 64 * 1024;
 
-/// The CRC32C of the whole of `file`, read from its start in pieces.
-pub(crate) fn crc32c_of_file(file: &File) -> io::Result<u32> {
+/// The CRC32C of the whole of `file`, read from its start in pieces through one buffer that
+/// `budget` holds for the read.
+pub(crate) fn crc32c_of_file(file: &File, budget: &Arc<ByteBudget>) -> io::Result<u32> {
     let length = file.metadata()?.len();
     let pieces_max = length.div_ceil(collector::u64_from_usize(PIECE_BYTES)) + 1;
+    let _piece_reservation = budget
+        .reserve(PIECE_BYTES)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
     let mut piece = vec![0; PIECE_BYTES];
     let mut crc = 0;
     let mut offset = 0;

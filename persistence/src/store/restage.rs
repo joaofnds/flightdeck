@@ -190,7 +190,7 @@ impl Store {
         if let Some(ordinal) = saved.torn {
             restage_remove(attempt.original_directory(), &batch_name(ordinal))?;
         }
-        attempt.write_kept_terminal(&saved.batches)?;
+        attempt.write_kept_terminal(&saved.batches, budget)?;
 
         Ok(Kept::Proof)
     }

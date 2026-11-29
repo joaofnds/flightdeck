@@ -586,3 +586,26 @@ fn streaming_skips_damaged_preceding_dictionary() {
     drop((selected, lease, table));
     assert_eq!(budget.used(), 0);
 }
+
+#[test]
+fn a_recorded_streaming_admission_refused_by_its_budget_allocates_nothing() {
+    // Goal: the streaming route reads and allocates nothing for a recorded file's check before
+    // its budget admits the read, as the captured route refuses first.
+    // Method: exhaust the real budget, then admit a real file on the streaming route with the
+    // CRC its bytes have.
+    let fixture = Fixture::new();
+    let crc = crate::engine::FileCrc::recorded(crate::engine::crc32c(
+        &std::fs::read(&fixture.path).unwrap(),
+    ));
+    let file = File::open(&fixture.path).unwrap();
+    let budget = Arc::new(ByteBudget::new(1024));
+    let retained = budget.reserve(1024).unwrap();
+
+    let (result, allocations) = observe(&budget, || {
+        AdmittedTable::from_file_streaming(file, crc, &budget)
+    });
+
+    assert!(matches!(result, Err(AdmissionRefusal::Budget)));
+    assert_eq!(allocations.allocations, 0);
+    assert_eq!(budget.used(), retained.bytes());
+}

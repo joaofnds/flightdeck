@@ -1,9 +1,11 @@
 use super::tree::{CanonicalKey, Namespace, invalid};
+use crate::resources::ByteBudget;
 use crate::transaction::{CanonicalKind, LossTransfer, Predecessor};
 use collector::recording::private::PrivateDirectory;
 use collector::ring::{Identity, RunIdentity};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawBase {
@@ -159,8 +161,12 @@ impl Body {
     /// The CRC32C of each file the body names in the attempt's `directory`, in the order it
     /// records them, read back whole, recorded for a derived table that is not there as the CRC
     /// of no bytes.
-    pub(crate) fn read_crcs(&self, directory: &PrivateDirectory) -> io::Result<Vec<u32>> {
-        let crcs = self.read_crcs_present(directory)?;
+    pub(crate) fn read_crcs(
+        &self,
+        directory: &PrivateDirectory,
+        budget: &Arc<ByteBudget>,
+    ) -> io::Result<Vec<u32>> {
+        let crcs = self.read_crcs_present(directory, budget)?;
         Ok(crcs
             .into_iter()
             .map(|crc| crc.unwrap_or(crate::engine::crc32c(&[])))
@@ -173,8 +179,9 @@ impl Body {
         &self,
         directory: &PrivateDirectory,
         recorded: &[u32],
+        budget: &Arc<ByteBudget>,
     ) -> io::Result<bool> {
-        let crcs = self.read_crcs_present(directory)?;
+        let crcs = self.read_crcs_present(directory, budget)?;
         if crcs.len() != recorded.len() {
             return Ok(false);
         }
@@ -185,7 +192,11 @@ impl Body {
     }
 
     /// The CRC32C of each file the body names, `None` for a derived table that is not there.
-    fn read_crcs_present(&self, directory: &PrivateDirectory) -> io::Result<Vec<Option<u32>>> {
+    fn read_crcs_present(
+        &self,
+        directory: &PrivateDirectory,
+        budget: &Arc<ByteBudget>,
+    ) -> io::Result<Vec<Option<u32>>> {
         match self {
             Body::Ordinary(manifest) => {
                 let events = directory.open_directory("events")?;
@@ -197,7 +208,7 @@ impl Body {
                         directory.open_file(&format!("{}.parquet", table.name))
                     };
                     let crc = match opened {
-                        Ok(file) => Some(crate::engine::crc32c_of_file(&file)?),
+                        Ok(file) => Some(crate::engine::crc32c_of_file(&file, budget)?),
                         Err(error)
                             if error.kind() == io::ErrorKind::NotFound
                                 && crate::schema::DERIVED_TABLES.contains(&table.name) =>
@@ -210,14 +221,14 @@ impl Body {
                 }
                 for ordinal in 0..collector::usize_from_u32(manifest.event_batches) {
                     let file = events.open_file(&crate::event_recovery::batch_name(ordinal))?;
-                    crcs.push(Some(crate::engine::crc32c_of_file(&file)?));
+                    crcs.push(Some(crate::engine::crc32c_of_file(&file, budget)?));
                 }
                 Ok(crcs)
             }
             Body::Events(manifest) => (0..manifest.batches.len())
                 .map(|ordinal| {
                     let file = directory.open_file(&crate::event_recovery::batch_name(ordinal))?;
-                    crate::engine::crc32c_of_file(&file).map(Some)
+                    crate::engine::crc32c_of_file(&file, budget).map(Some)
                 })
                 .collect(),
             Body::LossOnly => Ok(Vec::new()),

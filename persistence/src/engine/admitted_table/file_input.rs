@@ -27,14 +27,16 @@ pub(super) fn admit(
     work: Option<&dyn RawTableWork>,
     limits: Option<&super::DecodeLimits>,
 ) -> std::result::Result<AdmittedTable, AdmissionRefusal> {
-    // Once, before the footer is parsed. Each later read checks the file's identity around it,
-    // so a write through the file system after this check refuses the read.
-    crc.check_file(&file)
-        .map_err(Error::from)
-        .map_err(admitted_file::refuse)?;
     let scratch = budget
         .reserve(admission::cursor_scratch_bytes().map_err(admitted_file::refuse)? + 8192)
         .ok_or(AdmissionRefusal::Budget)?;
+    // Once, before the footer is parsed. Each later read checks the file's identity around it,
+    // so a write through the file system after this check refuses the read.
+    crc.check_file(&file, budget)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::OutOfMemory => AdmissionRefusal::Budget,
+            _ => admitted_file::refuse(error.into()),
+        })?;
     let (table, fingerprint) = admitted_file::capture_verified(&mut file, |file| {
         let maximum = limits.map_or(admission::FILE_BYTES_MAX, |value| value.compressed_bytes);
         let size = admitted_file::file_size(file, maximum).map_err(admitted_file::refuse)?;

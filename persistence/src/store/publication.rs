@@ -185,6 +185,7 @@ impl RegisteredAttempt<'_> {
     pub(super) fn write_kept_terminal(
         &self,
         batches: &[crate::event_recovery::Batch],
+        budget: &Arc<ByteBudget>,
     ) -> io::Result<()> {
         let AttemptOperation::Terminal { event_end } = self.input.operation else {
             return Err(invalid());
@@ -214,7 +215,7 @@ impl RegisteredAttempt<'_> {
             Lifecycle::Active,
             EndpointEvidence::SurvivingRow,
         )?;
-        metadata.record_crcs(metadata.body.read_crcs(&self.directory)?);
+        metadata.record_crcs(metadata.body.read_crcs(&self.directory, budget)?);
         let mut file = self.directory.create_file("metadata")?;
         metadata.write(&mut file)?;
         private::full_sync(&file)?;
@@ -729,12 +730,13 @@ impl<'store> NormalPublication<'store> {
         let metadata = self.metadata.as_mut().ok_or_else(invalid)?;
         // Every file is synced by now, so the CRCs are of the bytes a reader will find.
         if self.proof.is_some() {
-            let crcs = metadata.body.read_crcs(&attempt.directory)?;
+            let crcs = metadata.body.read_crcs(&attempt.directory, &self.budget)?;
             metadata.record_crcs(crcs);
-        } else if !metadata
-            .body
-            .crcs_match(&attempt.directory, metadata.recorded_crcs())?
-        {
+        } else if !metadata.body.crcs_match(
+            &attempt.directory,
+            metadata.recorded_crcs(),
+            &self.budget,
+        )? {
             return Err(invalid());
         }
         let metadata = self.metadata.as_ref().ok_or_else(invalid)?;
