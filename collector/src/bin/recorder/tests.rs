@@ -12,7 +12,7 @@ fn replacement_waits_for_the_previous_owned_persister_to_exit() {
     recording::Registry::retire(&root.0, &current).unwrap();
     let mut fixture = OwnedSupervisor::new(&root);
 
-    let waiting = fixture.inner.step(control::now().unwrap());
+    let waiting = fixture.inner.step(false, Clocks::read());
     let before_exit = fixture.inner.reporter.control().read(Role::Controller);
     drop(
         fixture
@@ -57,9 +57,11 @@ fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
     let mut fixture = OwnedSupervisor::stopping(&root, Command::new("/bin/sleep").arg("60"));
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
     let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
-    let first = fixture.inner.step(DRAIN_START_NS);
+    let first = fixture.inner.step(false, Ok(at(DRAIN_START_NS)));
 
-    let last = fixture.inner.step(DRAIN_START_NS + drain_limit_ns());
+    let last = fixture
+        .inner
+        .step(false, Ok(at(DRAIN_START_NS + drain_limit_ns())));
 
     assert!(!first.unwrap());
     assert_eq!(last.unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -88,6 +90,26 @@ fn a_worker_failure_while_stopping_ends_and_reaps_the_other_worker() {
     assert!(reaped(collector));
 }
 
+#[test]
+fn a_clock_failure_on_a_step_asked_to_stop_ends_and_reaps_the_workers() {
+    // Goal: a recorder that a stop signal or its owner's departure asked to stop leaves no
+    // worker it started running when its step fails before the stop word is written.
+    // Method: give a supervisor sleeping children and no stop word, take a step asked to stop
+    // whose clocks failed, and ask the kernel whether either child is still this process's.
+    let root = DrainRoot::new("clock-failure");
+    let mut fixture = OwnedSupervisor::with_workers(&root, Command::new("/bin/sleep").arg("60"));
+    let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
+    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+
+    let stepped = fixture
+        .inner
+        .step(true, Err(io::Error::from(io::ErrorKind::Interrupted)));
+
+    assert_eq!(stepped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert!(reaped(collector));
+    assert!(reaped(persister));
+}
+
 /// Whether `pid` is no longer a child of this process to wait for, as a child the supervisor
 /// reaped is and a child still running, or exited and not reaped, is not.
 fn reaped(pid: u32) -> bool {
@@ -109,21 +131,30 @@ struct OwnedSupervisor {
 }
 
 impl OwnedSupervisor {
-    /// A supervisor asked to stop, whose collector is a sleeping child and whose persister is
-    /// the child `persister` starts.
+    /// A supervisor whose collector is a sleeping child and whose persister is the child
+    /// `persister` starts, each owned by the fixture from its start.
+    fn with_workers(root: &DrainRoot, persister: &mut Command) -> Self {
+        let mut fixture = Self {
+            inner: root.supervisor(),
+        };
+        fixture.inner.acquisition.child =
+            Some(Command::new("/bin/sleep").arg("60").spawn().unwrap());
+        fixture.inner.persistence.child = Some(persister.spawn().unwrap());
+        fixture
+    }
+
+    /// As `with_workers`, with the supervisor's stop word written.
     fn stopping(root: &DrainRoot, persister: &mut Command) -> Self {
-        let mut inner = root.supervisor();
-        inner.acquisition.child = Some(Command::new("/bin/sleep").arg("60").spawn().unwrap());
-        inner.persistence.child = Some(persister.spawn().unwrap());
-        inner.reporter.control().request_stop().unwrap();
-        Self { inner }
+        let fixture = Self::with_workers(root, persister);
+        fixture.inner.reporter.control().request_stop().unwrap();
+        fixture
     }
 
     fn step_until_error(&mut self, limit: Duration) -> io::Error {
         assert!(limit <= Duration::from_secs(2));
         let started = std::time::Instant::now();
         for _attempt in 0..2000 {
-            match self.inner.step(control::now().unwrap()) {
+            match self.inner.step(false, Clocks::read()) {
                 Ok(stopped) => assert!(!stopped),
                 Err(error) => return error,
             }
@@ -163,7 +194,7 @@ impl OwnedSupervisor {
         assert!(limit <= Duration::from_secs(2));
         let started = std::time::Instant::now();
         for _attempt in 0..2000 {
-            if self.inner.step(control::now()?)? {
+            if self.inner.step(false, Clocks::read())? {
                 return Err(io::Error::other("controller ended before replacement"));
             }
             let health = self.inner.reporter.control().read(Role::Controller)?;
@@ -213,11 +244,11 @@ fn replacement_waits_for_the_previous_adopted_persister_to_exit() {
     };
     supervisor.persistence.watch(&health, true).unwrap();
 
-    let waiting = supervisor.step(control::now().unwrap());
+    let waiting = supervisor.step(false, Clocks::read());
     let before_exit = supervisor.reporter.control().read(Role::Controller);
     drop(child.child.stdin.take());
     let exited = child.wait(Duration::from_secs(2));
-    let after_exit = supervisor.step(control::now().unwrap());
+    let after_exit = supervisor.step(false, Clocks::read());
 
     assert!(!waiting.unwrap());
     assert_eq!(before_exit.unwrap().failure, Failure::None);
@@ -244,10 +275,10 @@ fn replacement_waits_for_persister_ownership_without_readable_health() {
     let mut supervisor = root.supervisor();
     let ownership = FileLock::try_lock(&root.0.join("persister.lock")).unwrap();
 
-    let waiting = supervisor.step(control::now().unwrap());
+    let waiting = supervisor.step(false, Clocks::read());
     let before_release = supervisor.reporter.control().read(Role::Controller);
     drop(ownership);
-    let after_release = supervisor.step(control::now().unwrap());
+    let after_release = supervisor.step(false, Clocks::read());
 
     assert!(!waiting.unwrap());
     assert_eq!(before_release.unwrap().failure, Failure::None);
@@ -433,6 +464,11 @@ fn a_run_saved_by_the_drain_limit_ends_stopped() {
 /// When the drain tests' first drain step runs, far from zero so no subtraction can wrap.
 const DRAIN_START_NS: u64 = 1_000_000_000_000;
 
+/// Clocks that read `ns`.
+fn at(ns: u64) -> Clocks {
+    Clocks { now: ns }
+}
+
 fn drain_limit_ns() -> u64 {
     u64::try_from(recording::RECORDER_DRAIN_LIMIT.as_nanos()).unwrap()
 }
@@ -495,7 +531,6 @@ impl DrainRoot {
             finished: false,
             drain_started_ns: None,
             costs: resources::Accounting::new().unwrap(),
-            owner: owner::Owner::bind(None).unwrap(),
         }
     }
 

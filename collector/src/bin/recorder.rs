@@ -95,10 +95,10 @@ fn run() -> io::Result<()> {
         finished: false,
         drain_started_ns: None,
         costs: resources::Accounting::new()?,
-        owner,
     };
     for _step in 0..u64::MAX {
-        if supervisor.step(control::now()?)? {
+        let stop_asked = stop::Stop::requested() || owner.departed();
+        if supervisor.step(stop_asked, Clocks::read())? {
             return Ok(());
         }
         std::thread::sleep(STEP_INTERVAL);
@@ -115,7 +115,20 @@ struct Supervisor {
     /// When the first drain step ran, from which the drain limit counts.
     drain_started_ns: Option<u64>,
     costs: resources::Accounting,
-    owner: owner::Owner,
+}
+
+/// What the clocks read before a step: continuous time, which counts the Mac's sleep.
+#[derive(Clone, Copy)]
+struct Clocks {
+    now: u64,
+}
+
+impl Clocks {
+    fn read() -> io::Result<Self> {
+        Ok(Self {
+            now: control::now()?,
+        })
+    }
 }
 
 struct Step {
@@ -135,17 +148,20 @@ struct Locks {
 }
 
 impl Supervisor {
-    fn step(&mut self, now: u64) -> io::Result<bool> {
-        match self.step_supervise(now) {
-            Err(error) if self.stop_underway() => Err(self.step_give_up(&error)),
+    /// Takes one step, with `stop_asked` saying whether a stop signal arrived or the owner left.
+    /// A failed clock fails the step like any other error, so a recorder asked to stop by any
+    /// route ends its workers whatever failed.
+    fn step(&mut self, stop_asked: bool, clocks: io::Result<Clocks>) -> io::Result<bool> {
+        match clocks.and_then(|clocks| self.step_supervise(stop_asked, clocks)) {
+            Err(error) if stop_asked || self.stop_underway() => Err(self.step_give_up(&error)),
             result => result,
         }
     }
 
-    fn step_supervise(&mut self, now: u64) -> io::Result<bool> {
+    fn step_supervise(&mut self, stop_asked: bool, clocks: Clocks) -> io::Result<bool> {
+        let now = clocks.now;
         self.reporter.refresh()?;
-        if (stop::Stop::requested() || self.owner.departed()) && !self.reporter.control().stopping()
-        {
+        if stop_asked && !self.reporter.control().stopping() {
             self.reporter.control().request_stop()?;
         }
         let persister_exit = self.step_supervise_reap(now)?;
