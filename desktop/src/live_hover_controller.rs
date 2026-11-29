@@ -212,17 +212,9 @@ impl LiveDashboard {
             return;
         }
 
-        // A hover's read would cancel the page's read of its App histories, so the hover waits
-        // for that read and shows the hovered second from what it brings.
-        if let Some(snapshot) = &self.snapshot {
-            if snapshot.histories_pending {
-                return;
-            }
-        }
-
-        // A hover's read would cancel the page's read of its selection, whose reply shows the
-        // hovered second again from what it brings.
-        if selection_reading {
+        // A hover's read would cancel the page's read of its App histories or of its selection,
+        // so the hover waits for that read and shows the hovered second from what it brings.
+        if preview_tick_page_reading(self.snapshot.as_deref(), selection_reading) {
             return;
         }
 
@@ -230,16 +222,7 @@ impl LiveDashboard {
         // reads a second only by the reading that names it, which a second the View lacks has
         // none of until the page's readings hold their points again. So the hover asks for the
         // page first and waits for it, and a gap there costs one page read.
-        let exact_inspection = if reader_rested {
-            None
-        } else {
-            ExactInspection::of(
-                preview.target.second,
-                preview.target.identity.as_ref(),
-                &preview.request,
-            )
-        };
-        let Some(exact_inspection) = exact_inspection else {
+        let Some(exact_inspection) = preview_tick_inspection(preview, reader_rested) else {
             if !self.reply_pending {
                 self.request_reading();
             }
@@ -475,6 +458,24 @@ fn hover_unfinished(timings: &mut HoverTimings, preview: &Preview) {
         second: preview.target.second,
         complete: None,
     });
+}
+
+/// Whether the page has a read out that a hover's read would cancel, of its App histories or of
+/// its selection.
+fn preview_tick_page_reading(snapshot: Option<&Snapshot>, selection_reading: bool) -> bool {
+    snapshot.is_some_and(|snapshot| snapshot.histories_pending) || selection_reading
+}
+
+/// The read of `preview`'s second that the hover sends, which a rested reader cannot serve.
+fn preview_tick_inspection(preview: &Preview, reader_rested: bool) -> Option<ExactInspection> {
+    if reader_rested {
+        return None;
+    }
+    ExactInspection::of(
+        preview.target.second,
+        preview.target.identity.as_ref(),
+        &preview.request,
+    )
 }
 
 /// Takes the reader's answer to the read of `preview`'s second, which completes it, failed or
