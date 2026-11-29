@@ -719,6 +719,7 @@ impl<'store> RowCandidates<'store> {
         let mut decoded = 0;
         let result = read::read_original_batch_file(
             file.try_clone()?,
+            crate::engine::FileCrc::attempt(),
             self.state.input.captured,
             true,
             &self.budget,
@@ -803,6 +804,7 @@ impl<'store> RowCandidates<'store> {
                 }
                 let pending = MergeBatch::read(
                     &file,
+                    crate::engine::FileCrc::attempt(),
                     &Batch { first, end, rows },
                     &expected,
                     self.state.input.captured,

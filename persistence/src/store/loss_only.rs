@@ -652,9 +652,19 @@ impl<'store> LossPublication<'store> {
             let framed = super::super::inventory::parquet_framing(&mut file, bytes)?;
             if framed {
                 let empty = if name == "ticks.parquet" {
-                    rows::zero_tick_file(file, &self.inner.budget, &mut self.inner.work.canonical)?
+                    rows::zero_tick_file(
+                        file,
+                        crate::engine::FileCrc::attempt(),
+                        &self.inner.budget,
+                        &mut self.inner.work.canonical,
+                    )?
                 } else {
-                    rows::zero_table_file(file, &self.inner.budget, &mut self.inner.work.canonical)?
+                    rows::zero_table_file(
+                        file,
+                        crate::engine::FileCrc::attempt(),
+                        &self.inner.budget,
+                        &mut self.inner.work.canonical,
+                    )?
                 };
                 if !empty {
                     return Err(io::Error::from(io::ErrorKind::Unsupported));
@@ -1351,9 +1361,19 @@ fn cleanup_admit(
         return Ok(());
     }
     let empty = if name == "ticks.parquet" {
-        rows::zero_tick_file(file.try_clone()?, admission.budget, &mut work.canonical)?
+        rows::zero_tick_file(
+            file.try_clone()?,
+            crate::engine::FileCrc::attempt(),
+            admission.budget,
+            &mut work.canonical,
+        )?
     } else {
-        rows::zero_table_file(file.try_clone()?, admission.budget, &mut work.canonical)?
+        rows::zero_table_file(
+            file.try_clone()?,
+            crate::engine::FileCrc::attempt(),
+            admission.budget,
+            &mut work.canonical,
+        )?
     };
     if !empty {
         return Err(io::Error::from(io::ErrorKind::Unsupported));

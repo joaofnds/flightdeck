@@ -1037,12 +1037,14 @@ impl OriginalInventory<'_, '_> {
         match self.batch_columns {
             BatchColumns::EventNumbers => crate::event_recovery::read::read_original_batch_numbers(
                 file,
+                crate::engine::FileCrc::attempt(),
                 identities,
                 &self.budget,
                 &mut self.work.decoded_bytes,
             ),
             BatchColumns::Whole => crate::event_recovery::read::read_original_batch_file(
                 file,
+                crate::engine::FileCrc::attempt(),
                 identities,
                 uses_events_directory,
                 &self.budget,

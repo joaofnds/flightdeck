@@ -76,6 +76,7 @@ pub(crate) struct MergeBatch {
 impl MergeBatch {
     pub(super) fn read(
         file: &std::fs::File,
+        crc: crate::engine::FileCrc,
         fact: &Batch,
         identity: &super::FileIdentity,
         captured: bool,
@@ -93,7 +94,7 @@ impl MergeBatch {
         let mut decoded = 0;
         let result = read::read_batch_file_counted(
             file.try_clone()?,
-            crate::engine::FileCrc::attempt(),
+            crc,
             fact,
             captured,
             true,

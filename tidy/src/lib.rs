@@ -24,11 +24,13 @@ const ENGINE_READS: [&str; 4] = [
 /// refuses any path into it outside the engine but its writer's.
 const PARQUET_CRATE: &str = concat!("polars", "_parquet");
 const PARQUET_WRITE: &str = concat!("polars", "_parquet::write");
-/// The reads of saved bytes persistence makes with no CRC to check them against: seventeen of a
-/// crash-left attempt's files, before any seal recorded them, and three in test code that lives in
-/// files of their own (the ordinary metric oracle, `from_reader_budgeted` and `file_input`'s
-/// tests). A new one changes this number.
-const UNCHECKED_READS: usize = 20;
+/// The reads of saved bytes persistence makes with no CRC to check them against, each written where
+/// the caller decides it, so a new one changes this number: fourteen of the original files a
+/// crashed persister left, which no seal recorded; four of the batches a recovery writes itself,
+/// read back before a seal records them; four of a seal's own synced files, before it records
+/// their CRCs; and three in test code inside the files counted (the ordinary metric oracle,
+/// `from_reader_budgeted` and `file_input`'s tests).
+const UNCHECKED_READS: usize = 25;
 const UNCHECKED_READ: &str = concat!("FileCrc::", "attempt(");
 
 #[test]

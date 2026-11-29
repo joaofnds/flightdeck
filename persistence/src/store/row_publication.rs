@@ -1119,6 +1119,7 @@ impl<'store> RowPublication<'store> {
                 .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
             read::read_original_batch_file(
                 file.try_clone()?,
+                crate::engine::FileCrc::attempt(),
                 inner.state.input.captured,
                 true,
                 &self.budget,
@@ -1129,6 +1130,7 @@ impl<'store> RowPublication<'store> {
         self.original = Some(
             super::super::row_merge::MergeBatch::read(
                 file,
+                crate::engine::FileCrc::attempt(),
                 &fact,
                 &identity,
                 inner.state.input.captured,

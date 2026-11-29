@@ -673,9 +673,7 @@ impl<'store> NormalPublication<'store> {
                 crate::engine::FileCrc::attempt(),
                 &self.budget,
                 &mut self.work.canonical,
-                self.ledger
-                    .as_ref()
-                    .map(|ledger| -> &dyn crate::engine::RawTableWork { ledger }),
+                raw_table_work(self.ledger.as_ref()),
             )?;
             self.work.canonical.namespace_attempts += 1;
             let index_file = directory.open_file("index")?;
@@ -795,6 +793,7 @@ impl<'store> NormalPublication<'store> {
                     validate_table(
                         &attempt.directory,
                         table,
+                        crate::engine::FileCrc::attempt(),
                         &self.budget,
                         witness,
                         &mut self.work,
@@ -818,11 +817,10 @@ impl<'store> NormalPublication<'store> {
                     &attempt.directory,
                     metadata,
                     manifest,
+                    crate::engine::FileCrc::attempt(),
                     &self.budget,
                     &mut self.work.canonical,
-                    self.ledger
-                        .as_ref()
-                        .map(|ledger| -> &dyn crate::engine::RawTableWork { ledger }),
+                    raw_table_work(self.ledger.as_ref()),
                 )?);
             }
         }
@@ -857,12 +855,11 @@ impl<'store> NormalPublication<'store> {
                 &rows::BatchMode {
                     associated: ordinary,
                     ticks: self.ticks.as_deref(),
+                    crc: crate::engine::FileCrc::attempt(),
                 },
                 &self.budget,
                 &mut self.work.canonical,
-                self.ledger
-                    .as_ref()
-                    .map(|ledger| -> &dyn crate::engine::RawTableWork { ledger }),
+                raw_table_work(self.ledger.as_ref()),
             )?;
             if let Some(proof) = self.proof.as_mut() {
                 proof.frame = Some(frame);
@@ -1785,9 +1782,16 @@ fn validate_metadata(metadata: &CanonicalMetadata, state: &NormalState) -> io::R
     }
     metadata.validate()
 }
+/// The ledger as the work a table read counts, where a publication keeps one.
+fn raw_table_work(
+    ledger: Option<&super::PublicationLedger>,
+) -> Option<&dyn crate::engine::RawTableWork> {
+    ledger.map(|ledger| -> &dyn crate::engine::RawTableWork { ledger })
+}
 fn validate_table(
     directory: &PrivateDirectory,
     expected: &crate::TableManifest,
+    crc: crate::engine::FileCrc,
     budget: &Arc<ByteBudget>,
     witness: &super::inventory::NormalInventory,
     work: &mut PublicationWork,
@@ -1812,14 +1816,9 @@ fn validate_table(
     work.full_syncs += 1;
     private::full_sync(&file)?;
     let table = if let Some(ledger) = ledger {
-        let crc = crate::engine::FileCrc::attempt();
         crate::engine::AdmittedTable::from_file_streaming_counted(file, crc, budget, ledger)
     } else {
-        crate::engine::AdmittedTable::from_file_streaming(
-            file,
-            crate::engine::FileCrc::attempt(),
-            budget,
-        )
+        crate::engine::AdmittedTable::from_file_streaming(file, crc, budget)
     }
     .map_err(rows::admission_error)?;
     if table.row_count() != expected.rows {

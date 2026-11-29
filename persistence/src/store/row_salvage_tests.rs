@@ -3085,8 +3085,15 @@ fn row_merge_captured_physical_packing_ends_at_logical_remainder() {
             false,
         )
         .unwrap();
-        crate::event_recovery::read::read_original_batch_file(file, true, true, &budget, &mut 0)
-            .unwrap();
+        crate::event_recovery::read::read_original_batch_file(
+            file,
+            crate::engine::FileCrc::attempt(),
+            true,
+            true,
+            &budget,
+            &mut 0,
+        )
+        .unwrap();
     }
     for _ in 0..=expected.len().div_ceil(4) {
         publish_captured_events_at(&mut fixture, 2, 2, 0);

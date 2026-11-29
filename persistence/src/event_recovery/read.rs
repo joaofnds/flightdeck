@@ -231,13 +231,13 @@ fn decode_batch_file_columns(
 /// Derives an original batch extent from fully validated rows, independently of its ordinal/index.
 pub(crate) fn read_original_batch_file(
     file: std::fs::File,
+    crc: FileCrc,
     identities: bool,
     associated: bool,
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<super::Batch> {
-    // An original batch is an attempt's, which no seal recorded yet.
-    let frame = decode_batch_file(file, FileCrc::attempt(), identities, budget, None)?;
+    let frame = decode_batch_file(file, crc, identities, budget, None)?;
     *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
     let batch = read_original_batch_extent(&frame)?;
     read_batch_validate(&frame, &batch, identities, associated)?;
@@ -252,12 +252,12 @@ pub(crate) fn read_original_batch_file(
 /// an M5 Pro.
 pub(crate) fn read_original_batch_numbers(
     file: std::fs::File,
+    crc: FileCrc,
     identities: bool,
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,
 ) -> Result<super::Batch> {
-    let frame =
-        decode_batch_file_columns(file, FileCrc::attempt(), identities, true, budget, None)?;
+    let frame = decode_batch_file_columns(file, crc, identities, true, budget, None)?;
     *decoded_bytes += collector::u64_from_usize(frame.estimated_size(true));
     let batch = read_original_batch_extent(&frame)?;
     if batch.first == 0 {

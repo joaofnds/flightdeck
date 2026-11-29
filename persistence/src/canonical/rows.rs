@@ -84,6 +84,7 @@ pub(crate) struct TickSpan {
 pub(crate) struct BatchMode<'ticks> {
     pub associated: bool,
     pub ticks: Option<&'ticks [TickSpan]>,
+    pub crc: FileCrc,
 }
 pub(crate) fn admit_batch_file(
     file: File,
@@ -95,10 +96,9 @@ pub(crate) fn admit_batch_file(
     raw_work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<(polars::prelude::DataFrame, (u64, u64))> {
     work.raw_admissions += 1;
-    // Only the seal admits a batch this way, of its own attempt, before it records the CRC.
     let frame = crate::event_recovery::read::read_batch_file_with_work(
         file,
-        FileCrc::attempt(),
+        mode.crc,
         batch,
         metadata.captured,
         mode.associated,
@@ -144,19 +144,12 @@ pub(crate) fn verify_ticks(
     directory: &PrivateDirectory,
     metadata: &CanonicalMetadata,
     manifest: &crate::Manifest,
+    crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<Vec<TickSpan>> {
-    // Only the seal verifies ticks, of its own attempt, before it records their CRC.
-    let frame = tick_frame(
-        directory,
-        manifest,
-        FileCrc::attempt(),
-        budget,
-        work,
-        raw_work,
-    )?;
+    let frame = tick_frame(directory, manifest, crc, budget, work, raw_work)?;
     verify_ticks_frame(&frame, metadata, manifest)
 }
 fn tick_frame(
@@ -222,22 +215,23 @@ fn tick_columns(
 /// Footer admission can prove that a non-tick original contains no physical rows.
 pub(crate) fn zero_table_file(
     file: File,
+    crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
 ) -> io::Result<bool> {
     work.raw_admissions += 1;
-    let table = AdmittedTable::from_file_budgeted(file, FileCrc::attempt(), budget)
-        .map_err(admission_error)?;
+    let table = AdmittedTable::from_file_budgeted(file, crc, budget).map_err(admission_error)?;
     Ok(table.row_count() == 0)
 }
 /// Proves absence of tick rows using the same physical/schema admission as canonical reads.
 pub(crate) fn zero_tick_file(
     file: File,
+    crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
 ) -> io::Result<bool> {
     work.raw_admissions += 1;
-    let table = admit_tick_file(file, FileCrc::attempt(), budget, None)?;
+    let table = admit_tick_file(file, crc, budget, None)?;
     if table.row_count() != 0 {
         return Ok(false);
     }
