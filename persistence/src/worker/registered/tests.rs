@@ -3422,6 +3422,9 @@ fn the_whole_worker_marks_what_an_evicted_ring_may_have_held() {
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
 
+#[path = "changed_after_seal_tests.rs"]
+mod changed_after_seal_tests;
+
 #[test]
 fn a_window_stays_until_the_reading_after_it_has_outlived_the_period() {
     // Goal: the first reading after a gap keeps the window its rates come from, and then lets it
