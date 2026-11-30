@@ -427,6 +427,68 @@ fn exactly_full_discovery_succeeds_when_the_next_window_is_outside_the_period() 
 }
 
 #[test]
+fn a_newest_minute_with_a_reading_of_no_clock_reads_only_the_period() {
+    // Goal: one reading with no clock in the newest minute leaves a load to the seconds it asks
+    // for, so a recording of more minutes than one load holds still loads.
+    // Method: seal 128 short windows and a newest one whose second reading has no clock, and
+    // request 67 seconds plus the 60-second lead-in.
+    let mut fixture = short_windows(128);
+    fixture.publish_with_events(10_128, &[]);
+    fixture.publish_without_clock();
+    fixture.skip_run_ticks(58);
+    fixture.seal_minute(128);
+    let mut found = Vec::new();
+
+    let result = super::catalog::find(
+        &fixture.root,
+        &mut found,
+        &super::LoadWindow {
+            since: None,
+            seconds: 67,
+            unread: false,
+            grouping: super::payload::Grouping::OneMinuteAtATime,
+        },
+    );
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(found.len(), 128);
+}
+
+#[test]
+fn a_walk_from_a_newest_minute_with_a_reading_of_no_clock_stops_at_the_loaded_hour() {
+    // Goal: one reading with no clock in the newest minute leaves a walk to the loaded hour, so a
+    // load continuing from an older minute decodes none the listing will refuse.
+    // Method: seal a minute and, more than an hour later, a newest one whose second reading has no
+    // clock, and walk back to the older one.
+    let mut fixture = Fixture::new();
+    fixture.publish_with_events(10_000, &[]);
+    fixture.skip_run_ticks(59);
+    fixture.seal_minute(0);
+    fixture.publish_with_events(20_000, &[]);
+    fixture.publish_without_clock();
+    fixture.skip_run_ticks(58);
+    fixture.seal_minute(1);
+    let since = crate::store::Newest {
+        run: fixture.writer.identity().unwrap(),
+        publication: 1,
+        segment: 0,
+    };
+
+    let walked = super::catalog::walk(
+        &fixture.root,
+        &since,
+        &super::LoadWindow {
+            since: Some(&since),
+            seconds: 67,
+            unread: true,
+            grouping: super::payload::Grouping::OneMinuteAtATime,
+        },
+    );
+
+    assert_eq!(walked.unwrap().map(|minutes| minutes.len()), None);
+}
+
+#[test]
 fn a_minute_whose_clock_jumps_within_the_loaded_hour_is_found_once() {
     // Goal: a load that lists the loaded hour finds a minute once where its readings lie far apart
     // in it. Method: save one minute whose clock jumps 2,000 seconds, half the loaded hour, between

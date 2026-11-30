@@ -59,10 +59,8 @@ pub(super) fn walk(
 
     let mut walked = Vec::with_capacity(MINUTES_MAX);
     let mut next = find_window_at_or_before(&catalog, &since.run, u64::MAX)?;
-    let first_ns = next
-        .as_ref()
-        .and_then(|newest| newest.wall_ns)
-        .map(|wall| find_first_ns(window, wall.max));
+    let first_ns =
+        find_newest_ns(root, &catalog, next.as_ref())?.map(|newest| find_first_ns(window, newest));
     while walked.len() < MINUTES_MAX {
         let Some(manifest) = next.take() else {
             return Ok(None);
@@ -156,11 +154,8 @@ fn find_windows(
             .is_some_and(|run| run.run == manifest.identity.run.run)
     });
     let ends = find_windows_ends(root, catalog)?;
-    let newest_ns = match newest {
-        Some(manifest) => manifest.wall_ns.map(|wall| wall.max),
-        None => ends.map(|(_first, last)| last),
-    };
-    let first_ns = newest_ns.map(|newest| find_first_ns(window, newest));
+    let first_ns =
+        find_newest_ns(root, catalog, newest.as_ref())?.map(|newest| find_first_ns(window, newest));
     let mut minutes = catalog_retry(|| {
         catalog.windows_in(first_ns.unwrap_or(0), u64::MAX, &mut ReadWork::default())
     })
@@ -219,6 +214,20 @@ fn find_windows_covered(root: &Path, minutes: Vec<Manifest>) -> Vec<Manifest> {
         .zip(kept)
         .filter_map(|(manifest, keep)| keep.then_some(manifest))
         .collect()
+}
+
+/// The newest clock a load's range reaches back from: the newest window's, or the recording's
+/// newest known clock where that window holds a reading of no clock and so has no bounds, since its
+/// other readings still lie by that clock.
+fn find_newest_ns(
+    root: &Path,
+    catalog: &Catalog,
+    newest: Option<&Manifest>,
+) -> Result<Option<u64>, Failure> {
+    match newest.and_then(|manifest| manifest.wall_ns) {
+        Some(wall) => Ok(Some(wall.max)),
+        None => Ok(find_windows_ends(root, catalog)?.map(|(_first, last)| last)),
+    }
 }
 
 /// The clocks of the recording's oldest and newest readings.
