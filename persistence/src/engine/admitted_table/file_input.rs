@@ -29,8 +29,8 @@ pub(super) fn admit(
     let scratch = budget
         .reserve(admission::cursor_scratch_bytes().map_err(admitted_file::refuse)? + 8192)
         .ok_or(AdmissionRefusal::Budget)?;
-    admit_check(crc, &file, budget)?;
     let (table, fingerprint) = admitted_file::capture_verified(&mut file, |file| {
+        admit_check(crc, file, budget)?;
         let maximum = limits.map_or(admission::FILE_BYTES_MAX, |value| value.compressed_bytes);
         let size = admitted_file::file_size(file, maximum).map_err(admitted_file::refuse)?;
         let mut counted = std::io::BufReader::with_capacity(8192, CountedFile { file, work });
@@ -84,8 +84,9 @@ pub(super) fn admit(
         captured_file: Some(fingerprint),
     })
 }
-/// Checks a recorded file once, before its footer is parsed. Each later read checks the file's
-/// identity around it, so a write through the file system after this check refuses the read.
+/// Checks a recorded file once, before its footer is parsed, inside the identity capture that
+/// every later read compares against, so a write through the file system during this check or
+/// after it refuses the read.
 fn admit_check(
     crc: crate::engine::FileCRC,
     file: &File,
