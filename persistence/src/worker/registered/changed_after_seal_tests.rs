@@ -100,28 +100,29 @@ fn every_batch_of_a_terminal_changed_after_its_seal_is_refused() {
     // Goal: a byte changed after the seal in a terminal's event batch refuses the terminal's
     // paging read with no panic.
     // Method: save a terminal, then write mutants of each of its batches in place and page
-    // through the terminal for each.
+    // through the terminal from that batch's first event, so each read reaches the batch.
     let recording = recording_with_withheld_events();
     let store = Store::open(&recording.root).unwrap();
     recording.persist(&store, &mut RunState::default());
     drop(store);
-    let mut objects = std::fs::read_dir(recording.root.join("recovery-data")).unwrap();
-    let ready = objects.next().unwrap().unwrap().path().join("ready");
-    let crate::canonical::metadata::Body::Events(events) = recording.saved_terminal().body else {
+    let terminal = recording.saved_terminal();
+    let ready = recording
+        .root
+        .join("recovery-data")
+        .join(collector::recording::identity_text(terminal.transaction).to_string())
+        .join("ready");
+    let crate::canonical::metadata::Body::Events(events) = terminal.body else {
         panic!("a terminal holds events");
     };
     assert!(!events.batches.is_empty());
     let mut misread = Vec::new();
 
-    for part in 0..events.batches.len() {
+    for (part, batch) in events.batches.iter().enumerate() {
         let path = ready.join(crate::event_recovery::batch_name(part));
         misread.extend(changed_after_seal_reads(&path, || {
             let pages = crate::event_recovery::read::Pages::open(&recording.root, &recording.run)
                 .map_err(io_error)?;
-            pages
-                .read(events.recovery.events_first, 1)
-                .map(drop)
-                .map_err(io_error)
+            pages.read(batch.first, 1).map(drop).map_err(io_error)
         }));
     }
 
