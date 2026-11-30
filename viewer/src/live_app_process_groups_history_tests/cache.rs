@@ -320,18 +320,26 @@ fn refuses_parts_made_unreadable_while_a_windows_groups_are_read_as_changed() {
     // Goal: a window's parts are the bytes their seal recorded throughout a read of its groups,
     // so parts that become unreadable while the groups are read are refused as changed, not read
     // as groups with no members.
-    // Method: seal two observations with their Apps' parts, turn those parts to a version the
-    // session does not read before the groups are projected, and ask for the groups.
+    // Method: seal two observations with their Apps' parts, make bytes of those parts of a
+    // version the session does not read, put back the readable parts with the proof and window
+    // that record them, write the unreadable bytes before the groups are projected, and ask for
+    // the groups.
     let mut cold = kept_cold();
+    assert_eq!(cold.saved.windows.len(), 1);
     let path = cold
         .fixture
         .root
         .join(&cold.saved.windows[0].data_directory)
         .join("app_parts.parquet");
+    let proof_path = path.with_file_name("metadata");
     let readable = std::fs::read(&path).unwrap();
+    let proof = std::fs::read(&proof_path).unwrap();
+    let window = cold.saved.windows[0].clone();
     cold.saved.unread_kept_parts();
     let unreadable = std::fs::read(&path).unwrap();
     std::fs::write(&path, readable).unwrap();
+    std::fs::write(&proof_path, proof).unwrap();
+    cold.saved.windows[0] = window;
     BEFORE_PROJECT.with(|hook| {
         assert!(
             hook.replace(Some(Box::new(
