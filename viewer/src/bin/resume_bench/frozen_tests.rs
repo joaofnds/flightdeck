@@ -60,6 +60,36 @@ fn reports_captured_publications_instead_of_unfilled_ring_capacity() {
 }
 
 #[test]
+fn leaves_out_a_window_whose_proof_no_name_publishes() {
+    // Goal: a proof that no catalog name links to was never published, so the capture leaves its
+    // window out, as no reader would list it.
+    // Method: populate two windows, copy one proof into an attempt of its own, which no name links
+    // to, and capture.
+    let mut source = Fixture::new();
+    source.populate();
+    let published = fs::read_dir(source.root.join("data"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let unpublished = source.root.join("data").join("unpublished").join("ready");
+    fs::create_dir_all(&unpublished).unwrap();
+    fs::copy(
+        published.join("ready").join("metadata"),
+        unpublished.join("metadata"),
+    )
+    .unwrap();
+
+    let frozen = FrozenRecording::capture(&super::Directories {
+        source: &source.root,
+        target: &source.target,
+    });
+
+    assert_eq!(frozen.unwrap().committed_windows(), 2);
+}
+
+#[test]
 fn retries_a_failed_eligible_seal_before_completing_replay() {
     // Goal: a recoverable seal failure cannot leave a hidden commit behind a successful replay.
     // Method: block the eligible marker's destination, observe refusal, restore it and retry.

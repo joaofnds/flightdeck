@@ -82,8 +82,8 @@ impl FrozenFiles {
         for name in SAVED_DIRECTORIES {
             capture_tree(directories, Path::new(name))?;
         }
-        let windows = capture_windows(directories.target)?;
         let mut names = capture_names(directories.target)?;
+        let windows = capture_windows(directories.target, &names)?;
 
         let mut markers = Vec::new();
         for window in &windows {
@@ -230,8 +230,12 @@ fn capture_tree(directories: &Directories<'_>, relative: &Path) -> io::Result<()
     Ok(())
 }
 
-/// The windows a captured recording holds, each with the proof that commits it.
-fn capture_windows(target: &Path) -> io::Result<Vec<CapturedWindow>> {
+/// The windows a captured recording holds, each with the proof that commits it, among the proofs
+/// `names` names.
+fn capture_windows(
+    target: &Path,
+    names: &HashMap<u64, Vec<PathBuf>>,
+) -> io::Result<Vec<CapturedWindow>> {
     let mut windows = Vec::new();
     for attempt in fs::read_dir(target.join("data"))? {
         let marker = attempt?.path().join("ready").join("metadata");
@@ -240,8 +244,9 @@ fn capture_windows(target: &Path) -> io::Result<Vec<CapturedWindow>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        // A proof no name links to was never published, so no reader ever listed its window.
-        if proof.nlink() < 2 {
+        // A proof no name links to was never published, so no reader ever listed its window. The
+        // capture's own links count in its link count, so only its names tell.
+        if !names.contains_key(&proof.ino()) {
             continue;
         }
 
