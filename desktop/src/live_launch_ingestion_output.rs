@@ -238,7 +238,7 @@ fn preserves_full_integer_precision_in_structured_source_work() {
             },
             publication: u64::MAX,
         },
-        kind: Kind::AdmissionRead,
+        kind: Kind::NativeScan,
         table: Some("ticks"),
         bytes: u64::MAX,
     });

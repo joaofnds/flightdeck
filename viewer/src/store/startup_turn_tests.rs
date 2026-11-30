@@ -603,7 +603,6 @@ fn source_work(trace: &Trace) -> Vec<Event> {
                         | Kind::CommittedFrameCapture
                         | Kind::ContentCapture
                         | Kind::ProjectionDecode
-                        | Kind::AdmissionRead
                         | Kind::NativeCollect
                 )
             } else {

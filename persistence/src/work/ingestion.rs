@@ -50,7 +50,6 @@ pub enum Kind {
     ProjectionDecode,
     ContentCaptureAttempt,
     ContentCapture,
-    AdmissionRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
