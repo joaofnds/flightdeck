@@ -36,6 +36,32 @@ fn a_saved_second_reads_through_damage_elsewhere_in_the_listed_span() {
 }
 
 #[test]
+fn a_listing_that_reads_again_clears_the_failure_it_reported() {
+    // Goal: the history error says why the last listing of the saved minutes was refused, so it
+    // goes once a listing reads again rather than staying for the session's life.
+    // Method: save minutes in two hours, damage the newest's proof after opening, select a second
+    // of the older one, put the proof back, and list again.
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(SECOND_FIRST);
+    fixture.skip_run_ticks(59);
+    fixture.publish_with_system_rows(SECOND_FAR);
+    fixture.seal();
+    let mut live = LiveSession::open(&fixture.root).unwrap();
+    let run = fixture.writer.identity().unwrap();
+    let proof = saved_commitment(&fixture.root, &run, 1);
+    let saved = std::fs::read(&proof).unwrap();
+    std::fs::write(&proof, b"damage").unwrap();
+    live.select(SECOND_FIRST, 0).unwrap();
+    let reported = live.catalog()["history_error"].clone();
+    std::fs::write(&proof, saved).unwrap();
+
+    live.list_saved().unwrap();
+
+    assert!(reported.is_string());
+    assert_eq!(live.catalog()["history_error"], Value::Null);
+}
+
+#[test]
 fn a_refresh_that_lists_the_same_windows_reports_the_recording_as_a_new_session_does() {
     // Goal: the recording's oldest second and its count of readings with no clock come from the
     // catalog, so they stay current when the windows a session lists do not change.

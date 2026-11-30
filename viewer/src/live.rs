@@ -578,6 +578,7 @@ impl LiveSession {
         }
     }
 
+    /// Lists the saved minutes again. A listing that reads ends the failure the last one reported.
     fn refresh_history(&mut self) -> Result<()> {
         if crate::session::saved_history_exists(&self.root)? {
             // The windows the previous `Session` verified on a read need only their markers read
@@ -592,6 +593,7 @@ impl LiveSession {
                 self.operation.epoch(),
                 verified,
             )?;
+            self.history_error = None;
 
             if let Some(previous) = &mut self.history {
                 if previous.windows == history.windows {
