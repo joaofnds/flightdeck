@@ -421,6 +421,35 @@ fn damage_in_the_margin_of_a_span_stops_no_reader_of_what_it_needs() {
 }
 
 #[test]
+fn damage_in_a_margin_window_of_no_clock_bounds_stops_no_reader_of_what_it_needs() {
+    // Goal: a margin window whose bounds must come from its ticks, because one of its readings has
+    // no clock, costs a reader nothing it asked for when it is damaged, and it is explicit once a
+    // reader asks for it.
+    // Method: save a minute with a reading of no clock and, further on than a read needs but
+    // within its margin, a newer minute, put a stray file beside the older one's proof, then open
+    // a session, select a second of the newer minute, and then one of the older.
+    const NEEDED_SECONDS: u64 = 3660;
+    let newer = SECOND_FIRST + NEEDED_SECONDS + 300;
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(SECOND_FIRST);
+    fixture.publish_without_clock();
+    fixture.skip_run_ticks(58);
+    fixture.publish_with_system_rows(newer);
+    fixture.seal();
+    let mut listed = Session::open(&fixture.root).unwrap();
+    listed.select(SECOND_FIRST, 0).unwrap();
+    let stray = registered_proof(&listed, 0).with_file_name("stray.parquet");
+    std::fs::write(&stray, b"").unwrap();
+
+    let mut session = Session::open(&fixture.root).unwrap();
+    let new = session.select(newer, 0);
+    let old = session.select(SECOND_FIRST, 0);
+
+    assert_eq!(new.unwrap()["selected"]["publication"], 3);
+    assert_eq!(registered_refusal(old), ErrorKind::InvalidData);
+}
+
+#[test]
 fn a_reopen_keeps_what_an_earlier_read_verified() {
     // Goal: a reopen need not verify a registered window's files again, as with any other window.
     // Method: read a window, put a stray file beside its tables, reopen, and read it again, which

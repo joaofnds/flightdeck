@@ -131,53 +131,60 @@ impl Registered {
         })
     }
 
-    /// Lists the windows of the readings `span` holds, by run and then publication, with the range
-    /// they cover. A reading takes its rates only from one a second before it, so the margin
-    /// around what a read needs holds every window those rates come from. Only the windows of
-    /// `needed` are what a read asks for, so damage in a margin leaves that margin out of the
-    /// range and stops nothing, and a read that goes on to reach it lists it again and finds out
-    /// then.
+    /// Lists the windows of the readings `span` holds: those of `needed`, and those of the margin
+    /// either side of it. A reading takes its rates only from one a second before it, so the
+    /// margin around what a read needs holds every window those rates come from. Only the windows
+    /// of `needed` are what a read asks for, so a margin whose lookup does not read is left out and
+    /// stops nothing, and a read that goes on to reach it lists it again and finds out then.
     fn windows(
         &self,
         needed: ContextRange,
         span: ContextRange,
         operation: &Operation,
-    ) -> Result<(Vec<Manifest>, ContextRange)> {
+    ) -> Result<SpanWindows> {
         let mut work = ReadWork::default();
-        let mut windows = registered_retry(operation, || {
+        let windows = registered_retry(operation, || {
             self.catalog
                 .windows_in(needed.first_ns, needed.end_ns, &mut work)
         })?;
-        let mut loaded = span;
         let older = registered_retry(operation, || {
             self.catalog
                 .windows_in(span.first_ns, needed.first_ns, &mut work)
         });
-        match windows_beside(older, operation)? {
-            Some(beside) => windows_add(&mut windows, beside),
-            None => loaded.first_ns = needed.first_ns,
-        }
+        let older = windows_beside(older, operation)?;
         let newer = registered_retry(operation, || {
             self.catalog
                 .windows_in(needed.end_ns, span.end_ns, &mut work)
         });
-        match windows_beside(newer, operation)? {
-            Some(beside) => windows_add(&mut windows, beside),
-            None => loaded.end_ns = needed.end_ns,
-        }
-        windows.sort_by_key(|manifest| (manifest.identity.run.run.0, manifest.publication_first));
+        let newer = windows_beside(newer, operation)?;
 
-        Ok((windows, loaded))
+        Ok(SpanWindows {
+            older: older.map(|beside| windows_margin(&windows, beside)),
+            newer: newer.map(|beside| windows_margin(&windows, beside)),
+            needed: windows,
+        })
     }
 }
 
-/// The windows a lookup beside a read's own found, or none where what it reached does not read. A
-/// canceled read and a machine that refuses the work say nothing about what is saved, so they stay
-/// errors.
-fn windows_beside(
-    found: Result<Vec<Manifest>>,
-    operation: &Operation,
-) -> Result<Option<Vec<Manifest>>> {
+/// The windows of a span, those a read needs apart from those of each margin beside them, which
+/// is none where it was left out.
+struct SpanWindows {
+    needed: Vec<Manifest>,
+    older: Option<Vec<Manifest>>,
+    newer: Option<Vec<Manifest>>,
+}
+
+/// One window of a span about to be installed, with what the session knows of it.
+struct SpanWindow {
+    manifest: Manifest,
+    verified: AtomicBool,
+    wall: Option<TimeBounds>,
+}
+
+/// What a lookup or a read beside a read's own found, or none where what it reached does not
+/// read. A canceled read and a machine that refuses the work say nothing about what is saved, so
+/// they stay errors.
+fn windows_beside<T>(found: Result<T>, operation: &Operation) -> Result<Option<T>> {
     operation.check()?;
     match found {
         Err(Error::Io(error))
@@ -195,13 +202,22 @@ fn windows_beside(
     }
 }
 
-/// Adds to `windows` each window of `beside` it does not hold yet.
-fn windows_add(windows: &mut Vec<Manifest>, beside: Vec<Manifest>) {
-    for manifest in beside {
-        if !windows.contains(&manifest) {
-            windows.push(manifest);
-        }
-    }
+/// The windows of `beside` that `needed` does not hold.
+fn windows_margin(needed: &[Manifest], beside: Vec<Manifest>) -> Vec<Manifest> {
+    beside
+        .into_iter()
+        .filter(|manifest| !needed.contains(manifest))
+        .collect()
+}
+
+/// Orders `windows` by run and then publication, each window once, since one window can hold
+/// readings either side of what a read needs.
+fn windows_sorted<T>(windows: &mut Vec<T>, manifest: impl Fn(&T) -> &Manifest) {
+    windows.sort_by_key(|window| {
+        let manifest = manifest(window);
+        (manifest.identity.run.run.0, manifest.publication_first)
+    });
+    windows.dedup_by(|later, earlier| manifest(later) == manifest(earlier));
 }
 
 /// The clock range a context ending at `last_second` may read, its older tail included.
@@ -266,8 +282,8 @@ impl Session {
         }
 
         let span = span_loaded(last_second)?;
-        let (windows, loaded) = self.registered.windows(needed, span, &self.operation)?;
-        self.load_span_install(needed, loaded, windows)
+        let windows = self.registered.windows(needed, span, &self.operation)?;
+        self.load_span_install(needed, span, windows)
     }
 
     /// Whether the session lists the windows a context ending at `last_second` reads.
@@ -291,16 +307,46 @@ impl Session {
         }
     }
 
+    /// Installs the windows of `span`, each margin's left out of it where its windows' bounds do
+    /// not read, as where its lookup does not. Everything that can fail is read before any of the
+    /// session's state changes, so a failed load leaves the list, its bounds and the span as they
+    /// were.
     fn load_span_install(
         &mut self,
         needed: ContextRange,
         span: ContextRange,
-        windows: Vec<Manifest>,
+        windows: SpanWindows,
     ) -> Result<()> {
         let mut verified_before = self.verified_windows().0;
         verified_before.extend_from_slice(&self.earlier_verified.0);
-        let verified = verified_flags(&windows, &verified_before);
-        let wall_bounds = self.load_span_install_bounds(&windows, &verified)?;
+        let mut loaded = span;
+
+        let mut listed = self.load_span_install_bounds(windows.needed, &verified_before)?;
+        let older = windows
+            .older
+            .map(|older| self.load_span_install_bounds(older, &verified_before));
+        match windows_beside(older.transpose(), &self.operation)?.flatten() {
+            Some(older) => listed.extend(older),
+            None => loaded.first_ns = needed.first_ns,
+        }
+        let newer = windows
+            .newer
+            .map(|newer| self.load_span_install_bounds(newer, &verified_before));
+        match windows_beside(newer.transpose(), &self.operation)?.flatten() {
+            Some(newer) => listed.extend(newer),
+            None => loaded.end_ns = needed.end_ns,
+        }
+        windows_sorted(&mut listed, |window| &window.manifest);
+
+        let mut windows = Vec::with_capacity(listed.len());
+        let mut verified = Vec::with_capacity(listed.len());
+        let mut wall_bounds = Vec::with_capacity(listed.len());
+        for window in listed {
+            windows.push(window.manifest);
+            verified.push(window.verified);
+            wall_bounds.push(window.wall);
+        }
+
         let selected = self
             .selected
             .take()
@@ -315,26 +361,24 @@ impl Session {
         });
         self.forget_page_caches();
         self.forget_earlier_tail();
-        self.registered.span = Some(Span {
-            needed,
-            loaded: span,
-        });
+        self.registered.span = Some(Span { needed, loaded });
 
         Ok(())
     }
 
-    /// The wall-clock bounds of each window of a list about to be installed, read before any of
-    /// the session's state changes, so a failed read leaves the list and its bounds as they were.
-    /// The recording's ends and its count of readings with no clock come from the catalog, so a
+    /// Each window of `windows` with whether `verified_before` holds it unchanged and its
+    /// wall-clock bounds, which a window holding a reading of no clock takes from its ticks. The
+    /// recording's ends and its count of readings with no clock come from the catalog, so a
     /// window read here adds to neither.
     fn load_span_install_bounds(
         &self,
-        windows: &[Manifest],
-        verified: &[AtomicBool],
-    ) -> Result<Vec<Option<TimeBounds>>> {
+        windows: Vec<Manifest>,
+        verified_before: &[Manifest],
+    ) -> Result<Vec<SpanWindow>> {
+        let verified = verified_flags(&windows, verified_before);
         let reader = Reader {
-            windows,
-            verified,
+            windows: &windows,
+            verified: &verified,
             ..self.reader()
         };
         let mut wall_bounds = Vec::with_capacity(windows.len());
@@ -345,7 +389,16 @@ impl Session {
             });
         }
 
-        Ok(wall_bounds)
+        Ok(windows
+            .into_iter()
+            .zip(verified)
+            .zip(wall_bounds)
+            .map(|((manifest, verified), wall)| SpanWindow {
+                manifest,
+                verified,
+                wall,
+            })
+            .collect())
     }
 
     /// Whether the windows the session's span holds on disk are those it lists.
@@ -353,12 +406,15 @@ impl Session {
         let Some(span) = self.registered.span else {
             return Ok(self.registered.ends(&self.root, &self.operation)?.is_none());
         };
-
-        Ok(self
+        let found = self
             .registered
-            .windows(span.needed, span.loaded, &self.operation)?
-            .0
-            == self.windows)
+            .windows(span.needed, span.loaded, &self.operation)?;
+        let mut windows = found.needed;
+        windows.extend(found.older.into_iter().flatten());
+        windows.extend(found.newer.into_iter().flatten());
+        windows_sorted(&mut windows, |manifest| manifest);
+
+        Ok(windows == self.windows)
     }
 }
 
