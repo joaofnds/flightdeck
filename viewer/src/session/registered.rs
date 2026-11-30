@@ -131,45 +131,53 @@ impl Registered {
         })
     }
 
-    /// Lists the windows of the readings `span` holds, by run and then publication. A reading takes
-    /// its rates only from one a second before it, so the margin around what a read needs holds
-    /// every window those rates come from. Only the windows of `needed` are what a read asks for,
-    /// so damage in the margin leaves its windows unlisted and stops nothing, and a read that goes
-    /// on to reach them finds out then.
+    /// Lists the windows of the readings `span` holds, by run and then publication, with the range
+    /// they cover. A reading takes its rates only from one a second before it, so the margin
+    /// around what a read needs holds every window those rates come from. Only the windows of
+    /// `needed` are what a read asks for, so damage in a margin leaves that margin out of the
+    /// range and stops nothing, and a read that goes on to reach it lists it again and finds out
+    /// then.
     fn windows(
         &self,
         needed: ContextRange,
         span: ContextRange,
         operation: &Operation,
-    ) -> Result<Vec<Manifest>> {
+    ) -> Result<(Vec<Manifest>, ContextRange)> {
         let mut work = ReadWork::default();
         let mut windows = registered_retry(operation, || {
             self.catalog
                 .windows_in(needed.first_ns, needed.end_ns, &mut work)
         })?;
-        for (first_ns, end_ns) in [
-            (span.first_ns, needed.first_ns),
-            (needed.end_ns, span.end_ns),
-        ] {
-            let beside = registered_retry(operation, || {
-                self.catalog.windows_in(first_ns, end_ns, &mut work)
-            });
-            for manifest in windows_beside(beside, operation)? {
-                if !windows.contains(&manifest) {
-                    windows.push(manifest);
-                }
-            }
+        let mut loaded = span;
+        let older = registered_retry(operation, || {
+            self.catalog
+                .windows_in(span.first_ns, needed.first_ns, &mut work)
+        });
+        match windows_beside(older, operation)? {
+            Some(beside) => windows_add(&mut windows, beside),
+            None => loaded.first_ns = needed.first_ns,
+        }
+        let newer = registered_retry(operation, || {
+            self.catalog
+                .windows_in(needed.end_ns, span.end_ns, &mut work)
+        });
+        match windows_beside(newer, operation)? {
+            Some(beside) => windows_add(&mut windows, beside),
+            None => loaded.end_ns = needed.end_ns,
         }
         windows.sort_by_key(|manifest| (manifest.identity.run.run.0, manifest.publication_first));
 
-        Ok(windows)
+        Ok((windows, loaded))
     }
 }
 
-/// The windows a lookup beside a read's own found, none where what it reached does not read. A
+/// The windows a lookup beside a read's own found, or none where what it reached does not read. A
 /// canceled read and a machine that refuses the work say nothing about what is saved, so they stay
 /// errors.
-fn windows_beside(found: Result<Vec<Manifest>>, operation: &Operation) -> Result<Vec<Manifest>> {
+fn windows_beside(
+    found: Result<Vec<Manifest>>,
+    operation: &Operation,
+) -> Result<Option<Vec<Manifest>>> {
     operation.check()?;
     match found {
         Err(Error::Io(error))
@@ -181,9 +189,18 @@ fn windows_beside(found: Result<Vec<Manifest>>, operation: &Operation) -> Result
             collector::diagnostics::error(format_args!(
                 "saved window beside the read span left out: {error}"
             ));
-            Ok(Vec::new())
+            Ok(None)
         }
-        result => result,
+        result => result.map(Some),
+    }
+}
+
+/// Adds to `windows` each window of `beside` it does not hold yet.
+fn windows_add(windows: &mut Vec<Manifest>, beside: Vec<Manifest>) {
+    for manifest in beside {
+        if !windows.contains(&manifest) {
+            windows.push(manifest);
+        }
     }
 }
 
@@ -249,8 +266,8 @@ impl Session {
         }
 
         let span = span_loaded(last_second)?;
-        let windows = self.registered.windows(needed, span, &self.operation)?;
-        self.load_span_install(needed, span, windows)
+        let (windows, loaded) = self.registered.windows(needed, span, &self.operation)?;
+        self.load_span_install(needed, loaded, windows)
     }
 
     /// Whether the session lists the windows a context ending at `last_second` reads.
@@ -338,6 +355,7 @@ impl Session {
         Ok(self
             .registered
             .windows(span.needed, span.loaded, &self.operation)?
+            .0
             == self.windows)
     }
 }

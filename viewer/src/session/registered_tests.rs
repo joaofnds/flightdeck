@@ -303,6 +303,66 @@ fn registered_oldest_seal(root: &std::path::Path) -> PathBuf {
         .unwrap()
 }
 
+/// Saves a minute at each of `seconds`, each in a window of its own.
+fn registered_minutes_at(seconds: &[u64]) -> Fixture {
+    let mut fixture = Fixture::registered();
+    for second in seconds {
+        fixture.publish_with_system_rows(*second);
+        fixture.skip_run_ticks(59);
+    }
+    fixture.seal();
+    fixture
+}
+
+/// Damages the proof of `window` of the recording at `fixture`, which holds a reading at `second`.
+fn registered_damage(fixture: &Fixture, second: u64, window: u64) {
+    let mut session = Session::open(&fixture.root).unwrap();
+    session.select(second, 0).unwrap();
+    std::fs::write(registered_proof(&session, window), b"damage").unwrap();
+}
+
+#[test]
+fn a_healthy_second_beside_damage_reads_whichever_read_came_before_it() {
+    // Goal: a span never claims windows it left out, so a healthy reading beside damage stays
+    // readable rather than reading as nothing.
+    // Method: save minutes where the third falls in the margin of a read of the first, damage the
+    // third, select the first, and then the second.
+    let fixture = registered_minutes_at(&[
+        SECOND_FIRST,
+        SECOND_FIRST + 600,
+        SECOND_FIRST + 1200,
+        SECOND_FAR,
+    ]);
+    registered_damage(&fixture, SECOND_FIRST + 1200, 2);
+    let mut session = Session::open(&fixture.root).unwrap();
+    session.select(SECOND_FIRST, 0).unwrap();
+
+    let healthy = session.select(SECOND_FIRST + 600, 0).unwrap();
+
+    assert_eq!(healthy["selected"]["publication"], 2);
+}
+
+#[test]
+fn a_damaged_second_is_refused_whichever_read_came_before_it() {
+    // Goal: damage a read reaches is explicit, so it never reads as a second with no readings, and
+    // what a read answers does not follow what the session read before it.
+    // Method: save minutes where the third falls in the margin of a read of the first, damage the
+    // third, select the first, and then the third.
+    let fixture = registered_minutes_at(&[
+        SECOND_FIRST,
+        SECOND_FIRST + 600,
+        SECOND_FIRST + 700,
+        SECOND_FAR,
+    ]);
+    registered_damage(&fixture, SECOND_FIRST + 700, 2);
+    let mut session = Session::open(&fixture.root).unwrap();
+    session.select(SECOND_FIRST, 0).unwrap();
+
+    let damaged = session.select(SECOND_FIRST + 700, 0);
+
+    assert!(matches!(damaged, Err(Error::Io(error)) if error.kind() == ErrorKind::InvalidData));
+}
+
 #[test]
 fn a_span_that_fails_to_load_leaves_the_list_it_had() {
     // Goal: the windows, their bounds and the span change together, so a failed load leaves
