@@ -1,0 +1,31 @@
+//! A live session over a recording longer than the span of the clock its history lists.
+
+use super::identity_fixture::{Fixture, saved_commitment};
+use super::*;
+
+const SECOND_FIRST: u64 = 100_000;
+const SECOND_FAR: u64 = SECOND_FIRST + 100_000;
+
+#[test]
+fn a_saved_second_reads_through_damage_elsewhere_in_the_listed_span() {
+    // Goal: a failed check of the list leaves the reads it was guarding, as a failed saved read
+    // leaves the readings the ring holds.
+    // Method: save minutes in two hours, damage the newest, open before the damage, and select a
+    // second of the older one.
+    let fixture = {
+        let mut fixture = Fixture::registered();
+        fixture.publish_with_system_rows(SECOND_FIRST);
+        fixture.skip_run_ticks(59);
+        fixture.publish_with_system_rows(SECOND_FAR);
+        fixture.seal();
+        fixture
+    };
+    let mut live = LiveSession::open(&fixture.root).unwrap();
+    let run = fixture.writer.identity().unwrap();
+    std::fs::write(saved_commitment(&fixture.root, &run, 1), b"damage").unwrap();
+
+    let selected = live.select(SECOND_FIRST, 0).unwrap();
+
+    assert_eq!(selected["selected"]["publication"], 1);
+    assert!(live.catalog()["history_error"].is_string());
+}

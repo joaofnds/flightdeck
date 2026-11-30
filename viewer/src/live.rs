@@ -169,16 +169,27 @@ impl LiveSession {
     }
 
     /// Selects `second` with the context around it, after listing the saved minutes again where
-    /// the recording saved one since the session last listed them.
+    /// the recording saved one since the session last listed them. A listing that fails leaves the
+    /// minutes listed before, as a failed saved read leaves the readings the ring holds.
     pub fn select(&mut self, second: u64, alternative: usize) -> Result<Value> {
         self.selected = None;
         self.operation.check()?;
         select_time(second)?;
+        if let Err(error) = self.select_refresh() {
+            self.history_failure(error)?;
+        }
+
+        self.select_listed(second, alternative)
+    }
+
+    /// Lists the saved minutes again where the recording saved one since the session last listed
+    /// them.
+    fn select_refresh(&mut self) -> Result<()> {
         if self.select_refresh_due()? {
             self.refresh_history()?;
         }
 
-        self.select_listed(second, alternative)
+        Ok(())
     }
 
     /// Selects `second` with the context around it from the minutes the session lists, for a
@@ -1419,3 +1430,7 @@ mod tests {
 #[cfg(test)]
 #[path = "live_app_process_groups_history_tests.rs"]
 pub(crate) mod app_process_groups_history_tests;
+
+#[cfg(test)]
+#[path = "live_span_tests.rs"]
+mod span_tests;
