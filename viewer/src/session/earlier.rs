@@ -48,6 +48,9 @@ const _: () = {
     assert!(CONTEXT_AFTER_SECONDS < DETAIL_SECONDS);
     assert!(EARLIER_STRIDE_SECONDS > 0);
     assert!(JOIN_SECONDS < CHARTED_SECONDS);
+    // A session's span for `TailRange::context_last_second` reaches `LOADED_SECONDS` and the
+    // lead-in back from that second, which then holds the tail's first second.
+    assert!(CHARTED_SECONDS - 1 + EARLIER_SECONDS <= LOADED_SECONDS + LEAD_IN_SECONDS);
     assert!(LOADED_SECONDS + LEAD_IN_SECONDS <= 65_535);
     // A tail's first second is then a stretch's first, as its limit is, so the first reading of
     // a stretch inside a minute does not depend on where the tail starts.
