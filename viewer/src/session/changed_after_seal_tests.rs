@@ -300,6 +300,9 @@ a_changed_index_refuses! {
     a_changed_index_refuses_the_cpus: |root| {
         Session::open(root)?.reader().minute_cpus(0).map(drop)
     };
+    a_changed_index_refuses_the_processes: |root| {
+        Session::open(root).unwrap().reader().source(0, "processes").map(drop)
+    };
     a_changed_index_refuses_the_events: |root| {
         let manifest = Session::open(root)?.windows.remove(0);
         persistence::event_table::EventTable::open(root, &manifest).map(drop)
@@ -314,6 +317,61 @@ a_changed_index_refuses! {
                 refused => persistence::Error::Io(std::io::Error::other(format!("{refused:?}"))),
             })
     };
+}
+
+/// One test for each table the persister derives, read beside a minute whose event index changed.
+macro_rules! a_changed_index_refuses_the_derived {
+    ($($name:ident: $read:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a byte of a minute's event index changed after its seal refuses the read of
+            // each table the persister derived for that minute, with the refusal of a changed
+            // file.
+            // Method: seal a minute of usage with its derived tables, change one byte of its
+            // index, then read the table the case names through a session.
+            let mut fixture = crate::live::identity_fixture::Fixture::new();
+            fixture.publish_with_usage(1001, &app_history_usage());
+            fixture.publish_with_usage(1002, &app_history_usage());
+            fixture.seal_minute_derived(0, &persistence::sealed_apps::SealedApps::default());
+            sealed_byte_flip(&sealed_directory(&fixture.root, 0).join("events/index"));
+            let session = Session::open(&fixture.root).unwrap();
+            let range = super::ContextRange {
+                first_ns: 1000 * 1_000_000_000,
+                end_ns: 1003 * 1_000_000_000,
+            };
+            let read: fn(&Session, super::ContextRange) -> Result<(), persistence::Error> = $read;
+
+            let error = read(&session, range).unwrap_err();
+
+            assert!(refuses_as_changed(&error), "{error:?}");
+        }
+    )*};
+}
+
+a_changed_index_refuses_the_derived! {
+    a_changed_index_refuses_the_app_ranks: |session, range| {
+        session.visit_sealed_ranks(range, |_ranks| Ok(()))
+    };
+    a_changed_index_refuses_the_app_parts: |session, range| {
+        let kind = crate::live_app_response::KeyKind::Bundle;
+        session.visit_sealed_parts(range, kind, b"/Apps/Current.app", |_part| Ok(()))
+    };
+}
+
+#[test]
+fn a_changed_event_index_refuses_the_events_relation_as_changed() {
+    // Goal: an index changed after its seal, read through the events relation the session's
+    // queries take, is refused with the one refusal of a changed file, not an engine error.
+    // Method: select a second of the Fixture's sealed minute, change one byte of the minute's
+    // index, then page the minute's events through that session.
+    let fixture = saved_seconds();
+    let mut session = Session::open(&fixture.root).unwrap();
+    session.select(1005, 0).unwrap();
+    sealed_byte_flip(&sealed_directory(&fixture.root, 0).join("events/index"));
+
+    let error = session.page("events", 0).unwrap_err();
+
+    assert!(refuses_as_changed(&error), "{error:?}");
 }
 
 #[test]
