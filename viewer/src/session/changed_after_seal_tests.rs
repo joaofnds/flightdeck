@@ -104,17 +104,46 @@ fn app_history_usage() -> collector::processes::Usage {
     }
 }
 
+/// `frame` with each value of its column `name` ten times what the seal recorded.
+fn ten_times(mut frame: polars::prelude::DataFrame, name: &str) -> polars::prelude::DataFrame {
+    let values: Vec<Option<u64>> = frame
+        .column(name)
+        .unwrap()
+        .u64()
+        .unwrap()
+        .iter()
+        .map(|value| value.map(|value| value * 10))
+        .collect();
+    frame
+        .replace(name, polars::prelude::Column::new(name.into(), values))
+        .unwrap();
+    frame
+}
+
+/// Rewrites the sealed table `name` of the window in `directory` through `change`, and keeps the
+/// CRC its seal recorded, so every read meets readings that decode but that the seal never wrote.
+fn changed_after_seal_rewrite(
+    directory: &Path,
+    name: &str,
+    change: fn(polars::prelude::DataFrame) -> polars::prelude::DataFrame,
+) {
+    let proof = directory.join("metadata");
+    let recorded = std::fs::read(&proof).unwrap();
+    crate::recording::damage_table_file(&directory.join(name), change);
+    std::fs::write(&proof, recorded).unwrap();
+}
+
 /// One test for each table whose change a held second's App history meets.
 macro_rules! an_app_history_beside_a_changed_table {
-    ($($name:ident: $table:literal, $derive:expr;)*) => {$(
+    ($($name:ident: $table:literal, $derive:expr, $change:expr;)*) => {$(
         #[test]
         fn $name() {
             // Goal: an App history of a held second over a minute changed after its seal answers
-            // from the live context with the reason beside it, as for a saved minute that cannot
-            // be read, and never panics.
-            // Method: seal two minutes of usage, change one byte of the first minute's table the
-            // case names, hold a second of the second minute, whose context holds the first, and
-            // ask for an App's history.
+            // from the live context, taking no reading from the changed table, with the reason
+            // beside it, as for a saved minute that cannot be read, and never panics.
+            // Method: seal two minutes of usage, rewrite the first minute's table the case names
+            // with readings ten times larger under the CRC its seal recorded, hold a second of
+            // the second minute, whose context holds the first, and ask for an App's history.
             let mut fixture = crate::live::identity_fixture::Fixture::new();
             let usage = app_history_usage();
             fixture.publish_with_usage(1001, &usage);
@@ -130,8 +159,7 @@ macro_rules! an_app_history_beside_a_changed_table {
             }
             .write(&fixture.root)
             .unwrap();
-            let changed = sealed_directory(&fixture.root, 0);
-            sealed_byte_flip(&changed.join($table));
+            changed_after_seal_rewrite(&sealed_directory(&fixture.root, 0), $table, $change);
             let mut live = crate::LiveSession::open(&fixture.root).unwrap();
             live.select(1062, 0).unwrap();
 
@@ -140,6 +168,15 @@ macro_rules! an_app_history_beside_a_changed_table {
                 .unwrap();
 
             assert!(!history["selected"].is_null(), "{history}");
+            // Only the changed table holds a footprint ten times the usage's.
+            let changed = serde_json::json!(usage.footprint_bytes * 10);
+            let points = history["points"].as_array().unwrap();
+            assert!(
+                points
+                    .iter()
+                    .all(|point| point["footprint_bytes"]["known"] != changed),
+                "{history}"
+            );
             let error = history["restoration_error"].as_str().unwrap();
             assert!(error.contains("changed after it was sealed"), "{error}");
         }
@@ -148,9 +185,13 @@ macro_rules! an_app_history_beside_a_changed_table {
 
 an_app_history_beside_a_changed_table! {
     an_app_history_beside_a_changed_processes_table_says_why:
-        "processes.parquet", &crate::live::identity_fixture::Underived;
+        "processes.parquet",
+        &crate::live::identity_fixture::Underived,
+        |frame| ten_times(frame, "footprint_bytes");
     an_app_history_beside_changed_app_parts_says_why:
-        "app_parts.parquet", &persistence::sealed_apps::SealedApps::default();
+        "app_parts.parquet",
+        &persistence::sealed_apps::SealedApps::default(),
+        |frame| ten_times(frame, "app_footprint_bytes_known");
 }
 
 /// One test for each file of the newest minute whose change a restarted persister meets.
