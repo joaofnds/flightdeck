@@ -293,17 +293,7 @@ impl Store {
                 )
             })
             .and_then(|object| object.open_directory(metadata.child.name()))
-            .and_then(|raw| {
-                let ticks_crc = manifest.table_crc(crate::schema::Table::Ticks);
-                rows::observation_keys(
-                    &raw,
-                    metadata,
-                    ticks_crc,
-                    budget,
-                    &mut ReadWork::default(),
-                    None,
-                )
-            });
+            .and_then(|raw| retire_one_names_readings(&raw, metadata, manifest, budget, None));
         let mut names = match readings {
             Ok(readings) => readings,
             Err(error) if error.kind() == io::ErrorKind::NotFound || retire_one_damage(&error) => {
@@ -401,6 +391,26 @@ impl Held {
     fn keeps(&self, metadata: &CanonicalMetadata) -> bool {
         self.newest.contains(&metadata.transaction) || self.unread_runs.contains(&metadata.run)
     }
+}
+
+/// The names of the readings a window's ticks in `raw` hold, read against the CRC its seal
+/// recorded, so ticks that changed after the seal are refused before their footer is parsed.
+/// `work` counts what the read reads and decodes.
+pub(super) fn retire_one_names_readings(
+    raw: &PrivateDirectory,
+    metadata: &CanonicalMetadata,
+    manifest: &crate::Manifest,
+    budget: &Arc<ByteBudget>,
+    work: Option<&dyn crate::engine::RawTableWork>,
+) -> io::Result<Vec<(Namespace, CanonicalKey)>> {
+    rows::observation_keys(
+        raw,
+        metadata,
+        manifest.table_crc(crate::schema::Table::Ticks),
+        budget,
+        &mut ReadWork::default(),
+        work,
+    )
 }
 
 /// Whether a failure to read says the thing read is damaged, rather than that the read could not be

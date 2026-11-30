@@ -988,9 +988,9 @@ macro_rules! a_window_whose_ticks_changed_after_its_seal_goes_whole {
             // step, is refused where removal reads its ticks, before their footer is parsed and
             // decoding none of them, and goes whole, so no name of its readings is left in the
             // trees.
-            // Method: change the oldest of three windows' ticks as the case names, read them as
-            // removal does, counting what the read reads and decodes, remove that window, and
-            // list the names its readings hold in the trees and the clock's whole range.
+            // Method: change the oldest of three windows' ticks as the case names, read them
+            // through removal's own read, counting what it reads and decodes, remove that window,
+            // and list the names its readings hold in the trees and the clock's whole range.
             let mut fixture = Fixture::new(false);
             let store = retirement_store(&fixture);
             retirement_windows(&mut fixture, &store, 3);
@@ -1017,12 +1017,11 @@ macro_rules! a_window_whose_ticks_changed_after_its_seal_goes_whole {
             };
             let raw_work = RetirementRawWork::default();
 
-            let read = crate::canonical::rows::observation_keys(
+            let read = crate::store::retirement::retire_one_names_readings(
                 &PrivateDirectory::open(&raw).unwrap(),
                 &metadata,
-                manifest.table_crc(crate::schema::Table::Ticks),
+                manifest,
                 &budget,
-                &mut ReadWork::default(),
                 Some(&raw_work),
             );
             let removed = retirement_pass(
