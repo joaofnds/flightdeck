@@ -133,7 +133,7 @@ fn changed_after_seal_rewrite(
     std::fs::write(&proof, recorded).unwrap();
 }
 
-/// One test for each table whose change a held second's App history meets.
+/// One test for each change of a table that a held second's App history meets.
 macro_rules! an_app_history_beside_a_changed_table {
     ($($name:ident: $table:literal, $derive:expr, $change:expr;)*) => {$(
         #[test]
@@ -141,9 +141,9 @@ macro_rules! an_app_history_beside_a_changed_table {
             // Goal: an App history of a held second over a minute changed after its seal answers
             // from the live context, taking no reading from the changed table, with the reason
             // beside it, as for a saved minute that cannot be read, and never panics.
-            // Method: seal two minutes of usage, rewrite the first minute's table the case names
-            // with readings ten times larger under the CRC its seal recorded, hold a second of
-            // the second minute, whose context holds the first, and ask for an App's history.
+            // Method: seal two minutes of usage, change the first minute's table the case names
+            // as the case says, hold a second of the second minute, whose context holds the
+            // first, and ask for an App's history.
             let mut fixture = crate::live::identity_fixture::Fixture::new();
             let usage = app_history_usage();
             fixture.publish_with_usage(1001, &usage);
@@ -159,7 +159,8 @@ macro_rules! an_app_history_beside_a_changed_table {
             }
             .write(&fixture.root)
             .unwrap();
-            changed_after_seal_rewrite(&sealed_directory(&fixture.root, 0), $table, $change);
+            let change: fn(&Path, &str) = $change;
+            change(&sealed_directory(&fixture.root, 0), $table);
             let mut live = crate::LiveSession::open(&fixture.root).unwrap();
             live.select(1062, 0).unwrap();
 
@@ -168,9 +169,15 @@ macro_rules! an_app_history_beside_a_changed_table {
                 .unwrap();
 
             assert!(!history["selected"].is_null(), "{history}");
-            // Only the changed table holds a footprint ten times the usage's.
-            let changed = serde_json::json!(usage.footprint_bytes * 10);
             let points = history["points"].as_array().unwrap();
+            let seconds: Vec<_> = points
+                .iter()
+                .map(|point| point["observation"]["wall_ns"].as_str().unwrap())
+                .collect();
+            let context = ["1001000000000", "1002000000000", "1061000000000", "1062000000000"];
+            assert_eq!(seconds, context);
+            // Only a rewritten table holds a footprint ten times the usage's.
+            let changed = serde_json::json!(usage.footprint_bytes * 10);
             assert!(
                 points
                     .iter()
@@ -187,11 +194,28 @@ an_app_history_beside_a_changed_table! {
     an_app_history_beside_a_changed_processes_table_says_why:
         "processes.parquet",
         &crate::live::identity_fixture::Underived,
-        |frame| ten_times(frame, "footprint_bytes");
+        |directory, table| {
+            // Readings ten times larger, which decode, under the CRC the seal recorded.
+            changed_after_seal_rewrite(directory, table, |frame| {
+                ten_times(frame, "footprint_bytes")
+            });
+        };
     an_app_history_beside_changed_app_parts_says_why:
         "app_parts.parquet",
         &persistence::sealed_apps::SealedApps::default(),
-        |frame| ten_times(frame, "app_footprint_bytes_known");
+        |directory, table| {
+            changed_after_seal_rewrite(directory, table, |frame| {
+                ten_times(frame, "app_footprint_bytes_known")
+            });
+        };
+    an_app_history_beside_one_changed_byte_of_processes_says_why:
+        "processes.parquet",
+        &crate::live::identity_fixture::Underived,
+        |directory, table| sealed_byte_flip(&directory.join(table));
+    an_app_history_beside_one_changed_byte_of_app_parts_says_why:
+        "app_parts.parquet",
+        &persistence::sealed_apps::SealedApps::default(),
+        |directory, table| sealed_byte_flip(&directory.join(table));
 }
 
 /// One test for each file of the newest minute whose change a restarted persister meets.
