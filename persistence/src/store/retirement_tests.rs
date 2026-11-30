@@ -979,58 +979,92 @@ impl crate::engine::RawTableWork for RetirementRawWork {
     }
 }
 
-#[test]
-fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
-    // Goal: an expired window whose ticks changed after its seal, on a clock that did not step,
-    // is refused where removal reads its ticks, decoding none of them, and goes whole, so no name
-    // of its readings is left in the trees.
-    // Method: change one letter of the writer's name in the footer of the oldest of three
-    // windows' ticks, which a read that skipped the CRC would decode, read them as removal does,
-    // counting what the read reads and decodes, remove that window, and list the clock's whole
-    // range.
-    let mut fixture = Fixture::new(false);
-    let store = retirement_store(&fixture);
-    retirement_windows(&mut fixture, &store, 3);
-    let places = retirement_places(&fixture);
-    let catalog =
-        crate::canonical::catalog::Catalog::open(&fixture.root, &registration_budget()).unwrap();
-    let mut work = ReadWork::default();
-    let second_oldest = catalog.windows_of(&fixture.run, &mut work).unwrap()[1].publication_first;
-    let raw = retirement_raw_of(&fixture, places[0]);
-    let ticks = raw.join("ticks.parquet");
-    let mut bytes = fs::read(&ticks).unwrap();
-    let writer = bytes.windows(6).position(|name| name == b"Polars").unwrap();
-    bytes[writer] = b'p';
-    fs::write(&ticks, bytes).unwrap();
-    let metadata =
-        crate::canonical::CanonicalMetadata::read(&mut File::open(raw.join("metadata")).unwrap())
+/// One test for each change of a window's ticks that removal's read of them meets.
+macro_rules! a_window_whose_ticks_changed_after_its_seal_goes_whole {
+    ($($name:ident: $change:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: an expired window whose ticks changed after its seal, on a clock that did not
+            // step, is refused where removal reads its ticks, before their footer is parsed and
+            // decoding none of them, and goes whole, so no name of its readings is left in the
+            // trees.
+            // Method: change the oldest of three windows' ticks as the case names, read them as
+            // removal does, counting what the read reads and decodes, remove that window, and
+            // list the names its readings hold in the trees and the clock's whole range.
+            let mut fixture = Fixture::new(false);
+            let store = retirement_store(&fixture);
+            retirement_windows(&mut fixture, &store, 3);
+            let places = retirement_places(&fixture);
+            let budget = registration_budget();
+            let catalog = crate::canonical::catalog::Catalog::open(&fixture.root, &budget).unwrap();
+            let mut work = ReadWork::default();
+            let mut windows = catalog.windows_of(&fixture.run, &mut work).unwrap();
+            windows.sort_by_key(|window| window.publication_first);
+            let removed_window = windows.remove(0);
+            let second_oldest = windows[0].publication_first;
+            let raw = retirement_raw_of(&fixture, places[0]);
+            let ticks = raw.join("ticks.parquet");
+            let mut bytes = fs::read(&ticks).unwrap();
+            let change: fn(&mut Vec<u8>) = $change;
+            change(&mut bytes);
+            fs::write(&ticks, bytes).unwrap();
+            let metadata = crate::canonical::CanonicalMetadata::read(
+                &mut File::open(raw.join("metadata")).unwrap(),
+            )
             .unwrap();
-    let crate::canonical::metadata::Body::Ordinary(manifest) = &metadata.body else {
-        panic!("an ordinary window");
+            let crate::canonical::metadata::Body::Ordinary(manifest) = &metadata.body else {
+                panic!("an ordinary window");
+            };
+            let raw_work = RetirementRawWork::default();
+
+            let read = crate::canonical::rows::observation_keys(
+                &PrivateDirectory::open(&raw).unwrap(),
+                &metadata,
+                manifest.table_crc(crate::schema::Table::Ticks),
+                &budget,
+                &mut ReadWork::default(),
+                Some(&raw_work),
+            );
+            let removed = retirement_pass(
+                &fixture,
+                &store,
+                &[],
+                retirement_clock_keeping(places[1] + 1),
+            )
+            .unwrap();
+
+            assert!(raw_work.reads.get() > 0);
+            assert_eq!(raw_work.decodes.get(), 0);
+            assert!(matches!(&read, Err(error) if crate::engine::changed_after_seal(error)));
+            assert_eq!(removed, 1);
+            let root = PrivateDirectory::open(&fixture.root).unwrap();
+            let names = |window: &Manifest| {
+                crate::canonical::catalog::window_reading_names(
+                    &root,
+                    catalog.recording(),
+                    window,
+                    &budget,
+                )
+                .unwrap()
+            };
+            assert!(names(&removed_window).is_empty());
+            assert!(!names(&windows[0]).is_empty());
+            let oldest = catalog.oldest_known(&mut work).unwrap().unwrap();
+            assert_eq!(oldest.publication, second_oldest);
+            assert_eq!(catalog.windows_in(0, u64::MAX, &mut work).unwrap().len(), 2);
+        }
+    )*};
+}
+
+a_window_whose_ticks_changed_after_its_seal_goes_whole! {
+    a_window_whose_ticks_name_another_writer_goes_whole: |bytes| {
+        // The footer still parses and the ticks still decode, so only the CRC refuses them.
+        let writer = bytes.windows(6).position(|name| name == b"Polars").unwrap();
+        bytes[writer] = b'p';
     };
-    let raw_work = RetirementRawWork::default();
-
-    let read = crate::canonical::rows::observation_keys(
-        &PrivateDirectory::open(&raw).unwrap(),
-        &metadata,
-        manifest.table_crc(crate::schema::Table::Ticks),
-        &registration_budget(),
-        &mut ReadWork::default(),
-        Some(&raw_work),
-    );
-    let removed = retirement_pass(
-        &fixture,
-        &store,
-        &[],
-        retirement_clock_keeping(places[1] + 1),
-    )
-    .unwrap();
-
-    assert!(raw_work.reads.get() > 0);
-    assert_eq!(raw_work.decodes.get(), 0);
-    assert!(matches!(&read, Err(error) if crate::engine::changed_after_seal(error)));
-    assert_eq!(removed, 1);
-    let oldest = catalog.oldest_known(&mut work).unwrap().unwrap();
-    assert_eq!(oldest.publication, second_oldest);
-    assert_eq!(catalog.windows_in(0, u64::MAX, &mut work).unwrap().len(), 2);
+    a_window_whose_ticks_footer_lost_its_magic_goes_whole: |bytes| {
+        // The footer no longer parses, so the refusal is the CRC's only if it comes first.
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+    };
 }
