@@ -649,8 +649,8 @@ mod tests {
     #[test]
     fn detects_omitted_independent_event_identity() {
         // Goal: an event row gone from a saved window cannot pass independent source fidelity.
-        // Method: seal the window, whose proof records the CRC of each batch, then remove the
-        // row.
+        // Method: seal the window, whose proof counts its events, then remove the row and record
+        // the batch's new CRC, so the count rather than the CRC refuses it.
         let recording = Recording::new();
         let reference = recording.0.join("source.reference");
         let saved = recording.encode_identity(&reference, |_| {});
@@ -661,7 +661,8 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
+                Err(persistence::Error::Engine(error))
+                    if error.to_string().contains("event physical row count")
             ),
             "{result:?}"
         );
@@ -670,8 +671,8 @@ mod tests {
     #[test]
     fn detects_extra_independent_event_identity() {
         // Goal: an event row added to a saved window cannot pass independent source fidelity.
-        // Method: seal the window, whose proof records the CRC of each batch, then repeat a
-        // row.
+        // Method: seal the window, whose proof counts its events, then repeat a row and record
+        // the batch's new CRC, so the count rather than the CRC refuses it.
         let recording = Recording::new();
         let reference = recording.0.join("source.reference");
         let saved = recording.encode_identity(&reference, |_| {});
@@ -686,7 +687,8 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(persistence::Error::Io(error)) if persistence::changed_after_seal(error)
+                Err(persistence::Error::Engine(error))
+                    if error.to_string().contains("event physical row count")
             ),
             "{result:?}"
         );
@@ -1057,6 +1059,7 @@ mod tests {
         let mut frame = engine.query(selection).unwrap();
 
         write_table_file(&events, "0000.parquet", &mut frame);
+        persistence::canonical::ready_fixture::reseal(&events.join("0000.parquet")).unwrap();
     }
 
     fn write_table(

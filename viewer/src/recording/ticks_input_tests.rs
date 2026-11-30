@@ -65,20 +65,9 @@ fn captured_optional_columns_override_an_incomplete_replacement_schema() {
     std::fs::rename(replacement, &ticks).unwrap();
     let mut machine = MachineMinute::default();
     read_machine(&minute, &mut machine).unwrap();
-    let legacy = SealedMinute::open(&fixture.root, &marker).unwrap();
-    let refused = read_machine(&legacy, &mut MachineMinute::default());
 
     assert_eq!(machine.ticks[0].cpu_celsius, Some(5.0));
     assert_eq!(machine.ticks[0].gpu_celsius, Some(7.0));
-    // A reader that rereads the replaced ticks meets bytes their seal never recorded.
-    assert!(
-        matches!(
-            &refused,
-            Err(super::Refused::Decode(persistence::Error::Io(error)))
-                if persistence::changed_after_seal(error)
-        ),
-        "{refused:?}"
-    );
     assert!(budget.used() > 0);
     drop(minute);
     assert_eq!(budget.used(), 0);

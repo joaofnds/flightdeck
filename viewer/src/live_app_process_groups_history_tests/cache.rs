@@ -283,9 +283,9 @@ fn replacement_between_warm_observe_and_project_is_refused_after_projection() {
 }
 
 #[test]
-fn refuses_the_parts_of_a_window_whose_groups_were_replayed() {
-    // Goal: a window gives an App's groups from its parts or from a replay of its minute, never
-    // both, so parts that become readable while the groups are read are refused.
+fn refuses_parts_made_readable_while_a_windows_groups_are_read_as_changed() {
+    // Goal: a window's parts are the bytes their seal recorded throughout a read of its groups,
+    // so parts that become readable while the groups are read are refused as changed.
     // Method: seal two observations with their Apps' parts of a version the session does not
     // read, make those parts readable before the groups are projected, and ask for the groups.
     let mut cold = kept_cold();
@@ -316,10 +316,10 @@ fn refuses_the_parts_of_a_window_whose_groups_were_replayed() {
 }
 
 #[test]
-fn refuses_a_window_whose_parts_become_unreadable_while_its_groups_are_read() {
-    // Goal: a window chosen to give an App's groups from its parts gives them, so parts that
-    // become unreadable while the groups are read are refused, not read as groups with no
-    // members.
+fn refuses_parts_made_unreadable_while_a_windows_groups_are_read_as_changed() {
+    // Goal: a window's parts are the bytes their seal recorded throughout a read of its groups,
+    // so parts that become unreadable while the groups are read are refused as changed, not read
+    // as groups with no members.
     // Method: seal two observations with their Apps' parts, turn those parts to a version the
     // session does not read before the groups are projected, and ask for the groups.
     let mut cold = kept_cold();

@@ -366,8 +366,9 @@ fn batch_reads_the_facts_of_kept_windows_again_once_the_session_forgot_its_page_
 }
 
 #[test]
-fn batch_reads_again_the_facts_of_parts_rewritten_since_the_session_read_them() {
-    // Goal: the session's facts of a window's parts never outlive the file they came from.
+fn batch_refuses_parts_rewritten_since_the_session_read_them() {
+    // Goal: the session's facts of a window's parts never outlive the file they came from, so
+    // parts rewritten since it read them refuse the window rather than give the old facts.
     // Method: take the batch, rewrite each window's parts so their facts count one App more
     // than they keep, and take the batch again on the same session.
     let fixture = kept_fixture([true; 4]);

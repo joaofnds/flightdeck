@@ -581,7 +581,7 @@ fn store_129th_ordinary_splits_child_and_preserves_root_and_exact_latest_source(
 }
 
 #[test]
-fn origin_zero_survives_transport_loss_and_selected_canonical_window_validation() {
+fn origin_zero_survives_transport_loss() {
     // Goal: zero is present evidence that survives the slot's clear.
     // Method: persist origin0, clear authority without transport, read the frontier, and read
     // the origin words of the window's proof.
