@@ -402,9 +402,9 @@ does not show it has read what the fixture revealed. Keep the window uncovered t
 since a window macOS reports as not visible parks the Store and draws no frames to time.
 
 `profile-navigate ROUTE` opens the route as a sidebar click does and returns the first
-CPU frame after it that draws the Store's View on a live page drawn from it, the View it
-held at the click or a newer one, since opening a page builds no View, or that follows the
-page reader's next reply on any other page. `profile-range MINUTES` picks the range as the
+CPU frame after it that draws the Store's View on a live page drawn from it, the View the
+dashboard followed at the click or a newer one, since opening a page builds no View, or that
+follows the page reader's next reply on any other page. `profile-range MINUTES` picks the range as the
 range picker does and returns the first frame after it, on every page and with a second
 held, since the switch redraws the readings the page holds and asks the page reader for
 nothing. A sample whose `worker_requests` is zero and whose `store_version` equals the

@@ -100,7 +100,11 @@ parts and an index under the same canonical commit. Readers bind each opened par
 captured file identity before decoding, then validate row identity and provenance before
 exposing a budgeted frame. The seal records a CRC32C of each table, the event index and each event
 batch in the window's metadata, and every read of a sealed window checks a file's bytes against it
-before any parser sees them, refusing the window where they differ.
+before any parser sees them. A file that differs refuses the reads that take it, and a changed
+event index refuses the whole window. Two reads decode the file after the check from bytes read
+again, the persister's streaming read of one table and the app's cached scan of a table between
+its registration and a later query. Each compares the file's identity around the read, which
+shows a write through the file system but not a page the disk returns with other bytes.
 
 Recovery also preserves events whose observations have left the ring. Such rows retain
 their native identity and event number, with an explicitly unavailable publication. They
