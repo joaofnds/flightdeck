@@ -1413,12 +1413,13 @@ engine_reads_reports! {
     );
     engine_reads_reports_scan_sources: concat!("let sources = Scan", "Sources::Paths(paths);");
     engine_reads_reports_a_sql_context: concat!("let mut context = SQL", "Context::new();");
-    engine_reads_reports_the_crates_reader: concat!("use polars", "_parquet::read::read_metadata;");
+    engine_reads_reports_the_crates_reader:
+        concat!("use polars", "_parquet::", "read::read_metadata;");
     engine_reads_reports_the_arrow_reader:
         concat!("use polars", "_parquet::arrow::read::deserialize;");
     engine_reads_reports_a_grouped_import: concat!("use polars", "_parquet::{arrow::read, write};");
     engine_reads_reports_the_parquet_reader: concat!(
-        "let rows = polars", "_parquet::parquet::read::read_metadata(file)?;"
+        "let rows = polars", "_parquet::parquet::", "read::read_metadata(file)?;"
     );
 }
 
