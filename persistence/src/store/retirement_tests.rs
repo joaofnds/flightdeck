@@ -960,13 +960,34 @@ fn a_window_whose_ticks_are_gone_goes_whole() {
     assert_eq!(windows, 2);
 }
 
+/// The reads and decodes a table read attempts, counted for a test of what a refused read cost.
+#[derive(Default)]
+struct RetirementRawWork {
+    reads: std::cell::Cell<u64>,
+    decodes: std::cell::Cell<u64>,
+}
+
+impl crate::engine::RawTableWork for RetirementRawWork {
+    fn read_attempt(&self, _requested: usize) {
+        self.reads.set(self.reads.get() + 1);
+    }
+
+    fn seek_attempt(&self) {}
+
+    fn decode_attempt(&self, _mapped_bytes: u64) {
+        self.decodes.set(self.decodes.get() + 1);
+    }
+}
+
 #[test]
 fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
     // Goal: an expired window whose ticks changed after its seal, on a clock that did not step,
     // is refused where removal reads its ticks, decoding none of them, and goes whole, so no name
     // of its readings is left in the trees.
-    // Method: change one byte of the oldest of three windows' ticks in place, read them as
-    // removal does, remove that window, and list the clock's whole range.
+    // Method: change one letter of the writer's name in the footer of the oldest of three
+    // windows' ticks, which a read that skipped the CRC would decode, read them as removal does,
+    // counting what the read reads and decodes, remove that window, and list the clock's whole
+    // range.
     let mut fixture = Fixture::new(false);
     let store = retirement_store(&fixture);
     retirement_windows(&mut fixture, &store, 3);
@@ -978,8 +999,8 @@ fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
     let raw = retirement_raw_of(&fixture, places[0]);
     let ticks = raw.join("ticks.parquet");
     let mut bytes = fs::read(&ticks).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0x40;
+    let writer = bytes.windows(6).position(|name| name == b"Polars").unwrap();
+    bytes[writer] = b'p';
     fs::write(&ticks, bytes).unwrap();
     let metadata =
         crate::canonical::CanonicalMetadata::read(&mut File::open(raw.join("metadata")).unwrap())
@@ -987,15 +1008,15 @@ fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
     let crate::canonical::metadata::Body::Ordinary(manifest) = &metadata.body else {
         panic!("an ordinary window");
     };
-    let mut read_work = ReadWork::default();
+    let raw_work = RetirementRawWork::default();
 
     let read = crate::canonical::rows::observation_keys(
         &PrivateDirectory::open(&raw).unwrap(),
         &metadata,
         manifest.table_crc(crate::schema::Table::Ticks),
         &registration_budget(),
-        &mut read_work,
-        None,
+        &mut ReadWork::default(),
+        Some(&raw_work),
     );
     let removed = retirement_pass(
         &fixture,
@@ -1005,7 +1026,8 @@ fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
     )
     .unwrap();
 
-    // The refusal of changed bytes comes before admission parses the footer, so none decoded.
+    assert!(raw_work.reads.get() > 0);
+    assert_eq!(raw_work.decodes.get(), 0);
     assert!(matches!(&read, Err(error) if crate::engine::changed_after_seal(error)));
     assert_eq!(removed, 1);
     let oldest = catalog.oldest_known(&mut work).unwrap().unwrap();
