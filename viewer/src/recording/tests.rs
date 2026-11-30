@@ -1395,6 +1395,69 @@ fn sealed_events_minute() -> Fixture {
     sealed_events_minute_of(Fixture::new())
 }
 
+/// The store's read of the events of a sealed minute whose file `file` changed one byte after
+/// the seal: the minute opened for its processes, then its associated events.
+fn changed_events_associated(file: &str) -> Result<DataFrame, Refused> {
+    let fixture = sealed_recovered_events_minute();
+    let marker = fixture.marker(0);
+    let manifest = persistence::read_committed(&fixture.root, &marker).unwrap();
+    let path = fixture.root.join(&manifest.data_directory).join(file);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x40;
+    std::fs::write(&path, bytes).unwrap();
+    let budget = Arc::new(persistence::resources::ByteBudget::new(256 * 1024 * 1024));
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+
+    let minute = super::ScopedSealedMinute::open_processes_using(
+        &super::SealedSource {
+            root: &fixture.root,
+            marker: &marker,
+        },
+        &manifest,
+        &budget,
+        &operation,
+        &persistence::engine::AdmittedTable::from_file_budgeted,
+    )?;
+    super::events::associated(&minute)
+}
+
+#[test]
+fn the_stores_event_read_refuses_a_changed_batch_as_changed() {
+    // Goal: the store's read of a minute's events refuses a batch changed after its seal as the
+    // store's minute reads refuse a changed table, with no panic.
+    // Method: change one byte of a sealed minute's event batch and read its associated events.
+    let read = changed_events_associated("events/0000.parquet");
+
+    assert!(
+        matches!(
+            read,
+            Err(Refused::Input(
+                persistence::engine::AdmissionRefusal::ChangedAfterSeal
+            ))
+        ),
+        "{:?}",
+        read.err()
+    );
+}
+
+#[test]
+fn the_stores_event_read_refuses_a_changed_index_as_changed() {
+    // Goal: the store's read of a minute's events refuses an index changed after its seal at the
+    // minute's commitment, with the error a changed file is, and no panic.
+    // Method: change one byte of a sealed minute's event index and read its associated events.
+    let read = changed_events_associated("events/index");
+
+    assert!(
+        matches!(
+            &read,
+            Err(Refused::Commitment(error)) if persistence::changed_after_seal(error)
+        ),
+        "{:?}",
+        read.err()
+    );
+}
+
 fn sealed_recovered_events_minute() -> Fixture {
     sealed_recovered_events_minute_with(Fixture::publish)
 }
