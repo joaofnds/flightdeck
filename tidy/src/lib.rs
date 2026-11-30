@@ -1416,6 +1416,19 @@ engine_reads_reports! {
 }
 
 #[test]
+fn engine_reads_reports_a_read_in_a_file_beside_the_engine() {
+    // Goal: only the engine's own files may read, so a file whose name merely begins with the
+    // engine's fails the check.
+    // Method: apply the rule to a read in a file named after the engine beside it.
+    let text = format!("{}();\n", ENGINE_READS[0]);
+
+    assert_eq!(
+        engine_reads("persistence/src/engine_cache.rs", &text),
+        vec![1]
+    );
+}
+
+#[test]
 fn engine_reads_passes_the_parquet_writer() {
     // Goal: the encoder outside the engine may write Parquet through the crate's writer.
     // Method: apply the rule to an import of the writer in a file outside the engine.
@@ -1430,6 +1443,7 @@ fn engine_reads_passes_the_engine_and_test_files() {
     // Method: apply the rule to a read in the engine and in each kind of test file.
     let text = format!("{}();\n", ENGINE_READS[0]);
     for path in [
+        "persistence/src/engine.rs",
         "persistence/src/engine/scan.rs",
         "viewer/src/recording/table_input_tests.rs",
         "persistence/src/encoder/tests.rs",
@@ -1442,7 +1456,8 @@ fn engine_reads_passes_the_engine_and_test_files() {
 
 /// The line numbers of `text`, the file at `path`, that call a Polars read outside the engine.
 fn engine_reads(path: &str, text: &str) -> Vec<usize> {
-    if path.starts_with("persistence/src/engine") || test_file(path) {
+    let engine = path == "persistence/src/engine.rs" || path.starts_with("persistence/src/engine/");
+    if engine || test_file(path) {
         return Vec::new();
     }
     text.lines()
