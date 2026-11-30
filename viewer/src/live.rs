@@ -593,8 +593,9 @@ impl LiveSession {
                 &verified,
             )?;
 
-            if let Some(previous) = &self.history {
+            if let Some(previous) = &mut self.history {
                 if previous.windows == history.windows {
+                    previous.catalog_from(&history);
                     return Ok(());
                 }
             }

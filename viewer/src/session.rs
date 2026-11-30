@@ -347,6 +347,16 @@ impl Session {
         self.last
     }
 
+    /// Takes the recording's ends and its count of readings with no clock from `newer`, a session
+    /// that lists the same windows, so this one keeps what it read of them and states the
+    /// catalog as it is now.
+    pub(crate) fn catalog_from(&mut self, newer: &Session) {
+        assert_eq!(self.windows, newer.windows);
+        self.first = newer.first;
+        self.last = newer.last;
+        self.unknown = newer.unknown;
+    }
+
     #[must_use]
     pub fn catalog(&self) -> Value {
         json!({"path": self.root, "first_second": self.first, "last_second": self.last,

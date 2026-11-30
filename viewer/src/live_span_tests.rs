@@ -29,3 +29,24 @@ fn a_saved_second_reads_through_damage_elsewhere_in_the_listed_span() {
     assert_eq!(selected["selected"]["publication"], 1);
     assert!(live.catalog()["history_error"].is_string());
 }
+
+#[test]
+fn a_minute_with_no_clock_updates_a_list_it_does_not_change() {
+    // Goal: the recording's count and ends come from the catalog, so they stay current when the
+    // windows a session lists do not change.
+    // Method: save a minute with no clock, which no clock range lists, and refresh.
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(SECOND_FIRST);
+    fixture.seal();
+    let mut live = LiveSession::open(&fixture.root).unwrap();
+    fixture.skip_run_ticks(59);
+    fixture.publish_without_clock();
+    fixture.seal();
+
+    live.refresh_history().unwrap();
+
+    assert_eq!(
+        live.history.as_ref().unwrap().catalog()["unknown_clock_ticks"],
+        1
+    );
+}
