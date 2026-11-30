@@ -378,7 +378,7 @@ fn a_statement_over_registered_tables_plans() {
 }
 
 #[test]
-fn polars_dispatches_no_table_function_the_engine_does_not_name() {
+fn polars_dispatches_read_parquet_alone_of_the_names_the_engine_refuses() {
     // Goal: of the names the engine refuses, Polars dispatches read_parquet alone, and a name
     // outside them is no table function, so a feature change that compiles another in fails here.
     // Method: call each name with no arguments through a context of Polars' own, which tells a
