@@ -8,6 +8,7 @@ use crate::canonical::{
 };
 use crate::canonical::{insert, rows};
 use crate::resources::{ByteBudget, ByteReservation};
+use crate::schema::Table;
 use crate::transaction::normal::NormalState;
 use crate::transaction::{AttemptInput, AttemptOperation, CanonicalKind};
 use collector::recording::bootstrap::codec::{self, NamespaceState, Phase, SlotKind};
@@ -648,13 +649,8 @@ impl<'store> NormalPublication<'store> {
         let attempt = self.attempt.as_ref().ok_or_else(invalid)?;
         let metadata = self.metadata.as_ref().ok_or_else(invalid)?;
         let witness = self.witness.as_ref().ok_or_else(invalid)?;
-        let ordinary = matches!(metadata.body, Body::Ordinary(_));
-        let events = if ordinary {
-            self.work.canonical.namespace_attempts += 1;
-            Some(attempt.directory.open_directory("events")?)
-        } else {
-            None
-        };
+        let events =
+            events_directory(&attempt.directory, &metadata.body, &mut self.work.canonical)?;
         let directory = events.as_ref().unwrap_or(&attempt.directory);
         let domain = &metadata.loss.inherited;
         if self.inherited_rows.checked_add(domain.events)
@@ -667,9 +663,7 @@ impl<'store> NormalPublication<'store> {
 
         self.links.clear();
         if let Body::Ordinary(manifest) = &metadata.body {
-            let crc = self.validation_crc(|| {
-                recorded_table_crc(manifest, crate::schema::Table::Ticks.name())
-            })?;
+            let crc = self.validation_crc(|| recorded_table_crc(manifest, Table::Ticks.name()))?;
             self.links = rows::observation_keys(
                 &attempt.directory,
                 metadata,
@@ -685,7 +679,7 @@ impl<'store> NormalPublication<'store> {
             private::full_sync(&index_file)?;
             sync_directory(directory, &mut self.work)?;
         }
-        let namespace = if ordinary {
+        let namespace = if matches!(metadata.body, Body::Ordinary(_)) {
             Namespace::Ordinary
         } else {
             Namespace::Terminal
@@ -781,12 +775,8 @@ impl<'store> NormalPublication<'store> {
         let attempt = self.attempt.as_ref().ok_or_else(invalid)?;
         let metadata = self.metadata.as_ref().ok_or_else(invalid)?;
         let witness = self.witness.as_ref().ok_or_else(invalid)?;
-        let events_for_check = if matches!(metadata.body, Body::Ordinary(_)) {
-            self.work.canonical.namespace_attempts += 1;
-            Some(attempt.directory.open_directory("events")?)
-        } else {
-            None
-        };
+        let events_for_check =
+            events_directory(&attempt.directory, &metadata.body, &mut self.work.canonical)?;
         witness.directories(&attempt.directory, events_for_check.as_ref())?;
         drop(events_for_check);
         if let Body::Ordinary(manifest) = &metadata.body {
@@ -817,9 +807,8 @@ impl<'store> NormalPublication<'store> {
         let ordinary = matches!(metadata.body, Body::Ordinary(_));
         if let Body::Ordinary(manifest) = &metadata.body {
             if self.ticks.is_none() {
-                let crc = self.validation_crc(|| {
-                    recorded_table_crc(manifest, crate::schema::Table::Ticks.name())
-                })?;
+                let crc =
+                    self.validation_crc(|| recorded_table_crc(manifest, Table::Ticks.name()))?;
                 self.ticks = Some(rows::verify_ticks(
                     &attempt.directory,
                     metadata,
@@ -837,12 +826,8 @@ impl<'store> NormalPublication<'store> {
                 return Ok(true);
             }
         }
-        let events = if ordinary {
-            self.work.canonical.namespace_attempts += 1;
-            Some(attempt.directory.open_directory("events")?)
-        } else {
-            None
-        };
+        let events =
+            events_directory(&attempt.directory, &metadata.body, &mut self.work.canonical)?;
         let directory = events.as_ref().unwrap_or(&attempt.directory);
         if let Some(batch) = self.batches.get(self.batches_next) {
             let workspace = self
@@ -1804,6 +1789,20 @@ fn validate_metadata(metadata: &CanonicalMetadata, state: &NormalState) -> io::R
         }
     }
     metadata.validate()
+}
+/// The directory that holds an Ordinary minute's event batches, which other minutes keep beside
+/// their metadata.
+fn events_directory(
+    attempt: &PrivateDirectory,
+    body: &Body,
+    work: &mut ReadWork,
+) -> io::Result<Option<PrivateDirectory>> {
+    if let Body::Ordinary(_) = body {
+        work.namespace_attempts += 1;
+        Ok(Some(attempt.open_directory("events")?))
+    } else {
+        Ok(None)
+    }
 }
 /// The ledger as the work a table read counts, where a publication keeps one.
 fn raw_table_work(
