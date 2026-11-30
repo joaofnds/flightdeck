@@ -661,3 +661,48 @@ fn counter(engine: &Engine, relation: &str) -> u64 {
         .unwrap();
     Row::new(&frame, 0).unwrap().get::<u64>(0).unwrap()
 }
+
+#[test]
+fn refuses_a_cached_source_asked_for_with_another_crc_as_changed() {
+    // Goal: a source the cache holds, asked for again under a CRC other than the one its first
+    // read checked, is refused as changed after its seal rather than served unchecked.
+    // Method: link a real file under a second name, read it under its own CRC, and ask for the
+    // link under the CRC of other bytes.
+    let fixture = Fixture::new();
+    let engine = Engine::new();
+    let link = fixture.root.join("link.parquet");
+    std::fs::hard_link(&fixture.path, &link).unwrap();
+    let crc = super::crc32c(&std::fs::read(&fixture.path).unwrap());
+    engine
+        .parquet_source(&fixture.path, super::FileCrc::recorded(crc))
+        .unwrap();
+
+    let source = engine.parquet_source(&link, super::FileCrc::recorded(crc ^ 1));
+
+    assert!(
+        matches!(&source, Err(crate::Error::Io(error)) if super::changed_after_seal(error)),
+        "{source:?}"
+    );
+}
+
+#[test]
+fn refuses_a_streamed_table_whose_bytes_its_crc_does_not_record() {
+    // Goal: the streaming route, which keeps a table's file rather than a capture of it, refuses
+    // bytes other than those the seal's CRC records before it parses them.
+    // Method: stream a real file under the CRC of other bytes.
+    let fixture = Fixture::new();
+    let crc = super::crc32c(&std::fs::read(&fixture.path).unwrap());
+    let budget = std::sync::Arc::new(crate::resources::ByteBudget::new(1 << 28));
+
+    let table = super::AdmittedTable::from_file_streaming(
+        std::fs::File::open(&fixture.path).unwrap(),
+        super::FileCrc::recorded(crc ^ 1),
+        &budget,
+    );
+
+    assert!(
+        matches!(&table, Err(super::AdmissionRefusal::ChangedAfterSeal)),
+        "{:?}",
+        table.err()
+    );
+}

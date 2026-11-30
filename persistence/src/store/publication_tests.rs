@@ -627,6 +627,49 @@ fn origin_zero_survives_transport_loss() {
     assert_eq!(&original[200..208], &0u64.to_be_bytes());
 }
 #[test]
+fn a_resumed_seal_refuses_a_file_changed_since_its_crcs_were_recorded() {
+    // Goal: a seal resumed after its metadata recorded each file's CRC refuses a file whose bytes
+    // changed since, rather than linking a minute every read of which would refuse it.
+    // Method: seal a window to Ready, change one letter of the writer's name in its ticks' footer,
+    // which every read still decodes, reopen the store, and resume the seal to its end.
+    let mut fixture = Fixture::new(false);
+    let store = Store::open(&fixture.root).unwrap();
+    let attempt = store
+        .register_attempt(
+            &fixture.input(false),
+            &mut fixture.reader(),
+            &registration_budget(),
+        )
+        .unwrap();
+    let transaction = attempt.transaction();
+    let (_, attempt) = encode_original(attempt, &mut fixture, 1, &store);
+    let mut publication = attempt.normal_publication(&registration_budget()).unwrap();
+    advance_to_ready(&fixture, &mut publication);
+    drop(publication);
+    drop(store);
+    let ticks = fixture
+        .root
+        .join("data")
+        .join(collector::recording::identity_text(transaction).to_string())
+        .join("ready/ticks.parquet");
+    let mut bytes = fs::read(&ticks).unwrap();
+    let writer = bytes.windows(6).position(|name| name == b"Polars").unwrap();
+    bytes[writer] = b'p';
+    fs::write(&ticks, bytes).unwrap();
+    let store = Store::open(&fixture.root).unwrap();
+    let mut publication = store.resume_publication(&registration_budget()).unwrap();
+
+    let refused = (0..512)
+        .map(|_| bounded_publication_step(&mut publication))
+        .find(|step| !matches!(step, Ok(PublicationStep::Continue)));
+
+    let Some(Err(error)) = refused else {
+        panic!("the resumed seal went on: {refused:?}");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
 fn retained_ready_refuses_source_slot_prefix_mismatch_without_canonical_mutation() {
     // Goal: independently valid origin evidence cannot replace registered provenance.
     // Method: change only metadata origin after Ready and compare retained slot/root contents.

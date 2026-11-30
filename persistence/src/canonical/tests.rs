@@ -319,6 +319,62 @@ fn a_manifest_of_the_older_encoding_is_refused() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
+/// The bytes of an object of events' manifest of one batch, with the CRC of its batch.
+fn events_manifest_bytes() -> Vec<u8> {
+    let manifest = crate::event_recovery::Manifest {
+        recovery: crate::event_recovery::Recovery {
+            run: RunIdentity {
+                recording: Identity([1, 2]),
+                run: Identity([3, 4]),
+                boot: Identity([5, 6]),
+            },
+            events_first: 1,
+            events_end: 2,
+            rows: 1,
+            losses: crate::Losses {
+                publications: 1,
+                events: 0,
+                unknown: false,
+            },
+        },
+        identities: false,
+        batches: vec![crate::event_recovery::Batch {
+            first: 1,
+            end: 2,
+            rows: 1,
+        }],
+        crcs: vec![0xC0DE_0001],
+    };
+    let mut bytes = Vec::new();
+    manifest.write(&mut bytes).unwrap();
+
+    bytes
+}
+
+#[test]
+fn an_events_manifest_of_the_current_protocol_reads_back() {
+    // Goal: the refusal below turns on the protocol word and on nothing else.
+    // Method: read an object of events' manifest as it was written.
+    let bytes = events_manifest_bytes();
+
+    let manifest = crate::event_recovery::Manifest::read(&mut bytes.as_slice()).unwrap();
+
+    assert_eq!(manifest.crcs, [0xC0DE_0001]);
+}
+
+#[test]
+fn an_events_manifest_of_protocol_1_is_refused() {
+    // Goal: the protocol that recorded no CRC of an object's batches is no longer a way to read
+    // one.
+    // Method: write protocol 1 over the protocol word of a current manifest, and read it.
+    let mut bytes = events_manifest_bytes();
+    bytes[8..16].copy_from_slice(&1_u64.to_le_bytes());
+
+    let error = crate::event_recovery::Manifest::read(&mut bytes.as_slice()).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
 /// One test for each way a manifest's CRCs can fail to describe its files.
 macro_rules! manifest_crc_refusal {
     ($name:ident, $change:expr) => {

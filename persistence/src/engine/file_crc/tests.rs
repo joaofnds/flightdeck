@@ -1,4 +1,4 @@
-use super::{PIECE_BYTES, crc32c, crc32c_append, crc32c_of_file};
+use super::{PIECE_BYTES, crc32c, crc32c_append, crc32c_of_file, crc32c_of_file_pieces};
 
 /// One test for each of RFC 3720's CRC32C examples, B.4, and the check value of "123456789".
 macro_rules! crc32c_known_answer {
@@ -83,4 +83,17 @@ fn a_file_longer_than_one_piece_gives_the_crc_of_its_bytes() {
 
     std::fs::remove_file(&path).unwrap();
     assert_eq!(crc, crc32c(&bytes));
+}
+
+#[test]
+fn a_file_that_grows_while_its_crc_is_read_is_refused() {
+    // Goal: the read-back refuses a file that grew past the length it had when the read began,
+    // since its CRC would cover bytes the seal did not write.
+    // Method: read a file of ten bytes through a reader that fills every piece it is given, as
+    // one that grew does.
+    let mut piece = [0; 16];
+
+    let crc = crc32c_of_file_pieces(10, &mut piece, |piece, _offset| Ok(piece.len()));
+
+    assert_eq!(crc.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }

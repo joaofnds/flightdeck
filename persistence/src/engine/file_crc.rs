@@ -98,18 +98,32 @@ const PIECE_BYTES: usize = 64 * 1024;
 /// `budget` holds for the read.
 pub(crate) fn crc32c_of_file(file: &File, budget: &Arc<ByteBudget>) -> io::Result<u32> {
     let length = file.metadata()?.len();
-    let pieces_max = length.div_ceil(collector::u64_from_usize(PIECE_BYTES)) + 1;
     let _piece_reservation = budget
         .reserve(PIECE_BYTES)
         .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
     let mut piece = vec![0; PIECE_BYTES];
+
+    crc32c_of_file_pieces(length, &mut piece, |piece, offset| {
+        file.read_at(piece, offset)
+    })
+}
+
+/// The CRC32C of the `length` bytes `read_at` gives from offset zero, read through `piece`. A
+/// read past `length` is a file that grew while it was read, and is refused.
+fn crc32c_of_file_pieces(
+    length: u64,
+    piece: &mut [u8],
+    mut read_at: impl FnMut(&mut [u8], u64) -> io::Result<usize>,
+) -> io::Result<u32> {
+    assert!(!piece.is_empty());
+    let pieces_max = length.div_ceil(collector::u64_from_usize(piece.len())) + 1;
     let mut crc = 0;
     let mut offset = 0;
     for _piece in 0..pieces_max {
         if offset == length {
             return Ok(crc);
         }
-        let count = file.read_at(&mut piece, offset)?;
+        let count = read_at(piece, offset)?;
         if count == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
