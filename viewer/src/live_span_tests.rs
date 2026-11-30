@@ -81,3 +81,30 @@ fn a_refresh_keeps_what_a_read_verified_of_a_held_window() {
 
     assert!(refreshed.is_ok(), "{refreshed:?}");
 }
+
+#[test]
+fn a_tail_finds_a_reading_at_the_far_end_of_its_range() {
+    // Goal: what a span holds covers the whole of a context's older tail, so the tail does not
+    // depend on the read before it.
+    // Method: save a reading in the last seconds of a tail's range and a newer minute, open, and
+    // read the tail with no select before it.
+    let newest = SECOND_FIRST + 10_000;
+    let reading = newest - 4570;
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(reading);
+    fixture.seal();
+    fixture.skip_run_ticks(59);
+    fixture.publish_with_system_rows(newest);
+    fixture.seal();
+    let mut live = LiveSession::open(&fixture.root).unwrap();
+
+    let tail = live.earlier_context(newest - 915).unwrap();
+
+    let walls: Vec<u64> = tail["earlier_trends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point["wall_ns"].as_u64().unwrap() / NANOSECONDS_PER_SECOND)
+        .collect();
+    assert_eq!(walls, [reading]);
+}

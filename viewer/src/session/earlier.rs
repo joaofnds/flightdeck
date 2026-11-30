@@ -47,6 +47,7 @@ const _: () = {
     assert!(CHARTED_SECONDS < LOADED_SECONDS);
     assert!(CONTEXT_AFTER_SECONDS < DETAIL_SECONDS);
     assert!(EARLIER_STRIDE_SECONDS > 0);
+    assert!(JOIN_SECONDS < CHARTED_SECONDS);
     assert!(LOADED_SECONDS + LEAD_IN_SECONDS <= 65_535);
     // A tail's first second is then a stretch's first, as its limit is, so the first reading of
     // a stretch inside a minute does not depend on where the tail starts.
@@ -74,9 +75,11 @@ impl TailRange {
         }
     }
 
-    /// The last second of a context whose tail this could be, which a session's span must hold.
+    /// The last second of the oldest context whose tail this is, as `of_context` floors to a
+    /// stretch. A session's span for that context reaches back over the whole tail, and its
+    /// charted seconds begin at the limit, so the span holds the join as well.
     pub(crate) fn context_last_second(self) -> u64 {
-        self.join_second().saturating_add(CHARTED_SECONDS)
+        self.limit_second.saturating_add(CHARTED_SECONDS - 1)
     }
 
     /// Whether a minute whose readings lie within `bounds` holds a reading of the tail or of
