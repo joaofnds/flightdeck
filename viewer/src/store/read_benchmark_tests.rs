@@ -239,9 +239,15 @@ fn launching_costs_loaded(held: &mut Held) {
     time_charts(&view, &leading_apps(&view));
 }
 
-/// The minutes back from the newest whose seconds the case holds, each once, so the first second
-/// held of each is the first the store is asked for in that minute.
-const EARLIER_MINUTES_BACK: [usize; 6] = [2, 3, 5, 6, 8, 9];
+/// The minutes back from the newest sealed minute whose seconds the case holds, each once, so the
+/// first second held of each is the first the store is asked for in that minute. The store keeps
+/// `SECONDS_MAX` seconds in full detail, and a held second's charts reach
+/// `CHARTED_SECONDS - CONTEXT_AFTER_SECONDS - 1` seconds before it, so the store answers a hold
+/// up to 570 seconds before the newest second. A reference recording keeps the minute after its
+/// newest sealed minute in its ring, so the minute 7 back starts 539 seconds before the newest
+/// second and the minute 8 back is out of reach. The two oldest holds lie more than
+/// `CONTEXT_AFTER_SECONDS` back, so their contexts end before the newest second.
+const EARLIER_MINUTES_BACK: [usize; 6] = [2, 3, 4, 5, 6, 7];
 /// The seconds of an earlier minute the case holds after the first, one after another.
 const LATER_SECONDS: usize = 5;
 
@@ -296,9 +302,11 @@ fn holding_an_earlier_minute_costs() {
     time_context_histories("held earlier", &first_context.unwrap(), &app);
 }
 
-/// The minutes back from the newest whose first second the case holds while the launch fills in
-/// the processes of the minutes before the newest, which it fills from the oldest.
-const FILLING_MINUTES_BACK: [usize; 2] = [2, 9];
+/// The minutes back from the newest sealed minute whose first second the case holds while the
+/// launch fills in the processes of the minutes before the newest, which it fills from the
+/// oldest. The minute 7 back is the oldest within the store's reach, as `EARLIER_MINUTES_BACK`
+/// says.
+const FILLING_MINUTES_BACK: [usize; 2] = [2, 7];
 
 #[test]
 fn holding_during_the_fill_costs() {
