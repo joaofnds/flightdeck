@@ -370,7 +370,7 @@ pub(crate) fn read_error(error: AdmittedReadRefusal) -> io::Error {
 pub(crate) fn observation_keys(
     directory: &PrivateDirectory,
     metadata: &CanonicalMetadata,
-    ticks: FileCrc,
+    ticks_crc: FileCrc,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
@@ -378,7 +378,7 @@ pub(crate) fn observation_keys(
     let Body::Ordinary(manifest) = &metadata.body else {
         return Ok(Vec::new());
     };
-    let frame = tick_frame(directory, manifest, ticks, budget, work, raw_work)?;
+    let frame = tick_frame(directory, manifest, ticks_crc, budget, work, raw_work)?;
     verify_ticks_frame(&frame, metadata, manifest)?;
     let publications = tick_column(&frame, "publication")?;
     let clocks = tick_column(&frame, "wall_ns")?;

@@ -294,11 +294,11 @@ impl Store {
             })
             .and_then(|object| object.open_directory(metadata.child.name()))
             .and_then(|raw| {
-                let ticks = manifest.table_crc(crate::schema::Table::Ticks);
+                let ticks_crc = manifest.table_crc(crate::schema::Table::Ticks);
                 rows::observation_keys(
                     &raw,
                     metadata,
-                    ticks,
+                    ticks_crc,
                     budget,
                     &mut ReadWork::default(),
                     None,

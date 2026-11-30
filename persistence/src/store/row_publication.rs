@@ -573,7 +573,7 @@ impl<'store> RowPublication<'store> {
                 continue;
             }
             let mut metadata = self.build_metadata(candidate, publication_end, proved)?;
-            metadata.record_crcs(self.fragment_crcs(candidate)?);
+            metadata.record_crcs(self.prove_fragment_crcs(candidate)?);
             self.metadata.push(metadata);
         }
         if self
@@ -689,7 +689,7 @@ impl<'store> RowPublication<'store> {
     }
     /// The CRC of each batch the fragment `candidate` saves, read back after the sync that ended
     /// its admission, in the order its metadata lists them.
-    fn fragment_crcs(&mut self, candidate: usize) -> io::Result<Vec<u32>> {
+    fn prove_fragment_crcs(&mut self, candidate: usize) -> io::Result<Vec<u32>> {
         let inner = self.inner.as_mut().ok_or_else(invalid)?;
         let attempt = inner.attempt.as_ref().ok_or_else(invalid)?;
         let directory = Self::object(attempt, &mut inner.work)?
