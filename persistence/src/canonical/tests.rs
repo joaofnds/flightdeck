@@ -656,6 +656,139 @@ fn event_frame_of(associated: bool, number: u64) -> polars::prelude::DataFrame {
     )
     .unwrap()
 }
+/// One event in one batch, as a sealed object of events lists it.
+fn one_event_batch(rows: u64) -> crate::event_recovery::Batch {
+    crate::event_recovery::Batch {
+        first: 1,
+        end: rows + 1,
+        rows,
+    }
+}
+
+/// Reads `frame`, encoded as a sealed event batch, as the batch `batch` describes, under the
+/// CRC of its bytes, as each read of an object's events does.
+fn sealed_batch_read(
+    name: &str,
+    frame: &mut polars::prelude::DataFrame,
+    batch: &crate::event_recovery::Batch,
+    identities: bool,
+    associated: bool,
+) -> crate::Result<polars::prelude::DataFrame> {
+    let path = std::env::temp_dir().join(format!("sealed-batch-{name}-{}", std::process::id()));
+    crate::encoder::encode_write(frame, fs::File::create_new(&path).unwrap()).unwrap();
+    let crc = crate::engine::FileCrc::recorded(crate::engine::crc32c(&fs::read(&path).unwrap()));
+
+    let read = crate::event_recovery::read::read_batch_file(
+        fs::File::open(&path).unwrap(),
+        crc,
+        batch,
+        identities,
+        associated,
+        &budget(),
+    );
+
+    fs::remove_file(&path).unwrap();
+    read
+}
+
+#[test]
+fn a_terminal_batch_read_refuses_an_associated_row() {
+    // Goal: a terminal's batches hold only events no publication carried, so its read refuses a
+    // row a publication carried.
+    // Method: encode one associated event row as a sealed batch and read it as a terminal's.
+    let read = sealed_batch_read(
+        "terminal-associated",
+        &mut event_frame(true),
+        &one_event_batch(1),
+        false,
+        false,
+    );
+
+    assert!(
+        matches!(
+            &read,
+            Err(crate::Error::Bound("terminal associated observation"))
+        ),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn a_fragment_batch_read_keeps_an_associated_row() {
+    // Goal: the refusal above turns on the terminal's rule, since a fragment keeps the same row.
+    // Method: encode one associated event row as a sealed batch and read it as a fragment's.
+    let read = sealed_batch_read(
+        "fragment-associated",
+        &mut event_frame(true),
+        &one_event_batch(1),
+        false,
+        true,
+    );
+
+    assert_eq!(read.unwrap().height(), 1);
+}
+
+#[test]
+fn a_batch_read_refuses_an_unknown_event_kind() {
+    // Goal: a sealed batch's events carry the kinds a census knows, as the original census reads
+    // them, so a read refuses a kind it does not know.
+    // Method: encode one event row whose kind no census names, and read it as a terminal's.
+    let mut frame = event_frame(false);
+    frame
+        .with_column(polars::prelude::Column::new("kind".into(), [255_u8]))
+        .unwrap();
+
+    let read = sealed_batch_read(
+        "unknown-kind",
+        &mut frame,
+        &one_event_batch(1),
+        false,
+        false,
+    );
+
+    assert!(
+        matches!(&read, Err(crate::Error::Bound("event numeric semantics"))),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn a_captured_batch_read_keeps_rows_at_the_owned_byte_bound() {
+    // Goal: the refusal below turns on the bound on the bytes a captured batch's rows own, since
+    // a batch at the bound is kept.
+    // Method: encode the most rows a captured batch holds, their names at the bound, and read it
+    // as a terminal's.
+    let read = sealed_batch_read(
+        "owned-bytes-at-bound",
+        &mut crate::event_recovery::read::physical_captured_frame(0),
+        &one_event_batch(16_384),
+        true,
+        false,
+    );
+
+    assert_eq!(read.unwrap().height(), 16_384);
+}
+
+#[test]
+fn a_captured_batch_read_refuses_rows_past_the_owned_byte_bound() {
+    // Goal: a captured batch whose rows own more bytes than the bound is refused, so a seal's
+    // proof cannot carry a batch past it.
+    // Method: encode the most rows a captured batch holds, one name a byte past the bound, and
+    // read it as a terminal's.
+    let read = sealed_batch_read(
+        "owned-bytes-past-bound",
+        &mut crate::event_recovery::read::physical_captured_frame(1),
+        &one_event_batch(16_384),
+        true,
+        false,
+    );
+
+    assert!(
+        matches!(&read, Err(crate::Error::Bound("original payload"))),
+        "{read:?}"
+    );
+}
+
 fn ordinary(fixture: &Fixture) -> (CanonicalMetadata, PathBuf) {
     let mut metadata = fixture.metadata(CanonicalKind::Ordinary);
     metadata.canonical_origin = 13;
