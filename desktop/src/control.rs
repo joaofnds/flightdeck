@@ -262,7 +262,7 @@ fn profile_navigate(
     profile_enabled(dashboard.read(cx))?;
 
     Ok(dashboard.update(cx, |dashboard, cx| {
-        let before = dashboard.resume_begin_reading();
+        let before = dashboard.resume_begin_navigation();
 
         dashboard.navigate(route, cx);
         before

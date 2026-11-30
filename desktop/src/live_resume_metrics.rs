@@ -41,8 +41,11 @@ struct Checkpoint {
 /// What makes the first frame of an epoch fresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FreshCause {
-    /// Readings newer than the checkpoint's, as after a show or a page opened.
+    /// Readings newer than the checkpoint's, as after a show.
     Reading,
+    /// The readings the app held at the checkpoint, drawn on the page opened, which reads the
+    /// store's View it holds or its worker's next reading.
+    Navigation,
     /// The switch itself, which redraws the readings the page holds, as a picked range does.
     Switch,
     /// The held second's answered reading, as after a pick on a chart of the live Mac.
@@ -156,10 +159,18 @@ struct Frame {
 
 impl LiveDashboard {
     /// Starts a measurement epoch whose frame is fresh once the page holds readings newer than
-    /// it does now, as after a show or a page opened, and answers the epoch count before it.
+    /// it does now, as after a show, and answers the epoch count before it.
     pub(crate) fn resume_begin_reading(&mut self) -> u64 {
         let store_version = self.resume_store_version();
         self.resume_begin(store_version, FreshCause::Reading)
+    }
+
+    /// Starts a measurement epoch for a page about to open, whose frame is fresh once the page
+    /// draws the store's View it held at the start or a newer one, or once its worker answers,
+    /// and answers the epoch count before it.
+    pub(crate) fn resume_begin_navigation(&mut self) -> u64 {
+        let store_version = self.resume_store_version();
+        self.resume_begin(store_version, FreshCause::Navigation)
     }
 
     /// Starts a measurement epoch for a picked range, whose next frame is fresh since it redraws
@@ -246,10 +257,14 @@ impl LiveDashboard {
                 let Some(version) = self.resume_store_version() else {
                     return false;
                 };
-                return self.resume_metrics.started.as_ref().is_some_and(|started| {
-                    started
-                        .store_version
-                        .is_none_or(|previous| version > previous)
+                // A show is fresh only with a View the store built after it, while a page opened
+                // draws the View the store already held, since opening a page builds none.
+                return started.store_version.is_none_or(|previous| {
+                    if started.fresh_cause == FreshCause::Navigation {
+                        previous <= version
+                    } else {
+                        previous < version
+                    }
                 });
             }
         }
@@ -407,6 +422,43 @@ mod tests {
         let mut dashboard = page("cpu");
         assert!(dashboard.resume_metrics.enable());
 
+        dashboard.resume_begin_navigation();
+
+        assert!(!dashboard.resume_frame_ready());
+    }
+
+    #[gpui::test]
+    fn a_page_opened_from_a_page_the_view_draws_is_fresh_on_the_view_it_held(
+        cx: &mut TestAppContext,
+    ) {
+        // Goal: profile-navigate's frame between two pages the store's View draws is fresh once
+        // the page opened draws the View the store held at the input, since opening a page
+        // brings no newer View. Method: the Memory page follows a View of 9,999 and 10,000, the
+        // epoch profile-navigate begins, the GPU page opens and takes the worker's reading of
+        // the same seconds, then the readiness of the next frame.
+        let seconds = cpu_seconds(9_999..=10_000);
+        let dashboard = cx.new(|_| followed_page("memory", &seconds));
+
+        dashboard.update(cx, |dashboard, cx| {
+            assert!(dashboard.resume_metrics.enable());
+            dashboard.resume_begin_navigation();
+            dashboard.navigate("gpu", cx);
+            dashboard.accept(readings(&seconds));
+        });
+
+        assert!(dashboard.read_with(cx, |dashboard, _| dashboard.resume_frame_ready()));
+    }
+
+    #[test]
+    fn a_page_the_view_draws_shown_again_waits_for_a_newer_view() {
+        // Goal: an epoch begun as the window shows has its fresh frame on a page the store's View
+        // draws only once the page takes a View newer than the one it held at the show, unlike
+        // a page opened. Method: the Memory page follows a View of 9,999 and 10,000, the epoch a
+        // show begins, then the readiness of the next frame.
+        let seconds = cpu_seconds(9_999..=10_000);
+        let mut dashboard = followed_page("memory", &seconds);
+        assert!(dashboard.resume_metrics.enable());
+
         dashboard.resume_begin_reading();
 
         assert!(!dashboard.resume_frame_ready());
@@ -419,7 +471,7 @@ mod tests {
         // follows a View of 9,999 and 10,000, a resume begins as the window shows, then the page
         // takes a View of 10,001 and the readiness of the next frame.
         let seconds = cpu_seconds(9_999..=10_001);
-        let mut dashboard = followed_cpu_page(&seconds[..2]);
+        let mut dashboard = followed_page("cpu", &seconds[..2]);
         assert!(dashboard.resume_metrics.enable());
         dashboard.resume_begin_reading();
 
@@ -435,7 +487,7 @@ mod tests {
         // resume, but 10,001 holds no complete reading.
         let mut seconds = cpu_seconds(9_999..=10_000);
         seconds.push(reading_at(10_001, 0));
-        let mut dashboard = followed_cpu_page(&seconds[..2]);
+        let mut dashboard = followed_page("cpu", &seconds[..2]);
         assert!(dashboard.resume_metrics.enable());
         dashboard.resume_begin_reading();
 
@@ -504,10 +556,10 @@ mod tests {
         dashboard
     }
 
-    /// A CPU page that took the worker's reading of `seconds` and then the View of the same
-    /// seconds, its reader not yet resting.
-    fn followed_cpu_page(seconds: &[viewer::store::MachineSecond]) -> LiveDashboard {
-        let mut dashboard = page("cpu");
+    /// The page `route` that took the worker's reading of `seconds` and then the View of the
+    /// same seconds, its reader not yet resting.
+    fn followed_page(route: &str, seconds: &[viewer::store::MachineSecond]) -> LiveDashboard {
+        let mut dashboard = page(route);
         dashboard.accept(readings(seconds));
         dashboard.take_view(Arc::new(view(1, &[], seconds)));
         dashboard

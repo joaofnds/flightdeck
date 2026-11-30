@@ -583,7 +583,7 @@ impl ReferenceHarness {
         let held = if pending { second - 1 } else { second };
 
         let before = self.dashboard.update(&mut self.window, |dashboard, cx| {
-            let before = dashboard.resume_begin_reading();
+            let before = dashboard.resume_begin_navigation();
             dashboard.navigate(route, cx);
             before
         });
