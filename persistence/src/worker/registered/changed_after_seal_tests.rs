@@ -53,6 +53,7 @@ fn every_file_of_an_ordinary_minute_changed_after_its_seal_is_refused() {
         .iter()
         .filter(|table| crate::schema::DERIVED_TABLES.contains(&table.name));
     assert_eq!(derived.count(), crate::schema::DERIVED_TABLES.len());
+    assert!(manifest.event_batches > 0);
     let marker = crate::commitment_path(&root, &manifest);
 
     let mut misread = changed_after_seal_table_reads(&directory, &manifest, &budget);

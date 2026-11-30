@@ -10,9 +10,9 @@ use std::sync::Arc;
 use super::FileCRC;
 use crate::Result;
 
-/// A lazy scan of the Parquet file at `path`, mapped read-only, checked whole against its CRC
-/// where a seal recorded one before its footer is parsed, and scanned from that mapping, so
-/// Polars never reads the path again.
+/// A lazy scan of the Parquet file at `path`, mapped read-only, checked whole before its footer
+/// is parsed against the CRC a seal recorded where there is one, and scanned from that mapping,
+/// so Polars never reads the path again.
 pub fn scan(path: &Path, crc: FileCRC) -> Result<LazyFrame> {
     crate::work::ingestion::record_content(crate::work::ingestion::Kind::NativeScan, 0);
     let file = File::open(path)?;
