@@ -1116,7 +1116,7 @@ fn assert_exact_window(
             engine
                 .register_lazy(
                     table,
-                    crate::engine::scan(&file, crate::engine::FileCrc::attempt()).unwrap(),
+                    crate::engine::scan(&file, crate::engine::FileCRC::attempt()).unwrap(),
                 )
                 .unwrap();
             table.to_owned()

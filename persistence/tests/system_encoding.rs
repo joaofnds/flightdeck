@@ -361,7 +361,7 @@ mod tests {
             normalize(
                 &Engine::new(),
                 table,
-                TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+                TableSource::Parquet(&path, persistence::engine::FileCRC::unsealed()),
             )
             .unwrap()
         }

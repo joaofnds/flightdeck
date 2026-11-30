@@ -5,7 +5,7 @@ use collector::ring::RunIdentity;
 use polars::prelude::*;
 
 use super::{EventPage, Manifest};
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCrc};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCRC};
 use crate::event_observation::{BATCH_BYTES_MAX, BATCH_ROWS_MAX};
 use crate::resources::ByteBudget;
 use crate::{Error, Result};
@@ -122,7 +122,7 @@ fn read_batch(
 
 pub(crate) fn read_batch_file(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
@@ -132,7 +132,7 @@ pub(crate) fn read_batch_file(
 }
 pub(crate) fn read_batch_file_counted(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
@@ -148,7 +148,7 @@ pub(crate) fn read_batch_file_counted(
 }
 pub(crate) fn read_batch_file_with_work(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     batch: &super::Batch,
     identities: bool,
     associated: bool,
@@ -162,7 +162,7 @@ pub(crate) fn read_batch_file_with_work(
 
 fn decode_batch_file(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     identities: bool,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn crate::engine::RawTableWork>,
@@ -172,7 +172,7 @@ fn decode_batch_file(
 
 fn decode_batch_file_columns(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     identities: bool,
     numbers_only: bool,
     budget: &Arc<ByteBudget>,
@@ -229,7 +229,7 @@ fn decode_batch_file_columns(
 /// Derives an original batch extent from fully validated rows, independently of its ordinal/index.
 pub(crate) fn read_original_batch_file(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     identities: bool,
     associated: bool,
     budget: &Arc<ByteBudget>,
@@ -250,7 +250,7 @@ pub(crate) fn read_original_batch_file(
 /// an M5 Pro.
 pub(crate) fn read_original_batch_numbers(
     file: std::fs::File,
-    crc: FileCrc,
+    crc: FileCRC,
     identities: bool,
     budget: &Arc<ByteBudget>,
     decoded_bytes: &mut u64,

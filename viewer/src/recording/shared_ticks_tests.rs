@@ -221,7 +221,7 @@ fn shared_fixture() -> (Fixture, PathBuf) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

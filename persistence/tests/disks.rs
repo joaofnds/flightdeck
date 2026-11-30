@@ -235,7 +235,7 @@ mod tests {
             Table::Ticks,
             TableSource::Parquet(
                 &directory.0.join("ticks.parquet"),
-                persistence::engine::FileCrc::unsealed(),
+                persistence::engine::FileCRC::unsealed(),
             ),
         )
         .unwrap();

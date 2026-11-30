@@ -285,7 +285,7 @@ mod tests {
         let result = table_source(
             &tables,
             Table::Ticks,
-            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+            TableSource::Parquet(&path, persistence::engine::FileCRC::unsealed()),
         );
 
         assert!(
@@ -360,7 +360,7 @@ mod tests {
         let saved = table_source(
             &tables,
             Table::Ticks,
-            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+            TableSource::Parquet(&path, persistence::engine::FileCRC::unsealed()),
         )
         .unwrap();
 
@@ -416,7 +416,7 @@ mod tests {
         let normalized = table_source(
             &Tables::new(),
             Table::Ticks,
-            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+            TableSource::Parquet(&path, persistence::engine::FileCRC::unsealed()),
         )
         .unwrap();
         let expected = vec![AnyValue::Null; 12];

@@ -26,7 +26,7 @@ fn file_capture_refuses_a_source_changed_before_its_identity_check_finishes() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
 
     let result = super::capture_verified(&mut file, |file| {
-        let input = capture_budgeted(file, crate::engine::FileCrc::attempt(), size, &budget)?;
+        let input = capture_budgeted(file, crate::engine::FileCRC::attempt(), size, &budget)?;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&fixture.path)
@@ -117,7 +117,7 @@ fn retains_only_compressed_charge_until_the_final_input_owner_drops() {
     let (opened, admission_allocations) = allocation::observe(&budget, || {
         AdmittedFile::open_budgeted(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             1024 * 1024,
             &budget,
         )
@@ -165,7 +165,7 @@ fn destroys_malformed_parser_errors_and_input_before_releasing_their_charges() {
     let (result, observation) = allocation::observe(&budget, || {
         AdmittedFile::open_budgeted(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             1024 * 1024,
             &budget,
         )
@@ -238,7 +238,7 @@ fn preserves_static_bound_context_without_retaining_failed_input() {
 
     let result = AdmittedFile::open_budgeted(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
         &budget,
     );
@@ -261,7 +261,7 @@ fn preserves_open_failure_io_kind_and_raw_status() {
 
     let result = AdmittedFile::open_budgeted(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
         &budget,
     );
@@ -286,7 +286,7 @@ fn refuses_exhausted_shared_budget_before_allocating_or_reading_input() {
     let (result, observation) = allocation::observe(&budget, || {
         capture_budgeted(
             &mut reader,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             size,
             &budget,
         )
@@ -312,7 +312,7 @@ fn refuses_input_when_only_scratch_fits_before_allocating_or_reading() {
     let (result, observation) = allocation::observe(&budget, || {
         capture_budgeted(
             &mut reader,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             size,
             &budget,
         )

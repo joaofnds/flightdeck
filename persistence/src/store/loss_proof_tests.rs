@@ -729,7 +729,7 @@ fn terminal_rollover(captured: bool) {
     crate::encoder::encode_write(&mut frame, File::create(&output).unwrap()).unwrap();
     let actual = crate::event_recovery::read::read_batch_file(
         File::open(output).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,

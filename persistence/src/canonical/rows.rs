@@ -1,6 +1,6 @@
 use super::metadata::{Body, CanonicalMetadata};
 use super::tree::{CanonicalKey, Namespace, ReadWork, invalid};
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCrc};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, DecodeLimits, FileCRC};
 use crate::resources::{ByteBudget, ByteReservation};
 use collector::recording::private::PrivateDirectory;
 use collector::ring::RunIdentity;
@@ -84,7 +84,7 @@ pub(crate) struct TickSpan {
 pub(crate) struct BatchMode<'ticks> {
     pub associated: bool,
     pub ticks: Option<&'ticks [TickSpan]>,
-    pub crc: FileCrc,
+    pub crc: FileCRC,
 }
 pub(crate) fn admit_batch_file(
     file: File,
@@ -144,7 +144,7 @@ pub(crate) fn verify_ticks(
     directory: &PrivateDirectory,
     metadata: &CanonicalMetadata,
     manifest: &crate::Manifest,
-    crc: FileCrc,
+    crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
@@ -155,7 +155,7 @@ pub(crate) fn verify_ticks(
 fn tick_frame(
     directory: &PrivateDirectory,
     manifest: &crate::Manifest,
-    crc: FileCrc,
+    crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,
@@ -176,7 +176,7 @@ fn tick_frame(
 }
 pub(crate) fn admit_tick_file(
     file: File,
-    crc: FileCrc,
+    crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn crate::engine::RawTableWork>,
 ) -> io::Result<AdmittedTable> {
@@ -215,7 +215,7 @@ fn tick_columns(
 /// Footer admission can prove that a non-tick original contains no physical rows.
 pub(crate) fn zero_table_file(
     file: File,
-    crc: FileCrc,
+    crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
 ) -> io::Result<bool> {
@@ -226,7 +226,7 @@ pub(crate) fn zero_table_file(
 /// Proves absence of tick rows using the same physical/schema admission as canonical reads.
 pub(crate) fn zero_tick_file(
     file: File,
-    crc: FileCrc,
+    crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
 ) -> io::Result<bool> {
@@ -370,7 +370,7 @@ pub(crate) fn read_error(error: AdmittedReadRefusal) -> io::Error {
 pub(crate) fn observation_keys(
     directory: &PrivateDirectory,
     metadata: &CanonicalMetadata,
-    ticks_crc: FileCrc,
+    ticks_crc: FileCRC,
     budget: &Arc<ByteBudget>,
     work: &mut ReadWork,
     raw_work: Option<&dyn crate::engine::RawTableWork>,

@@ -22,7 +22,7 @@ pub(super) struct Sources {
 struct Source {
     fingerprint: Fingerprint,
     /// What the registration was checked against, which a later caller must name.
-    crc: Option<super::FileCrc>,
+    crc: Option<super::FileCRC>,
     event_budget: Option<Arc<ByteBudget>>,
     event_pin: Option<EventSourcePin>,
     alias: String,
@@ -58,7 +58,7 @@ impl Sources {
         &mut self,
         context: &mut SQLContext,
         path: &Path,
-        crc: super::FileCrc,
+        crc: super::FileCRC,
     ) -> Result<String> {
         assert!(self.entries.len() <= PARQUET_SOURCES_MAX);
         crate::query::validate_root(path)?;

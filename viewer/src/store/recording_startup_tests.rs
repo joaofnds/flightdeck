@@ -101,7 +101,7 @@ fn refuse_saved_load(fixture: &crate::live::identity_fixture::Fixture) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .with_column(lit(f64::NAN).alias("load_average_1"))
         .with_column(lit(Null {}).cast(DataType::Float64).alias("load_average_5"))
@@ -429,7 +429,7 @@ fn endpoint_fixture(count: u64, reversed: bool) -> crate::live::identity_fixture
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let row = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let row = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

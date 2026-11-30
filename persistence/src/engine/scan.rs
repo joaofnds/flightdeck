@@ -7,13 +7,13 @@ use polars::prelude::{LazyFrame, ParallelStrategy, ScanArgsParquet, ScanSources}
 use polars_buffer::Buffer;
 use std::sync::Arc;
 
-use super::FileCrc;
+use super::FileCRC;
 use crate::Result;
 
 /// A lazy scan of the Parquet file at `path`, mapped read-only, checked whole against its CRC
 /// where a seal recorded one before its footer is parsed, and scanned from that mapping, so
 /// Polars never reads the path again.
-pub fn scan(path: &Path, crc: FileCrc) -> Result<LazyFrame> {
+pub fn scan(path: &Path, crc: FileCRC) -> Result<LazyFrame> {
     crate::work::ingestion::record_content(crate::work::ingestion::Kind::NativeScan, 0);
     let file = File::open(path)?;
     let size = super::admitted_file::file_size(&file, super::admission::FILE_BYTES_MAX)?;

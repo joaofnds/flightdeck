@@ -755,7 +755,7 @@ fn captured_ordinary_preserves_actual_binary_program_and_event_bytes_after_slot_
             .unwrap()
             .open_file("0000.parquet")
             .unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 2,
@@ -1497,7 +1497,7 @@ fn native_publication_target(fixture: &Fixture, transaction: &str, boundary: &st
             let keys = crate::canonical::rows::observation_keys(
                 &directory,
                 &metadata,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &registration_budget(),
                 &mut ReadWork::default(),
                 None,
@@ -2319,7 +2319,7 @@ fn restarting_the_final_gate_plan_proves_prior_observation_links_before_mutation
     let keys = crate::canonical::rows::observation_keys(
         &directory,
         &metadata,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &registration_budget(),
         &mut ReadWork::default(),
         None,

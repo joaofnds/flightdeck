@@ -17,7 +17,7 @@ fn decodes_the_admitted_bytes_after_the_source_is_replaced() {
     let fixture = Fixture::new();
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -37,7 +37,7 @@ fn decodes_the_admitted_bytes_after_the_same_file_is_overwritten() {
     let fixture = Fixture::new();
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -60,7 +60,7 @@ fn decodes_separate_projections_from_one_admitted_file_after_removal() {
     write_frame(&fixture.path, &mut stored);
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -82,7 +82,7 @@ fn refuses_a_file_larger_than_its_compressed_byte_allowance() {
     let size = std::fs::metadata(&fixture.path).unwrap().len();
 
     let result =
-        super::AdmittedFile::open(&fixture.path, crate::engine::FileCrc::attempt(), size - 1);
+        super::AdmittedFile::open(&fixture.path, crate::engine::FileCRC::attempt(), size - 1);
 
     assert!(matches!(
         result,
@@ -102,7 +102,7 @@ fn refuses_an_invalid_footer_in_owned_bytes_before_decoding() {
 
     let result = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     );
 
@@ -119,7 +119,7 @@ fn refuses_duplicate_projection_columns() {
     let fixture = Fixture::new();
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -139,7 +139,7 @@ fn refuses_projection_names_longer_than_an_admitted_field_name() {
     let fixture = Fixture::new();
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -173,7 +173,7 @@ fn decodes_only_the_requested_columns_in_projection_order() {
     write_frame(&fixture.path, &mut stored);
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -202,7 +202,7 @@ fn does_not_decode_an_unrequested_damaged_column() {
 
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -211,7 +211,7 @@ fn does_not_decode_an_unrequested_damaged_column() {
 
     let admitted = super::AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -305,7 +305,7 @@ fn reads_only_stored_columns_under_hive_shaped_parent_directories() {
     let source = crate::query::table_source(
         &engine,
         crate::schema::Table::Fans,
-        crate::query::TableSource::Parquet(&fixture.path, crate::engine::FileCrc::attempt()),
+        crate::query::TableSource::Parquet(&fixture.path, crate::engine::FileCRC::attempt()),
     )
     .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {source}")).unwrap();
@@ -325,10 +325,10 @@ fn keeps_equal_file_names_as_distinct_saved_relations() {
     write_counter(&other, 19);
     let engine = Engine::new();
     let first = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let second = engine
-        .parquet_source(&other, crate::engine::FileCrc::attempt())
+        .parquet_source(&other, crate::engine::FileCRC::attempt())
         .unwrap();
 
     let frame = engine
@@ -350,18 +350,18 @@ fn rebinds_an_unchanged_source_with_the_same_alias_after_cache_eviction() {
     let fixture = Fixture::new();
     let engine = Engine::new();
     let original = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let sql = format!("SELECT * FROM {original}");
     for index in 0..PARQUET_SOURCES_MAX {
         engine
-            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .parquet_source(&fixture.copy(index), crate::engine::FileCRC::attempt())
             .unwrap();
     }
     assert!(engine.query(&sql).is_err());
 
     let rebound = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let frame = engine.query(&sql).unwrap();
 
@@ -376,24 +376,24 @@ fn retains_the_most_recently_used_source_when_the_cache_reaches_its_bound() {
     let fixture = Fixture::new();
     let engine = Engine::new();
     let first = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let oldest = engine
-        .parquet_source(&fixture.copy(0), crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.copy(0), crate::engine::FileCRC::attempt())
         .unwrap();
     for index in 1..PARQUET_SOURCES_MAX - 1 {
         engine
-            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .parquet_source(&fixture.copy(index), crate::engine::FileCRC::attempt())
             .unwrap();
     }
     engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
 
     engine
         .parquet_source(
             &fixture.copy(PARQUET_SOURCES_MAX),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
         )
         .unwrap();
 
@@ -408,14 +408,14 @@ fn changes_the_source_alias_when_a_file_is_replaced() {
     let fixture = Fixture::new();
     let engine = Engine::new();
     let first = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let replacement = fixture.root.join("replacement.parquet");
     write_counter(&replacement, 19);
     std::fs::rename(&replacement, &fixture.path).unwrap();
 
     let second = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {second}")).unwrap();
 
@@ -432,19 +432,19 @@ fn shares_one_immutable_registration_between_hard_links() {
     std::fs::hard_link(&fixture.path, &second).unwrap();
     let engine = Engine::new();
     let first = engine
-        .parquet_source(&fixture.path, crate::engine::FileCrc::attempt())
+        .parquet_source(&fixture.path, crate::engine::FileCRC::attempt())
         .unwrap();
     let linked = engine
-        .parquet_source(&second, crate::engine::FileCrc::attempt())
+        .parquet_source(&second, crate::engine::FileCRC::attempt())
         .unwrap();
     for index in 0..PARQUET_SOURCES_MAX - 1 {
         engine
-            .parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())
+            .parquet_source(&fixture.copy(index), crate::engine::FileCRC::attempt())
             .unwrap();
     }
 
     let retained = engine
-        .parquet_source(&second, crate::engine::FileCrc::attempt())
+        .parquet_source(&second, crate::engine::FileCRC::attempt())
         .unwrap();
     let frame = engine.query(&format!("SELECT * FROM {retained}")).unwrap();
 
@@ -464,12 +464,12 @@ fn refuses_a_redirected_plan_path_when_another_name_retains_the_original_file() 
     write_counter(&replacement, 19);
     let engine = Engine::new();
     engine
-        .parquet_source(&redirected, crate::engine::FileCrc::attempt())
+        .parquet_source(&redirected, crate::engine::FileCRC::attempt())
         .unwrap();
     std::fs::remove_file(&redirected).unwrap();
     std::os::unix::fs::symlink(&replacement, &redirected).unwrap();
 
-    let result = engine.parquet_source(&fixture.path, crate::engine::FileCrc::attempt());
+    let result = engine.parquet_source(&fixture.path, crate::engine::FileCRC::attempt());
 
     assert!(matches!(
         result,
@@ -491,13 +491,13 @@ fn derives_a_relation_once_while_its_unchanged_file_is_retained() {
 
     let first = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
     let second = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
@@ -521,7 +521,7 @@ fn derives_the_relation_again_when_a_file_is_replaced() {
     engine
         .parquet_relation(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             "counters",
             derive,
         )
@@ -533,7 +533,7 @@ fn derives_the_relation_again_when_a_file_is_replaced() {
     let relation = engine
         .parquet_relation(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             "counters",
             derive,
         )
@@ -558,7 +558,7 @@ fn derives_the_relation_again_for_another_table_kind() {
     engine
         .parquet_relation(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             "counters",
             derive,
         )
@@ -566,7 +566,7 @@ fn derives_the_relation_again_for_another_table_kind() {
     engine
         .parquet_relation(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             "gauges",
             derive,
         )
@@ -591,14 +591,14 @@ fn derives_the_relation_again_after_a_refused_derivation() {
     };
     let refused = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
 
     let accepted = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
@@ -622,7 +622,7 @@ fn derives_the_relation_again_after_its_derivation_evicts_the_file() {
         derivations.set(derivations.get() + 1);
         if derivations.get() == 1 {
             for index in 0..PARQUET_SOURCES_MAX {
-                engine.parquet_source(&fixture.copy(index), crate::engine::FileCrc::attempt())?;
+                engine.parquet_source(&fixture.copy(index), crate::engine::FileCRC::attempt())?;
             }
         }
         Ok(format!("(SELECT counter FROM {source})"))
@@ -630,7 +630,7 @@ fn derives_the_relation_again_after_its_derivation_evicts_the_file() {
     let evicted = engine
         .parquet_relation(
             &fixture.path,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             "counters",
             derive,
         )
@@ -638,13 +638,13 @@ fn derives_the_relation_again_after_its_derivation_evicts_the_file() {
 
     let rederived = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
     let retained = engine.parquet_relation(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         "counters",
         derive,
     );
@@ -674,10 +674,10 @@ fn refuses_a_cached_source_asked_for_with_another_crc_as_changed() {
     std::fs::hard_link(&fixture.path, &link).unwrap();
     let crc = super::crc32c(&std::fs::read(&fixture.path).unwrap());
     engine
-        .parquet_source(&fixture.path, super::FileCrc::recorded(crc))
+        .parquet_source(&fixture.path, super::FileCRC::recorded(crc))
         .unwrap();
 
-    let source = engine.parquet_source(&link, super::FileCrc::recorded(crc ^ 1));
+    let source = engine.parquet_source(&link, super::FileCRC::recorded(crc ^ 1));
 
     assert!(
         matches!(&source, Err(crate::Error::Io(error)) if super::changed_after_seal(error)),
@@ -696,7 +696,7 @@ fn refuses_a_streamed_table_whose_bytes_its_crc_does_not_record() {
 
     let table = super::AdmittedTable::from_file_streaming(
         std::fs::File::open(&fixture.path).unwrap(),
-        super::FileCrc::recorded(crc ^ 1),
+        super::FileCRC::recorded(crc ^ 1),
         &budget,
     );
 

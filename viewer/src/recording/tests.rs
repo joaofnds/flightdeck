@@ -1643,7 +1643,7 @@ fn replayed_frames(fixture: &Fixture) -> Vec<Frame> {
         table_source(
             &connection,
             table,
-            TableSource::Parquet(&path, persistence::engine::FileCrc::unsealed()),
+            TableSource::Parquet(&path, persistence::engine::FileCRC::unsealed()),
         )
         .unwrap()
     };
@@ -1762,7 +1762,7 @@ fn damage_table(fixture: &Fixture, name: &str, damage: fn(DataFrame) -> DataFram
 }
 
 pub(crate) fn damage_table_file(path: &std::path::Path, damage: fn(DataFrame) -> DataFrame) {
-    let frame = persistence::engine::scan(path, persistence::engine::FileCrc::unsealed())
+    let frame = persistence::engine::scan(path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

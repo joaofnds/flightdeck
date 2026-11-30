@@ -198,7 +198,7 @@ impl FiniteScratch {
             let mut decoded = 0;
             let result = crate::event_recovery::read::read_original_batch_file(
                 file.try_clone()?,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 captured,
                 true,
                 &self.budget,

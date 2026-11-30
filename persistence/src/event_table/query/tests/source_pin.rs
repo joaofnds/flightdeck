@@ -72,7 +72,7 @@ fn evict(engine: &Engine, fixture: &Fixture) {
         crate::encoder::encode_write(&mut frame, private::open_private_file(&path, true).unwrap())
             .unwrap();
         engine
-            .parquet_source(&path, crate::engine::FileCrc::attempt())
+            .parquet_source(&path, crate::engine::FileCRC::attempt())
             .unwrap();
     }
 }

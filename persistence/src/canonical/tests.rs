@@ -676,7 +676,7 @@ fn sealed_batch_read(
 ) -> crate::Result<polars::prelude::DataFrame> {
     let path = std::env::temp_dir().join(format!("sealed-batch-{name}-{}", std::process::id()));
     crate::encoder::encode_write(frame, fs::File::create_new(&path).unwrap()).unwrap();
-    let crc = crate::engine::FileCrc::recorded(crate::engine::crc32c(&fs::read(&path).unwrap()));
+    let crc = crate::engine::FileCRC::recorded(crate::engine::crc32c(&fs::read(&path).unwrap()));
 
     let read = crate::event_recovery::read::read_batch_file(
         fs::File::open(&path).unwrap(),

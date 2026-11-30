@@ -21,7 +21,7 @@ pub struct Second {
 #[derive(Clone, Copy)]
 pub enum TableSource<'a> {
     /// A saved table's file, and what a read checks its bytes against.
-    Parquet(&'a Path, crate::engine::FileCrc),
+    Parquet(&'a Path, crate::engine::FileCRC),
     Staged,
 }
 

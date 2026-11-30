@@ -670,7 +670,7 @@ impl<'store> NormalPublication<'store> {
             self.links = rows::observation_keys(
                 &attempt.directory,
                 metadata,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &self.budget,
                 &mut self.work.canonical,
                 raw_table_work(self.ledger.as_ref()),
@@ -793,7 +793,7 @@ impl<'store> NormalPublication<'store> {
                     validate_table(
                         &attempt.directory,
                         table,
-                        crate::engine::FileCrc::attempt(),
+                        crate::engine::FileCRC::attempt(),
                         &self.budget,
                         witness,
                         &mut self.work,
@@ -817,7 +817,7 @@ impl<'store> NormalPublication<'store> {
                     &attempt.directory,
                     metadata,
                     manifest,
-                    crate::engine::FileCrc::attempt(),
+                    crate::engine::FileCRC::attempt(),
                     &self.budget,
                     &mut self.work.canonical,
                     raw_table_work(self.ledger.as_ref()),
@@ -855,7 +855,7 @@ impl<'store> NormalPublication<'store> {
                 &rows::BatchMode {
                     associated: ordinary,
                     ticks: self.ticks.as_deref(),
-                    crc: crate::engine::FileCrc::attempt(),
+                    crc: crate::engine::FileCRC::attempt(),
                 },
                 &self.budget,
                 &mut self.work.canonical,
@@ -1791,7 +1791,7 @@ fn raw_table_work(
 fn validate_table(
     directory: &PrivateDirectory,
     expected: &crate::TableManifest,
-    crc: crate::engine::FileCrc,
+    crc: crate::engine::FileCRC,
     budget: &Arc<ByteBudget>,
     witness: &super::inventory::NormalInventory,
     work: &mut PublicationWork,

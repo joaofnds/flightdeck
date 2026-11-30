@@ -1900,7 +1900,7 @@ fn denied_history_check(root: &std::path::Path, budget: &Arc<viewer::store::Byte
     assert!(matches!(
         persistence::engine::AdmittedTable::from_file_budgeted(
             std::fs::File::open(processes).unwrap(),
-            persistence::engine::FileCrc::unsealed(),
+            persistence::engine::FileCRC::unsealed(),
             budget,
         ),
         Err(persistence::engine::AdmissionRefusal::Budget)

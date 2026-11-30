@@ -143,7 +143,7 @@ fn assert_captured_types(fixture: &Fixture) {
     let budget = std::sync::Arc::new(crate::resources::ByteBudget::new(64 * 1024 * 1024));
     let input = crate::engine::AdmittedTable::from_file_budgeted(
         std::fs::File::open(&fixture.path).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &budget,
     )
     .unwrap();
@@ -483,7 +483,7 @@ fn assert_arrow_refusal(probe: &ArrowProbe<'_>) {
         let engine = Engine::new();
 
         let result = engine
-            .parquet_source(&PathBuf::from(path), crate::engine::FileCrc::attempt())
+            .parquet_source(&PathBuf::from(path), crate::engine::FileCRC::attempt())
             .and_then(|source| engine.query(&format!("SELECT * FROM {source}")));
 
         assert!(matches!(
@@ -547,7 +547,7 @@ impl Fixture {
     fn counters(&self) -> [u64; 2] {
         let engine = Engine::new();
         let source = engine
-            .parquet_source(&self.path, crate::engine::FileCrc::attempt())
+            .parquet_source(&self.path, crate::engine::FileCRC::attempt())
             .unwrap();
         let frame = engine
             .query(&format!("SELECT counter FROM {source} ORDER BY counter"))
@@ -565,7 +565,7 @@ impl Fixture {
 
     fn query_result(&self) -> crate::Result<DataFrame> {
         let engine = Engine::new();
-        let source = engine.parquet_source(&self.path, crate::engine::FileCrc::attempt())?;
+        let source = engine.parquet_source(&self.path, crate::engine::FileCRC::attempt())?;
         engine.query(&format!("SELECT * FROM {source}"))
     }
 

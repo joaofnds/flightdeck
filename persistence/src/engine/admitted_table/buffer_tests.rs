@@ -16,7 +16,7 @@ fn buffer_wrapping_preserves_the_original_backing_and_identifies_native_wrappers
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let table = AdmittedTable::from_file_budgeted(
         File::open(&fixture.path).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &budget,
     )
     .unwrap();
@@ -64,7 +64,7 @@ fn lazy_clones_and_original_byte_slices_retain_the_compressed_charge() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let table = AdmittedTable::from_file_budgeted(
         File::open(&fixture.path).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &budget,
     )
     .unwrap();
@@ -121,7 +121,7 @@ fn copied_primitive_results_survive_final_input_and_name_owner_release() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let table = AdmittedTable::from_file_budgeted(
         File::open(&fixture.path).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &budget,
     )
     .unwrap();

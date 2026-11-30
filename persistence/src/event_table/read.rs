@@ -51,7 +51,7 @@ pub(super) fn capture(
     budget: &Arc<ByteBudget>,
     capture: impl FnOnce(
         std::fs::File,
-        crate::engine::FileCrc,
+        crate::engine::FileCRC,
         &Arc<ByteBudget>,
     ) -> std::result::Result<AdmittedTable, AdmissionRefusal>,
 ) -> std::result::Result<CapturedEventPart, AdmittedReadRefusal> {

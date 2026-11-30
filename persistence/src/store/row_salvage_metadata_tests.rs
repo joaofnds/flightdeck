@@ -232,7 +232,7 @@ fn second_oracle(
                     false,
                 )
                 .unwrap(),
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 batch,
                 captured,
                 true,
@@ -292,7 +292,7 @@ fn second_oracle_expected(
             false,
         )
         .unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,

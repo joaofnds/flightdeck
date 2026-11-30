@@ -57,7 +57,7 @@ fn a_window_keeps_every_app_of_each_observation_as_its_sample_gave_it() {
         .root
         .join(&window.data_directory)
         .join(format!("{APP_PARTS}.parquet"));
-    let plan = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed()).unwrap();
+    let plan = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed()).unwrap();
     let first = samples[0].selected.stamp.publication;
     let mut expected = AppMinute::default();
     for sample in &samples {
@@ -251,7 +251,7 @@ fn raw_tables(fixture: &Fixture) -> Vec<(String, DataFrame)> {
         }
         files.sort();
         for (name, path) in files {
-            let frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+            let frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
                 .unwrap()
                 .collect()
                 .unwrap();
@@ -1369,7 +1369,7 @@ fn kept_runs(session: &Session) -> Vec<(RowSeries, Vec<u64>)> {
         .root
         .join(&session.windows[0].data_directory)
         .join(format!("{APP_PARTS}.parquet"));
-    let frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

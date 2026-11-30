@@ -18,7 +18,7 @@ fn captured_part_refuses_a_factory_that_returns_another_files_bytes() {
         drop(file);
         AdmittedTable::from_file_budgeted(
             File::open(&copy).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             budget,
         )
     });

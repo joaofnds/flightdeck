@@ -241,7 +241,7 @@ impl<'store> OrdinaryRecovery<'store> {
         };
         let table = AdmittedTable::from_file_streaming_limited_counted(
             file,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &self.budget,
             &limits,
             &self.ledger,
@@ -302,7 +302,7 @@ impl<'store> OrdinaryRecovery<'store> {
     }
     /// Admits a table of the attempt, which no seal has recorded yet.
     fn step_table_admit(&self, file: std::fs::File) -> io::Result<AdmittedTable> {
-        let crc = crate::engine::FileCrc::attempt();
+        let crc = crate::engine::FileCRC::attempt();
         AdmittedTable::from_file_streaming_counted(file, crc, &self.budget, &self.ledger)
             .map_err(step_table_error)
     }
@@ -448,7 +448,7 @@ impl<'store> OrdinaryRecovery<'store> {
             let file = inventory.reopen_file(kind)?;
             let table = AdmittedTable::from_file_streaming_counted(
                 file,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &self.budget,
                 &self.ledger,
             )

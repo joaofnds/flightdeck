@@ -719,7 +719,7 @@ impl<'store> RowCandidates<'store> {
         let mut decoded = 0;
         let result = read::read_original_batch_file(
             file.try_clone()?,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             self.state.input.captured,
             true,
             &self.budget,
@@ -804,7 +804,7 @@ impl<'store> RowCandidates<'store> {
                 }
                 let pending = MergeBatch::read(
                     &file,
-                    crate::engine::FileCrc::attempt(),
+                    crate::engine::FileCRC::attempt(),
                     &Batch { first, end, rows },
                     &expected,
                     self.state.input.captured,
@@ -1004,7 +1004,7 @@ pub(super) fn write_batch(
             ledger.update(|work| work.inventory.raw_file_clones += 1);
             let result = read::read_batch_file_counted(
                 file.try_clone()?,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &batch,
                 captured,
                 true,

@@ -14,7 +14,7 @@ compile_error!("the CRC32C of a sealed minute's files needs the aarch64 CRC inst
 
 /// What a read of a saved file checks the file's bytes against before a parser sees them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileCrc(Check);
+pub struct FileCRC(Check);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Check {
@@ -25,7 +25,7 @@ enum Check {
     Attempt,
 }
 
-impl FileCrc {
+impl FileCRC {
     pub(crate) fn recorded(crc: u32) -> Self {
         Self(Check::Recorded(crc))
     }

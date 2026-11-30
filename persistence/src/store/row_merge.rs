@@ -76,7 +76,7 @@ pub(crate) struct MergeBatch {
 impl MergeBatch {
     pub(super) fn read(
         file: &std::fs::File,
-        crc: crate::engine::FileCrc,
+        crc: crate::engine::FileCRC,
         fact: &Batch,
         identity: &super::FileIdentity,
         captured: bool,
@@ -569,7 +569,7 @@ impl<'store> RowMerge<'store> {
             let mut decoded = 0;
             let result = read::read_batch_file_counted(
                 file,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &Batch { first, end, rows },
                 input.captured,
                 true,

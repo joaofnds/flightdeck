@@ -75,7 +75,7 @@ struct SourceFile {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum SourceFileKind {
-    Parquet(PathBuf, persistence::engine::FileCrc),
+    Parquet(PathBuf, persistence::engine::FileCRC),
     EventParts(persistence::engine::EventSourcePin),
 }
 
@@ -1041,7 +1041,7 @@ mod source_cache_tests {
             std::fs::copy(&path, &copied).unwrap();
             session
                 .connection
-                .parquet_source(&copied, persistence::engine::FileCrc::unsealed())
+                .parquet_source(&copied, persistence::engine::FileCRC::unsealed())
                 .unwrap();
         }
         assert!(session.connection.query(&sql).is_err());

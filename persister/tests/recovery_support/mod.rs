@@ -946,7 +946,7 @@ fn saved_query(path: &std::path::Path, sql: &str) -> polars::prelude::DataFrame 
     engine
         .register_lazy(
             "saved",
-            persistence::engine::scan(path, persistence::engine::FileCrc::unsealed()).unwrap(),
+            persistence::engine::scan(path, persistence::engine::FileCRC::unsealed()).unwrap(),
         )
         .unwrap();
 

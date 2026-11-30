@@ -157,7 +157,7 @@ fn capture_ticks(
     .unwrap();
     persistence::engine::AdmittedTable::from_file_budgeted(
         file,
-        persistence::engine::FileCrc::unsealed(),
+        persistence::engine::FileCRC::unsealed(),
         budget,
     )
 }

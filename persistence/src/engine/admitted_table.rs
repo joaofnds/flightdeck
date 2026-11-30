@@ -3,7 +3,7 @@ use std::io::{Cursor, Read, Seek};
 use std::sync::Arc;
 
 use super::sources::Fingerprint;
-use super::{AdmissionRefusal, AdmittedFile, FileCrc, admission, admitted_file, native_metadata};
+use super::{AdmissionRefusal, AdmittedFile, FileCRC, admission, admitted_file, native_metadata};
 use crate::resources::{ByteBudget, ByteReservation};
 use crate::{Error, Result};
 
@@ -93,14 +93,14 @@ impl AdmittedTable {
     /// Keeps an inspected descriptor and bounded footer instead of capturing the whole file.
     pub(crate) fn from_file_streaming(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
     ) -> std::result::Result<Self, AdmissionRefusal> {
         file_input::admit(file, crc, budget, None, None)
     }
     pub(crate) fn from_file_streaming_counted(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
         work: &dyn RawTableWork,
     ) -> std::result::Result<Self, AdmissionRefusal> {
@@ -108,7 +108,7 @@ impl AdmittedTable {
     }
     pub(crate) fn from_file_streaming_limited_counted(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
         limits: &DecodeLimits,
         work: &dyn RawTableWork,
@@ -190,7 +190,7 @@ impl AdmittedTable {
     /// Reserves before seeking or capturing. Native reads/results need separate accounting.
     pub fn from_file_budgeted(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
     ) -> std::result::Result<Self, AdmissionRefusal> {
         Self::from_file_limited(file, crc, budget, None, None)
@@ -198,7 +198,7 @@ impl AdmittedTable {
 
     pub fn from_file_budgeted_with_limits(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
         limits: &DecodeLimits,
     ) -> std::result::Result<Self, AdmissionRefusal> {
@@ -207,7 +207,7 @@ impl AdmittedTable {
 
     pub(crate) fn from_file_limited_counted(
         file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
         limits: &DecodeLimits,
         work: Option<&dyn RawTableWork>,
@@ -217,7 +217,7 @@ impl AdmittedTable {
 
     fn from_file_limited(
         mut file: File,
-        crc: FileCrc,
+        crc: FileCRC,
         budget: &Arc<ByteBudget>,
         limits: Option<&DecodeLimits>,
         work: Option<&dyn RawTableWork>,
@@ -311,12 +311,12 @@ impl AdmittedTable {
         size: u64,
         budget: &Arc<ByteBudget>,
     ) -> std::result::Result<Self, AdmissionRefusal> {
-        Self::from_reader_limited(file, FileCrc::attempt(), size, budget, None)
+        Self::from_reader_limited(file, FileCRC::attempt(), size, budget, None)
     }
 
     fn from_reader_limited(
         file: impl Read + Seek,
-        crc: FileCrc,
+        crc: FileCRC,
         size: u64,
         budget: &Arc<ByteBudget>,
         limits: Option<&DecodeLimits>,
@@ -432,7 +432,7 @@ impl AdmittedTable {
 
     fn from_reader_capture(
         mut file: impl Read + Seek,
-        crc: FileCrc,
+        crc: FileCRC,
         size: u64,
         input: ByteReservation,
         budget: &Arc<ByteBudget>,

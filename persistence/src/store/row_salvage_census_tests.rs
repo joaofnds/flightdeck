@@ -259,7 +259,7 @@ fn census_child_expected(
     crate::event_recovery::read::read_batch_file(
         private::open_private_file(&root.parent().unwrap().join("expected.parquet"), false)
             .unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,
@@ -350,7 +350,7 @@ fn census_bound_rows(
 ) {
     let actual = crate::event_recovery::read::read_batch_file(
         private::open_private_file(&object.join("fragment-0/0000.parquet"), false).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 3,

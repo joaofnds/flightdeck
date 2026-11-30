@@ -992,7 +992,7 @@ mod tests {
         selection: &str,
     ) {
         let original = directory.join(format!("{}.parquet", table.name()));
-        let types = persistence::engine::scan(&original, persistence::engine::FileCrc::unsealed())
+        let types = persistence::engine::scan(&original, persistence::engine::FileCRC::unsealed())
             .unwrap()
             .collect_schema()
             .unwrap();
@@ -1017,7 +1017,7 @@ mod tests {
         engine
             .register_lazy(
                 "source",
-                persistence::engine::scan(&original, persistence::engine::FileCrc::unsealed())
+                persistence::engine::scan(&original, persistence::engine::FileCRC::unsealed())
                     .unwrap(),
             )
             .unwrap();
@@ -1051,7 +1051,7 @@ mod tests {
                 "source",
                 persistence::engine::scan(
                     &events.join("0000.parquet"),
-                    persistence::engine::FileCrc::unsealed(),
+                    persistence::engine::FileCRC::unsealed(),
                 )
                 .unwrap(),
             )

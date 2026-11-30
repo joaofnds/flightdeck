@@ -217,7 +217,7 @@ fn metadata_census_expected(root: &Path, budget: &Arc<ByteBudget>) -> polars::pr
         .path();
     crate::event_recovery::read::read_batch_file(
         private::open_private_file(&object.join("pending/events/4095.parquet"), false).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &crate::event_recovery::Batch {
             first: 1,
             end: 130,

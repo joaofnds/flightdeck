@@ -52,7 +52,7 @@ struct TableInputs<'input> {
 
 pub(crate) type InputCapture<'input> = dyn Fn(
         std::fs::File,
-        persistence::engine::FileCrc,
+        persistence::engine::FileCRC,
         &std::sync::Arc<persistence::resources::ByteBudget>,
     ) -> Result<persistence::engine::AdmittedTable, persistence::engine::AdmissionRefusal>
     + Send

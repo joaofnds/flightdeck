@@ -966,7 +966,7 @@ mod tests {
                 let data = self.directory.join(&tick.minute.data_directory);
                 persistence::engine::scan(
                     &data.join(format!("{table}.parquet")),
-                    persistence::engine::FileCrc::unsealed(),
+                    persistence::engine::FileCRC::unsealed(),
                 )
                 .unwrap()
             };
@@ -1280,7 +1280,7 @@ mod tests {
 
     fn query(path: &Path, sql: &str) -> polars::prelude::DataFrame {
         query_frame(
-            persistence::engine::scan(path, persistence::engine::FileCrc::unsealed()).unwrap(),
+            persistence::engine::scan(path, persistence::engine::FileCRC::unsealed()).unwrap(),
             sql,
         )
     }

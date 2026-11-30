@@ -16,7 +16,7 @@ use persistence::{Result, WindowIdentity};
 pub(super) struct KeptWindow {
     pub window: usize,
     pub path: PathBuf,
-    pub crc: persistence::engine::FileCrc,
+    pub crc: persistence::engine::FileCRC,
     /// The source the facts of its observations were read from, which a later read of its
     /// parts reads too, so a file replaced since is refused.
     pub source: String,

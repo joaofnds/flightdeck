@@ -35,7 +35,7 @@ pub use admitted_table::{AdmittedColumns, AdmittedReadRefusal, AdmittedTable, De
 pub use cells::{Cells, FromCell, Row};
 pub use event_source::EventSourcePin;
 pub(crate) use file_crc::crc32c_of_file;
-pub use file_crc::{FileCrc, changed_after_seal, changed_after_seal_error, crc32c};
+pub use file_crc::{FileCRC, changed_after_seal, changed_after_seal_error, crc32c};
 pub use scan::scan;
 pub use sources::PARQUET_SOURCES_MAX;
 pub use startup::{THREAD_DEFAULTS, ThreadCounts, initialize_process, initialize_process_with};
@@ -107,7 +107,7 @@ impl Engine {
 
     /// Returns a stable SQL relation for one admitted immutable file, without Hive inference.
     /// The context retains at most 128 saved scan relations; call again before reusing old SQL.
-    pub fn parquet_source(&self, path: &Path, crc: FileCrc) -> Result<String> {
+    pub fn parquet_source(&self, path: &Path, crc: FileCRC) -> Result<String> {
         // Other context operations acquire no source lock, so this order cannot be reversed.
         let mut sources = self
             .sources
@@ -127,7 +127,7 @@ impl Engine {
     pub fn parquet_relation(
         &self,
         path: &Path,
-        crc: FileCrc,
+        crc: FileCRC,
         kind: &'static str,
         derive: impl FnOnce(&Self, &str) -> Result<String>,
     ) -> Result<String> {

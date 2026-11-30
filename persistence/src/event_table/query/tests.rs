@@ -332,7 +332,7 @@ fn keeps_result_buffers_charged_after_cache_eviction_and_rebinds_the_alias() {
         crate::encoder::encode_write(&mut frame, private::open_private_file(&path, true).unwrap())
             .unwrap();
         engine
-            .parquet_source(&path, crate::engine::FileCrc::attempt())
+            .parquet_source(&path, crate::engine::FileCRC::attempt())
             .unwrap();
     }
     assert!(

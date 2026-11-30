@@ -12,7 +12,7 @@ const BATCHES_MAX: usize = crate::event_recovery::metadata::BATCHES_MAX;
 const BYTES_MAX: usize = (HEADER_WORDS + BATCHES_MAX * 3) * 8;
 /// The index's bytes and batches read back, the CRC of each batch, and room for the rest.
 pub(crate) const WORKING_BYTES: usize =
-    2 * BYTES_MAX + 16 * 1024 + size_of::<crate::engine::FileCrc>() * BATCHES_MAX;
+    2 * BYTES_MAX + 16 * 1024 + size_of::<crate::engine::FileCRC>() * BATCHES_MAX;
 const MAGIC: u64 = u64::from_le_bytes(*b"FDEVTBL1");
 
 pub(crate) struct Index {

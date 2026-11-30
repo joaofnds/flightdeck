@@ -220,7 +220,7 @@ impl Fixture {
             persistence::schema::Table::Processes,
             persistence::query::TableSource::Parquet(
                 &path,
-                persistence::engine::FileCrc::unsealed(),
+                persistence::engine::FileCRC::unsealed(),
             ),
         )
         .unwrap();
@@ -260,7 +260,7 @@ impl Fixture {
         let ticks = connection
             .parquet_source(
                 &self.table("ticks"),
-                persistence::engine::FileCrc::unsealed(),
+                persistence::engine::FileCRC::unsealed(),
             )
             .unwrap();
         let frame = connection

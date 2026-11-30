@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::sync::Arc;
 
-use persistence::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, FileCrc};
+use persistence::engine::{AdmissionRefusal, AdmittedReadRefusal, AdmittedTable, FileCRC};
 use persistence::resources::ByteBudget;
 use polars::prelude::DataFrame;
 
@@ -104,7 +104,7 @@ impl<'input> SealedMinute<'input> {
         source: &SealedSource<'_>,
         budget: &Arc<ByteBudget>,
         operation: &Operation,
-        capture: impl FnOnce(File, FileCrc, &Arc<ByteBudget>) -> Captured,
+        capture: impl FnOnce(File, FileCRC, &Arc<ByteBudget>) -> Captured,
     ) -> Result<Self, Refused> {
         operation.check()?;
 
@@ -115,7 +115,7 @@ impl<'input> SealedMinute<'input> {
         mut self,
         budget: &Arc<ByteBudget>,
         operation: &Operation,
-        capture: impl FnOnce(File, FileCrc, &Arc<ByteBudget>) -> Captured,
+        capture: impl FnOnce(File, FileCRC, &Arc<ByteBudget>) -> Captured,
     ) -> Result<Self, Refused> {
         let _observation =
             persistence::work::ingestion::minute_source(&self.manifest, Some("ticks"));

@@ -21,7 +21,7 @@ fn a_small_projection_does_not_copy_the_captured_file_for_its_footer() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let admitted = AdmittedFile::open_budgeted(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
         &budget,
     )
@@ -47,7 +47,7 @@ fn a_large_footer_needs_neither_prefetch_nor_a_second_footer_buffer() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let admitted = AdmittedFile::open_budgeted(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
         &budget,
     )
@@ -74,7 +74,7 @@ fn schema_inference_does_not_copy_unused_file_metadata_values() {
     let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
     let admitted = AdmittedFile::open_budgeted(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
         &budget,
     )
@@ -128,7 +128,7 @@ fn schema_filter_preserves_the_last_valued_arrow_override_in_original_order() {
     });
     let admitted = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -156,7 +156,7 @@ fn string_results_survive_the_borrowed_footer_and_input_owners() {
     write_frame(&fixture.path, &mut expected.clone());
     let admitted = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -186,7 +186,7 @@ fn binary_results_survive_the_borrowed_footer_and_input_owners() {
     write_frame(&fixture.path, &mut expected.clone());
     let admitted = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -222,7 +222,7 @@ fn arrow_schema_precedence_is_preserved_over_unannotated_integer_storage() {
     });
     let overridden = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -235,7 +235,7 @@ fn arrow_schema_precedence_is_preserved_over_unannotated_integer_storage() {
     });
     let physical = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();
@@ -262,7 +262,7 @@ fn a_missing_column_error_outlives_the_metadata_and_input() {
     let fixture = Fixture::new();
     let admitted = AdmittedFile::open(
         &fixture.path,
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         1024 * 1024,
     )
     .unwrap();

@@ -49,7 +49,7 @@ fn admitted_app_parts_reuse_one_source_for_version_and_payload_after_replacement
     let legacy = SealedMinute::open(source.root, source.marker).unwrap();
     let mut expected = AppMinute::default();
     assert_eq!(read_apps(&legacy, &mut expected).unwrap(), AppParts::Read);
-    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .with_column((col("wall_ns") + lit(9_u64)).alias("wall_ns"))
         .collect()
@@ -131,7 +131,7 @@ fn incompatible_app_parts_version_skips_a_key_page_that_cannot_decode() {
     };
     let path = parts_path(&source);
     let version = persistence::app_tables::PARTS_VERSION + 1;
-    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .with_column(
             lit(version)
@@ -147,7 +147,7 @@ fn incompatible_app_parts_version_skips_a_key_page_that_cannot_decode() {
     let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
     let input = AdmittedTable::from_file_budgeted(
         std::fs::File::open(&path).unwrap(),
-        persistence::engine::FileCrc::unsealed(),
+        persistence::engine::FileCRC::unsealed(),
         &budget,
     )
     .unwrap();

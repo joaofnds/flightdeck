@@ -64,7 +64,7 @@ impl ReadyWindow {
                 Vec::new(),
             )
         } else {
-            let mut ordered = crate::engine::scan(&single, crate::engine::FileCrc::attempt())?
+            let mut ordered = crate::engine::scan(&single, crate::engine::FileCRC::attempt())?
                 .sort(["event"], SortMultipleOptions::new())
                 .collect()?;
             crate::encoder::encode_write(

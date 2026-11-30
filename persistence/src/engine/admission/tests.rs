@@ -61,7 +61,7 @@ impl Drop for Directory {
 
 /// Admits the file at `path` as the engine's scan of a saved file does, through its mapping.
 pub(super) fn validate(path: &Path) -> crate::Result<()> {
-    crate::engine::scan(path, crate::engine::FileCrc::attempt()).map(drop)
+    crate::engine::scan(path, crate::engine::FileCRC::attempt()).map(drop)
 }
 
 #[test]

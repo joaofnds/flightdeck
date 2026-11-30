@@ -459,7 +459,7 @@ impl<'store> RowPublication<'store> {
                     .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
                 let frame = read::read_batch_file_counted(
                     file.try_clone()?,
-                    crate::engine::FileCrc::attempt(),
+                    crate::engine::FileCRC::attempt(),
                     &Batch {
                         first,
                         end,
@@ -1119,7 +1119,7 @@ impl<'store> RowPublication<'store> {
                 .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
             read::read_original_batch_file(
                 file.try_clone()?,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 inner.state.input.captured,
                 true,
                 &self.budget,
@@ -1130,7 +1130,7 @@ impl<'store> RowPublication<'store> {
         self.original = Some(
             super::super::row_merge::MergeBatch::read(
                 file,
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 &fact,
                 &identity,
                 inner.state.input.captured,
@@ -1277,7 +1277,7 @@ impl<'store> RowPublication<'store> {
             self.comparison = Some(
                 read::read_batch_file_counted(
                     directory.open_file(&crate::event_recovery::batch_name(ordinal))?,
-                    crate::engine::FileCrc::attempt(),
+                    crate::engine::FileCRC::attempt(),
                     fact,
                     attempt.input.captured,
                     true,

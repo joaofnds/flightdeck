@@ -19,7 +19,7 @@ fn insufficient_metadata_room_refuses_before_any_native_allocation() {
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
         let table = AdmittedTable::from_file_budgeted(
             File::open(&fixture.path).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &budget,
         )
         .unwrap();
@@ -47,7 +47,7 @@ fn metadata_charge_precedes_native_requests_and_ends_after_metadata_destruction(
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
         let table = AdmittedTable::from_file_budgeted(
             File::open(&fixture.path).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &budget,
         )
         .unwrap();
@@ -84,7 +84,7 @@ fn native_metadata_failure_drops_its_rich_message_before_releasing_the_lease() {
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
         let table = AdmittedTable::from_file_budgeted(
             File::open(&fixture.path).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &budget,
         )
         .unwrap();

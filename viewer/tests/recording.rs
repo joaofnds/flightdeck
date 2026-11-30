@@ -47,7 +47,7 @@ mod tests {
                     "source",
                     scan(
                         &directory.join("processes.parquet"),
-                        persistence::engine::FileCrc::unsealed(),
+                        persistence::engine::FileCRC::unsealed(),
                     )
                     .unwrap(),
                 )

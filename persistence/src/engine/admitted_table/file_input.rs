@@ -21,7 +21,7 @@ pub(super) struct FileInput {
 }
 pub(super) fn admit(
     mut file: File,
-    crc: crate::engine::FileCrc,
+    crc: crate::engine::FileCRC,
     budget: &Arc<ByteBudget>,
     work: Option<&dyn RawTableWork>,
     limits: Option<&super::DecodeLimits>,
@@ -87,7 +87,7 @@ pub(super) fn admit(
 /// Checks a recorded file once, before its footer is parsed. Each later read checks the file's
 /// identity around it, so a write through the file system after this check refuses the read.
 fn admit_check(
-    crc: crate::engine::FileCrc,
+    crc: crate::engine::FileCRC,
     file: &File,
     budget: &Arc<ByteBudget>,
 ) -> std::result::Result<(), AdmissionRefusal> {
@@ -258,7 +258,7 @@ mod tests {
         let budget = Arc::new(ByteBudget::new(64 * 1024 * 1024));
         let table = AdmittedTable::from_file_streaming(
             File::open(&fixture.path).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &budget,
         )
         .unwrap();

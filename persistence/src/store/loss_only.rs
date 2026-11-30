@@ -654,14 +654,14 @@ impl<'store> LossPublication<'store> {
                 let empty = if name == "ticks.parquet" {
                     rows::zero_tick_file(
                         file,
-                        crate::engine::FileCrc::attempt(),
+                        crate::engine::FileCRC::attempt(),
                         &self.inner.budget,
                         &mut self.inner.work.canonical,
                     )?
                 } else {
                     rows::zero_table_file(
                         file,
-                        crate::engine::FileCrc::attempt(),
+                        crate::engine::FileCRC::attempt(),
                         &self.inner.budget,
                         &mut self.inner.work.canonical,
                     )?
@@ -1363,14 +1363,14 @@ fn cleanup_admit(
     let empty = if name == "ticks.parquet" {
         rows::zero_tick_file(
             file.try_clone()?,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             admission.budget,
             &mut work.canonical,
         )?
     } else {
         rows::zero_table_file(
             file.try_clone()?,
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             admission.budget,
             &mut work.canonical,
         )?

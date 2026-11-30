@@ -49,7 +49,7 @@ fn rewrite(path: &Path, mutate: impl FnOnce(&mut DataFrame)) {
     let budget = registration_budget();
     let table = crate::engine::AdmittedTable::from_file_budgeted(
         File::open(path).unwrap(),
-        crate::engine::FileCrc::attempt(),
+        crate::engine::FileCRC::attempt(),
         &budget,
     )
     .unwrap();

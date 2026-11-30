@@ -1256,7 +1256,7 @@ mod tests {
             engine
                 .register_lazy(
                     "ticks",
-                    persistence::engine::scan(&data, persistence::engine::FileCrc::unsealed())
+                    persistence::engine::scan(&data, persistence::engine::FileCRC::unsealed())
                         .unwrap(),
                 )
                 .unwrap();

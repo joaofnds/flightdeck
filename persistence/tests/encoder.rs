@@ -233,7 +233,7 @@ mod tests {
                 .collect::<Schema>();
             let path = directory.0.join(format!("{}.parquet", table.name()));
 
-            let actual = scan(&path, persistence::engine::FileCrc::unsealed())
+            let actual = scan(&path, persistence::engine::FileCRC::unsealed())
                 .unwrap()
                 .collect_schema()
                 .unwrap();
@@ -390,7 +390,7 @@ mod tests {
         engine
             .register_lazy(
                 "saved",
-                scan(&path, persistence::engine::FileCrc::unsealed()).unwrap(),
+                scan(&path, persistence::engine::FileCRC::unsealed()).unwrap(),
             )
             .unwrap();
 

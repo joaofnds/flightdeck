@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use polars::prelude::DataFrame;
 
-use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, EventSourcePin, FileCrc};
+use crate::engine::{AdmissionRefusal, AdmittedReadRefusal, EventSourcePin, FileCRC};
 use crate::resources::{ByteBudget, ByteReservation};
 use crate::{Error, Manifest, Result};
 
@@ -20,7 +20,7 @@ pub struct EventTable {
     rows: u64,
     index: index::Index,
     /// The CRC the seal recorded of each batch, in the order of the index's batches.
-    crcs: Vec<FileCrc>,
+    crcs: Vec<FileCRC>,
     budget: Arc<ByteBudget>,
     pin: EventSourcePin,
     _reservation: ByteReservation,
@@ -28,7 +28,7 @@ pub struct EventTable {
 
 pub struct EventPart {
     path: PathBuf,
-    crc: FileCrc,
+    crc: FileCRC,
     rows: u64,
     events: Range<u64>,
     identities: bool,
@@ -162,7 +162,7 @@ impl EventPart {
         budget: &Arc<ByteBudget>,
         capture: impl FnOnce(
             std::fs::File,
-            FileCrc,
+            FileCRC,
             &Arc<ByteBudget>,
         )
             -> std::result::Result<crate::engine::AdmittedTable, AdmissionRefusal>,

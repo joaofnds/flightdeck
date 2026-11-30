@@ -286,7 +286,7 @@ fn saved_computer_labels_keep_the_legacy_text_domain_through_the_store_loader() 
         .join(manifest.data_directory)
         .join("ticks.parquet");
     let model = "m".repeat(65);
-    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut changed = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .with_column(lit(model.clone()).alias("machine_model"))
         .with_column(lit("").alias("machine_chip"))
@@ -409,7 +409,7 @@ fn terminal_bound_rows(
     oversized_publication: u64,
 ) -> polars::prelude::DataFrame {
     use polars::prelude::{IntoLazy, col, lit, when};
-    let original = persistence::engine::scan(processes, persistence::engine::FileCrc::unsealed())
+    let original = persistence::engine::scan(processes, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -555,7 +555,7 @@ fn prepare_changed_ticks(source: &crate::recording::SealedSource<'_>) -> std::pa
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap()
@@ -1071,7 +1071,7 @@ fn events_loader_make_ungrouped(source: &crate::recording::SealedSource<'_>) {
         .root
         .join(manifest.data_directory)
         .join("processes.parquet");
-    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut frame = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .with_columns([
             when(col("pid").eq(lit(1_i32)))
@@ -1101,7 +1101,7 @@ fn events_loader_prepare_replacement(
     use polars::prelude::{IntoLazy, UInt64Type, col, lit};
     let manifest = persistence::read_committed(source.root, source.marker).unwrap();
     let path = crate::live::saved_events(source.root, &manifest);
-    let original = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let original = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -1677,7 +1677,7 @@ fn name_one_process_twice_in_publication_2(fixture: &Fixture) {
         .join(publication_2_manifest(fixture).data_directory)
         .join("processes.parquet");
     let mut damaged =
-        persistence::engine::scan(&processes, persistence::engine::FileCrc::unsealed())
+        persistence::engine::scan(&processes, persistence::engine::FileCRC::unsealed())
             .unwrap()
             .with_column(
                 when(col("publication").eq(lit(2_u64)))

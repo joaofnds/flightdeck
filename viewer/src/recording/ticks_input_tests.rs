@@ -30,7 +30,7 @@ fn captured_optional_columns_override_an_incomplete_replacement_schema() {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let frame = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
+    let frame = persistence::engine::scan(&ticks, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -309,7 +309,7 @@ fn replace_ticks_count(fixture: &Fixture, count: u64) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let row = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
+    let row = persistence::engine::scan(&ticks, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();
@@ -361,7 +361,7 @@ fn assert_captured_group(count: u8) {
         .root
         .join(manifest.data_directory)
         .join("ticks.parquet");
-    let complete = persistence::engine::scan(&ticks, persistence::engine::FileCrc::unsealed())
+    let complete = persistence::engine::scan(&ticks, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap()
@@ -491,7 +491,7 @@ impl CountedCapture {
         *self.descriptor.borrow_mut() = Some(file.try_clone().unwrap());
         let result = AdmittedTable::from_file_budgeted(
             file,
-            persistence::engine::FileCrc::unsealed(),
+            persistence::engine::FileCRC::unsealed(),
             budget,
         );
         if result.is_ok() {
@@ -514,7 +514,7 @@ impl CountedCapture {
 fn prepare_replacement(root: &Path, ticks: &Path) -> PathBuf {
     // Prepare outside the data directory before observation; no fixture writes join capture counts.
     // Keep publication numbers so process endpoint interpretation succeeds and exposes bad clocks.
-    let frame = persistence::engine::scan(ticks, persistence::engine::FileCrc::unsealed())
+    let frame = persistence::engine::scan(ticks, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

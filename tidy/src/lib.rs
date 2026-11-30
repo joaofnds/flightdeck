@@ -31,7 +31,7 @@ const PARQUET_WRITE: &str = concat!("polars", "_parquet::write");
 /// their CRCs; and three in test code inside the files counted (the ordinary metric oracle,
 /// `from_reader_budgeted` and `file_input`'s tests).
 const UNCHECKED_READS: usize = 25;
-const UNCHECKED_READ: &str = concat!("FileCrc::", "attempt(");
+const UNCHECKED_READ: &str = concat!("FileCRC::", "attempt(");
 
 #[test]
 fn repository_is_tidy() {

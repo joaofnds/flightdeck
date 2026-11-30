@@ -8,7 +8,7 @@ mod saved;
 mod tests {
     use super::query_support::{Tables, table_source};
     use super::saved;
-    use persistence::engine::{FileCrc, Row};
+    use persistence::engine::{FileCRC, Row};
     use persistence::query::TableSource;
     use persistence::schema::Table;
     use polars::prelude::{Column, DataFrame, DataType, IntoColumn, NamedFrom, Series};
@@ -360,13 +360,13 @@ mod tests {
         let old = table_source(
             &reader,
             Table::Processes,
-            TableSource::Parquet(&files.path("legacy"), FileCrc::unsealed()),
+            TableSource::Parquet(&files.path("legacy"), FileCRC::unsealed()),
         )
         .unwrap();
         let new = table_source(
             &reader,
             Table::Processes,
-            TableSource::Parquet(&files.path("augmented"), FileCrc::unsealed()),
+            TableSource::Parquet(&files.path("augmented"), FileCRC::unsealed()),
         )
         .unwrap();
         let mut result = Vec::new();
@@ -585,7 +585,7 @@ mod tests {
         let result = table_source(
             &reader,
             Table::Processes,
-            TableSource::Parquet(&files.path("case-variant"), FileCrc::unsealed()),
+            TableSource::Parquet(&files.path("case-variant"), FileCRC::unsealed()),
         );
 
         assert!(

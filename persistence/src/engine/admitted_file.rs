@@ -7,7 +7,7 @@ use polars::prelude::{DataFrame, ParallelStrategy, ParquetReader, SerReader};
 use polars_buffer::Buffer;
 use polars_parquet::parquet::metadata::FileMetadata;
 
-use super::{FileCrc, admission};
+use super::{FileCRC, admission};
 use crate::resources::{ByteBudget, ByteReservation};
 use crate::{Error, Result};
 
@@ -51,7 +51,7 @@ pub(super) fn capture_verified<T>(
 impl AdmittedFile {
     /// Reads the file once, within the caller's compressed-byte allowance and admission's limits.
     /// The caller must separately bound concurrent readers and their decoded results.
-    pub fn open(path: &Path, crc: FileCrc, compressed_bytes_max: u64) -> Result<Self> {
+    pub fn open(path: &Path, crc: FileCRC, compressed_bytes_max: u64) -> Result<Self> {
         let (mut file, size) = open_file(path, compressed_bytes_max)?;
         Ok(Self {
             bytes: capture(&mut file, crc, size)?,
@@ -64,7 +64,7 @@ impl AdmittedFile {
     /// Success retains only the compressed charge; read's decoded output needs its own budget.
     pub fn open_budgeted(
         path: &Path,
-        crc: FileCrc,
+        crc: FileCRC,
         compressed_bytes_max: u64,
         budget: &Arc<ByteBudget>,
     ) -> std::result::Result<Self, AdmissionRefusal> {
@@ -193,7 +193,7 @@ pub(super) fn file_size(file: &File, compressed_bytes_max: u64) -> Result<u64> {
     Ok(size)
 }
 
-fn capture(file: &mut impl Read, crc: FileCrc, size: u64) -> Result<Vec<u8>> {
+fn capture(file: &mut impl Read, crc: FileCRC, size: u64) -> Result<Vec<u8>> {
     let bytes = capture_bytes(file, size)?;
     // Before admission parses the footer, so a parser sees only the bytes the seal recorded.
     crc.check(&bytes)?;
@@ -225,7 +225,7 @@ pub(super) fn capture_bytes(file: &mut impl Read, size: u64) -> Result<Vec<u8>> 
 
 fn capture_budgeted(
     file: &mut impl Read,
-    crc: FileCrc,
+    crc: FileCRC,
     size: u64,
     budget: &Arc<ByteBudget>,
 ) -> std::result::Result<AdmittedFile, AdmissionRefusal> {

@@ -14,7 +14,7 @@ pub(super) use crate::recording::apps::{kind_code, kind_of};
 pub(super) struct Kept<'manifest> {
     pub path: &'manifest Path,
     /// What the seal recorded of the table at `path`.
-    pub crc: persistence::engine::FileCrc,
+    pub crc: persistence::engine::FileCRC,
     pub run: &'manifest RunIdentity,
     pub publications: Range<u64>,
     pub rows: u64,

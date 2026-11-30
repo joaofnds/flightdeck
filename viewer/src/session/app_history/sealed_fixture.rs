@@ -24,7 +24,7 @@ pub fn rewrite(session: &mut Session, name: &'static str, mut change: impl FnMut
                 .join(&manifest.data_directory)
                 .join(format!("{name}.parquet"));
             let mut frame =
-                persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+                persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
                     .unwrap()
                     .collect()
                     .unwrap();

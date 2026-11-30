@@ -160,9 +160,9 @@ impl Manifest {
 
     /// The CRC the seal recorded of the batch at `ordinal`, which must be one of the object's
     /// batches.
-    pub(crate) fn batch_crc(&self, ordinal: usize) -> crate::engine::FileCrc {
+    pub(crate) fn batch_crc(&self, ordinal: usize) -> crate::engine::FileCRC {
         assert_eq!(self.crcs.len(), self.batches.len());
         assert!(ordinal < self.crcs.len());
-        crate::engine::FileCrc::recorded(self.crcs[ordinal])
+        crate::engine::FileCRC::recorded(self.crcs[ordinal])
     }
 }

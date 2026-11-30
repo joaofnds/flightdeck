@@ -457,7 +457,7 @@ pub(crate) fn saved_window(root: &Path, run: &RunIdentity, window: u64) -> persi
 pub(crate) fn saved_clocks_rewrite(commitment: &Path, observations: &[persistence::Observation]) {
     type Clock = fn(&persistence::Observation) -> Option<u64>;
     let path = commitment.with_file_name("ticks.parquet");
-    let mut ticks = persistence::engine::scan(&path, persistence::engine::FileCrc::unsealed())
+    let mut ticks = persistence::engine::scan(&path, persistence::engine::FileCRC::unsealed())
         .unwrap()
         .collect()
         .unwrap();

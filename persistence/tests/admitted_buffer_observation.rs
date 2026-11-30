@@ -33,7 +33,7 @@ fn wrapping_observation() -> Result<()> {
     let length = usize::try_from(file.metadata()?.len())?;
     let capture = Capture::start(&budget);
     let table =
-        AdmittedTable::from_file_budgeted(file, persistence::engine::FileCrc::unsealed(), &budget)
+        AdmittedTable::from_file_budgeted(file, persistence::engine::FileCRC::unsealed(), &budget)
             .map_err(|error| format!("admission: {error:?}"))?;
     let wrapping = capture.count();
     let charge = budget.used();

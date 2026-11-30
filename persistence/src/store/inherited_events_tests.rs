@@ -330,7 +330,7 @@ mod inherited_events_row_recovery_preserves_exact_fields {
         };
         let actual = crate::event_recovery::read::read_batch_file(
             private::open_private_file(&object.join("fragment-0/0000.parquet"), false).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &manifest.batches[0],
             captured,
             true,
@@ -836,7 +836,7 @@ mod inherited_events_retained_source_roundtrip_preserves_native_and_association 
         .unwrap();
         let actual = crate::event_recovery::read::read_batch_file(
             private::open_private_file(&path, false).unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             &crate::event_recovery::Batch {
                 first: 3,
                 end: 7,
@@ -1348,7 +1348,7 @@ fn finite_rows_oracle(
                 false,
             )
             .unwrap(),
-            crate::engine::FileCrc::attempt(),
+            crate::engine::FileCRC::attempt(),
             batch,
             metadata.captured,
             true,
@@ -2605,7 +2605,7 @@ fn finite_domain_rows(
                     false,
                 )
                 .unwrap(),
-                crate::engine::FileCrc::attempt(),
+                crate::engine::FileCRC::attempt(),
                 batch,
                 metadata.captured,
                 true,
