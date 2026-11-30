@@ -19,9 +19,11 @@ pub(in crate::engine) struct ReadMapping {
 // keeps it for as long as the source stays registered, lets it go on another thread.
 unsafe impl Send for ReadMapping {}
 // SAFETY: no thread writes through a read-only mapping, so Polars' threads may read it at once for
-// as long as the cache keeps it. Two cases fall outside this: another process's write to the file
-// shows through any page the mapping has not read yet, and a read past the end of a file truncated
-// under the mapping raises SIGBUS, which TASK-216 tracks.
+// as long as the cache keeps it. Two cases fall outside this: a page the kernel drops is read back
+// from disk, which may return other bytes, and a read past the end of a file truncated under the
+// mapping raises SIGBUS, which TASK-216 tracks. A write to the file after the mapping is made
+// changed none of its pages, read or not, when measured on macOS 27, though POSIX leaves it
+// unspecified.
 unsafe impl Sync for ReadMapping {}
 impl AsRef<[u8]> for ReadMapping {
     fn as_ref(&self) -> &[u8] {
