@@ -255,8 +255,8 @@ pub fn reread_committed(root: &Path, marker: &Path) -> io::Result<Manifest> {
 }
 
 /// A window's proof is the one file its name in the catalog links to, so a proof no name links to
-/// is a copy, which the path a reader opened cannot tell apart. The catalog compares that link
-/// itself when it lists the window.
+/// is a copy, which the path a reader opened cannot tell apart. The catalog opens the proof
+/// through that link when it lists the window.
 fn validate_link(proof: &File) -> io::Result<()> {
     if proof.metadata()?.nlink() < 2 {
         return Err(invalid("proof without its catalog link"));

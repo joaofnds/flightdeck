@@ -349,7 +349,7 @@ impl Session {
     }
 
     /// Whether the windows the session's span holds on disk are those it lists.
-    pub(crate) fn lists_every_sealed_window(&self) -> Result<bool> {
+    pub(crate) fn lists_every_window_of_its_span(&self) -> Result<bool> {
         let Some(span) = self.registered.span else {
             return Ok(self.registered.ends(&self.root, &self.operation)?.is_none());
         };

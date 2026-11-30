@@ -40,8 +40,8 @@ pub struct Session {
     /// The older tail last assembled from these windows, split where its last answer began.
     earlier_tail: std::cell::RefCell<Option<earlier::AssembledTail>>,
     /// The context a select read last from these windows, which a select of the same context
-    /// takes again without a read, since a session's sealed windows never change. It holds one
-    /// context, of at most `OBSERVATIONS_MAX` observations.
+    /// takes again without a read, since a sealed window never changes and installing another span
+    /// of windows lets it go. It holds one context, of at most `OBSERVATIONS_MAX` observations.
     last_context: Option<LastContext>,
     /// Whether each window's files were verified, which its first read does.
     verified: Vec<AtomicBool>,

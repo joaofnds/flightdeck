@@ -194,12 +194,12 @@ fn a_session_lists_every_sealed_window_until_another_is_sealed() {
     fixture.publish(1001);
     fixture.seal_minute(0);
     let session = Session::open(&fixture.root).unwrap();
-    let before = session.lists_every_sealed_window().unwrap();
+    let before = session.lists_every_window_of_its_span().unwrap();
     fixture.skip_run_ticks(59);
     fixture.publish(1061);
     fixture.seal_minute(1);
 
-    let after = session.lists_every_sealed_window().unwrap();
+    let after = session.lists_every_window_of_its_span().unwrap();
 
     assert!(before);
     assert!(!after);
@@ -213,7 +213,7 @@ fn a_session_no_longer_lists_every_sealed_window_once_one_is_deleted() {
     let session = Session::open(&fixture.root).unwrap();
     delete_window(&fixture.root, &session.windows[0]);
 
-    let listed = session.lists_every_sealed_window().unwrap();
+    let listed = session.lists_every_window_of_its_span().unwrap();
 
     assert!(!listed);
 }

@@ -451,12 +451,12 @@ fn a_session_sees_when_a_new_minute_lands_in_its_span() {
     fixture.publish_with_system_rows(SECOND_FIRST);
     fixture.seal();
     let session = Session::open(&fixture.root).unwrap();
-    let before = session.lists_every_sealed_window().unwrap();
+    let before = session.lists_every_window_of_its_span().unwrap();
     fixture.skip_run_ticks(59);
     fixture.publish_with_system_rows(SECOND_FIRST + 60);
     fixture.seal();
 
-    let after = session.lists_every_sealed_window().unwrap();
+    let after = session.lists_every_window_of_its_span().unwrap();
 
     assert!(before);
     assert!(!after);
@@ -603,7 +603,7 @@ fn a_recording_past_the_old_cap_of_windows_reads_at_both_ends() {
     // lists or reads what lies between.
     // Method: save real minutes at both ends through the worker and link windows between them whose
     // proofs do not read, so that admitting any of them fails the read. Then cross the cap with
-    // real saves while a live session polls.
+    // real saves while a live session lists the saved minutes again.
     let [below, at, above, twice] = WINDOW_COUNTS;
     let newest = SECOND_BETWEEN + twice + 20_000;
     let mut fixture = Fixture::registered();

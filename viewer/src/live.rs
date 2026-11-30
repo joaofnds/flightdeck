@@ -569,11 +569,11 @@ impl LiveSession {
         self.history.as_ref().and_then(Session::last_second)
     }
 
-    /// Whether `select` lists the saved minutes again before reading: the saved minutes are no
-    /// longer the ones listed. A launch's session has just listed every saved minute.
+    /// Whether `select` lists the saved minutes again before reading: the session has none, or the
+    /// windows of its span on disk are no longer the ones it lists.
     fn select_refresh_due(&self) -> Result<bool> {
         match &self.history {
-            Some(history) => Ok(!history.lists_every_sealed_window()?),
+            Some(history) => Ok(!history.lists_every_window_of_its_span()?),
             None => Ok(true),
         }
     }
