@@ -304,6 +304,37 @@ fn registered_oldest_seal(root: &std::path::Path) -> PathBuf {
 }
 
 #[test]
+fn a_span_that_fails_to_load_leaves_the_list_it_had() {
+    // Goal: the windows, their bounds and the span change together, so a failed load leaves
+    // nothing for the next read to index out of step.
+    // Method: save a window with a clock on only some readings, so a load reads its ticks, put a
+    // stray file beside it, select it, read the list, remove the file and select it again.
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(SECOND_FIRST);
+    fixture.publish_without_clock();
+    fixture.skip_run_ticks(58);
+    fixture.publish_with_system_rows(SECOND_FAR);
+    fixture.seal();
+    let mut listed = Session::open(&fixture.root).unwrap();
+    listed.select(SECOND_FIRST, 0).unwrap();
+    let stray = registered_proof(&listed, 0).with_file_name("stray.parquet");
+    std::fs::write(&stray, b"").unwrap();
+    let mut session = Session::open(&fixture.root).unwrap();
+    let before = registered_numbers(&session);
+
+    let failed = session.select(SECOND_FIRST, 0);
+
+    assert!(matches!(failed, Err(Error::Io(error)) if error.kind() == ErrorKind::InvalidData));
+    assert_eq!(registered_numbers(&session), before);
+    assert_eq!(session.wall_bounds.len(), session.windows.len());
+    std::fs::remove_file(&stray).unwrap();
+    assert_eq!(
+        session.select(SECOND_FIRST, 0).unwrap()["selected"]["publication"],
+        1
+    );
+}
+
+#[test]
 fn damage_in_the_margin_of_a_span_stops_no_reader_of_what_it_needs() {
     // Goal: a span's margin is only there to save a load later, so damage in it costs a reader
     // nothing it asked for, and it is explicit once a reader asks for it.

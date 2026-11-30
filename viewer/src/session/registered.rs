@@ -14,7 +14,7 @@ use persistence::retention::Retained;
 use persistence::{Error, Manifest, Result};
 
 use super::earlier::{LEAD_IN_SECONDS, LOADED_SECONDS};
-use super::{ContextRange, NS, Session, TimeBounds};
+use super::{ContextRange, NS, Reader, Session, TimeBounds};
 use crate::cancellation::Operation;
 
 /// The seconds a span holds either side of what a read needs, so a walk along the clock loads a
@@ -280,13 +280,15 @@ impl Session {
         span: ContextRange,
         windows: Vec<Manifest>,
     ) -> Result<()> {
+        let verified = verified_flags(&windows, &self.verified_windows().0);
+        let wall_bounds = self.load_span_install_bounds(&windows, &verified)?;
         let selected = self
             .selected
             .take()
             .map(|selected| (self.windows[selected.window].clone(), selected));
-        let verified = self.verified_windows();
-        self.verified = verified_flags(&windows, &verified.0);
+        self.verified = verified;
         self.windows = windows;
+        self.wall_bounds = wall_bounds;
         self.selected = selected.and_then(|(manifest, mut observation)| {
             let place = self.windows.iter().position(|listed| *listed == manifest)?;
             observation.window = place;
@@ -299,43 +301,32 @@ impl Session {
             loaded: span,
         });
 
-        self.span_bounds()
-    }
-
-    /// The wall-clock bounds of each listed window. The recording's ends and its count of readings
-    /// with no clock come from the catalog, so a window read here adds to neither.
-    pub(super) fn span_bounds(&mut self) -> Result<()> {
-        let mut wall_bounds = Vec::with_capacity(self.windows.len());
-        for window in 0..self.windows.len() {
-            wall_bounds.push(match self.windows[window].wall_ns {
-                Some(bounds) => Some(bounds),
-                None => self.span_bounds_ticks(window)?,
-            });
-        }
-        self.wall_bounds = wall_bounds;
-
         Ok(())
     }
 
-    /// The wall-clock bounds of the ticks of a window whose manifest holds none.
-    fn span_bounds_ticks(&self, window: usize) -> Result<Option<TimeBounds>> {
-        let mut bounds: Option<TimeBounds> = None;
-        for tick in &self.reader().minute_ticks(window)? {
-            if let Some(wall) = tick.wall_ns {
-                bounds = Some(match bounds {
-                    Some(bounds) => TimeBounds {
-                        min: bounds.min.min(wall),
-                        max: bounds.max.max(wall),
-                    },
-                    None => TimeBounds {
-                        min: wall,
-                        max: wall,
-                    },
-                });
-            }
+    /// The wall-clock bounds of each window of a list about to be installed, read before any of
+    /// the session's state changes, so a failed read leaves the list and its bounds as they were.
+    /// The recording's ends and its count of readings with no clock come from the catalog, so a
+    /// window read here adds to neither.
+    fn load_span_install_bounds(
+        &self,
+        windows: &[Manifest],
+        verified: &[AtomicBool],
+    ) -> Result<Vec<Option<TimeBounds>>> {
+        let reader = Reader {
+            windows,
+            verified,
+            ..self.reader()
+        };
+        let mut wall_bounds = Vec::with_capacity(windows.len());
+        for (window, manifest) in windows.iter().enumerate() {
+            wall_bounds.push(match manifest.wall_ns {
+                Some(bounds) => Some(bounds),
+                None => load_span_install_bounds_ticks(&reader, window)?,
+            });
         }
 
-        Ok(bounds)
+        Ok(wall_bounds)
     }
 
     /// Whether the windows the session's span holds on disk are those it lists.
@@ -353,6 +344,30 @@ impl Session {
 
 fn span_covers(span: ContextRange, needed: ContextRange) -> bool {
     span.first_ns <= needed.first_ns && needed.end_ns <= span.end_ns
+}
+
+/// The wall-clock bounds of the ticks of a window whose manifest holds none.
+fn load_span_install_bounds_ticks(
+    reader: &Reader<'_>,
+    window: usize,
+) -> Result<Option<TimeBounds>> {
+    let mut bounds: Option<TimeBounds> = None;
+    for tick in &reader.minute_ticks(window)? {
+        if let Some(wall) = tick.wall_ns {
+            bounds = Some(match bounds {
+                Some(bounds) => TimeBounds {
+                    min: bounds.min.min(wall),
+                    max: bounds.max.max(wall),
+                },
+                None => TimeBounds {
+                    min: wall,
+                    max: wall,
+                },
+            });
+        }
+    }
+
+    Ok(bounds)
 }
 
 /// Marks the windows of `windows` that `verified` holds unchanged.
