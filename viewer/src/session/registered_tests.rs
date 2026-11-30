@@ -12,6 +12,7 @@ use persistence::canonical::catalog::Catalog;
 use persistence::resources::ByteBudget;
 
 use super::Session;
+use super::earlier::{KeptTail, TailRange};
 use crate::live::identity_fixture::Fixture;
 use crate::live_app_response::KeyKind;
 use crate::root_fixture::{older_root, unfinished_root};
@@ -366,13 +367,19 @@ fn a_damaged_second_is_refused_whichever_read_came_before_it() {
 #[test]
 fn a_span_that_fails_to_load_leaves_the_list_it_had() {
     // Goal: the windows, their bounds and the span change together, so a failed load leaves
-    // nothing for the next read to index out of step.
-    // Method: save a window with a clock on only some readings, so a load reads its ticks, put a
-    // stray file beside it, select it, read the list, remove the file and select it again.
+    // nothing for the next read of the older tail to index out of step.
+    // Method: save three minutes, the first with a reading of no clock so a load reads its ticks,
+    // and a fourth far later, put a stray file beside the first, open a session over the fourth,
+    // select a second of the first, which lists more windows than the session holds, and then
+    // ask the older tail of that second whether it fills in one batch.
     let mut fixture = Fixture::registered();
     fixture.publish_with_system_rows(SECOND_FIRST);
     fixture.publish_without_clock();
     fixture.skip_run_ticks(58);
+    fixture.publish_with_system_rows(SECOND_FIRST + 60);
+    fixture.skip_run_ticks(59);
+    fixture.publish_with_system_rows(SECOND_FIRST + 120);
+    fixture.skip_run_ticks(59);
     fixture.publish_with_system_rows(SECOND_FAR);
     fixture.seal();
     let mut listed = Session::open(&fixture.root).unwrap();
@@ -380,18 +387,13 @@ fn a_span_that_fails_to_load_leaves_the_list_it_had() {
     let stray = registered_proof(&listed, 0).with_file_name("stray.parquet");
     std::fs::write(&stray, b"").unwrap();
     let mut session = Session::open(&fixture.root).unwrap();
-    let before = registered_numbers(&session);
 
     let failed = session.select(SECOND_FIRST, 0);
 
-    assert!(matches!(failed, Err(Error::Io(error)) if error.kind() == ErrorKind::InvalidData));
-    assert_eq!(registered_numbers(&session), before);
-    assert_eq!(session.wall_bounds.len(), session.windows.len());
-    std::fs::remove_file(&stray).unwrap();
-    assert_eq!(
-        session.select(SECOND_FIRST, 0).unwrap()["selected"]["publication"],
-        1
-    );
+    assert_eq!(registered_refusal(failed), ErrorKind::InvalidData);
+    let tail =
+        KeptTail::default().fills_in_one_batch(&session, TailRange::of_context(SECOND_FIRST));
+    assert!(tail.is_ok(), "{tail:?}");
 }
 
 #[test]

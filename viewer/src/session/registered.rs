@@ -19,7 +19,7 @@ use crate::cancellation::Operation;
 
 /// The seconds a span holds either side of what a read needs, so a walk along the clock loads a
 /// span once in this many seconds and not at every step.
-const SPAN_MARGIN_SECONDS: u64 = 900;
+pub(crate) const SPAN_MARGIN_SECONDS: u64 = 900;
 /// The passes a read waits through for a publication to finish, each `RETRY_WAIT` apart. A
 /// publication's links take a few writes, and one still going after this is reported.
 const RETRY_PASSES_MAX: u32 = 2000;

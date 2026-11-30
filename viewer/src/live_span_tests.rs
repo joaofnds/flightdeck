@@ -2,6 +2,11 @@
 
 use super::identity_fixture::{Fixture, saved_commitment};
 use super::*;
+use crate::session::registered::SPAN_MARGIN_SECONDS;
+use crate::session::retention_tests::expire_before;
+use crate::session::{
+    CHARTED_SECONDS, EARLIER_STRIDE_SECONDS, JOIN_SECONDS, LEAD_IN_SECONDS, LOADED_SECONDS,
+};
 
 const SECOND_FIRST: u64 = 100_000;
 const SECOND_FAR: u64 = SECOND_FIRST + 100_000;
@@ -31,24 +36,32 @@ fn a_saved_second_reads_through_damage_elsewhere_in_the_listed_span() {
 }
 
 #[test]
-fn a_minute_with_no_clock_updates_a_list_it_does_not_change() {
-    // Goal: the recording's count and ends come from the catalog, so they stay current when the
-    // windows a session lists do not change.
-    // Method: save a minute with no clock, which no clock range lists, and refresh.
+fn a_refresh_that_lists_the_same_windows_reports_the_recording_as_a_new_session_does() {
+    // Goal: the recording's oldest second and its count of readings with no clock come from the
+    // catalog, so they stay current when the windows a session lists do not change.
+    // Method: save seconds of a minute and a minute far later, open, let the retention period
+    // drop the first seconds and save a minute with no clock, which no clock range lists, then
+    // list again and compare with a session opened afterwards.
     let mut fixture = Fixture::registered();
-    fixture.publish_with_system_rows(SECOND_FIRST);
+    for offset in 0..8 {
+        fixture.publish_with_system_rows(SECOND_FIRST + offset);
+    }
+    fixture.skip_run_ticks(52);
+    fixture.publish_with_system_rows(SECOND_FAR);
     fixture.seal();
     let mut live = LiveSession::open(&fixture.root).unwrap();
+    let before = live.catalog();
+    expire_before(&fixture.root, 5 * NANOSECONDS_PER_SECOND);
     fixture.skip_run_ticks(59);
     fixture.publish_without_clock();
     fixture.seal();
+    let opened = LiveSession::open(&fixture.root).unwrap().catalog();
 
-    live.refresh_history().unwrap();
+    live.list_saved().unwrap();
 
-    assert_eq!(
-        live.history.as_ref().unwrap().catalog()["unknown_clock_ticks"],
-        1
-    );
+    assert_ne!(opened["first_second"], before["first_second"]);
+    assert_eq!(opened["unknown_clock_ticks"], 1);
+    assert_eq!(live.catalog(), opened);
 }
 
 #[test]
@@ -56,40 +69,45 @@ fn a_refresh_keeps_what_a_read_verified_of_a_held_window() {
     // Goal: a window an earlier session's read verified stays verified under a hold, so a minute
     // saved meanwhile does not read the held window's files again.
     // Method: hold an old second, put a stray file beside its proof, which only a read of its
-    // files would notice, save a new minute and refresh.
+    // files would notice, save a new minute and list again.
     let mut fixture = Fixture::registered();
     fixture.publish_with_system_rows(SECOND_FIRST);
     fixture.seal();
     fixture.skip_run_ticks(59);
-    for offset in 0..8 {
-        fixture.publish_with_system_rows(SECOND_FAR + offset);
-    }
+    fixture.publish_with_system_rows(SECOND_FAR);
     fixture.seal();
     let mut live = LiveSession::open(&fixture.root).unwrap();
-    live.select(SECOND_FIRST, 0).unwrap();
+    let held = live.select(SECOND_FIRST, 0).unwrap();
     let run = fixture.writer.identity().unwrap();
     std::fs::write(
         saved_commitment(&fixture.root, &run, 0).with_file_name("stray.parquet"),
         b"",
     )
     .unwrap();
-    fixture.skip_run_ticks(52);
+    fixture.skip_run_ticks(59);
     fixture.publish_with_system_rows(SECOND_FAR + 60);
     fixture.seal();
 
-    let refreshed = live.refresh_history();
+    live.list_saved().unwrap();
 
-    assert!(refreshed.is_ok(), "{refreshed:?}");
+    assert_eq!(held["selected"]["publication"], 1);
+    assert_eq!(live.catalog()["history_error"], Value::Null);
 }
 
 #[test]
 fn a_tail_finds_a_reading_at_the_far_end_of_its_range() {
     // Goal: what a span holds covers the whole of a context's older tail, so the tail does not
     // depend on the read before it.
-    // Method: save a reading in the last seconds of a tail's range and a newer minute, open, and
-    // read the tail with no select before it.
+    // Method: save a reading in the first stretch of a tail's range and a newer minute, open, and
+    // read the tail with no select before it. The session opens with a span reaching a margin
+    // back past the newest second's loaded hour, which holds a span for this tail's context taken
+    // past its join but not the tail's first seconds, so only a span reaching over the whole tail
+    // lists the reading.
     let newest = SECOND_FIRST + 10_000;
-    let reading = newest - 4570;
+    let limit = newest - SPAN_MARGIN_SECONDS - CHARTED_SECONDS - JOIN_SECONDS;
+    let context_last_second = limit + CHARTED_SECONDS - 1;
+    let tail_first = limit - (LOADED_SECONDS + LEAD_IN_SECONDS - CHARTED_SECONDS);
+    let reading = tail_first + EARLIER_STRIDE_SECONDS / 2;
     let mut fixture = Fixture::registered();
     fixture.publish_with_system_rows(reading);
     fixture.seal();
@@ -98,7 +116,7 @@ fn a_tail_finds_a_reading_at_the_far_end_of_its_range() {
     fixture.seal();
     let mut live = LiveSession::open(&fixture.root).unwrap();
 
-    let tail = live.earlier_context(newest - 915).unwrap();
+    let tail = live.earlier_context(context_last_second).unwrap();
 
     let walls: Vec<u64> = tail["earlier_trends"]
         .as_array()

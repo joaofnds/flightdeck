@@ -37,7 +37,7 @@ pub const EARLIER_STRIDE_SECONDS: u64 = 10;
 const EARLIER_SECONDS: u64 = LOADED_SECONDS + LEAD_IN_SECONDS - CHARTED_SECONDS;
 /// The seconds after the tail's limit whose readings decide whether its last segment joins the
 /// full-detail context.
-const JOIN_SECONDS: u64 = 2 * EARLIER_STRIDE_SECONDS;
+pub(crate) const JOIN_SECONDS: u64 = 2 * EARLIER_STRIDE_SECONDS;
 /// The bytes an older tail's points take once written out, at most.
 const CONTEXT_BYTES_MAX: usize = 8 * 1024 * 1024;
 /// Older segments are numbered above any the full-detail context counts, so a segment of the
