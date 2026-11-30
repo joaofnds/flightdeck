@@ -31,11 +31,12 @@ fn sealed_windows(recording: &Recording) -> Vec<Manifest> {
 fn every_file_of_an_ordinary_minute_changed_after_its_seal_is_refused() {
     // Goal: a byte changed after the seal, in any table, derived table, the event index or an
     // event batch of a sealed minute, refuses the read with no panic and no other reading.
-    // Method: seal minutes with events and derived tables, then write mutants of each file of
-    // one, each in its place, and read each through every read its routes take: a table through
-    // admission's capture, a derived table also through the mapped scan the app takes, the
-    // processes also through the stream the next seal's predecessor takes, the index through the
-    // minute's commitment, a batch through the event table.
+    // Method: seal minutes with events and every derived table, then write mutants of each file
+    // of one, each in its place, and read each through every read its routes take: a table
+    // through admission's capture, a derived table, the processes and the ticks also through the
+    // mapped scan the app and its App history take, the processes also through the stream the
+    // next seal's predecessor takes, the index through the minute's commitment, a batch through
+    // the event table.
     let mut recording = Recording::new();
     for minute in 0..3 {
         recording.publish_events_in_minute(minute, 2);
@@ -47,12 +48,11 @@ fn every_file_of_an_ordinary_minute_changed_after_its_seal_is_refused() {
     let root = recording.root.clone();
     let directory = root.join(&manifest.data_directory);
     let budget = Arc::new(ByteBudget::new(1 << 28));
-    assert!(
-        manifest
-            .tables
-            .iter()
-            .any(|table| crate::schema::DERIVED_TABLES.contains(&table.name))
-    );
+    let derived = manifest
+        .tables
+        .iter()
+        .filter(|table| crate::schema::DERIVED_TABLES.contains(&table.name));
+    assert_eq!(derived.count(), crate::schema::DERIVED_TABLES.len());
     let marker = crate::commitment_path(&root, &manifest);
 
     let mut misread = changed_after_seal_table_reads(&directory, &manifest, &budget);
@@ -86,7 +86,8 @@ fn every_file_of_an_ordinary_minute_changed_after_its_seal_is_refused() {
 
 /// What reading mutants of each table of the sealed minute `manifest` names misread, each read
 /// through every read its routes take: admission's capture, the mapped scan the app takes of a
-/// derived table, and the stream the next seal's predecessor takes of the processes.
+/// derived table and its App history of the processes and the ticks, and the stream the next
+/// seal's predecessor takes of the processes.
 fn changed_after_seal_table_reads(
     directory: &std::path::Path,
     manifest: &Manifest,
@@ -105,7 +106,9 @@ fn changed_after_seal_table_reads(
                 .map(drop)
                 .map_err(crate::canonical::rows::admission_error)
         }));
-        if crate::schema::DERIVED_TABLES.contains(&table.name) {
+        let scanned = crate::schema::DERIVED_TABLES.contains(&table.name)
+            || ["processes", "ticks"].contains(&table.name);
+        if scanned {
             misread.extend(changed_after_seal_reads(&path, || {
                 crate::engine::scan(&path, crc)
                     .and_then(|frame| Ok(frame.collect()?))
