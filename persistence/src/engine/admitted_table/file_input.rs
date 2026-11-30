@@ -305,7 +305,7 @@ mod tests {
         for _ in 0..32 {
             let mapping =
                 crate::engine::read_mapping::ReadMapping::new(&file, 2 * 1024 * 1024).unwrap();
-            let address = mapping.address;
+            let address = mapping.bytes().as_ptr();
             assert_eq!(&mapping.bytes()[..4], b"PAR1");
             mapping.retire().unwrap();
             let mut next = u64::try_from(address.addr()).unwrap();

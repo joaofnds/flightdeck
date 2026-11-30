@@ -11,7 +11,7 @@ const MAP_PRIVATE: i32 = 2;
 /// A read-only private mapping of a file's first bytes, which the engine also hands Polars as a
 /// scan's source.
 pub(in crate::engine) struct ReadMapping {
-    pub(in crate::engine) address: *mut std::ffi::c_void,
+    address: *mut std::ffi::c_void,
     length: usize,
 }
 // SAFETY: the mapping is read-only, private and owned by this value alone, so it may move to
@@ -19,9 +19,9 @@ pub(in crate::engine) struct ReadMapping {
 // keeps it for as long as the source stays registered, lets it go on another thread.
 unsafe impl Send for ReadMapping {}
 // SAFETY: no thread writes through a read-only mapping, so Polars' threads may read it at once for
-// as long as the cache keeps it. Left out, as the card that checks a file's CRC through it names:
-// a write by another process to the file shows through the pages the mapping has not touched,
-// and a file truncated under it raises SIGBUS on a read past its end (TASK-216).
+// as long as the cache keeps it. Two cases fall outside this: another process's write to the file
+// shows through any page the mapping has not read yet, and a read past the end of a file truncated
+// under the mapping raises SIGBUS, which TASK-216 tracks.
 unsafe impl Sync for ReadMapping {}
 impl AsRef<[u8]> for ReadMapping {
     fn as_ref(&self) -> &[u8] {
@@ -33,6 +33,8 @@ impl ReadMapping {
         #[cfg(test)]
         let bytes = MAP_TEST_EXTENT.with(std::cell::Cell::take).unwrap_or(bytes);
         let length = usize::try_from(bytes).map_err(|_| Error::Bound("table mapping"))?;
+        // SAFETY: a null hint lets the kernel choose the address, so the call touches no memory
+        // Rust owns, and the descriptor stays open for the call.
         let address = unsafe {
             mmap(
                 std::ptr::null_mut(),
@@ -49,28 +51,36 @@ impl ReadMapping {
         Ok(Self { address, length })
     }
     pub(in crate::engine) fn bytes(&self) -> &[u8] {
+        // SAFETY: `address` starts a readable mapping of `length` bytes that stays mapped until
+        // `unmap`, which takes `&mut self`, so it outlives every slice borrowed from `self`. A
+        // retired mapping has a length of zero, so its slice reads nothing.
         unsafe { std::slice::from_raw_parts(self.address.cast(), self.length) }
     }
     pub(in crate::engine) fn retire(mut self) -> Result<()> {
-        let result = unsafe { munmap(self.address, self.length) };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        self.length = 0;
+        self.unmap()?;
         Ok(())
+    }
+    /// Unmaps the mapping once, leaving a length of zero so that a later drop unmaps nothing.
+    fn unmap(&mut self) -> std::io::Result<()> {
+        assert!(self.length > 0);
+        // SAFETY: `address` and `length` are those `mmap` returned, and the length of zero this
+        // leaves keeps the range from being unmapped twice.
+        let result = unsafe { munmap(self.address, self.length) };
+        self.length = 0;
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
     }
 }
 impl Drop for ReadMapping {
     fn drop(&mut self) {
-        if self.length > 0 {
-            // Retire also on a decoder error before the explicit retirement point.
-            let result = unsafe { munmap(self.address, self.length) };
-            if result != 0 {
-                collector::diagnostics::error(format_args!(
-                    "table unmap: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+        // Retire also on a decoder error before the explicit retirement point.
+        if self.length > 0
+            && let Err(error) = self.unmap()
+        {
+            collector::diagnostics::error(format_args!("table unmap: {error}"));
         }
     }
 }
