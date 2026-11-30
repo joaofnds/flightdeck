@@ -161,7 +161,8 @@ macro_rules! a_restart_beside_a_changed_newest_minute {
             // Goal: a persister restarted within one run on a recording whose newest minute
             // changed after its seal keeps running and seals the next minute, which reads back.
             // Method: seal a minute with its derived tables, change one byte of the file the case
-            // names, then seal the next minute through a new Store and read it.
+            // names, then seal the next minute through a new persister state, which reads the
+            // newest minute again as a restarted persister does, and read it.
             let mut fixture = crate::live::identity_fixture::Fixture::new();
             let derive = persistence::sealed_apps::SealedApps::default();
             fixture.publish(1001);
@@ -169,8 +170,21 @@ macro_rules! a_restart_beside_a_changed_newest_minute {
             sealed_byte_flip(&sealed_directory(&fixture.root, 0).join($file));
             fixture.skip_run_ticks(59);
             fixture.publish(1061);
+            let store = persistence::Store::open(&fixture.root).unwrap();
+            let run = collector::recording::RegisteredRun {
+                identity: fixture.writer.identity().unwrap(),
+                ring_name: fixture.writer.name().to_owned(),
+                collector_pid: 0,
+            };
 
-            fixture.seal_minute_derived(1, &derive);
+            persistence::worker::seal_held_windows(
+                &store,
+                &run,
+                Some(1),
+                &mut persistence::worker::HeldWindows::default(),
+                &derive,
+            )
+            .unwrap();
 
             let session = Session::open(&fixture.root).unwrap();
             assert_eq!(session.windows.len(), 2);
@@ -186,6 +200,7 @@ macro_rules! a_restart_beside_a_changed_newest_minute {
 }
 
 a_restart_beside_a_changed_newest_minute! {
+    a_restart_beside_a_changed_ticks_table_seals_the_next_minute: "ticks.parquet";
     a_restart_beside_a_changed_processes_table_seals_the_next_minute: "processes.parquet";
     a_restart_beside_a_changed_event_batch_seals_the_next_minute: "events/0000.parquet";
 }
