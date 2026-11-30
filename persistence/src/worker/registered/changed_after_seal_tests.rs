@@ -245,14 +245,12 @@ fn recording_with_terminal_of_another_recording() -> Recording {
     let store = Store::open(&recording.root).unwrap();
     recording.persist(&store, &mut RunState::default());
     drop(store);
-    let mut objects = std::fs::read_dir(recording.root.join("recovery-data")).unwrap();
-    let proof = objects
-        .next()
-        .unwrap()
-        .unwrap()
-        .path()
-        .join("ready/metadata");
     let mut forged = recording.saved_terminal();
+    let proof = recording
+        .root
+        .join("recovery-data")
+        .join(collector::recording::identity_text(forged.transaction).to_string())
+        .join("ready/metadata");
     forged.run.recording.0[0] ^= 1;
     let crate::canonical::metadata::Body::Events(events) = &mut forged.body else {
         panic!("a terminal holds events");
@@ -275,6 +273,27 @@ fn a_terminal_whose_proof_names_another_recording_is_refused() {
     let catalog = Catalog::open(&recording.root, &budget).unwrap();
 
     let found = catalog.terminal_of(&recording.run, &mut ReadWork::default());
+
+    let refused = found.map(|found| found.map(|(manifest, _)| manifest.recovery.run.recording));
+    assert!(
+        matches!(&refused, Err(error) if error.kind() == std::io::ErrorKind::InvalidData),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_terminal_of_a_run_of_another_recording_is_refused() {
+    // Goal: a lookup by a run of another recording is refused before any proof is read, so a proof
+    // copied in from that recording, which names that run, is never read as this one's.
+    // Method: save a terminal, rewrite its proof to name another recording, and look the terminal
+    // up by that recording's run.
+    let recording = recording_with_terminal_of_another_recording();
+    let mut foreign = recording.run;
+    foreign.recording.0[0] ^= 1;
+    let budget = Arc::new(ByteBudget::new(1 << 28));
+    let catalog = Catalog::open(&recording.root, &budget).unwrap();
+
+    let found = catalog.terminal_of(&foreign, &mut ReadWork::default());
 
     let refused = found.map(|found| found.map(|(manifest, _)| manifest.recovery.run.recording));
     assert!(
