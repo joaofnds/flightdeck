@@ -273,17 +273,42 @@ fn payload_discovery_keeps_a_mixed_minute_beside_a_known_time_anchor() {
 }
 
 #[test]
-fn an_unbounded_newest_minute_cannot_borrow_an_older_time_anchor() {
-    // Goal: an earlier known bound cannot prune the actual newest observation's context.
-    // Method: seal a high-clock minute before a mixed newest minute whose clock rolled back.
-    let fixture = unbounded_newest_minute();
+fn a_newest_minute_set_back_below_an_older_clock_reads_from_its_own() {
+    // Goal: a newest minute whose clock was set back below an older minute's anchors the load at
+    // its own clock, so the older, later clock prunes none of its hour.
+    // Method: seal minutes at 1,000 s and 5,000 s, then a newest minute at 1,009 s and 1,010 s
+    // whose first reading has no clock in its ticks, and read the payloads.
+    let fixture = set_back_newest_minute();
 
     let actual = payload_publications(&fixture);
 
     assert_eq!(actual, [1, 2, 4]);
 }
 
-fn unbounded_newest_minute() -> Fixture {
+#[test]
+fn an_unbounded_newest_minute_after_a_clock_set_back_keeps_its_own_hour() {
+    // Goal: where the newest minute holds a reading of no clock, the load reaches back from that
+    // minute's run and not from an older run's later clock, so a clock set back loses no minute.
+    // Method: seal a minute at 5,000 s, set the clock back to 1,000 s for the next minute, then
+    // seal a newest minute at 1,060 s with one reading of no clock, and read the payloads.
+    let mut fixture = Fixture::new();
+    fixture.publish_with_events(5_000, &[]);
+    fixture.skip_run_ticks(59);
+    fixture.seal_minute(0);
+    fixture.publish_with_events(1_000, &[]);
+    fixture.skip_run_ticks(59);
+    fixture.seal_minute(1);
+    fixture.publish_with_events(1_060, &[]);
+    fixture.publish_without_clock();
+    fixture.skip_run_ticks(58);
+    fixture.seal_minute(2);
+
+    let actual = payload_publications(&fixture);
+
+    assert_eq!(actual, [1, 2, 3]);
+}
+
+fn set_back_newest_minute() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.publish_with_events(1_000, &[]);
     fixture.seal_minute_derived(0, &persistence::sealed_apps::SealedApps::default());

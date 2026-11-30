@@ -7,7 +7,7 @@ use std::path::Path;
 use collector::recording::{Registry, RegistryBuffer, read_identity};
 use collector::ring::{Identity, RunIdentity};
 use persistence::canonical::ReadWork;
-use persistence::canonical::catalog::Catalog;
+use persistence::canonical::catalog::{Catalog, KnownReading};
 use persistence::retention::Retained;
 use persistence::{Error, Manifest};
 
@@ -59,8 +59,17 @@ pub(super) fn walk(
 
     let mut walked = Vec::with_capacity(MINUTES_MAX);
     let mut next = find_window_at_or_before(&catalog, &since.run, u64::MAX)?;
-    let first_ns =
-        find_newest_ns(root, &catalog, next.as_ref())?.map(|newest| find_first_ns(window, newest));
+    let first_ns = match next.as_ref() {
+        Some(newest) if newest.wall_ns.is_none() => {
+            let newest_known =
+                catalog_retry(|| Ok(catalog.newest_known(&mut ReadWork::default())?))
+                    .map_err(find_failure)?;
+            find_newest_ns(newest, newest_known.as_ref())
+        }
+        Some(newest) => find_newest_ns(newest, None),
+        None => None,
+    }
+    .map(|newest| find_first_ns(window, newest));
     while walked.len() < MINUTES_MAX {
         let Some(manifest) = next.take() else {
             return Ok(None);
@@ -154,8 +163,11 @@ fn find_windows(
             .is_some_and(|run| run.run == manifest.identity.run.run)
     });
     let ends = find_windows_ends(root, catalog)?;
-    let first_ns =
-        find_newest_ns(root, catalog, newest.as_ref())?.map(|newest| find_first_ns(window, newest));
+    let newest_ns = match newest.as_ref() {
+        Some(newest) => find_newest_ns(newest, ends.as_ref().map(|(_first, last)| last)),
+        None => ends.map(|(_first, last)| last.wall_ns),
+    };
+    let first_ns = newest_ns.map(|newest| find_first_ns(window, newest));
     let mut minutes = catalog_retry(|| {
         catalog.windows_in(first_ns.unwrap_or(0), u64::MAX, &mut ReadWork::default())
     })
@@ -181,7 +193,7 @@ fn find_windows(
         windows: u32::try_from(minutes.len())
             .map_err(|_| Failure::Commits(io::ErrorKind::InvalidData))?,
         first_known_second: ends.map(|(first, _last)| first / 1_000_000_000),
-        last_known_second: ends.map(|(_first, last)| last / 1_000_000_000),
+        last_known_second: ends.map(|(_first, last)| last.wall_ns / 1_000_000_000),
         unknown_clock_ticks,
         // With no clock to start from, the range took in every window the recording holds.
         decoded_is_whole: first_ns.is_none(),
@@ -216,22 +228,30 @@ fn find_windows_covered(root: &Path, minutes: Vec<Manifest>) -> Vec<Manifest> {
         .collect()
 }
 
-/// The newest clock a load's range reaches back from: the newest window's, or the recording's
-/// newest known clock where that window holds a reading of no clock and so has no bounds, since its
-/// other readings still lie by that clock.
-fn find_newest_ns(
-    root: &Path,
-    catalog: &Catalog,
-    newest: Option<&Manifest>,
-) -> Result<Option<u64>, Failure> {
-    match newest.and_then(|manifest| manifest.wall_ns) {
-        Some(wall) => Ok(Some(wall.max)),
-        None => Ok(find_windows_ends(root, catalog)?.map(|(_first, last)| last)),
+/// The newest clock a load's range reaches back from, the newest window's own, where `newest` is
+/// that window and `newest_known` the recording's reading with the newest clock. A window holding a
+/// reading of no clock has no bounds, and its newest clock is known only where it holds
+/// `newest_known`, since a clock set back can leave another window's readings later than its own
+/// and a window with no reading of a clock has none. None has the range take in every window.
+fn find_newest_ns(newest: &Manifest, newest_known: Option<&KnownReading>) -> Option<u64> {
+    match newest.wall_ns {
+        Some(wall) => Some(wall.max),
+        None => newest_known
+            .filter(|reading| {
+                reading.run == newest.identity.run
+                    && (newest.publication_first..newest.publication_end)
+                        .contains(&reading.publication)
+            })
+            .map(|reading| reading.wall_ns),
     }
 }
 
-/// The clocks of the recording's oldest and newest readings.
-fn find_windows_ends(root: &Path, catalog: &Catalog) -> Result<Option<(u64, u64)>, Failure> {
+/// The oldest clock the retention period still covers, and the recording's reading with the
+/// newest clock.
+fn find_windows_ends(
+    root: &Path,
+    catalog: &Catalog,
+) -> Result<Option<(u64, KnownReading)>, Failure> {
     catalog_retry(|| {
         let oldest = catalog.oldest_known(&mut ReadWork::default())?;
         let newest = catalog.newest_known(&mut ReadWork::default())?;
@@ -240,7 +260,7 @@ fn find_windows_ends(root: &Path, catalog: &Catalog) -> Result<Option<(u64, u64)
         };
         let first_ns = first_retained_ns(root, catalog, &oldest, newest.wall_ns)?;
 
-        Ok(Some((first_ns, newest.wall_ns)))
+        Ok(Some((first_ns, newest)))
     })
     .map_err(find_failure)
 }
