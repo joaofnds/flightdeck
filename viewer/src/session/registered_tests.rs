@@ -13,7 +13,7 @@ use persistence::resources::ByteBudget;
 
 use super::Session;
 use super::earlier::{KeptTail, TailRange};
-use crate::live::identity_fixture::Fixture;
+use crate::live::identity_fixture::{Fixture, saved_commitment};
 use crate::live_app_response::KeyKind;
 use crate::root_fixture::{older_root, unfinished_root};
 
@@ -315,11 +315,18 @@ fn registered_minutes_at(seconds: &[u64]) -> Fixture {
     fixture
 }
 
-/// Damages the proof of `window` of the recording at `fixture`, which holds a reading at `second`.
-fn registered_damage(fixture: &Fixture, second: u64, window: u64) {
-    let mut session = Session::open(&fixture.root).unwrap();
-    session.select(second, 0).unwrap();
-    std::fs::write(registered_proof(&session, window), b"damage").unwrap();
+/// Damages the proof of `window` of the recording at `fixture`.
+fn registered_damage(fixture: &Fixture, window: u64) {
+    let run = fixture.writer.identity().unwrap();
+    std::fs::write(saved_commitment(&fixture.root, &run, window), b"damage").unwrap();
+}
+
+/// Puts a file beside the proof of `window` of the recording at `fixture`, which only a read of
+/// that window's files notices.
+fn registered_stray(fixture: &Fixture, window: u64) {
+    let run = fixture.writer.identity().unwrap();
+    let stray = saved_commitment(&fixture.root, &run, window).with_file_name("stray.parquet");
+    std::fs::write(stray, b"").unwrap();
 }
 
 #[test]
@@ -334,7 +341,7 @@ fn a_healthy_second_beside_damage_reads_whichever_read_came_before_it() {
         SECOND_FIRST + 1200,
         SECOND_FAR,
     ]);
-    registered_damage(&fixture, SECOND_FIRST + 1200, 2);
+    registered_damage(&fixture, 2);
     let mut session = Session::open(&fixture.root).unwrap();
     session.select(SECOND_FIRST, 0).unwrap();
 
@@ -355,7 +362,7 @@ fn a_damaged_second_is_refused_whichever_read_came_before_it() {
         SECOND_FIRST + 700,
         SECOND_FAR,
     ]);
-    registered_damage(&fixture, SECOND_FIRST + 700, 2);
+    registered_damage(&fixture, 2);
     let mut session = Session::open(&fixture.root).unwrap();
     session.select(SECOND_FIRST, 0).unwrap();
 
@@ -382,10 +389,7 @@ fn a_span_that_fails_to_load_leaves_the_list_it_had() {
     fixture.skip_run_ticks(59);
     fixture.publish_with_system_rows(SECOND_FAR);
     fixture.seal();
-    let mut listed = Session::open(&fixture.root).unwrap();
-    listed.select(SECOND_FIRST, 0).unwrap();
-    let stray = registered_proof(&listed, 0).with_file_name("stray.parquet");
-    std::fs::write(&stray, b"").unwrap();
+    registered_stray(&fixture, 0);
     let mut session = Session::open(&fixture.root).unwrap();
 
     let failed = session.select(SECOND_FIRST, 0);
@@ -438,10 +442,7 @@ fn damage_in_a_margin_window_of_no_clock_bounds_stops_no_reader_of_what_it_needs
     fixture.skip_run_ticks(58);
     fixture.publish_with_system_rows(newer);
     fixture.seal();
-    let mut listed = Session::open(&fixture.root).unwrap();
-    listed.select(SECOND_FIRST, 0).unwrap();
-    let stray = registered_proof(&listed, 0).with_file_name("stray.parquet");
-    std::fs::write(&stray, b"").unwrap();
+    registered_stray(&fixture, 0);
 
     let mut session = Session::open(&fixture.root).unwrap();
     let new = session.select(newer, 0);

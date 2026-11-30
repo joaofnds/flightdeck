@@ -187,7 +187,7 @@ fn opening_refuses_a_broken_marker_after_many_sound_ones() {
 }
 
 #[test]
-fn a_session_lists_every_sealed_window_until_another_is_sealed() {
+fn a_session_lists_every_window_of_its_span_until_another_is_sealed_in_it() {
     // Goal: the catalog tells a session whether a listing would change it.
     // Method: open after the first minute seals, ask, seal the second minute, and ask again.
     let mut fixture = Fixture::new();
@@ -206,7 +206,7 @@ fn a_session_lists_every_sealed_window_until_another_is_sealed() {
 }
 
 #[test]
-fn a_session_no_longer_lists_every_sealed_window_once_one_is_deleted() {
+fn a_session_no_longer_lists_every_window_of_its_span_once_one_is_deleted() {
     // Goal: a window retention deleted since the listing calls for a new listing too.
     // Method: open over two sealed minutes, delete every name of the first one, and ask.
     let fixture = sealed_minutes(2);
