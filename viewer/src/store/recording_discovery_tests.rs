@@ -713,37 +713,64 @@ fn recording_files(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)>
 }
 
 #[test]
-fn a_recording_of_protocol_3_is_refused_by_every_reader_and_left_unchanged() {
-    // Goal: a root the parent commit wrote is refused as Unsupported by the session, the live
-    // store's load and the persister, and none of them changes a file of it.
+fn a_recording_of_protocol_3_is_refused_by_the_session_and_left_unchanged() {
+    // Goal: a root the parent commit wrote is refused as Unsupported by the session, which
+    // changes no file of it.
     // Method: seal a minute, write the root's requirements back to protocol 3, keep every file's
-    // bytes, open the root each way, and compare the files.
+    // bytes, open a session on the root, and compare the files.
     let fixture = protocol_3_fixture();
     let before = recording_files(&fixture.root);
-    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
-    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
 
     let session = crate::session::Session::open(&fixture.root);
-    let payload = super::load_payload(&fixture.root, &budget, &operation, |_, _, _| {});
-    let persister = persistence::Store::open(&fixture.root);
 
     assert!(matches!(
         session,
         Err(persistence::Error::Io(error)) if error.kind() == ErrorKind::Unsupported
     ));
+    assert_eq!(recording_files(&fixture.root), before);
+}
+
+#[test]
+fn a_recording_of_protocol_3_is_left_out_of_the_live_store_and_left_unchanged() {
+    // Goal: the live store's load leaves out a root the parent commit wrote as Unsupported and
+    // changes no file of it.
+    // Method: seal a minute, write the root's requirements back to protocol 3, keep every file's
+    // bytes, load the root as the live store does, and compare the files.
+    let fixture = protocol_3_fixture();
+    let before = recording_files(&fixture.root);
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+
+    let payload = super::load_payload(&fixture.root, &budget, &operation, |_, _, _| {});
+
     assert_eq!(
         payload.unwrap().left_out,
         Some(Failure::Commits(ErrorKind::Unsupported))
     );
+    assert_eq!(recording_files(&fixture.root), before);
+}
+
+#[test]
+fn a_recording_of_protocol_3_is_refused_by_the_persister_and_left_unchanged() {
+    // Goal: the persister refuses a root the parent commit wrote as Unsupported and changes no
+    // file of it.
+    // Method: seal a minute, write the root's requirements back to protocol 3, keep every file's
+    // bytes, open the persister's store on the root, and compare the files.
+    let fixture = protocol_3_fixture();
+    let before = recording_files(&fixture.root);
+
+    let persister = persistence::Store::open(&fixture.root);
+
     assert!(matches!(persister, Err(error) if error.kind() == ErrorKind::Unsupported));
     assert_eq!(recording_files(&fixture.root), before);
 }
 
 #[test]
-fn a_recording_of_protocol_3_is_deleted_by_the_default_launch() {
-    // Goal: the app's default launch deletes a root the parent commit wrote that no process
-    // holds, so it can start a new recording there.
-    // Method: write a sealed minute's root back to protocol 3 and delete it as the launch does.
+fn a_recording_of_protocol_3_no_process_holds_is_deleted_as_older() {
+    // Goal: a root the parent commit wrote that no process holds is deleted as an older
+    // recording, the deletion the app's default launch makes, so it can start a new recording
+    // there.
+    // Method: write a sealed minute's root back to protocol 3 and delete it as older.
     let fixture = protocol_3_fixture();
 
     let deleted = collector::recording::delete_older(&fixture.root).unwrap();
