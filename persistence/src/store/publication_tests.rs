@@ -629,9 +629,11 @@ fn origin_zero_survives_transport_loss() {
 #[test]
 fn a_resumed_seal_refuses_a_file_changed_since_its_crcs_were_recorded() {
     // Goal: a seal resumed after its metadata recorded each file's CRC refuses a file whose bytes
-    // changed since, rather than linking a minute every read of which would refuse it.
+    // changed since, before it decodes them, rather than linking a minute every read of which
+    // would refuse it.
     // Method: seal a window to Ready, change one letter of the writer's name in its ticks' footer,
-    // which every read still decodes, reopen the store, and resume the seal to its end.
+    // which every read still decodes, reopen the store, resume the seal to its end, and require
+    // the refusal that a recorded CRC gives rather than the one the later comparison of CRCs gives.
     let mut fixture = Fixture::new(false);
     let store = Store::open(&fixture.root).unwrap();
     let attempt = store
@@ -666,7 +668,7 @@ fn a_resumed_seal_refuses_a_file_changed_since_its_crcs_were_recorded() {
     let Some(Err(error)) = refused else {
         panic!("the resumed seal went on: {refused:?}");
     };
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(crate::engine::changed_after_seal(&error), "{error}");
 }
 
 #[test]

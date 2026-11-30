@@ -666,11 +666,14 @@ impl<'store> NormalPublication<'store> {
         }
 
         self.links.clear();
-        if ordinary {
+        if let Body::Ordinary(manifest) = &metadata.body {
+            let crc = self.validation_crc(|| {
+                recorded_table_crc(manifest, crate::schema::Table::Ticks.name())
+            })?;
             self.links = rows::observation_keys(
                 &attempt.directory,
                 metadata,
-                crate::engine::FileCRC::attempt(),
+                crc,
                 &self.budget,
                 &mut self.work.canonical,
                 raw_table_work(self.ledger.as_ref()),
@@ -790,10 +793,11 @@ impl<'store> NormalPublication<'store> {
             if self.tables_next < manifest.tables.len() {
                 let table = &manifest.tables[self.tables_next];
                 if table.name != "events" {
+                    let crc = self.validation_crc(|| recorded_table_crc(manifest, table.name))?;
                     validate_table(
                         &attempt.directory,
                         table,
-                        crate::engine::FileCRC::attempt(),
+                        crc,
                         &self.budget,
                         witness,
                         &mut self.work,
@@ -813,11 +817,14 @@ impl<'store> NormalPublication<'store> {
         let ordinary = matches!(metadata.body, Body::Ordinary(_));
         if let Body::Ordinary(manifest) = &metadata.body {
             if self.ticks.is_none() {
+                let crc = self.validation_crc(|| {
+                    recorded_table_crc(manifest, crate::schema::Table::Ticks.name())
+                })?;
                 self.ticks = Some(rows::verify_ticks(
                     &attempt.directory,
                     metadata,
                     manifest,
-                    crate::engine::FileCRC::attempt(),
+                    crc,
                     &self.budget,
                     &mut self.work.canonical,
                     raw_table_work(self.ledger.as_ref()),
@@ -844,6 +851,8 @@ impl<'store> NormalPublication<'store> {
                 .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?;
             let name = crate::event_recovery::batch_name(self.batches_next);
             self.work.canonical.namespace_attempts += 1;
+            let crc =
+                self.validation_crc(|| recorded_batch_crc(&metadata.body, self.batches_next))?;
             let file = directory.open_file(&name)?;
             witness.batch(self.batches_next, &file)?;
             self.work.full_syncs += 1;
@@ -855,7 +864,7 @@ impl<'store> NormalPublication<'store> {
                 &rows::BatchMode {
                     associated: ordinary,
                     ticks: self.ticks.as_deref(),
-                    crc: crate::engine::FileCRC::attempt(),
+                    crc,
                 },
                 &self.budget,
                 &mut self.work.canonical,
@@ -872,6 +881,20 @@ impl<'store> NormalPublication<'store> {
         }
 
         Ok(false)
+    }
+    /// The check a file of the seal passes before it is decoded. A resumed seal checks each
+    /// file against the CRC its metadata recorded, so it refuses bytes that changed since
+    /// before it decodes them. A fresh seal has recorded no CRC yet, since it records them only
+    /// once every file has been decoded and synced.
+    fn validation_crc(
+        &self,
+        recorded: impl FnOnce() -> io::Result<crate::engine::FileCRC>,
+    ) -> io::Result<crate::engine::FileCRC> {
+        if self.proof.is_some() {
+            Ok(crate::engine::FileCRC::attempt())
+        } else {
+            recorded()
+        }
     }
     fn finish_ready(&mut self) -> io::Result<()> {
         let attempt = self.attempt.as_mut().ok_or_else(invalid)?;
@@ -1788,6 +1811,30 @@ fn raw_table_work(
 ) -> Option<&dyn crate::engine::RawTableWork> {
     ledger.map(|ledger| -> &dyn crate::engine::RawTableWork { ledger })
 }
+/// The CRC the seal recorded of the table `name`, refused where the manifest lists no such
+/// table, since a metadata file on disk is input and its manifest may omit one.
+fn recorded_table_crc(
+    manifest: &crate::Manifest,
+    name: &str,
+) -> io::Result<crate::engine::FileCRC> {
+    let (_, crc) = manifest.listed_table(name).ok_or_else(invalid)?;
+    Ok(crc)
+}
+
+/// The CRC the seal recorded of the event batch at `ordinal`, refused where the metadata
+/// records fewer batches than the event index lists, since the two are separate files on disk.
+fn recorded_batch_crc(body: &Body, ordinal: usize) -> io::Result<crate::engine::FileCRC> {
+    match body {
+        Body::Ordinary(manifest) if ordinal < collector::usize_from_u32(manifest.event_batches) => {
+            Ok(manifest.batch_crc(ordinal))
+        }
+        Body::Events(manifest) if ordinal < manifest.batches.len() => {
+            Ok(manifest.batch_crc(ordinal))
+        }
+        Body::Ordinary(_) | Body::Events(_) | Body::LossOnly => Err(invalid()),
+    }
+}
+
 fn validate_table(
     directory: &PrivateDirectory,
     expected: &crate::TableManifest,

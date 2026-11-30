@@ -27,10 +27,11 @@ const PARQUET_WRITE: &str = concat!("polars", "_parquet::write");
 /// The reads of saved bytes persistence makes with no CRC to check them against, each written where
 /// the caller decides it, so a new one changes this number: fourteen of the original files a
 /// crashed persister left, which no seal recorded; four of the batches a recovery writes itself,
-/// read back before a seal records them; four of a seal's own synced files, before it records
-/// their CRCs; and three in test code inside the files counted (the ordinary metric oracle,
-/// `from_reader_budgeted` and `file_input`'s tests).
-const UNCHECKED_READS: usize = 25;
+/// read back before a seal records them; one for every synced file a fresh seal reads before it
+/// records their CRCs, which a resumed seal checks against those it recorded; and three in test
+/// code inside the files counted (the ordinary metric oracle, `from_reader_budgeted` and
+/// `file_input`'s tests).
+const UNCHECKED_READS: usize = 22;
 const UNCHECKED_READ: &str = concat!("FileCRC::", "attempt(");
 
 #[test]
