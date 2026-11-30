@@ -13,10 +13,13 @@ use std::str;
 const COLUMNS_MAX: usize = 100;
 const FUNCTION_LINES_MAX: usize = 70;
 /// The Polars entry points that read Parquet or run SQL, which only the engine may call, since it
-/// admits and checks the bytes first. Each is split so this file does not name it whole.
-const ENGINE_READS: [&str; 4] = [
+/// admits and checks the bytes first, and the module of Polars' Parquet readers, whose internal
+/// deserializer decodes a column with no admission. Each is split so this file does not name it
+/// whole.
+const ENGINE_READS: [&str; 5] = [
     concat!("scan", "_parquet"),
     concat!("Parquet", "Reader"),
+    concat!("parquet::", "read"),
     concat!("Scan", "Sources::"),
     concat!("SQL", "Context"),
 ];
@@ -1405,6 +1408,9 @@ engine_reads_reports! {
     engine_reads_reports_a_lazy_scan:
         concat!("let frame = LazyFrame::scan", "_parquet(path, args)?;");
     engine_reads_reports_a_reader: concat!("let reader = Parquet", "Reader::new(file);");
+    engine_reads_reports_the_internal_deserializer: concat!(
+        "let column = polars::io::parquet::", "read::_internal::to_deserializer(columns, field)?;"
+    );
     engine_reads_reports_scan_sources: concat!("let sources = Scan", "Sources::Paths(paths);");
     engine_reads_reports_a_sql_context: concat!("let mut context = SQL", "Context::new();");
     engine_reads_reports_the_crates_reader: concat!("use polars", "_parquet::read::read_metadata;");
