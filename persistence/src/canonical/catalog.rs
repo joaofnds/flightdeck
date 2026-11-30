@@ -503,6 +503,9 @@ impl Catalog {
         run: &RunIdentity,
         work: &mut ReadWork,
     ) -> io::Result<Option<(crate::event_recovery::Manifest, PathBuf)>> {
+        if run.recording != self.recording {
+            return Err(invalid());
+        }
         let key = CanonicalKey::source(Namespace::Terminal, run, 0)?;
         let mut cursor = CanonicalCursor::begin_owned(
             &self.root,
@@ -522,6 +525,9 @@ impl Catalog {
         };
         let mut gate = cursor.open_gate(&found)?;
         let metadata = read_gate(&mut gate)?;
+        if metadata.run != *run {
+            return Err(invalid());
+        }
         metadata.validate_key(Namespace::Terminal, &found)?;
         cursor.check_snapshot()?;
         work.add(cursor.work());
@@ -584,8 +590,12 @@ impl Catalog {
                 page.next = event_objects_next_namespace(position.namespace);
                 return Ok(page);
             };
-            page.objects
-                .push(event_object(&mut cursor, position.namespace, &key)?);
+            page.objects.push(event_object(
+                &mut cursor,
+                self.recording,
+                position.namespace,
+                &key,
+            )?);
             page.next = Some(EventObjectPosition {
                 namespace: position.namespace,
                 after: Some(key),
@@ -793,14 +803,19 @@ fn event_objects_next_namespace(namespace: Namespace) -> Option<EventObjectPosit
     }
 }
 
-/// The object behind the gate at `key`, whose proof was written with the gate's own name.
+/// The object behind the gate at `key`, whose proof was written with the gate's own name in
+/// `recording`.
 fn event_object(
     cursor: &mut CanonicalCursor<'_, 'static>,
+    recording: Identity,
     namespace: Namespace,
     key: &CanonicalKey,
 ) -> io::Result<EventObject> {
     let mut gate = cursor.open_gate(key)?;
     let metadata = read_gate(&mut gate)?;
+    if metadata.run.recording != recording {
+        return Err(invalid());
+    }
     metadata.validate_key(namespace, key)?;
     cursor.check_snapshot()?;
     let recovery = match metadata.body {

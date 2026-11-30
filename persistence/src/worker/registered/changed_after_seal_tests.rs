@@ -237,3 +237,67 @@ fn a_batch_that_decodes_and_fails_validation_counts_its_decoded_bytes() {
     assert!(read.is_err());
     assert!(decoded_bytes > 0);
 }
+
+/// A recording whose terminal's proof names another recording under the same run and boot, as a
+/// proof copied from that recording would.
+fn recording_with_terminal_of_another_recording() -> Recording {
+    let recording = recording_with_withheld_events();
+    let store = Store::open(&recording.root).unwrap();
+    recording.persist(&store, &mut RunState::default());
+    drop(store);
+    let mut objects = std::fs::read_dir(recording.root.join("recovery-data")).unwrap();
+    let proof = objects
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("ready/metadata");
+    let mut forged = recording.saved_terminal();
+    forged.run.recording.0[0] ^= 1;
+    let crate::canonical::metadata::Body::Events(events) = &mut forged.body else {
+        panic!("a terminal holds events");
+    };
+    events.recovery.run = forged.run;
+    let mut bytes = Vec::new();
+    forged.write(&mut bytes).unwrap();
+    std::fs::write(proof, bytes).unwrap();
+    recording
+}
+
+#[test]
+fn a_terminal_whose_proof_names_another_recording_is_refused() {
+    // Goal: a terminal's proof binds it to the recording it lies in, as a window's proof does, so
+    // a proof that names another recording is refused rather than read.
+    // Method: save a terminal, rewrite its proof to name another recording, and look the terminal
+    // up through the catalog.
+    let recording = recording_with_terminal_of_another_recording();
+    let budget = Arc::new(ByteBudget::new(1 << 28));
+    let catalog = Catalog::open(&recording.root, &budget).unwrap();
+
+    let found = catalog.terminal_of(&recording.run, &mut ReadWork::default());
+
+    let refused = found.map(|found| found.map(|(manifest, _)| manifest.recovery.run.recording));
+    assert!(
+        matches!(&refused, Err(error) if error.kind() == std::io::ErrorKind::InvalidData),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_event_object_whose_proof_names_another_recording_is_refused() {
+    // Goal: a page of event objects binds each to the recording it lies in, so a proof that names
+    // another recording is refused rather than listed.
+    // Method: save a terminal, rewrite its proof to name another recording, and list the first
+    // page of event objects.
+    let recording = recording_with_terminal_of_another_recording();
+    let budget = Arc::new(ByteBudget::new(1 << 28));
+    let catalog = Catalog::open(&recording.root, &budget).unwrap();
+
+    let page = catalog.event_objects_page(None, 1, &mut ReadWork::default());
+
+    let refused = page.map(|page| page.objects.len());
+    assert!(
+        matches!(&refused, Err(error) if error.kind() == std::io::ErrorKind::InvalidData),
+        "{refused:?}"
+    );
+}
