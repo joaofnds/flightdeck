@@ -351,6 +351,69 @@ fn refuses_parts_made_unreadable_while_a_windows_groups_are_read_as_changed() {
     assert!(changed, "{:?}", result.as_ref().err());
 }
 
+#[test]
+fn refuses_a_window_whose_first_reading_expires_while_its_groups_are_read() {
+    // Goal: a window chosen to give an App's groups from its parts gives them, so a window that
+    // stops holding every reading while the groups are read, and so stops giving its parts, is
+    // refused rather than read as a window with no groups.
+    // Method: seal two observations with their Apps' parts, expire the first of them before the
+    // groups are projected, and ask for the groups.
+    let cold = kept_cold();
+    let root = cold.fixture.root.clone();
+    let boot = cold.saved.windows[0].identity.run.boot;
+    BEFORE_PROJECT.with(|hook| {
+        assert!(
+            hook.replace(Some(Box::new(move || {
+                crate::session::retention_tests::expire_boot_before(&root, boot, 1_500_000_000);
+            })))
+            .is_none()
+        );
+    });
+
+    let result = call(&cold, 2, BYTES_MAX);
+
+    assert!(
+        matches!(
+            &result,
+            Err(persistence::Error::Bound("process group kept windows"))
+        ),
+        "{:?}",
+        result.as_ref().err()
+    );
+}
+
+#[test]
+fn refuses_a_window_whose_first_reading_is_retained_again_while_its_groups_are_read() {
+    // Goal: a window left out of an App's groups because it did not hold every reading gives no
+    // parts to them, so a window whose readings are all retained again while the groups are
+    // read is refused rather than read twice, from its parts and from the replay.
+    // Method: seal two observations with their Apps' parts, expire the first of them, lengthen
+    // the retention back over it before the groups are projected, and ask for the groups.
+    let cold = kept_cold();
+    let root = cold.fixture.root.clone();
+    let boot = cold.saved.windows[0].identity.run.boot;
+    crate::session::retention_tests::expire_boot_before(&root, boot, 1_500_000_000);
+    BEFORE_PROJECT.with(|hook| {
+        assert!(
+            hook.replace(Some(Box::new(move || {
+                crate::session::retention_tests::expire_boot_before(&root, boot, 0);
+            })))
+            .is_none()
+        );
+    });
+
+    let result = call(&cold, 2, BYTES_MAX);
+
+    assert!(
+        matches!(
+            &result,
+            Err(persistence::Error::Bound("process group kept windows"))
+        ),
+        "{:?}",
+        result.as_ref().err()
+    );
+}
+
 /// A recording of two observations of an App running two executables, sealed with its Apps'
 /// parts.
 fn kept_cold() -> Box<Cold> {
