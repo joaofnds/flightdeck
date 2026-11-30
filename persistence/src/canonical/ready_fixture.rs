@@ -114,9 +114,7 @@ impl ReadyWindow {
         let proof = self.directory.join("metadata");
         let budget = Arc::new(ByteBudget::new(1 << 28));
         let directory = private::PrivateDirectory::open(&self.directory)?;
-        let ticks = manifest
-            .table_crc("ticks")
-            .ok_or(Error::Bound("ticks CRC"))?;
+        let ticks = manifest.table_crc(crate::schema::Table::Ticks);
         let mut keys = rows::observation_keys(
             &directory,
             &metadata,

@@ -250,26 +250,31 @@ impl Manifest {
 }
 
 impl Manifest {
-    /// The CRC the seal recorded of the table `name`'s file, where the events table's is its
-    /// index file's, or `None` where the window holds no such table.
+    /// The CRC the seal recorded of the file of `table`, where the events table's is its index
+    /// file's. Every window lists every table of the schema, as `read` checks.
     #[must_use]
-    pub fn table_crc(&self, name: &str) -> Option<crate::engine::FileCrc> {
-        let position = self.tables.iter().position(|table| table.name == name)?;
-        Some(crate::engine::FileCrc::recorded(
-            self.sealed_crcs()[position],
-        ))
+    pub fn table_crc(&self, table: crate::schema::Table) -> crate::engine::FileCrc {
+        let Some((_, crc)) = self.listed_table(table.name()) else {
+            panic!("a window lists every table of the schema");
+        };
+        crc
     }
 
-    /// The CRC the seal recorded of the event batch at `ordinal`, or `None` where the window
-    /// holds fewer batches.
+    /// The table `name` and the CRC the seal recorded of its file, or `None` where the window
+    /// holds no such table, as a window sealed without a derived table does.
     #[must_use]
-    pub fn batch_crc(&self, ordinal: usize) -> Option<crate::engine::FileCrc> {
-        if ordinal >= collector::usize_from_u32(self.event_batches) {
-            return None;
-        }
-        Some(crate::engine::FileCrc::recorded(
-            self.sealed_crcs()[self.tables.len() + ordinal],
-        ))
+    pub fn listed_table(&self, name: &str) -> Option<(&TableManifest, crate::engine::FileCrc)> {
+        let position = self.tables.iter().position(|table| table.name == name)?;
+        let crc = crate::engine::FileCrc::recorded(self.sealed_crcs()[position]);
+        Some((&self.tables[position], crc))
+    }
+
+    /// The CRC the seal recorded of the event batch at `ordinal`, which must be one of the
+    /// window's batches.
+    #[must_use]
+    pub fn batch_crc(&self, ordinal: usize) -> crate::engine::FileCrc {
+        assert!(ordinal < collector::usize_from_u32(self.event_batches));
+        crate::engine::FileCrc::recorded(self.sealed_crcs()[self.tables.len() + ordinal])
     }
 
     /// Records the CRC of every file, in the order `file_crcs` describes, once the seal has

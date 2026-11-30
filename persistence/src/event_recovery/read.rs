@@ -116,9 +116,7 @@ fn read_batch(
     let batch = &manifest.batches[index];
     let path = directory.join(super::batch_name(index));
     let file = collector::recording::private::open_private_file(&path, false)?;
-    let crc = manifest
-        .batch_crc(index)
-        .ok_or(Error::Bound("terminal batch CRC"))?;
+    let crc = manifest.batch_crc(index);
     read_batch_file(file, crc, batch, manifest.identities, false, budget)
 }
 

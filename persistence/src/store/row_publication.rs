@@ -1775,7 +1775,6 @@ impl RowPublication<'_> {
                     // ordinary seal's resume checks its files.
                     manifest
                         .batch_crc(ordinal)
-                        .ok_or_else(invalid)?
                         .check_file(&file, &self.budget)?;
                     crate::store::BatchFact::Complete {
                         file: crate::store::FileIdentity::read(&file)?,

@@ -104,10 +104,10 @@ impl EventTable {
         if !pin.validate()? {
             return Err(Error::Bound("changed event source identity").into());
         }
+        // The index holds the batches the manifest counts, as `read_file` checks.
         let crcs = (0..index.batches.len())
             .map(|ordinal| manifest.batch_crc(ordinal))
-            .collect::<Option<Vec<_>>>()
-            .ok_or(Error::Bound("event batch CRC"))?;
+            .collect();
         Ok(Self {
             directory,
             rows,

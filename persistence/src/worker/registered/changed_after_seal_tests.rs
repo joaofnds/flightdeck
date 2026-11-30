@@ -59,7 +59,7 @@ fn every_file_of_an_ordinary_minute_changed_after_its_seal_is_refused() {
         .filter(|table| table.name != "events")
     {
         let path = directory.join(format!("{}.parquet", table.name));
-        let crc = manifest.table_crc(table.name).unwrap();
+        let (_, crc) = manifest.listed_table(table.name).unwrap();
         misread.extend(changed_after_seal_reads(&path, || {
             AdmittedTable::from_file_budgeted(File::open(&path)?, crc, &budget)
                 .map(drop)
@@ -192,7 +192,7 @@ fn a_batch_that_decodes_and_fails_validation_counts_its_decoded_bytes() {
 
     let read = crate::event_recovery::read::read_batch_file_counted(
         File::open(ready.join(crate::event_recovery::batch_name(0))).unwrap(),
-        events.batch_crc(0).unwrap(),
+        events.batch_crc(0),
         &described,
         events.identities,
         false,

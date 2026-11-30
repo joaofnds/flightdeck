@@ -124,9 +124,7 @@ fn query_window(root: &Path, manifest: &Manifest, second: u64) -> Result<Vec<(i3
         if matches!(table, Table::Events) {
             return connection.event_source(root, manifest, &budget);
         }
-        let crc = manifest
-            .table_crc(table.name())
-            .ok_or(crate::Error::Bound("missing saved table"))?;
+        let crc = manifest.table_crc(table);
         table_source(
             &connection,
             table,

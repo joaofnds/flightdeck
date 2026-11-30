@@ -75,9 +75,7 @@ fn seed_table(
     table: Table,
 ) -> Result<AdmittedTable> {
     let file = seed_file(saved, manifest, table)?;
-    let crc = manifest
-        .table_crc(table.name())
-        .ok_or(Error::Bound("saved table CRC"))?;
+    let crc = manifest.table_crc(table);
 
     AdmittedTable::from_file_streaming(file, crc, saved.budget)
         .map_err(|error| admission_error(error).into())
@@ -102,9 +100,7 @@ fn seed_file(
 /// publication order, each with an event range.
 fn seed_minute(saved: &SavedRecording<'_>, manifest: &Manifest) -> Result<SeedMinute> {
     let file = seed_file(saved, manifest, Table::Ticks)?;
-    let crc = manifest
-        .table_crc("ticks")
-        .ok_or(Error::Bound("saved table CRC"))?;
+    let crc = manifest.table_crc(Table::Ticks);
     let table = admit_tick_file(file, crc, saved.budget, None)?;
     let frame = table
         .read_metadata_budgeted(

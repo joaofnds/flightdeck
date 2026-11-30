@@ -33,10 +33,9 @@ impl Index {
     /// recorded before they are parsed.
     pub(crate) fn read_file(file: &mut std::fs::File, expected: &Manifest) -> Result<Self> {
         let bytes = Self::read_bytes(file)?;
-        let crc = expected
-            .table_crc("events")
-            .ok_or(Error::Bound("missing event table"))?;
-        crc.check(&bytes)?;
+        expected
+            .table_crc(crate::schema::Table::Events)
+            .check(&bytes)?;
         let index = Self::parse(&bytes, &expected.identity, None)?;
         index.validate_manifest(expected)?;
         Ok(index)

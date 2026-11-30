@@ -114,9 +114,7 @@ impl<'source> Cursor<'source> {
             ));
             self.connection.event_source(self.root, manifest, &budget)?
         } else {
-            let crc = manifest
-                .table_crc(self.table.name())
-                .ok_or_else(|| bound("reference saved table"))?;
+            let crc = manifest.table_crc(self.table);
             persistence::query::table_source(
                 self.connection,
                 self.table,

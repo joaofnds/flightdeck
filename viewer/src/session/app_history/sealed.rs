@@ -45,15 +45,12 @@ impl Session {
             if !retained.holds_every(manifest.identity.run.boot, manifest.continuous_ns) {
                 continue;
             }
-            let Some(table) = manifest.tables.iter().find(|table| table.name == name) else {
+            let Some((table, crc)) = manifest.listed_table(name) else {
                 continue;
             };
 
             let _observation = self.source_scope(window, Some(name));
             self.validate_commitment(window)?;
-            let crc = manifest
-                .table_crc(name)
-                .ok_or(persistence::Error::Bound("derived table CRC"))?;
             let value = read(&Kept {
                 path: &self
                     .root

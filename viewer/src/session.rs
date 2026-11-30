@@ -998,9 +998,7 @@ impl Reader<'_> {
             .join(format!("{name}.parquet"));
         let _observation =
             persistence::work::ingestion::minute_source(manifest, Some(table.name()));
-        let crc = manifest
-            .table_crc(table.name())
-            .ok_or(Error::Bound("missing saved table"))?;
+        let crc = manifest.table_crc(table);
         persistence::query::table_source(
             self.connection,
             table,

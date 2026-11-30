@@ -294,9 +294,7 @@ impl Store {
             })
             .and_then(|object| object.open_directory(metadata.child.name()))
             .and_then(|raw| {
-                let ticks = manifest
-                    .table_crc("ticks")
-                    .ok_or_else(|| crate::metadata::invalid("ticks CRC"))?;
+                let ticks = manifest.table_crc(crate::schema::Table::Ticks);
                 rows::observation_keys(
                     &raw,
                     metadata,

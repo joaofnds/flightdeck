@@ -1022,7 +1022,10 @@ mod tests {
         let source = crate::query::table_source(
             &connection,
             crate::schema::Table::Processes,
-            crate::query::TableSource::Parquet(&path, manifest.table_crc("processes").unwrap()),
+            crate::query::TableSource::Parquet(
+                &path,
+                manifest.table_crc(crate::schema::Table::Processes),
+            ),
         )
         .unwrap();
         let frame = connection

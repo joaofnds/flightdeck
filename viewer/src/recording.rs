@@ -165,9 +165,9 @@ impl ScopedSealedMinute<'_> {
             .join(&self.manifest.data_directory)
             .join(format!("{name}.parquet"));
         // A table the seal did not record is a file the minute does not hold, as its absence is.
-        let crc = self
+        let (_, crc) = self
             .manifest
-            .table_crc(name)
+            .listed_table(name)
             .ok_or_else(|| Refused::Commitment(std::io::ErrorKind::NotFound.into()))?;
         if let Some(inputs) = &self.inputs {
             inputs.operation.check()?;

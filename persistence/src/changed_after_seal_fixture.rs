@@ -123,7 +123,7 @@ pub(crate) fn changed_after_seal_batch_reads(
     let mut misread = Vec::new();
     for (ordinal, batch) in events.batches.iter().enumerate() {
         let path = directory.join(crate::event_recovery::batch_name(ordinal));
-        let crc = events.batch_crc(ordinal).unwrap();
+        let crc = events.batch_crc(ordinal);
         misread.extend(changed_after_seal_reads(&path, || {
             let file = File::open(&path)?;
             crate::event_recovery::read::read_batch_file(

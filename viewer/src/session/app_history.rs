@@ -10,7 +10,7 @@ use crate::live_app_response::{KeyKind, Observation, Selected};
 use crate::live_apps::{Frame, committed::Endpoint};
 use collector::ring::{Identity, PROGRAM_PATH_BYTES_MAX, RunIdentity};
 use persistence::retention::Retained;
-use persistence::schema::APP_PARTS;
+use persistence::schema::{APP_PARTS, Table};
 use persistence::{Error, Result};
 use serde_json::Value;
 
@@ -641,15 +641,16 @@ impl Session {
             }
         };
 
-        let names: &[&str] = match kind {
-            Source::Ticks => &["ticks"],
-            Source::Apps => &["processes", "events"],
+        let tables: &[Table] = match kind {
+            Source::Ticks => &[Table::Ticks],
+            Source::Apps => &[Table::Processes, Table::Events],
         };
 
-        let mut files = Vec::with_capacity(names.len());
-        for name in names {
+        let mut files = Vec::with_capacity(tables.len());
+        for table in tables {
+            let name = table.name();
             let _observation = self.source_scope(window, Some(name));
-            if *name == "events" {
+            if matches!(table, Table::Events) {
                 let (alias, pin) = self.connection.event_source_pinned(
                     &self.root,
                     &self.windows[window],
@@ -665,9 +666,7 @@ impl Session {
                 .root
                 .join(&self.windows[window].data_directory)
                 .join(format!("{name}.parquet"));
-            let crc = self.windows[window]
-                .table_crc(name)
-                .ok_or(Error::Bound("saved table CRC"))?;
+            let crc = self.windows[window].table_crc(*table);
             let alias = self.connection.parquet_source(&path, crc)?;
 
             files.push(SourceFile {

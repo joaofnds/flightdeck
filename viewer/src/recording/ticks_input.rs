@@ -127,10 +127,7 @@ impl<'input> SealedMinute<'input> {
         let file = collector::recording::private::open_private_file(&path, false)
             .map_err(Refused::Commitment)?;
 
-        let crc = self
-            .manifest
-            .table_crc("ticks")
-            .ok_or_else(|| Refused::Commitment(std::io::ErrorKind::NotFound.into()))?;
+        let crc = self.manifest.table_crc(persistence::schema::Table::Ticks);
         operation.check()?;
         let table = capture(file, crc, budget).map_err(Refused::Input)?;
         operation.check()?;

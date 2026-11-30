@@ -992,7 +992,7 @@ fn a_window_whose_ticks_changed_after_its_seal_goes_whole() {
     let read = crate::canonical::rows::observation_keys(
         &PrivateDirectory::open(&raw).unwrap(),
         &metadata,
-        manifest.table_crc("ticks").unwrap(),
+        manifest.table_crc(crate::schema::Table::Ticks),
         &registration_budget(),
         &mut read_work,
         None,
