@@ -297,7 +297,9 @@ impl Session {
         span: ContextRange,
         windows: Vec<Manifest>,
     ) -> Result<()> {
-        let verified = verified_flags(&windows, &self.verified_windows().0);
+        let mut verified_before = self.verified_windows().0;
+        verified_before.extend_from_slice(&self.earlier_verified.0);
+        let verified = verified_flags(&windows, &verified_before);
         let wall_bounds = self.load_span_install_bounds(&windows, &verified)?;
         let selected = self
             .selected

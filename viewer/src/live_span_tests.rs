@@ -50,3 +50,34 @@ fn a_minute_with_no_clock_updates_a_list_it_does_not_change() {
         1
     );
 }
+
+#[test]
+fn a_refresh_keeps_what_a_read_verified_of_a_held_window() {
+    // Goal: a window an earlier session's read verified stays verified under a hold, so a minute
+    // saved meanwhile does not read the held window's files again.
+    // Method: hold an old second, put a stray file beside its proof, which only a read of its
+    // files would notice, save a new minute and refresh.
+    let mut fixture = Fixture::registered();
+    fixture.publish_with_system_rows(SECOND_FIRST);
+    fixture.seal();
+    fixture.skip_run_ticks(59);
+    for offset in 0..8 {
+        fixture.publish_with_system_rows(SECOND_FAR + offset);
+    }
+    fixture.seal();
+    let mut live = LiveSession::open(&fixture.root).unwrap();
+    live.select(SECOND_FIRST, 0).unwrap();
+    let run = fixture.writer.identity().unwrap();
+    std::fs::write(
+        saved_commitment(&fixture.root, &run, 0).with_file_name("stray.parquet"),
+        b"",
+    )
+    .unwrap();
+    fixture.skip_run_ticks(52);
+    fixture.publish_with_system_rows(SECOND_FAR + 60);
+    fixture.seal();
+
+    let refreshed = live.refresh_history();
+
+    assert!(refreshed.is_ok(), "{refreshed:?}");
+}

@@ -433,7 +433,7 @@ fn a_reopen_keeps_what_an_earlier_read_verified() {
     std::fs::write(stray, []).unwrap();
     let cancellation = Arc::new(crate::Cancellation::default());
 
-    let mut reopened = Session::reopen(&fixture.root, cancellation, 0, &verified).unwrap();
+    let mut reopened = Session::reopen(&fixture.root, cancellation, 0, verified).unwrap();
     let again = reopened.select(SECOND_FAR + 60, 0);
     let fresh = Session::open(&fixture.root)
         .unwrap()

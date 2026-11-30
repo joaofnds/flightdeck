@@ -45,6 +45,9 @@ pub struct Session {
     last_context: Option<LastContext>,
     /// Whether each window's files were verified, which its first read does.
     verified: Vec<AtomicBool>,
+    /// The windows an earlier session's reads verified, which every span this session lists
+    /// takes as verified, so a refresh under a hold does not read the held window's files again.
+    earlier_verified: Verified,
     connection: Engine,
     event_query_budget: Arc<ByteBudget>,
     first: Option<u64>,
@@ -226,7 +229,7 @@ impl Session {
     }
 
     pub fn open_with(root: &Path, cancellation: Arc<Cancellation>, epoch: u64) -> Result<Self> {
-        Self::reopen(root, cancellation, epoch, &Verified::default())
+        Self::reopen(root, cancellation, epoch, Verified::default())
     }
 
     /// Opens the recording again. It leaves each window's files to its first read, which verifies
@@ -237,7 +240,7 @@ impl Session {
         root: &Path,
         cancellation: Arc<Cancellation>,
         epoch: u64,
-        earlier: &Verified,
+        earlier: Verified,
     ) -> Result<Self> {
         let operation = cancellation.operation(epoch)?;
         persistence::query::validate_root(root)?;
@@ -271,6 +274,7 @@ impl Session {
             root: root.to_owned(),
             windows: Vec::new(),
             verified: Vec::new(),
+            earlier_verified: Verified::default(),
             connection,
             event_query_budget,
             first: None,
@@ -315,7 +319,8 @@ impl Session {
 
     /// Reads where a registered recording's clock begins and ends, and lists the windows of its
     /// newest span. A window an earlier session's read verified stays verified.
-    fn reopen_registered(&mut self, epoch: u64, earlier: &Verified) -> Result<()> {
+    fn reopen_registered(&mut self, epoch: u64, earlier: Verified) -> Result<()> {
+        self.earlier_verified = earlier;
         self.operation.begin(epoch)?.run(|| {
             let ends = self.registered.ends(&self.root, &self.operation)?;
             self.unknown = self.registered.unknown_clock_ticks(&self.operation)?;
@@ -323,8 +328,6 @@ impl Session {
                 self.first = Some(ends.first);
                 self.last = Some(ends.last);
                 self.load_span(ends.last)?;
-                let verified = registered::verified_flags(&self.windows, &earlier.0);
-                self.verified = verified;
             }
 
             Ok(())

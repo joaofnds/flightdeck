@@ -590,7 +590,7 @@ impl LiveSession {
                 &self.root,
                 self.cancellation.clone(),
                 self.operation.epoch(),
-                &verified,
+                verified,
             )?;
 
             if let Some(previous) = &mut self.history {

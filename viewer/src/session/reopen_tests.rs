@@ -252,7 +252,7 @@ fn sealed_minutes(count: u64) -> Fixture {
 
 fn reopen(root: &Path, earlier: &Session) -> Session {
     let cancellation = Arc::new(Cancellation::default());
-    Session::reopen(root, cancellation, 0, &earlier.verified_windows()).unwrap()
+    Session::reopen(root, cancellation, 0, earlier.verified_windows()).unwrap()
 }
 
 /// A read refused because the window's files failed verification.
