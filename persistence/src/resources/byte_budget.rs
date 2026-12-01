@@ -1,4 +1,5 @@
 //! One byte budget shared by loader inputs, decoded work and immutable retained payloads.
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -11,9 +12,37 @@ pub struct ByteBudget {
     maximum: usize,
     used: AtomicUsize,
     used_peak: AtomicUsize,
-    /// The largest charge refused since a caller last took it, so a refused caller can wait for
-    /// those bytes to come free before it asks again.
-    refused_bytes: AtomicUsize,
+}
+
+/// A charge a budget refused: the bytes it asked for, and the bytes in use as it was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub charge_bytes: usize,
+    pub used_bytes: usize,
+}
+
+/// The last charge a budget refused on a thread, which the thread that joins it adopts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RefusalCarried(Option<(usize, Refusal)>);
+
+thread_local! {
+    /// The last charge a budget refused on this thread, with that budget's address, so a holder
+    /// reads its own refusal and never another thread's.
+    static REFUSED: Cell<Option<(usize, Refusal)>> = const { Cell::new(None) };
+}
+
+/// The last charge any budget refused on this thread, for the thread that joins it.
+#[must_use]
+pub fn refusal_carried() -> RefusalCarried {
+    RefusalCarried(REFUSED.get())
+}
+
+/// Takes `carried`, the last refusal of a thread this one joined, as this thread's own, where it
+/// holds one.
+pub fn refusal_adopt(carried: RefusalCarried) {
+    if let Some(refused) = carried.0 {
+        REFUSED.set(Some(refused));
+    }
 }
 
 /// Move this owner with the allocation, including into a published immutable buffer.
@@ -31,7 +60,6 @@ impl ByteBudget {
             maximum,
             used: AtomicUsize::new(0),
             used_peak: AtomicUsize::new(0),
-            refused_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -55,9 +83,18 @@ impl ByteBudget {
                 used.checked_add(bytes)
                     .filter(|total| *total <= self.maximum)
             });
-        let Ok(before) = charged else {
-            self.refused_bytes.fetch_max(bytes, Ordering::AcqRel);
-            return false;
+        let before = match charged {
+            Ok(before) => before,
+            Err(used) => {
+                REFUSED.set(Some((
+                    self.address(),
+                    Refusal {
+                        charge_bytes: bytes,
+                        used_bytes: used,
+                    },
+                )));
+                return false;
+            }
         };
 
         self.used_peak.fetch_max(before + bytes, Ordering::Relaxed);
@@ -77,17 +114,21 @@ impl ByteBudget {
         self.used_peak.load(Ordering::Relaxed)
     }
 
-    /// The largest charge refused since the last `refused_bytes_forget`, or zero where none was.
-    /// Every holder of the budget charges it, so the charge may be another holder's.
+    /// The last charge this budget refused on this thread since `refusal_forget_here`, or none.
     #[must_use]
-    pub fn refused_bytes(&self) -> usize {
-        self.refused_bytes.load(Ordering::Acquire)
+    pub fn refusal_here(&self) -> Option<Refusal> {
+        let (address, refusal) = REFUSED.get()?;
+        (address == self.address()).then_some(refusal)
     }
 
-    /// Forgets the charges refused so far, as a holder about to charge does, so that
-    /// `refused_bytes` then says what was refused since.
-    pub fn refused_bytes_forget(&self) {
-        self.refused_bytes.store(0, Ordering::Release);
+    /// Forgets the charges refused on this thread, as a holder about to charge does, so that
+    /// `refusal_here` then names what was refused since.
+    pub fn refusal_forget_here(&self) {
+        REFUSED.set(None);
+    }
+
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
     }
 
     #[must_use]

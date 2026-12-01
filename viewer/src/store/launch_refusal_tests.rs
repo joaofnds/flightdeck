@@ -98,7 +98,7 @@ impl Launch {
             .unwrap()
     }
 
-    /// Frees all but one byte short of what `refused`'s charge asked for from `lease`, then acts
+    /// Frees all but one byte short of what `refused` needs to fit again from `lease`, then acts
     /// five times with `act` around a reservation of those bytes taken and dropped, as a page
     /// takes and drops a question's, and returns how many times `refused` ran meanwhile.
     fn held_back(
@@ -107,11 +107,11 @@ impl Launch {
         refused: Attempt,
         mut act: impl FnMut(&mut Self),
     ) -> u64 {
-        let bytes = self.held.refusals.refused_bytes(refused).unwrap();
-        lease.shrink_to(lease.bytes() - (bytes - 1));
+        let bytes = self.held.refusals.need_bytes(refused).unwrap() - 1;
+        tests::free(lease, &self.budget, bytes);
         let attempts = self.held.refusals.attempts(refused);
         for _turn in 0..5 {
-            let question = self.budget.reserve(bytes - 1).unwrap();
+            let question = self.budget.reserve(bytes).unwrap();
             act(self);
             drop(question);
             act(self);
@@ -249,12 +249,12 @@ fn a_new_runs_ring_the_budget_refused_to_open_waits_for_the_bytes_it_asked_for()
     look(&mut held, &mut ring);
     assert!(held.refusals.refused(Attempt::Follow));
     assert_eq!(held.failure, Some(Failure::Budget));
-    let bytes = held.refusals.refused_bytes(Attempt::Follow).unwrap();
-    lease.shrink_to(lease.bytes() - (bytes - 1));
+    let bytes = held.refusals.need_bytes(Attempt::Follow).unwrap() - 1;
+    tests::free(&mut lease, &budget, bytes);
     let attempts = held.refusals.attempts(Attempt::Follow);
 
     for _turn in 0..5 {
-        let question = budget.reserve(bytes - 1).unwrap();
+        let question = budget.reserve(bytes).unwrap();
         look(&mut held, &mut ring);
         drop(question);
         look(&mut held, &mut ring);

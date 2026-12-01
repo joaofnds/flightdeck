@@ -29,6 +29,7 @@ mod discovery_tests;
 
 use collector::ring::{Identity, RunIdentity};
 use persistence::canonical::catalog::Catalog;
+use persistence::resources::RefusalCarried;
 
 use super::apps::{Kept, TickApps};
 use super::sampled::LoadedRanks;
@@ -307,7 +308,7 @@ struct Listing {
 fn load_payload_walked(
     input: &payload::LoadInput<'_>,
     window: &LoadWindow<'_>,
-    finder: thread::ScopedJoinHandle<'_, Listing>,
+    finder: Observed<'_, Listing>,
     mut walked: Vec<Found>,
     mut take: impl FnMut(Continuity, &RunIdentity, &MachineSecond, TickApps<'_>),
 ) -> persistence::Result<Outcome> {
@@ -786,12 +787,17 @@ fn load_batches<T>(
     })
 }
 
+/// A thread `spawn_observed` started, which hands back its result and its last refused charge.
+type Observed<'scope, T> = thread::ScopedJoinHandle<'scope, (T, RefusalCarried)>;
+
 /// Runs `work` on a thread named `name` of `scope`, in the ingestion observation of this thread.
+/// The thread hands back with its result the last charge a budget refused on it, which
+/// `join_or_resume` takes as this thread's, since the thread works for this one.
 fn spawn_observed<'scope, T: Send + 'scope>(
     scope: &'scope thread::Scope<'scope, '_>,
     name: &str,
     work: impl FnOnce() -> T + Send + 'scope,
-) -> io::Result<thread::ScopedJoinHandle<'scope, T>> {
+) -> io::Result<Observed<'scope, T>> {
     let observation = persistence::work::ingestion::inherit_current();
     thread::Builder::new()
         .name(String::from(name))
@@ -799,14 +805,18 @@ fn spawn_observed<'scope, T: Send + 'scope>(
             let observation = observation.enter();
             let result = work();
             drop(observation);
-            result
+            (result, persistence::resources::refusal_carried())
         })
 }
 
-/// What the thread of `handle` returned, or its panic, which goes on in this thread.
-fn join_or_resume<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
+/// What the thread of `handle` returned, or its panic, which goes on in this thread, with the
+/// last charge a budget refused on it taken as this thread's.
+fn join_or_resume<T>(handle: Observed<'_, T>) -> T {
     match handle.join() {
-        Ok(result) => result,
+        Ok((result, refused)) => {
+            persistence::resources::refusal_adopt(refused);
+            result
+        }
         Err(panic) => panic::resume_unwind(panic),
     }
 }

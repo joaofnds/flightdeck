@@ -185,7 +185,7 @@ fn load_group_settled_minutes(
     group: &[Found],
     reads: &[Result<MinuteRead<'_>, Failure>],
     mut whole: Option<std::io::Result<Seed>>,
-    decoders: Vec<std::io::Result<thread::ScopedJoinHandle<'_, Guess>>>,
+    decoders: Vec<std::io::Result<super::Observed<'_, Guess>>>,
 ) -> Vec<persistence::Result<DecodedMinute>> {
     assert_eq!(decoders.len(), group.len());
     assert_eq!(reads.len(), group.len());

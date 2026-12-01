@@ -80,16 +80,12 @@ fn a_minute_left_out_for_the_budget_is_read_again_only_once_its_bytes_came_free(
     assert!(sealed.catch_up());
     assert_eq!(sealed.held.left_out, Some(Failure::Budget));
     assert_eq!(sealed.newest_publication(), newest);
-    let bytes = sealed
-        .held
-        .refusals
-        .refused_bytes(Attempt::LeftOut)
-        .unwrap();
-    lease.shrink_to(lease.bytes() - (bytes - 1));
+    let bytes = sealed.held.refusals.need_bytes(Attempt::LeftOut).unwrap() - 1;
+    tests::free(&mut lease, &sealed.budget, bytes);
     let attempts = sealed.held.refusals.attempts(Attempt::LeftOut);
 
     for _show in 0..5 {
-        let question = sealed.budget.reserve(bytes - 1).unwrap();
+        let question = sealed.budget.reserve(bytes).unwrap();
         sealed.catch_up();
         drop(question);
         sealed.catch_up();

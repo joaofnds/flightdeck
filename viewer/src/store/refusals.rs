@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ByteBudget;
+use persistence::resources::Refusal;
 
 #[cfg(test)]
 #[path = "refusals_tests.rs"]
@@ -66,17 +67,30 @@ const _: () = {
     }
 };
 
-/// A refused attempt: the bytes its refused charge asked for, and the bytes the budget held once
-/// the attempt ended, so it runs again once the budget holds that many fewer.
+/// A refused attempt, by the free bytes it needs to fit again: its refused charge, and what it
+/// held as it was refused and let go of once it ended.
 #[derive(Clone, Copy, Debug)]
 struct Refused {
-    bytes: usize,
-    used: usize,
+    need_bytes: usize,
 }
 
 impl Refused {
+    /// The free bytes an attempt needs that the budget refused as `refusal`, once it ended with
+    /// the budget holding `used_bytes`.
+    fn of(refusal: Option<Refusal>, used_bytes: usize) -> Self {
+        // A refusal this thread did not see, which no attempt's charge makes, waits for one byte.
+        let Some(refusal) = refusal else {
+            return Self { need_bytes: 1 };
+        };
+
+        let let_go_bytes = refusal.used_bytes.saturating_sub(used_bytes);
+        Self {
+            need_bytes: refusal.charge_bytes.saturating_add(let_go_bytes),
+        }
+    }
+
     fn waits(self, budget: &ByteBudget) -> bool {
-        budget.used().saturating_add(self.bytes) > self.used
+        budget.maximum().saturating_sub(budget.used()) < self.need_bytes
     }
 }
 
@@ -119,20 +133,14 @@ impl Refusals {
     /// it, so a refusal of the attempt reads its own. The caller decides with `waits` whether it
     /// runs, since other threads charge the budget and a second look may answer otherwise.
     pub(super) fn attempt_now(&mut self, attempt: Attempt, budget: &ByteBudget) {
-        budget.refused_bytes_forget();
+        budget.refusal_forget_here();
         let attempts = &mut self.attempts[attempt.index()];
         *attempts = attempts.saturating_add(1);
     }
 
-    /// Records that the budget refused `attempt`, which has ended.
+    /// Records that the budget refused `attempt`, which has ended, by the refusal this thread met.
     pub(super) fn refuse(&mut self, attempt: Attempt, budget: &ByteBudget) {
-        // A refusal whose charge another holder's refusal hid waits for no fewer bytes than one,
-        // so it runs again only once something came free.
-        let bytes = budget.refused_bytes().max(1);
-        self.refused[attempt.index()] = Some(Refused {
-            bytes,
-            used: budget.used(),
-        });
+        self.refused[attempt.index()] = Some(Refused::of(budget.refusal_here(), budget.used()));
         self.show();
     }
 
@@ -148,10 +156,10 @@ impl Refusals {
         assert_eq!(self.shown.load(Ordering::Acquire), self.any_shown());
     }
 
-    /// The bytes `attempt`'s refused charge asked for, where the budget refused it.
+    /// The free bytes `attempt` needs to fit again, where the budget refused it.
     #[cfg(test)]
-    pub(super) fn refused_bytes(&self, attempt: Attempt) -> Option<usize> {
-        self.refused[attempt.index()].map(|refused| refused.bytes)
+    pub(super) fn need_bytes(&self, attempt: Attempt) -> Option<usize> {
+        self.refused[attempt.index()].map(|refused| refused.need_bytes)
     }
 
     #[cfg(test)]

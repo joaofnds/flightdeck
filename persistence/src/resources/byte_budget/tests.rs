@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::ByteBudget;
+use super::{ByteBudget, Refusal, refusal_adopt, refusal_carried};
 
 #[test]
 fn releases_unused_capacity_without_detaching_the_remaining_owner() {
@@ -152,17 +152,84 @@ fn records_overlapping_reservations_from_shared_callers() {
 }
 
 #[test]
-fn records_the_largest_charge_it_refused_until_forgotten() {
-    // Goal: a caller refused by the budget can learn how many bytes the refused charge asked for.
-    // Method: refuse two charges of different sizes and a grow, read the record, then forget it.
+fn records_the_charge_it_refused_on_this_thread_with_the_bytes_in_use() {
+    // Goal: a caller the budget refused learns what its refused charge asked for and how many
+    // bytes were in use as it was refused, so it can tell when the charge would fit.
     let budget = Arc::new(ByteBudget::new(100));
-    let mut held = budget.reserve(90).unwrap();
+    let _held = budget.reserve(90).unwrap();
 
     assert!(budget.reserve(20).is_none());
+
+    assert_eq!(
+        budget.refusal_here(),
+        Some(Refusal {
+            charge_bytes: 20,
+            used_bytes: 90,
+        })
+    );
+}
+
+#[test]
+fn keeps_the_last_refusal_of_a_grow() {
+    let budget = Arc::new(ByteBudget::new(100));
+    let mut held = budget.reserve(90).unwrap();
     assert!(budget.reserve(40).is_none());
+
     assert!(!held.grow(30));
 
-    assert_eq!(budget.refused_bytes(), 40);
-    budget.refused_bytes_forget();
-    assert_eq!(budget.refused_bytes(), 0);
+    assert_eq!(budget.refusal_here().unwrap().charge_bytes, 30);
+}
+
+#[test]
+fn records_no_refusal_another_thread_met() {
+    // Goal: a refusal of another holder of the budget, on its own thread, is not this thread's.
+    let budget = Arc::new(ByteBudget::new(100));
+    let _held = budget.reserve(90).unwrap();
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert!(budget.reserve(20).is_none()));
+    });
+
+    assert_eq!(budget.refusal_here(), None);
+}
+
+#[test]
+fn hands_a_refusal_to_the_thread_that_joins_the_one_that_met_it() {
+    // Goal: a thread working for another, as a loader works for the Store, hands its refusal back.
+    let budget = Arc::new(ByteBudget::new(100));
+    let _held = budget.reserve(90).unwrap();
+
+    let carried = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                assert!(budget.reserve(20).is_none());
+                refusal_carried()
+            })
+            .join()
+            .unwrap()
+    });
+    refusal_adopt(carried);
+
+    assert_eq!(budget.refusal_here().unwrap().charge_bytes, 20);
+}
+
+#[test]
+fn forgets_the_refusal_on_this_thread() {
+    let budget = Arc::new(ByteBudget::new(100));
+    let _held = budget.reserve(90).unwrap();
+    assert!(budget.reserve(20).is_none());
+
+    budget.refusal_forget_here();
+
+    assert_eq!(budget.refusal_here(), None);
+}
+
+#[test]
+fn names_no_refusal_another_budget_met_on_this_thread() {
+    let budget = Arc::new(ByteBudget::new(100));
+    let other_budget = Arc::new(ByteBudget::new(10));
+
+    assert!(other_budget.reserve(20).is_none());
+
+    assert_eq!(budget.refusal_here(), None);
 }

@@ -3248,3 +3248,9 @@ fn a_reload_finishes_while_a_view_holds_every_buffer() {
     assert_eq!(held.span.len(), super::SECONDS_MAX);
     assert_eq!(reader.seconds.last().unwrap().publication, full);
 }
+
+/// Frees from `lease` what leaves `budget` with `bytes` free.
+pub(crate) fn free(lease: &mut super::ByteReservation, budget: &super::ByteBudget, bytes: usize) {
+    let free = budget.maximum() - budget.used();
+    lease.shrink_to(lease.bytes() - (bytes - free));
+}

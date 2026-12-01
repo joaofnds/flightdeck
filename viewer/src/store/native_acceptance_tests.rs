@@ -867,7 +867,7 @@ fn step_take_read(
     crate::store::step_take_native(held, ring, operation)
 }
 
-/// Frees all but one byte short of what `refused`'s charge asked for from `lease`, steps five
+/// Frees all but one byte short of what `refused` needs to fit again from `lease`, steps five
 /// times taking and dropping a reservation of those bytes around each step, each of which reads
 /// as `refusal`, then frees the rest and steps once, which takes the tick in. Returns how many
 /// live reads the steps attempted.
@@ -880,11 +880,11 @@ fn holds_while_less_comes_free(
     refused: crate::store::Attempt,
     refusal: Result<NativeRead, Failure>,
 ) -> u64 {
-    let bytes = held.refusals.refused_bytes(refused).unwrap();
-    lease.shrink_to(lease.bytes() - (bytes - 1));
+    let bytes = held.refusals.need_bytes(refused).unwrap() - 1;
+    crate::store::tests::free(&mut lease, budget, bytes);
     let before = held.refusals.attempts(crate::store::Attempt::LiveAdmission);
     for _turn in 0..5 {
-        let question = budget.reserve(bytes - 1).unwrap();
+        let question = budget.reserve(bytes).unwrap();
         assert_eq!(step_take_read(held, ring, operation), refusal);
         drop(question);
         assert_eq!(step_take_read(held, ring, operation), refusal);
