@@ -1310,9 +1310,9 @@ pub(crate) mod retention_tests;
 mod selection;
 #[cfg(test)]
 mod typed_tests;
+#[cfg(test)]
+pub(crate) use earlier::JOIN_SECONDS;
 pub use earlier::{
     CHARTED_SECONDS, CONTEXT_AFTER_SECONDS, EARLIER_STRIDE_SECONDS, LEAD_IN_SECONDS, LOADED_SECONDS,
 };
-#[cfg(test)]
-pub(crate) use earlier::JOIN_SECONDS;
 pub(crate) use earlier::{DETAIL_SECONDS, KeptTail, TailRange};
