@@ -371,7 +371,7 @@ fn trends_point_charge(point: &ChartPoint) -> usize {
 
 fn trends_charge(reservation: &mut ByteReservation, bytes: usize) -> Result<()> {
     if !reservation.grow(bytes) {
-        return Err(Error::Bound("Store presentation admission bytes"));
+        return Err(Error::Bound(super::query::ANSWER_BUDGET_REFUSED));
     }
 
     Ok(())

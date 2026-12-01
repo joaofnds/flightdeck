@@ -236,7 +236,7 @@ impl ContextRanks<WindowRanks> {
         let reservation = self
             .budget
             .reserve(bytes)
-            .ok_or(Error::Bound("Store presentation admission bytes"))?;
+            .ok_or(Error::Bound(super::query::ANSWER_BUDGET_REFUSED))?;
 
         Ok(ContextRanks {
             budget: Arc::clone(&self.budget),

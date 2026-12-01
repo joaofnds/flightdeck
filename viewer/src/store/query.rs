@@ -157,6 +157,10 @@ impl std::fmt::Display for HistoryError {
 
 impl std::error::Error for HistoryError {}
 
+/// What a `persistence::Error::Bound` names where the Store's byte budget refused a charge of an
+/// answer it was building, so a reader can tell that refusal from the answer's own fixed bounds.
+pub const ANSWER_BUDGET_REFUSED: &str = "the Store's byte budget for an answer";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueryUnavailable {
     NoReadings,
@@ -245,9 +249,7 @@ impl QueryContext {
         self.reservation
             .budget
             .reserve(bytes)
-            .ok_or(persistence::Error::Bound(
-                "Store presentation admission bytes",
-            ))
+            .ok_or(persistence::Error::Bound(ANSWER_BUDGET_REFUSED))
     }
 
     pub(crate) fn response_budget(&self) -> Arc<ByteBudget> {

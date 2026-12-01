@@ -100,9 +100,9 @@ pub use native::AppMetadata;
 pub use payload::packed::KeptPlain;
 pub use payload::{AppDetails, Payload, ProcessAt, ProcessName, ProcessRow};
 pub use query::{
-    HistoryError, HistoryResult, QueryContext, QueryHandle, QueryKey, QueryNeedsLoad, QueryOutcome,
-    QueryReadiness, QueryReply, QueryRequest, QuerySecond, QuerySelection, QuerySubmitError,
-    QueryToken, QueryUnavailable, SourceGeneration,
+    ANSWER_BUDGET_REFUSED, HistoryError, HistoryResult, QueryContext, QueryHandle, QueryKey,
+    QueryNeedsLoad, QueryOutcome, QueryReadiness, QueryReply, QueryRequest, QuerySecond,
+    QuerySelection, QuerySubmitError, QueryToken, QueryUnavailable, SourceGeneration,
 };
 pub use response::{ChartPoints, ContextPart, ContextParts, ContextRanks, RankedSeconds, Response};
 pub use sampled::{SampledRank, SampledRanking, SampledRanks, SampledSecond};

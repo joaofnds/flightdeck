@@ -126,7 +126,7 @@ fn a_cached_ranking_retries_after_its_copy_admission_is_refused() {
     assert!(matches!(
         refused,
         Err(persistence::Error::Bound(
-            "Store presentation admission bytes"
+            crate::store::ANSWER_BUDGET_REFUSED
         ))
     ));
     assert_eq!(retried.selected, observation);
