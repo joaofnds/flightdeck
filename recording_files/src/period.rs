@@ -7,7 +7,6 @@
 //! span's sum and withheld time, which is all a chart line of an App needs, and a frames column
 //! whose row for each App holds each span's presence, partial count and highest, so a page ranks
 //! every App from the ranking column and then decodes the rows of only the Apps it draws.
-use crate::Refusal;
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_VALUES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, FRAME_RAW_BYTES_MAX,
@@ -27,6 +26,7 @@ use crate::summary::{
     series_summary_decode,
 };
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
+use crate::{ReadError, Refusal};
 
 mod build;
 #[cfg(test)]
@@ -238,7 +238,8 @@ pub mod ids {
             Part::Index => 1,
             Part::Frames => 2,
         };
-        block(level) | (section << 48) | (u64::try_from(measure).unwrap_or(0xFF) << 8) | part
+        assert!(measure < crate::summary::MEASURES.len());
+        block(level) | (section << 48) | (crate::convert::u64_from_usize(measure) << 8) | part
     }
 }
 
@@ -524,7 +525,7 @@ pub struct PeriodFile {
 
 impl PeriodFile {
     /// Reads and checks the prefix and header of a file of `period`.
-    pub fn read(source: &(impl ReadAt + ?Sized), period: Period) -> Result<Self, Refusal> {
+    pub fn read(source: &(impl ReadAt + ?Sized), period: Period) -> Result<Self, ReadError> {
         let mut file = Self {
             period,
             columns: ColumnFile::new(),
@@ -545,12 +546,14 @@ impl PeriodFile {
     /// bounds, so a build that reads file after file through it allocates nothing.
     #[must_use]
     pub fn with_room(period: Period) -> Self {
-        let spans_max = period
+        let Some(spans_max) = period
             .levels()
             .iter()
             .map(|&level| period.spans(level))
             .max()
-            .unwrap_or(0);
+        else {
+            unreachable!("a period keeps at least one level");
+        };
         let mut header = PeriodHeader::empty();
         header.totals = period
             .levels()
@@ -572,13 +575,13 @@ impl PeriodFile {
     }
 
     /// Reads and checks the prefix and header of another file of the same period.
-    pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
+    pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         self.columns.read(source, self.period.magic())?;
-        header_decode(self.period, &self.columns.fields, &mut self.header)
+        header_decode(self.period, &self.columns.fields, &mut self.header).map_err(ReadError::from)
     }
 
     /// Reads the columns `ids` names in as few reads as lie between them.
-    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
+    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), ReadError> {
         self.columns.load(source, ids)
     }
 
@@ -587,7 +590,7 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         id: u64,
-    ) -> Result<(Entry, &[u8]), Refusal> {
+    ) -> Result<(Entry, &[u8]), ReadError> {
         let entry = *self.columns.entry(id).ok_or(Refusal)?;
         self.columns.column_read(
             source,
@@ -600,7 +603,7 @@ impl PeriodFile {
     }
 
     /// The period's runs, in the order their indices name them.
-    pub fn runs(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<Vec<[u8; 16]>, Refusal> {
+    pub fn runs(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<Vec<[u8; 16]>, ReadError> {
         let mut runs = Vec::new();
         self.runs_each(source, |run| runs.push(*run))?;
         Ok(runs)
@@ -611,14 +614,14 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(&[u8; 16]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let runs = self.header.runs;
         let (entry, bytes) = self.column(source, ids::RUNS)?;
         let (chunks, rest) = bytes.as_chunks::<16>();
         let sorted = chunks.windows(2).all(|pair| pair[0] < pair[1]);
         let counted = usize::try_from(entry.value_count) == Ok(runs);
         if !rest.is_empty() || chunks.len() != runs || !counted || !sorted {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         chunks.iter().for_each(&mut each);
         Ok(runs)
@@ -628,7 +631,7 @@ impl PeriodFile {
     pub fn apps(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<Vec<(KeyKind, Vec<u8>)>, Refusal> {
+    ) -> Result<Vec<(KeyKind, Vec<u8>)>, ReadError> {
         let mut apps = Vec::new();
         self.apps_each(source, |kind, key| apps.push((kind, key.to_vec())))?;
         Ok(apps)
@@ -640,11 +643,11 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(KeyKind, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let apps = self.header.apps;
         let (entry, bytes) = self.column(source, ids::APPS)?;
         if usize::try_from(entry.value_count) != Ok(apps) {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         apps_decode(bytes, apps, &mut |_, _| {})?;
         apps_decode(bytes, apps, &mut each)?;
@@ -655,7 +658,7 @@ impl PeriodFile {
     pub fn groups(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<Vec<(u32, Vec<u8>)>, Refusal> {
+    ) -> Result<Vec<(u32, Vec<u8>)>, ReadError> {
         let mut groups = Vec::new();
         self.groups_each(source, |app, name| groups.push((app, name.to_vec())))?;
         Ok(groups)
@@ -667,11 +670,11 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(u32, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let (apps, groups) = (self.header.apps, self.header.groups);
         let (entry, bytes) = self.column(source, ids::GROUPS)?;
         if usize::try_from(entry.value_count) != Ok(groups) {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         groups_decode(bytes, (apps, groups), &mut |_, _| {})?;
         groups_decode(bytes, (apps, groups), &mut each)?;
@@ -694,7 +697,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         code: u16,
-    ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, Refusal> {
+    ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, ReadError> {
         let spans = self.period.spans(level);
         let mut summaries: Vec<(u32, Vec<SeriesSummary>)> = Vec::new();
         self.machine_chunks_decode(source, (level, code), &mut |instance, span, summary| {
@@ -716,7 +719,7 @@ impl PeriodFile {
         level: Level,
         code: u16,
         mut each: impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.machine_chunks_decode(source, (level, code), &mut |_, _, _| {})?;
         self.machine_chunks_decode(source, (level, code), &mut each)
     }
@@ -728,7 +731,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         (level, code): (Level, u16),
         each: &mut impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let shape = Shape {
             period: self.period,
             level,
@@ -739,7 +742,11 @@ impl PeriodFile {
         for chunk in 0..MACHINE_CHUNKS_MAX {
             let id = ids::machine(level, code, chunk);
             if self.columns.entry(id).is_none() {
-                return if chunk == 0 { Err(Refusal) } else { Ok(()) };
+                return if chunk == 0 {
+                    Err(ReadError::Refused)
+                } else {
+                    Ok(())
+                };
             }
             let (entry, bytes) = self.column(source, id)?;
             machine_decode(bytes, &entry, (reading, shape), &mut instances, each)?;
@@ -754,7 +761,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         (measure, groups): (usize, bool),
-    ) -> Result<&[Rank], Refusal> {
+    ) -> Result<&[Rank], ReadError> {
         let owners = if groups {
             self.header.groups
         } else {
@@ -787,7 +794,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         (measure, groups): (usize, bool),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let owners = if groups {
             self.header.groups
         } else {
@@ -801,7 +808,7 @@ impl PeriodFile {
         if self.frame_index.rows() == owners {
             Ok(())
         } else {
-            Err(Refusal)
+            Err(ReadError::Refused)
         }
     }
 
@@ -818,7 +825,7 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         ranges: &[(u64, u64)],
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.columns.load_ranges(source, ranges.iter().copied())
     }
 
@@ -828,7 +835,7 @@ impl PeriodFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         rows: impl Iterator<Item = usize>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let ranges = self.frame_index.ranges(rows);
         self.columns.load_ranges(source, ranges)
     }
@@ -840,7 +847,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         row: usize,
-    ) -> Result<Vec<Detail>, Refusal> {
+    ) -> Result<Vec<Detail>, ReadError> {
         let shape = Shape {
             period: self.period,
             level,
@@ -871,7 +878,7 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         level: Level,
         measure: (usize, bool),
-    ) -> Result<Vec<Vec<Option<AppSummary>>>, Refusal> {
+    ) -> Result<Vec<Vec<Option<AppSummary>>>, ReadError> {
         let spans = self.period.spans(level);
         let owners = if measure.1 {
             self.header.groups
@@ -893,7 +900,7 @@ impl PeriodFile {
         level: Level,
         measure: (usize, bool),
         mut each: impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.owner_summaries_decoded(source, level, measure, &mut |_, _, _| {})?;
         self.owner_summaries_decoded(source, level, measure, &mut each)
     }
@@ -906,7 +913,7 @@ impl PeriodFile {
         level: Level,
         (measure, groups): (usize, bool),
         each: &mut impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let shape = Shape {
             period: self.period,
             level,
@@ -925,7 +932,7 @@ impl PeriodFile {
         let start = u64::from(frames.offset);
         source
             .read_exact_at(&mut self.stored, start)
-            .map_err(|_| Refusal)?;
+            .map_err(|error| ReadError::of(&error))?;
         for owner in 0..self.frame_index.rows() {
             let count = self.frame_index.frame_from_column(
                 (&self.stored, start),
@@ -959,7 +966,7 @@ impl PeriodFile {
                 },
             )?;
             if absent_ranked {
-                return Err(Refusal);
+                return Err(ReadError::Refused);
             }
         }
         Ok(())

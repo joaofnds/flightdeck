@@ -8,7 +8,6 @@ use std::io;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 
-use crate::Refusal;
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, COLUMNS_MAX, DIRECTORY_ENTRY_BYTES,
     FILE_BYTES_MAX, FIRST_READ_BYTES, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
@@ -20,6 +19,7 @@ use crate::crc::crc32c;
 use crate::frames::{FramesWriter, INDEX_VALUES_PER_ROW};
 use crate::read_at::ReadAt;
 use crate::varint::{VARINT_BYTES_MAX, Writer};
+use crate::{ReadError, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -440,21 +440,25 @@ impl ColumnFile {
 
     /// Reads and checks the prefix and header of `source`, which must start with `magic`: one
     /// read of its first 64 KiB, and a second where the header is longer.
-    pub fn read(&mut self, source: &(impl ReadAt + ?Sized), magic: [u8; 8]) -> Result<(), Refusal> {
+    pub fn read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        magic: [u8; 8],
+    ) -> Result<(), ReadError> {
         self.fields.clear();
         self.entries.clear();
         self.first_length = 0;
         self.loaded.clear();
         self.loaded_ranges.clear();
-        let length = source.length().map_err(|_| Refusal)?;
+        let length = source.length().map_err(|error| ReadError::of(&error))?;
         let length_bytes = usize::try_from(length).map_err(|_| Refusal)?;
         if !(PREFIX_BYTES..=FILE_BYTES_MAX).contains(&length_bytes) {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let first_length = FIRST_READ_BYTES.min(length_bytes);
         source
             .read_exact_at(&mut self.header[..first_length], 0)
-            .map_err(|_| Refusal)?;
+            .map_err(|error| ReadError::of(&error))?;
         let prefix = &self.header[..PREFIX_BYTES];
         let word = |start: usize| {
             let mut bytes = [0; 4];
@@ -462,26 +466,28 @@ impl ColumnFile {
             u32::from_le_bytes(bytes)
         };
         if prefix[0..8] != magic || word(8) != CONTAINER_VERSION {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let header_length = usize::try_from(word(12)).map_err(|_| Refusal)?;
         let crc = word(16);
         // A u32 length past the prefix fits a usize on every 64-bit Mac.
         let header_end = PREFIX_BYTES.strict_add(header_length);
         if !(4..=HEADER_BYTES_MAX).contains(&header_length) || header_end > length_bytes {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         if header_end > first_length {
             let rest = &mut self.header[first_length..header_end];
             let offset = u64::try_from(first_length).map_err(|_| Refusal)?;
-            source.read_exact_at(rest, offset).map_err(|_| Refusal)?;
+            source
+                .read_exact_at(rest, offset)
+                .map_err(|error| ReadError::of(&error))?;
         }
         if crc32c(&self.header[PREFIX_BYTES..header_end]) != crc {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         self.first_length = first_length;
         self.length = length;
-        self.parse(header_end)
+        self.parse(header_end).map_err(ReadError::from)
     }
 
     fn parse(&mut self, header_end: usize) -> Result<(), Refusal> {
@@ -527,7 +533,7 @@ impl ColumnFile {
     /// where they lie together. An id the file has no column for is left out. What a load reads
     /// stays until the next load or read, so the bytes a file holds never pass its length, and
     /// a column the last load did not take is read on its own.
-    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
+    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), ReadError> {
         self.wanted.clear();
         for &id in ids {
             if let Some(entry) = self.entry(id) {
@@ -544,7 +550,7 @@ impl ColumnFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         ranges: impl Iterator<Item = (u64, u64)>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.wanted.clear();
         self.wanted.extend(ranges);
         self.load_wanted(source)
@@ -552,7 +558,7 @@ impl ColumnFile {
 
     /// Reads the ranges `wanted` names, merged where little lies between them, in place of
     /// those of the last load. Merged ranges never overlap, so they hold at most the file.
-    fn load_wanted(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
+    fn load_wanted(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         self.loaded.clear();
         self.loaded_ranges.clear();
         let first = u64_from_usize(self.first_length);
@@ -575,7 +581,7 @@ impl ColumnFile {
             self.loaded.resize(at.strict_add(length), 0);
             source
                 .read_exact_at(&mut self.loaded[at..], range.start)
-                .map_err(|_| Refusal)?;
+                .map_err(|error| ReadError::of(&error))?;
             range.at = at;
         }
         Ok(())
@@ -615,9 +621,9 @@ impl ColumnFile {
         decompressor: &mut Decompressor,
         scratch: &mut Vec<u8>,
         output: &mut Vec<u8>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         match self.stored(entry) {
-            Some(stored) => Self::column_from(stored, entry, decompressor, output),
+            Some(stored) => Ok(Self::column_from(stored, entry, decompressor, output)?),
             None => Self::column(source, entry, decompressor, scratch, output),
         }
     }
@@ -630,14 +636,14 @@ impl ColumnFile {
         decompressor: &mut Decompressor,
         stored: &mut Vec<u8>,
         output: &mut Vec<u8>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let stored_length = usize::try_from(entry.stored_bytes).map_err(|_| Refusal)?;
         stored.clear();
         stored.resize(stored_length, 0);
         source
             .read_exact_at(stored, u64::from(entry.offset))
-            .map_err(|_| Refusal)?;
-        Self::column_from(stored, entry, decompressor, output)
+            .map_err(|error| ReadError::of(&error))?;
+        Self::column_from(stored, entry, decompressor, output).map_err(ReadError::from)
     }
 
     /// Checks and decompresses a column whose stored bytes are `stored`, as read from the file.

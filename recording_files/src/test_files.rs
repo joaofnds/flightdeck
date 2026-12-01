@@ -196,3 +196,24 @@ pub(crate) fn minute_sealed(
     MinuteEncoder::new().encode(&file, 7, &mut sealed).unwrap();
     sealed
 }
+
+/// Bytes whose reads fail from `fails_from` on, as a disk that cannot read a file's later blocks,
+/// which is no damage to the bytes.
+pub(crate) struct FailingSource<'bytes> {
+    pub bytes: &'bytes [u8],
+    pub fails_from: u64,
+}
+
+impl crate::read_at::ReadAt for FailingSource<'_> {
+    fn length(&self) -> std::io::Result<u64> {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        let end = offset + u64::try_from(buffer.len()).unwrap();
+        if end > self.fails_from {
+            return Err(std::io::Error::other("a read the disk failed"));
+        }
+        self.bytes.read_at(buffer, offset)
+    }
+}

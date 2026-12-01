@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::io;
 
 use super::{FrameIndex, FramesWriter};
-use crate::Refusal;
+use crate::ReadError;
 use crate::allocator_count::allocator_calls_in;
 use crate::column::{ColumnFile, ColumnFileWriter, FORM_UNSIGNED};
 use crate::compression::Decompressor;
@@ -70,7 +70,7 @@ fn file(rows: u64) -> Vec<u8> {
 }
 
 /// Row `row` of `bytes` read alone, and the bytes its read took past the header.
-fn row_read(bytes: &[u8], row: usize) -> (Result<Vec<u64>, Refusal>, u64) {
+fn row_read(bytes: &[u8], row: usize) -> (Result<Vec<u64>, ReadError>, u64) {
     let source = Counted {
         bytes,
         read: Cell::new(0),
@@ -96,7 +96,9 @@ fn row_read(bytes: &[u8], row: usize) -> (Result<Vec<u64>, Refusal>, u64) {
                 (&mut decompressor, &mut scratch, &mut output),
             )?;
             let mut cursor = Cursor::new(&output);
-            (0..count).map(|_| cursor.unsigned()).collect()
+            (0..count)
+                .map(|_| cursor.unsigned().map_err(ReadError::from))
+                .collect()
         });
     (read, source.read.get())
 }
@@ -154,7 +156,7 @@ fn a_row_that_differs_from_its_crc_is_refused() {
     let (start, _) = index.ranges([0].into_iter()).next().unwrap();
     bytes[usize::try_from(start).unwrap()] ^= 0x04;
 
-    assert_eq!(row_read(&bytes, 0).0, Err(Refusal));
+    assert_eq!(row_read(&bytes, 0).0, Err(ReadError::Refused));
     assert!(row_read(&bytes, 1).0.is_ok());
 }
 
@@ -184,7 +186,7 @@ fn an_index_whose_rows_do_not_fill_the_column_is_refused() {
     index.bytes = raw;
     let changed = columns_written(&(columns, fields), MAGIC).unwrap();
 
-    assert_eq!(row_read(&changed, 0).0, Err(Refusal));
+    assert_eq!(row_read(&changed, 0).0, Err(ReadError::Refused));
 }
 
 #[test]

@@ -8,7 +8,6 @@ use super::{
     ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, PIECE_LAST,
     RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
 };
-use crate::Refusal;
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PIECE_RAW_BYTES_MAX, PIECES_MAX,
@@ -24,6 +23,7 @@ use crate::second::{
     PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity, Series, Tick, Usage,
 };
 use crate::varint::Cursor;
+use crate::{ReadError, Refusal};
 
 /// The most gauge changes one second can undo: a reset for each process it names first and a
 /// change for each of its rows.
@@ -113,6 +113,9 @@ pub struct Recovered {
     pub whole_length: u64,
     /// Whether the read stopped at a record that failed a check, rather than at the file's end.
     pub stopped_early: bool,
+    /// How a read of the file failed, where it stopped there rather than at a record that
+    /// failed a check, so a seal tries again later rather than cut the minute at a torn tail.
+    pub unreadable: Option<std::io::ErrorKind>,
 }
 
 impl DecodedFile {
@@ -159,9 +162,7 @@ impl DecodedFile {
 
     #[must_use]
     pub fn text<'text>(text: &'text [u8], range: &Range<u32>) -> &'text [u8] {
-        let start = usize::try_from(range.start).unwrap_or(usize::MAX);
-        let end = usize::try_from(range.end).unwrap_or(usize::MAX);
-        &text[start..end]
+        &text[usize_from_u32(range.start)..usize_from_u32(range.end)]
     }
 
     fn lengths(&self) -> Lengths {
@@ -264,10 +265,15 @@ impl OpenFileReader {
             header: false,
             whole_length: 0,
             stopped_early: false,
+            unreadable: None,
         };
-        let Ok(length) = source.length() else {
-            recovered.stopped_early = true;
-            return recovered;
+        let length = match source.length() {
+            Ok(length) => length,
+            Err(error) => {
+                recovered.stopped_early = true;
+                recovered.unreadable = Some(error.kind());
+                return recovered;
+            }
         };
         let records_max = 1 + SECONDS_MAX * PIECES_MAX;
         let mut offset = 0;
@@ -276,8 +282,13 @@ impl OpenFileReader {
             if offset == length {
                 return recovered;
             }
-            let Ok((kind, piece, raw)) = self.record_read(source, offset, length) else {
-                break;
+            let (kind, piece, raw) = match self.record_read(source, offset, length) {
+                Ok(record) => record,
+                Err(ReadError::Refused) => break,
+                Err(ReadError::Unreadable(kind)) => {
+                    recovered.unreadable = Some(kind);
+                    break;
+                }
             };
             // A record that read is within the file, so its end is too.
             offset = offset.strict_add(u64_from_usize(
@@ -323,7 +334,7 @@ impl OpenFileReader {
             self.record[2],
             self.record[3],
         ];
-        usize::try_from(u32::from_le_bytes(field)).unwrap_or(usize::MAX)
+        usize_from_u32(u32::from_le_bytes(field))
     }
 
     /// Reads the record at `offset`, checks its length and CRC, and decompresses its piece into
@@ -333,9 +344,11 @@ impl OpenFileReader {
         source: &(impl ReadAt + ?Sized),
         offset: u64,
         length: u64,
-    ) -> Result<(u8, u8, usize), Refusal> {
+    ) -> Result<(u8, u8, usize), ReadError> {
         let head = &mut self.record[..RECORD_HEAD_BYTES];
-        source.read_exact_at(head, offset).map_err(|_| Refusal)?;
+        source
+            .read_exact_at(head, offset)
+            .map_err(|error| ReadError::of(&error))?;
         let body = self.record_length();
         let fields = [
             self.record[4],
@@ -348,23 +361,23 @@ impl OpenFileReader {
             .checked_add(u64_from_usize(RECORD_HEAD_BYTES.strict_add(body)))
             .ok_or(Refusal)?;
         if body <= RECORD_FIELDS_BYTES || body > RECORD_LENGTH_MAX {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         if end > length {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let stored = &mut self.record[RECORD_HEAD_BYTES..RECORD_HEAD_BYTES.strict_add(body)];
         source
             .read_exact_at(stored, offset.checked_add(8).ok_or(Refusal)?)
-            .map_err(|_| Refusal)?;
+            .map_err(|error| ReadError::of(&error))?;
         if crc32c(stored) != crc {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let (kind, piece) = (stored[0], stored[1]);
         let raw = u32::from_le_bytes([stored[2], stored[3], stored[4], stored[5]]);
         let raw = usize::try_from(raw).map_err(|_| Refusal)?;
         if raw > PIECE_RAW_BYTES_MAX {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let frame = &stored[RECORD_FIELDS_BYTES..];
         self.decompressor

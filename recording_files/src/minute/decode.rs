@@ -7,7 +7,6 @@
 //! build's call checks the whole column before it hands over a value, so a column that fails
 //! its checks adds nothing.
 use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
-use crate::Refusal;
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX,
@@ -21,6 +20,7 @@ use crate::summary::{
     series_summary_decode,
 };
 use crate::varint::Cursor;
+use crate::{ReadError, Refusal};
 
 /// A minute file's header fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,7 +48,7 @@ pub struct MinuteFile {
 
 impl MinuteFile {
     /// Reads and checks the prefix and header of a minute file.
-    pub fn read(source: &(impl ReadAt + ?Sized)) -> Result<Self, Refusal> {
+    pub fn read(source: &(impl ReadAt + ?Sized)) -> Result<Self, ReadError> {
         let mut file = Self {
             columns: ColumnFile::new(),
             header: MinuteHeader::default(),
@@ -77,14 +77,14 @@ impl MinuteFile {
     }
 
     /// Reads and checks the prefix and header of another minute file into this reader.
-    pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
+    pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         self.columns.read(source, MINUTE_MAGIC)?;
-        header_decode(&self.columns.fields, &mut self.header)
+        header_decode(&self.columns.fields, &mut self.header).map_err(ReadError::from)
     }
 
     /// Reads the columns `ids` names in as few reads as lie between them, so the columns read
     /// after it take no read of their own.
-    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
+    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), ReadError> {
         self.columns.load(source, ids)
     }
 
@@ -93,7 +93,7 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         id: u64,
-    ) -> Result<(Entry, &[u8]), Refusal> {
+    ) -> Result<(Entry, &[u8]), ReadError> {
         let entry = *self.columns.entry(id).ok_or(Refusal)?;
         self.columns.column_read(
             source,
@@ -123,7 +123,7 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         code: u16,
-    ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, Refusal> {
+    ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
         let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
@@ -150,11 +150,11 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         code: u16,
         mut each: impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
         machine_decode(bytes, &entry, (code, seconds), &mut |_, _, _| {})?;
-        machine_decode(bytes, &entry, (code, seconds), &mut each)
+        machine_decode(bytes, &entry, (code, seconds), &mut each).map_err(ReadError::from)
     }
 
     /// The summaries of measure `measure` for each App of the file, or each process group, in
@@ -165,7 +165,7 @@ impl MinuteFile {
         measure: usize,
         groups: bool,
         owners: usize,
-    ) -> Result<Vec<[Option<AppSummary>; SPANS]>, Refusal> {
+    ) -> Result<Vec<[Option<AppSummary>; SPANS]>, ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
         let mut summaries = vec![[None; SPANS]; owners.min(PROGRAMS_MAX + 1)];
@@ -188,18 +188,18 @@ impl MinuteFile {
         (measure, groups): (usize, bool),
         owners: usize,
         mut each: impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
         owners_decode(bytes, &entry, (owners, seconds), &mut |_, _, _| {})?;
-        owners_decode(bytes, &entry, (owners, seconds), &mut each)
+        owners_decode(bytes, &entry, (owners, seconds), &mut each).map_err(ReadError::from)
     }
 
     /// The file's Apps, each its key's kind and bytes, in table order.
     pub fn apps(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-    ) -> Result<Vec<(KeyKind, Vec<u8>)>, Refusal> {
+    ) -> Result<Vec<(KeyKind, Vec<u8>)>, ReadError> {
         let (entry, bytes) = self.column(source, ids::APPS)?;
         let mut apps = Vec::new();
         apps_decode(bytes, &entry, &mut |kind, key| {
@@ -214,10 +214,10 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(KeyKind, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let (entry, bytes) = self.column(source, ids::APPS)?;
         apps_decode(bytes, &entry, &mut |_, _| {})?;
-        apps_decode(bytes, &entry, &mut each)
+        apps_decode(bytes, &entry, &mut each).map_err(ReadError::from)
     }
 
     /// The file's process groups, each its App's index and its executable's name, in table
@@ -226,7 +226,7 @@ impl MinuteFile {
         &mut self,
         source: &(impl ReadAt + ?Sized),
         apps: usize,
-    ) -> Result<Vec<(u32, Vec<u8>)>, Refusal> {
+    ) -> Result<Vec<(u32, Vec<u8>)>, ReadError> {
         let (entry, bytes) = self.column(source, ids::GROUPS)?;
         let mut groups = Vec::new();
         groups_decode(bytes, &entry, apps, &mut |app, name| {
@@ -242,10 +242,10 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         apps: usize,
         mut each: impl FnMut(u32, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let (entry, bytes) = self.column(source, ids::GROUPS)?;
         groups_decode(bytes, &entry, apps, &mut |_, _| {})?;
-        groups_decode(bytes, &entry, apps, &mut each)
+        groups_decode(bytes, &entry, apps, &mut each).map_err(ReadError::from)
     }
 }
 

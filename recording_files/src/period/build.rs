@@ -18,7 +18,6 @@ use super::{
     RUNS_MAX, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, details_encode, header_encode, ids,
     table_name_encode,
 };
-use crate::Refusal;
 use crate::apps::KeyKind;
 use crate::bounds::{MACHINE_SERIES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, WriteAt};
@@ -32,6 +31,7 @@ use crate::minute::{MinuteFile, SPANS, SpanTotals};
 use crate::read_at::ReadAt;
 use crate::summary::{AppSummary, MEASURES, Name, Named, SeriesSummary, series_summary_encode};
 use crate::varint::Writer;
+use crate::{ReadError, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -57,7 +57,7 @@ pub trait Input {
 
     /// A reader with room for any input of a file of `OUTPUT`.
     fn with_room() -> Self;
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal>;
+    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError>;
     /// Its start: its wall minute, or wall hour.
     fn start(&self) -> u64;
     fn stamp(&self) -> u64;
@@ -68,34 +68,34 @@ pub trait Input {
         &mut self,
         source: &S,
         each: impl FnMut(&[u8; 16]),
-    ) -> Result<usize, Refusal>;
+    ) -> Result<usize, ReadError>;
     /// The totals of its spans at the level the build reads.
     fn totals(&self) -> &[SpanTotals];
     fn apps_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         each: impl FnMut(KeyKind, &[u8]),
-    ) -> Result<usize, Refusal>;
+    ) -> Result<usize, ReadError>;
     fn groups_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         apps: usize,
         each: impl FnMut(u32, &[u8]),
-    ) -> Result<usize, Refusal>;
+    ) -> Result<usize, ReadError>;
     fn owners_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
         each: impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal>;
+    ) -> Result<(), ReadError>;
     fn codes(&self, each: impl FnMut(u16));
     fn machine_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         code: u16,
         each: impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal>;
+    ) -> Result<(), ReadError>;
 }
 
 impl Input for MinuteFile {
@@ -107,7 +107,7 @@ impl Input for MinuteFile {
         MinuteFile::with_room()
     }
 
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
+    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError> {
         MinuteFile::reread(self, source)
     }
 
@@ -127,7 +127,7 @@ impl Input for MinuteFile {
         &mut self,
         _source: &S,
         mut each: impl FnMut(&[u8; 16]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         each(&self.header.run);
         Ok(1)
     }
@@ -140,7 +140,7 @@ impl Input for MinuteFile {
         &mut self,
         source: &S,
         each: impl FnMut(KeyKind, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         MinuteFile::apps_each(self, source, each)
     }
 
@@ -149,7 +149,7 @@ impl Input for MinuteFile {
         source: &S,
         apps: usize,
         each: impl FnMut(u32, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         MinuteFile::groups_each(self, source, apps, each)
     }
 
@@ -159,7 +159,7 @@ impl Input for MinuteFile {
         measure: (usize, bool),
         owners: usize,
         each: impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.app_summaries_each(source, measure, owners, each)
     }
 
@@ -172,7 +172,7 @@ impl Input for MinuteFile {
         source: &S,
         code: u16,
         each: impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.machine_summaries_each(source, code, each)
     }
 }
@@ -186,7 +186,7 @@ impl Input for PeriodFile {
         PeriodFile::with_room(Period::Hour)
     }
 
-    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
+    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), ReadError> {
         PeriodFile::reread(self, source)
     }
 
@@ -206,7 +206,7 @@ impl Input for PeriodFile {
         &mut self,
         source: &S,
         each: impl FnMut(&[u8; 16]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         PeriodFile::runs_each(self, source, each)
     }
 
@@ -218,7 +218,7 @@ impl Input for PeriodFile {
         &mut self,
         source: &S,
         each: impl FnMut(KeyKind, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         PeriodFile::apps_each(self, source, each)
     }
 
@@ -227,9 +227,9 @@ impl Input for PeriodFile {
         source: &S,
         apps: usize,
         each: impl FnMut(u32, &[u8]),
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         if apps != self.header.apps {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         PeriodFile::groups_each(self, source, each)
     }
@@ -240,14 +240,14 @@ impl Input for PeriodFile {
         measure: (usize, bool),
         owners: usize,
         each: impl FnMut(usize, usize, &AppSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         let kept = if measure.1 {
             self.header.groups
         } else {
             self.header.apps
         };
         if owners != kept {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         self.owner_summaries_each(source, Period::Day.input_level(), measure, each)
     }
@@ -261,8 +261,101 @@ impl Input for PeriodFile {
         source: &S,
         code: u16,
         each: impl FnMut(u32, usize, &SeriesSummary),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.machine_summaries_each(source, Period::Day.input_level(), code, each)
+    }
+}
+
+/// The build's reader of its inputs. It notes an input that could not be read at all, which fails
+/// the build so the seal tries it again, and hands the build only the refusals of inputs whose
+/// bytes failed their checks, which it leaves out.
+struct Inputs<I: Input> {
+    reader: I,
+    unreadable: Option<io::ErrorKind>,
+}
+
+impl<I: Input> Inputs<I> {
+    fn noted<T>(&mut self, result: Result<T, ReadError>) -> Result<T, Refusal> {
+        result.map_err(|error| {
+            if let ReadError::Unreadable(kind) = error {
+                self.unreadable.get_or_insert(kind);
+            }
+            Refusal
+        })
+    }
+
+    fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
+        let read = self.reader.reread(source);
+        self.noted(read)
+    }
+
+    fn start(&self) -> u64 {
+        self.reader.start()
+    }
+
+    fn stamp(&self) -> u64 {
+        self.reader.stamp()
+    }
+
+    fn identity(&self) -> ([u8; 16], u32) {
+        self.reader.identity()
+    }
+
+    fn runs_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        each: impl FnMut(&[u8; 16]),
+    ) -> Result<usize, Refusal> {
+        let read = self.reader.runs_each(source, each);
+        self.noted(read)
+    }
+
+    fn totals(&self) -> &[SpanTotals] {
+        self.reader.totals()
+    }
+
+    fn apps_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        each: impl FnMut(KeyKind, &[u8]),
+    ) -> Result<usize, Refusal> {
+        let read = self.reader.apps_each(source, each);
+        self.noted(read)
+    }
+
+    fn groups_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        apps: usize,
+        each: impl FnMut(u32, &[u8]),
+    ) -> Result<usize, Refusal> {
+        let read = self.reader.groups_each(source, apps, each);
+        self.noted(read)
+    }
+
+    fn owners_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        owners: usize,
+        each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), Refusal> {
+        let read = self.reader.owners_each(source, measure, owners, each);
+        self.noted(read)
+    }
+
+    fn codes(&self, each: impl FnMut(u16)) {
+        self.reader.codes(each);
+    }
+
+    fn machine_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        code: u16,
+        each: impl FnMut(u32, usize, &SeriesSummary),
+    ) -> Result<(), Refusal> {
+        let read = self.reader.machine_each(source, code, each);
+        self.noted(read)
     }
 }
 
@@ -290,7 +383,7 @@ struct OwnerSpan {
 /// Builds the files of one period, through room taken once.
 pub struct PeriodBuilder<I: Input> {
     period: Period,
-    input: I,
+    input: Inputs<I>,
     writer: ColumnFileWriter,
     frames: FramesWriter,
     runs: Vec<[u8; 16]>,
@@ -352,16 +445,21 @@ impl<I: Input> PeriodBuilder<I> {
     pub fn new() -> Self {
         let period = I::OUTPUT;
         let inputs = period.inputs_max();
-        let spans = period
+        let Some(spans) = period
             .levels()
             .iter()
             .map(|&level| period.spans(level))
             .max()
-            .unwrap_or(0);
+        else {
+            unreachable!("a period keeps at least one level");
+        };
         let maps = inputs.strict_mul(I::OWNERS_MAX);
         Self {
             period,
-            input: I::with_room(),
+            input: Inputs {
+                reader: I::with_room(),
+                unreadable: None,
+            },
             writer: ColumnFileWriter::new(3),
             frames: FramesWriter::new(),
             runs: Vec::with_capacity(RUNS_MAX),
@@ -403,6 +501,7 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<LeftOut> {
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
+        self.input.unreadable = None;
         let mut left_out = LeftOut::default();
         self.inputs_choose(sources, start, &mut left_out);
         self.runs_merge(sources, &mut left_out);
@@ -413,26 +512,49 @@ impl<I: Input> PeriodBuilder<I> {
         left_out.groups = self.groups.left_out;
         self.keys_cut(sources, &mut left_out);
         self.columns_failed = self.machine_gather(sources);
-        let levels = self.period.levels().len();
-        let column_count = levels
+        if let Some(kind) = self.input.unreadable {
+            return Err(kind.into());
+        }
+        let column_count = self.column_count();
+        let counts = (self.runs.len(), self.apps.len(), self.groups.len());
+        let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
+        self.writer
+            .begin(column_count, |writer| header_encode(&fields, writer))
+            .map_err(refused)?;
+        self.columns_write(sources, out)?;
+        if let Some(kind) = self.input.unreadable {
+            return Err(kind.into());
+        }
+        left_out.columns = left_out.columns.strict_add(self.columns_failed);
+        let counts = (self.runs.len(), self.apps.len(), self.groups.len());
+        let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
+        self.writer
+            .fields_rewrite(|writer| header_encode(&fields, writer))
+            .map_err(refused)?;
+        self.writer.finish(out, self.period.magic())?;
+        Ok(left_out)
+    }
+
+    /// The columns of the file: the three tables, and at each level each whole-Mac column and
+    /// each measure's ranking, frames index and frames for the Apps and for the groups.
+    fn column_count(&self) -> usize {
+        self.period
+            .levels()
+            .len()
             .strict_mul(
                 self.machine_columns()
                     .strict_add(MEASURES.len().strict_mul(2 * 3)),
             )
-            .strict_add(3);
-        let fields = HeaderParts {
-            start,
-            stamp,
-            left_out,
-            places,
-            runs: self.runs.len(),
-            apps: self.apps.len(),
-            groups: self.groups.len(),
-            totals: &self.totals,
-        };
-        self.writer
-            .begin(column_count, |writer| header_encode(&fields, writer))
-            .map_err(refused)?;
+            .strict_add(3)
+    }
+
+    /// Writes the tables and then each level's whole-Mac and owner columns, in the order of
+    /// their ids.
+    fn columns_write<S: ReadAt + ?Sized>(
+        &mut self,
+        sources: &[&S],
+        out: &mut impl WriteAt,
+    ) -> io::Result<()> {
         self.tables_write(out)?;
         for &level in self.period.levels() {
             for index in 0..self.codes.len() {
@@ -444,22 +566,7 @@ impl<I: Input> PeriodBuilder<I> {
                 }
             }
         }
-        left_out.columns = left_out.columns.strict_add(self.columns_failed);
-        let fields = HeaderParts {
-            start,
-            stamp,
-            left_out,
-            places,
-            runs: self.runs.len(),
-            apps: self.apps.len(),
-            groups: self.groups.len(),
-            totals: &self.totals,
-        };
-        self.writer
-            .fields_rewrite(|writer| header_encode(&fields, writer))
-            .map_err(refused)?;
-        self.writer.finish(out, self.period.magic())?;
-        Ok(left_out)
+        Ok(())
     }
 
     /// Takes the sources of the period, up to its bound, whose headers and runs read. Of two
@@ -1011,6 +1118,26 @@ impl<I: Input> PeriodBuilder<I> {
     }
 }
 
+/// A header's fields: the period's start, stamp and filled places, what the build left out, its
+/// run, App and process group counts, and each level's spans' totals.
+fn header_parts(
+    (start, stamp, places): (u64, u64, u64),
+    left_out: LeftOut,
+    (runs, apps, groups): (usize, usize, usize),
+    totals: &[Vec<SpanTotals>],
+) -> HeaderParts<'_> {
+    HeaderParts {
+        start,
+        stamp,
+        left_out,
+        places,
+        runs,
+        apps,
+        groups,
+        totals,
+    }
+}
+
 /// Writes a chunk of whole-Mac instances `chunk` and their summaries over `spans` spans, each
 /// instance and then its spans.
 fn machine_write_encode(
@@ -1034,7 +1161,7 @@ fn machine_write_encode(
 /// `series` at `level`, renamed to the period. A column that fails its checks adds nothing and
 /// is refused.
 fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
-    input: &mut I,
+    input: &mut Inputs<I>,
     source: &S,
     (kept, runs): (&Kept, &[u32]),
     (level, code, kind): (Level, u16, Kind),
@@ -1066,7 +1193,7 @@ fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
 /// period's rows into `merged`, renamed to the period. A column of the input that fails its
 /// checks adds nothing and is refused.
 fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
-    input: &mut I,
+    input: &mut Inputs<I>,
     source: &S,
     (kept, map, runs): (&Kept, &[u32], &[u32]),
     (level, measure, groups): (Level, usize, bool),

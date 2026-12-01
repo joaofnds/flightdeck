@@ -38,7 +38,7 @@ impl Compressor {
     /// zstd refuses the context, which happens only at startup, before any reading is taken.
     #[must_use]
     pub fn new(level: i32, input_max: usize) -> Self {
-        let input_estimate = u64::try_from(input_max).unwrap_or(u64::MAX);
+        let input_estimate = crate::convert::u64_from_usize(input_max);
         // SAFETY: both calls only compute sizes from their arguments.
         let size = unsafe {
             ZSTD_estimateCCtxSize_usingCParams(ZSTD_getCParams(level, input_estimate, 0))

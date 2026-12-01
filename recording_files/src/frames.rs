@@ -3,7 +3,6 @@
 //! an index column before it that gives each row's stored and decompressed lengths, value count
 //! and CRC. A page ranks Apps from a small column, then reads and decodes the rows of only the
 //! Apps it draws.
-use crate::Refusal;
 use crate::bounds::{
     COLUMN_RAW_BELOW, FRAME_RAW_BYTES_MAX, FRAME_ROW_VALUES_MAX, FRAME_ROWS_MAX,
     FRAME_STORED_BYTES_MAX, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
@@ -15,6 +14,7 @@ use crate::convert::u32_from_usize;
 use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
+use crate::{ReadError, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -179,18 +179,18 @@ impl FrameIndex {
         source: &(impl ReadAt + ?Sized),
         (index_id, frames_id): (u64, u64),
         (decompressor, scratch, output): Buffers<'_>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), ReadError> {
         self.rows.clear();
         let index = *file.entry(index_id).ok_or(Refusal)?;
         let frames = *file.entry(frames_id).ok_or(Refusal)?;
         if index.form != FORM_UNSIGNED || frames.stored != STORED_FRAMES {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         file.column_read(source, &index, decompressor, scratch, output)?;
         let values = usize::try_from(index.value_count).map_err(|_| Refusal)?;
         let rows = values / INDEX_VALUES_PER_ROW;
         if values % INDEX_VALUES_PER_ROW != 0 || rows > FRAME_ROWS_MAX {
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(output);
         let mut start = u64::from(frames.offset);
@@ -212,7 +212,7 @@ impl FrameIndex {
             || value_count != u64::from(frames.value_count)
         {
             self.rows.clear();
-            return Err(Refusal);
+            return Err(ReadError::Refused);
         }
         Ok(())
     }
@@ -256,7 +256,7 @@ impl FrameIndex {
         source: &(impl ReadAt + ?Sized),
         row: usize,
         (decompressor, scratch, output): Buffers<'_>,
-    ) -> Result<usize, Refusal> {
+    ) -> Result<usize, ReadError> {
         let &(start, frame) = self.rows.get(row).ok_or(Refusal)?;
         let end = start.strict_add(u64::from(frame.stored_bytes));
         let stored = if let Some(stored) = file.stored_range(start, end) {
@@ -264,10 +264,12 @@ impl FrameIndex {
         } else {
             scratch.clear();
             scratch.resize(usize::try_from(frame.stored_bytes).map_err(|_| Refusal)?, 0);
-            source.read_exact_at(scratch, start).map_err(|_| Refusal)?;
+            source
+                .read_exact_at(scratch, start)
+                .map_err(|error| ReadError::of(&error))?;
             scratch.as_slice()
         };
-        frame_decompressed(stored, frame, decompressor, output)
+        frame_decompressed(stored, frame, decompressor, output).map_err(ReadError::from)
     }
 }
 

@@ -395,21 +395,25 @@ fn machine_fill(second: &mut Second, tick: u64) {
     push(81, 0, signed((random >> 7) % 30_000_000));
 }
 
+/// The error of a generated file that does not read back as one.
+fn invalid<E>(_: E) -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
 /// `template`, an hour or day file, starting at `start` instead and retained at its first
 /// second: its fields written again and its columns' stored bytes as they were, each entry's
 /// offset moved by the header's new length.
 fn restarted(template: &[u8], period: Period, start: u64) -> io::Result<Vec<u8>> {
-    let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
     let mut file = ColumnFile::new();
-    file.read(template, period.magic()).map_err(refused)?;
+    file.read(template, period.magic()).map_err(invalid)?;
     let mut cursor = recording_files::varint::Cursor::new(&file.fields);
-    cursor.unsigned().map_err(refused)?;
-    cursor.unsigned().map_err(refused)?;
-    let rest = cursor.take(cursor.remaining()).map_err(refused)?;
+    cursor.unsigned().map_err(invalid)?;
+    cursor.unsigned().map_err(invalid)?;
+    let rest = cursor.take(cursor.remaining()).map_err(invalid)?;
     let mut fields = vec![0_u8; 32];
     let mut writer = recording_files::varint::Writer::new(&mut fields);
-    writer.unsigned(start).map_err(refused)?;
-    writer.unsigned(start * period.seconds()).map_err(refused)?;
+    writer.unsigned(start).map_err(invalid)?;
+    writer.unsigned(start * period.seconds()).map_err(invalid)?;
     let length = writer.length();
     fields.truncate(length);
     fields.extend_from_slice(rest);

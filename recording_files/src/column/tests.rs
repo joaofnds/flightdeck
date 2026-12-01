@@ -1,9 +1,9 @@
 use super::{ColumnFile, ColumnFileWriter, FORM_SIGNED, FORM_UNSIGNED, open_checked};
-use crate::Refusal;
 use crate::bounds::{DIRECTORY_ENTRY_BYTES, PREFIX_BYTES};
 use crate::compression::Decompressor;
 use crate::crc::crc32c;
 use crate::varint::Cursor;
+use crate::{ReadError, Refusal};
 
 const MAGIC: [u8; 8] = *b"FDTEST01";
 
@@ -34,7 +34,7 @@ fn file() -> Vec<u8> {
     bytes
 }
 
-fn values(file: &ColumnFile, bytes: &[u8], id: u64) -> Result<Vec<i64>, Refusal> {
+fn values(file: &ColumnFile, bytes: &[u8], id: u64) -> Result<Vec<i64>, ReadError> {
     let entry = file.entry(id).ok_or(Refusal)?;
     let mut stored = Vec::new();
     let mut output = Vec::new();
@@ -88,7 +88,7 @@ mod when_the_file_is_damaged {
     use super::*;
 
     fn refused(bytes: &[u8]) -> bool {
-        ColumnFile::new().read(bytes, MAGIC) == Err(Refusal)
+        ColumnFile::new().read(bytes, MAGIC) == Err(ReadError::Refused)
     }
 
     #[test]
@@ -112,7 +112,7 @@ mod when_the_file_is_damaged {
 
         read.read(bytes.as_slice(), MAGIC).unwrap();
 
-        assert_eq!(values(&read, &bytes, 30), Err(Refusal));
+        assert_eq!(values(&read, &bytes, 30), Err(ReadError::Refused));
         assert!(values(&read, &bytes, 20).is_ok());
     }
 
@@ -170,7 +170,7 @@ mod when_the_file_is_damaged {
         // Method: read a file under another magic.
         assert_eq!(
             ColumnFile::new().read(file().as_slice(), *b"FDHOURF1"),
-            Err(Refusal)
+            Err(ReadError::Refused)
         );
     }
 }
@@ -271,7 +271,7 @@ mod when_a_page_loads_its_columns {
     }
 
     /// The reads `ids` take once the header is read, and each column's values.
-    fn loaded(bytes: &[u8], ids: &[u64]) -> (u32, Vec<Result<usize, Refusal>>) {
+    fn loaded(bytes: &[u8], ids: &[u64]) -> (u32, Vec<Result<usize, ReadError>>) {
         let source = Counted {
             bytes,
             reads: Cell::new(0),
@@ -380,6 +380,22 @@ mod when_a_page_loads_its_columns {
 
         let (_, columns) = loaded(&bytes, &[20]);
 
-        assert_eq!(columns, [Err(Refusal)]);
+        assert_eq!(columns, [Err(ReadError::Refused)]);
     }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_unreadable_rather_than_refused() {
+    // Goal: a read the disk fails is told from damaged bytes, so a caller tries again rather
+    // than draw a gap or leave the file out (review ST6).
+    // Method: read a file whose every read fails.
+    let bytes = file();
+    let source = crate::test_files::FailingSource {
+        bytes: &bytes,
+        fails_from: 0,
+    };
+
+    let read = ColumnFile::new().read(&source, MAGIC);
+
+    assert_eq!(read, Err(ReadError::Unreadable(std::io::ErrorKind::Other)));
 }

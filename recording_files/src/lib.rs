@@ -40,3 +40,31 @@ pub use read_at::ReadAt;
 /// know. A reader draws what the refused bytes held as a gap, and never panics on them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal;
+
+/// Why a read of a file gave no value: its bytes failed a check, which a reader draws as a gap
+/// and a build leaves out, or the file could not be read, which a caller tries again rather than
+/// take for damage, since the bytes may be whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Refused,
+    Unreadable(std::io::ErrorKind),
+}
+
+impl From<Refusal> for ReadError {
+    fn from(_: Refusal) -> Self {
+        Self::Refused
+    }
+}
+
+impl ReadError {
+    /// The error of a failed read of a file: a short read, of a file shorter than its checked
+    /// header said, is damage, and any other failure leaves the bytes unknown.
+    #[must_use]
+    pub fn of(error: &std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            Self::Refused
+        } else {
+            Self::Unreadable(error.kind())
+        }
+    }
+}

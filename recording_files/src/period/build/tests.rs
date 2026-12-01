@@ -513,3 +513,31 @@ mod capacity {
         );
     }
 }
+
+#[test]
+fn a_minute_the_disk_cannot_read_fails_the_build_rather_than_leaving_it_out() {
+    // Goal: an hour is never built without a minute the disk failed to read, since the minute
+    // may be whole and a later seal builds the hour with it (review ST6).
+    // Method: build an hour of a minute whose reads fail past its header and one that reads.
+    use crate::test_files::FailingSource;
+    let minutes = minutes(HOUR);
+    let sources = [
+        FailingSource {
+            bytes: &minutes[0],
+            fails_from: u64::MAX,
+        },
+        FailingSource {
+            bytes: &minutes[2],
+            fails_from: 64,
+        },
+    ];
+    let sources: Vec<&FailingSource<'_>> = sources.iter().collect();
+    let mut bytes = Vec::new();
+
+    let built = HourBuilder::hour().build(&sources, (HOUR, 99), &mut bytes);
+
+    assert_eq!(
+        built.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::Other)
+    );
+}

@@ -282,9 +282,8 @@ impl Second {
 
     #[must_use]
     pub fn label_text(&self, label: &Label) -> &[u8] {
-        let start = usize::try_from(label.text.start).unwrap_or(usize::MAX);
-        let end = usize::try_from(label.text.end).unwrap_or(usize::MAX);
-        &self.label_text[start..end]
+        &self.label_text[crate::convert::usize_from_u32(label.text.start)
+            ..crate::convert::usize_from_u32(label.text.end)]
     }
 }
 

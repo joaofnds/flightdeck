@@ -442,3 +442,21 @@ fn a_file_past_its_seconds_asks_for_a_new_part() {
     assert_eq!(writer.whole_length(), u64::try_from(length).unwrap());
     assert_eq!(read(&sink).0.seconds.len(), 120);
 }
+
+#[test]
+fn a_file_the_disk_cannot_read_is_reported_unreadable_rather_than_torn() {
+    // Goal: recovery tells a read the disk failed from a torn tail, so a seal tries the minute
+    // again rather than cut it at the failed read (review ST6).
+    // Method: read a file of three seconds whose reads fail past its first second.
+    let bytes = written(&[(0, 2), (1, 2), (2, 2)]);
+    let (_, whole) = read(&bytes[..bytes.len() / 2]);
+    let source = crate::test_files::FailingSource {
+        bytes: &bytes,
+        fails_from: whole.whole_length + 1,
+    };
+    let mut file = DecodedFile::new();
+
+    let recovered = OpenFileReader::new().read(&source, &mut file);
+
+    assert_eq!(recovered.unreadable, Some(io::ErrorKind::Other));
+}

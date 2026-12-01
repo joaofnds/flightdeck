@@ -1,7 +1,7 @@
 use model::programs::Program;
 
 use super::{HourBuilder, Part, Period, PeriodFile, Rank, ids};
-use crate::Refusal;
+use crate::ReadError;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
@@ -185,7 +185,7 @@ fn a_span_without_a_member_that_ranks_is_refused() {
 
     let read = hour.owner_summaries(changed.as_slice(), Level::Minute, (0, false));
 
-    assert_eq!(read.err(), Some(Refusal));
+    assert_eq!(read.err(), Some(ReadError::Refused));
 }
 
 #[test]
