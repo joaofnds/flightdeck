@@ -199,11 +199,14 @@ mod open_checked {
             .status()
             .unwrap();
 
-        let opened = open_checked(&path);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let opening = path.clone();
+        std::thread::spawn(move || sender.send(open_checked(&opening).is_err()));
+        let refused = receiver.recv_timeout(std::time::Duration::from_secs(5));
         std::fs::remove_dir_all(&directory).unwrap();
 
         assert!(made.success());
-        assert!(opened.is_err());
+        assert_eq!(refused, Ok(true));
     }
 
     #[test]

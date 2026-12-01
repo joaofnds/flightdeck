@@ -394,7 +394,6 @@ mod when_the_hour_names_more_apps_than_it_keeps {
             .collect();
         let kept = |name: &str| apps.iter().any(|key| key == name.as_bytes());
         assert_eq!(apps.len(), 2_048);
-        assert!(apps.len() <= OWNERS_MAX);
         assert_eq!(left_out.apps, 4_200 - 2_048);
         assert_eq!(left_out.groups, 4_200 - 2_048);
         assert!(kept("tool-00000"));

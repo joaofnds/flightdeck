@@ -417,7 +417,7 @@ fn a_failed_write_leaves_the_writer_as_before_the_second() {
 fn a_file_past_its_seconds_asks_for_a_new_part() {
     // Goal: the writer never passes a file's bound of 120 seconds, and writes nothing of the
     // second that would.
-    // Method: append 121 seconds that tick 500 ms apart, inside one wall minute.
+    // Method: append 121 seconds that tick 400 ms apart, inside one wall minute.
     let mut writer = OpenFileWriter::new();
     let mut second = Second::new();
     let mut sink = Vec::new();

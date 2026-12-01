@@ -58,11 +58,12 @@ fn main() -> io::Result<()> {
     let Some((command, flags)) = arguments.split_first() else {
         return Err(usage());
     };
+    let flags = flags_parsed(flags, FLAGS)?;
     let flag = |name: &str| {
         flags
-            .chunks(2)
-            .find(|pair| pair[0] == name)
-            .and_then(|pair| pair.get(1).cloned())
+            .iter()
+            .find(|(flag, _)| flag == name)
+            .map(|(_, value)| value.clone())
     };
     let number = |name: &str, default: u64| -> io::Result<u64> {
         flag(name).map_or(Ok(default), |value| value.parse().map_err(io::Error::other))
@@ -82,7 +83,11 @@ fn main() -> io::Result<()> {
                 Some("month") => 30 * 86_400,
                 _ => return Err(usage()),
             };
-            let cold = flag("--cold").as_deref() != Some("no");
+            let cold = match flag("--cold").as_deref() {
+                None | Some("yes") => true,
+                Some("no") => false,
+                Some(_) => return Err(usage()),
+            };
             let pixels = u32::try_from(number("--pixels", u64::from(OVERVIEW_PIXELS))?)
                 .map_err(io::Error::other)?;
             read(
@@ -94,6 +99,36 @@ fn main() -> io::Result<()> {
         }
         _ => Err(usage()),
     }
+}
+
+/// The flags the bench takes, each with a value.
+const FLAGS: [&str; 8] = [
+    "--directory",
+    "--processes",
+    "--changing",
+    "--days",
+    "--range",
+    "--runs",
+    "--cold",
+    "--pixels",
+];
+
+/// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
+/// value and a flag given twice.
+fn flags_parsed(flags: &[String], known: [&str; 8]) -> io::Result<Vec<(String, String)>> {
+    let (pairs, rest) = flags.as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    let mut parsed: Vec<(String, String)> = Vec::new();
+    for [flag, value] in pairs {
+        let repeated = parsed.iter().any(|(seen, _)| seen == flag);
+        if !known.contains(&flag.as_str()) || repeated {
+            return Err(usage());
+        }
+        parsed.push((flag.clone(), value.clone()));
+    }
+    Ok(parsed)
 }
 
 fn usage() -> io::Error {
@@ -208,19 +243,32 @@ fn names_fill(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The hour of the day an hour or minute file's name starts with.
+fn hour_of_name(name: &str) -> io::Result<u64> {
+    let digits = name
+        .get(..2)
+        .ok_or_else(|| io::Error::other(format!("{name}: no hour")))?;
+    digits.parse().map_err(io::Error::other)
+}
+
 /// The UTC date of wall day `day`.
 fn date(day: u64) -> String {
     let days = signed(day);
-    // Howard Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    // Howard Hinnant's civil_from_days, from the epoch of 0000-03-01.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -477,13 +525,13 @@ fn plan(directory: &Path, range_seconds: u64, level: Level) -> io::Result<Plan> 
             match path.extension().and_then(|extension| extension.to_str()) {
                 Some("day") if by_days && day < today => plan.days.push(path),
                 Some("hour") if !by_days || day == today => {
-                    let hour = day * 24 + name[..2].parse::<u64>().map_err(io::Error::other)?;
+                    let hour = day * 24 + hour_of_name(name)?;
                     if (hour + 1) * 3_600 > from && hour < NEWEST_HOUR {
                         plan.hours.push(path);
                     }
                 }
                 Some("minute") if day == today => {
-                    let hour = day * 24 + name[..2].parse::<u64>().map_err(io::Error::other)?;
+                    let hour = day * 24 + hour_of_name(name)?;
                     if hour == NEWEST_HOUR {
                         plan.minutes.push(path);
                     }

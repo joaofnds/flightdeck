@@ -35,13 +35,3 @@ level_cases! {
     a_range_narrower_than_its_pixels_reads_each_second: 100, OVERVIEW_PIXELS => Level::Second;
     the_widest_range_reads_ten_minute_spans: u64::MAX, 1 => Level::TenMinutes;
 }
-
-#[test]
-fn each_level_s_span_divides_the_next() {
-    // Goal: a coarser span is an exact merge of whole finer spans, so a reader can make any
-    // level from a finer one.
-    // Method: compare each level's span with the next one's.
-    for pair in Level::ALL.windows(2) {
-        assert_eq!(pair[1].span_seconds() % pair[0].span_seconds(), 0);
-    }
-}

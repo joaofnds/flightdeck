@@ -591,8 +591,11 @@ It checks, before any value is used:
 - every decompressed length against its bound and against the value count times the widest value of
   its encoding;
 - **the zstd frame's magic**, `0xFD2FB528`, before any decompression, so no other frame format
-  reaches the decoder. The crate also builds zstd with `default-features = false`, without its
-  legacy decoders;
+  reaches the decoder. The crate asks for zstd with `default-features = false`, but a workspace
+  build unifies features, and Polars turns zstd's legacy decoders on, so the build has them.
+  What refuses a legacy frame behind the magic check is the static context: a legacy decoder
+  allocates a context of its own, which a static context cannot, so zstd returns an allocation
+  error and writes nothing. A test decodes a whole v0.7 frame both ways;
 - **decompression in one shot**, with `ZSTD_decompressDCtx` into a buffer of exactly the stated
   length, after `ZSTD_getFrameContentSize` gives that same length. It never streams, so a frame's
   window can claim no memory beyond the buffer, and a frame that would give more is refused;

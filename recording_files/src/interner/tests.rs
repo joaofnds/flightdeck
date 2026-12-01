@@ -32,6 +32,21 @@ fn refuses_a_key_past_its_bound() {
 }
 
 #[test]
+fn refuses_a_key_past_a_second_s_bound() {
+    // Goal: a second that names more new keys than a second may refuses the next, rather than
+    // grow the list undo keeps, which would allocate in the collector (review T5).
+    // Method: mark a table of room for eight keys, two a second, and intern three new keys.
+    let mut interner = Interner::new(8, 2, 0_u64);
+    interner.mark();
+    interner.intern(1);
+    interner.intern(2);
+
+    let third = interner.intern(3);
+
+    assert_eq!(third, Interned::Full);
+}
+
+#[test]
 fn undo_forgets_the_keys_since_the_mark_and_keeps_the_rest() {
     // Goal: after a second whose write failed, the table is as it was before that second, so
     // the next second's numbers follow the file's.

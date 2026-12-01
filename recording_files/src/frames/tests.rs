@@ -120,7 +120,7 @@ fn each_row_reads_back_alone() {
 #[test]
 fn reading_one_row_reads_none_of_the_others() {
     // Goal: a page that draws one App reads that App's bytes, not the column's.
-    // Method: read row 2 of five, past the file's first read, and count the bytes read.
+    // Method: read row 4 of five, past the file's first read, and count the bytes read.
     let bytes = file(5);
     let mut file = ColumnFile::new();
     file.read(bytes.as_slice(), MAGIC).unwrap();

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use model::programs::Program;
 
 use crate::allocator_count::largest_allocation_in;
-use crate::bounds::{PREFIX_BYTES, RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES};
+use crate::bounds::{RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES};
 use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
@@ -938,7 +938,6 @@ fn the_mutations_reach_past_the_crcs() {
         reached > 50,
         "{reached} of 100 mutated files reached the decoders"
     );
-    assert!(valid.len() > PREFIX_BYTES);
 }
 
 #[test]

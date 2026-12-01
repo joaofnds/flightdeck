@@ -162,7 +162,8 @@ fn a_header_whose_ten_second_totals_differ_from_its_minutes_is_refused() {
 fn a_span_without_a_member_that_ranks_is_refused() {
     // Goal: a ranking that gives a value to a span its frame says no member was in is refused,
     // rather than drawn as an App with no member.
-    // Method: give tool 0's CPU over minute 6 a sum and read the hour's CPU.
+    // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum and read the
+    // hour's CPU.
     let bytes = hour_file();
     let (mut columns, fields) = columns_of(&bytes, Period::Hour.magic());
     let rank = ids::owner(Level::Minute, false, 0, Part::Rank);

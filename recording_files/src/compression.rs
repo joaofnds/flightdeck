@@ -38,11 +38,19 @@ impl Compressor {
     /// zstd refuses the context, which happens only at startup, before any reading is taken.
     #[must_use]
     pub fn new(level: i32, input_max: usize) -> Self {
+        Self::in_workspace(level, input_max, Self::workspace_bytes(level, input_max))
+    }
+
+    /// The bytes of the context's workspace at `level` for inputs up to `input_max` bytes.
+    fn workspace_bytes(level: i32, input_max: usize) -> usize {
         let input_estimate = crate::convert::u64_from_usize(input_max);
         // SAFETY: both calls only compute sizes from their arguments.
-        let size = unsafe {
-            ZSTD_estimateCCtxSize_usingCParams(ZSTD_getCParams(level, input_estimate, 0))
-        };
+        unsafe { ZSTD_estimateCCtxSize_usingCParams(ZSTD_getCParams(level, input_estimate, 0)) }
+    }
+
+    /// Makes the context in a workspace of `size` bytes, which a test makes smaller than a
+    /// compression needs.
+    fn in_workspace(level: i32, input_max: usize, size: usize) -> Self {
         let mut workspace = vec![0_u64; size.div_ceil(8)];
         // SAFETY: the workspace is `size` bytes or more, 8-byte aligned, and outlives the
         // context, which `_workspace` keeps beside it.

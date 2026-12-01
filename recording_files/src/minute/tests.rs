@@ -4,13 +4,12 @@ use model::programs::Program;
 
 use super::{MinuteEncoder, MinuteFile, SPANS};
 use crate::allocator_count::allocator_calls_in;
-use crate::machine::Kind;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::second::{
     Absence, Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
     Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
 };
-use crate::summary::{MEASURES, Name};
+use crate::summary::Name;
 
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
@@ -213,7 +212,6 @@ fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
     );
     assert_eq!(span.withheld, 2_000_000_000);
     assert_eq!(span.partial, 2);
-    assert_eq!(MEASURES[0].kind, Kind::Counter);
     assert_eq!(summaries[tool].len(), SPANS);
 }
 

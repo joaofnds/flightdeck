@@ -131,7 +131,7 @@ impl SeriesSummary {
 
 /// The values a span's summary of one series takes in a column: a flag, then, where it holds a
 /// reading, the first and the highest, each a value, an elapsed time and a name.
-pub const SERIES_SUMMARY_VALUES_MAX: usize = 1 + 2 * 6;
+pub const SERIES_SUMMARY_VALUES_MAX: usize = 1 + 2 * NAMED_VALUES;
 
 pub fn series_summary_encode(
     summary: &SeriesSummary,
@@ -357,7 +357,13 @@ impl AppSummary {
 }
 
 /// The most values a span's App summary takes in a column.
-pub const APP_SUMMARY_VALUES_MAX: usize = 5 + 6;
+/// The values of an App's summary over a span without its highest: its sum, withheld time,
+/// partial count and the flag of its highest.
+pub const APP_SUMMARY_VALUES_MIN: usize = 4;
+/// The values of a highest's reading and name: value, elapsed time, offset, run, part and tick.
+pub const NAMED_VALUES: usize = 6;
+/// The values of an App's summary over a span with its highest.
+pub const APP_SUMMARY_VALUES_MAX: usize = APP_SUMMARY_VALUES_MIN + NAMED_VALUES;
 
 pub fn app_summary_encode(summary: &AppSummary, writer: &mut Writer<'_>) -> Result<usize, Refusal> {
     writer.signed(summary.sum)?;
@@ -366,10 +372,10 @@ pub fn app_summary_encode(summary: &AppSummary, writer: &mut Writer<'_>) -> Resu
     if let Some(high) = summary.high {
         writer.unsigned(1)?;
         named_encode(high, writer)?;
-        Ok(APP_SUMMARY_VALUES_MAX - 1)
+        Ok(APP_SUMMARY_VALUES_MAX)
     } else {
         writer.unsigned(0)?;
-        Ok(4)
+        Ok(APP_SUMMARY_VALUES_MIN)
     }
 }
 
@@ -378,8 +384,8 @@ pub fn app_summary_decode(cursor: &mut Cursor<'_>) -> Result<(AppSummary, usize)
     let withheld = cursor.unsigned()?;
     let partial = cursor.unsigned()?;
     let (high, count) = match cursor.unsigned()? {
-        0 => (None, 4),
-        1 => (Some(named_decode(cursor)?), APP_SUMMARY_VALUES_MAX - 1),
+        0 => (None, APP_SUMMARY_VALUES_MIN),
+        1 => (Some(named_decode(cursor)?), APP_SUMMARY_VALUES_MAX),
         _ => return Err(Refusal),
     };
     Ok((
