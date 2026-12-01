@@ -249,3 +249,98 @@ mod when_a_header_is_checked_against_its_name {
         an_open_file_of_another_part_is_refused: |file| file.part += 1 => false;
     }
 }
+
+mod written {
+    use super::super::{
+        FileName, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
+        minute_name, minute_temp_name, name_parse, open_name,
+    };
+    use super::run_bytes;
+
+    #[test]
+    fn a_written_minute_name_parses_back_to_its_minute_run_part_and_stamp() {
+        // Goal: the process names a minute file as a reader parses it.
+        // Method: write a minute file's name and parse it in its date's directory.
+        let wall_minute = day_of_date("2026-12-01").unwrap() * 1_440 + 13 * 60 + 4;
+
+        let name = minute_name(wall_minute, run_bytes(), 6, 1_764_595_440);
+
+        assert_eq!(
+            name_parse(date_name(wall_minute / 1_440).as_str(), name.as_str()),
+            Ok(FileName::Minute {
+                wall_minute,
+                run: run_bytes(),
+                part: 6,
+                stamp: 1_764_595_440
+            })
+        );
+    }
+
+    #[test]
+    fn written_hour_day_and_open_names_parse_back_to_what_they_name() {
+        // Goal: every name the process writes is one a reader parses to the same file.
+        // Method: write an hour's, a day's and an open file's names and parse each.
+        let day = day_of_date("2026-12-01").unwrap();
+        let date = date_name(day);
+
+        let hour = name_parse(date.as_str(), hour_name(day * 24 + 12, 7).as_str());
+        let whole = name_parse(date.as_str(), day_name(9).as_str());
+        let open = name_parse(
+            "open",
+            open_name(day * 1_440 + 601, run_bytes(), 0).as_str(),
+        );
+
+        assert_eq!(
+            hour,
+            Ok(FileName::Hour {
+                wall_hour: day * 24 + 12,
+                stamp: 7
+            })
+        );
+        assert_eq!(
+            whole,
+            Ok(FileName::Day {
+                wall_day: day,
+                stamp: 9
+            })
+        );
+        assert_eq!(
+            open,
+            Ok(FileName::Open {
+                minute_of_day: 601,
+                run: run_bytes(),
+                part: 0
+            })
+        );
+    }
+
+    #[test]
+    fn a_date_name_gives_back_the_day_it_was_written_from() {
+        // Goal: a day directory's name places its files on the day the process meant.
+        // Method: write the name of the epoch, a leap day and the last day of 9999, and parse.
+        for date in ["1970-01-01", "2024-02-29", "2026-12-01", "9999-12-31"] {
+            let day = day_of_date(date).unwrap();
+
+            assert_eq!(date_name(day).as_str(), date);
+        }
+    }
+
+    #[test]
+    fn temporary_names_start_with_a_dot_and_parse_as_no_file() {
+        // Goal: no reader takes a build or seal under way for a file of the recording.
+        // Method: write each temporary name and parse it in `open/` and in a day's directory.
+        let day = day_of_date("2026-12-01").unwrap();
+        let names = [
+            minute_temp_name(day * 1_440, run_bytes(), 1, 5),
+            hour_temp_name(day * 24, 5),
+            day_temp_name(day, 5),
+        ];
+
+        for name in names {
+            assert!(name.as_str().starts_with('.'));
+            assert_eq!(name.as_str().rsplit('.').next(), Some("tmp"));
+            assert!(name_parse("open", name.as_str()).is_err());
+            assert!(name_parse("2026-12-01", name.as_str()).is_err());
+        }
+    }
+}

@@ -14,6 +14,7 @@ pub mod column;
 pub mod compression;
 mod convert;
 mod crc;
+pub mod directory;
 pub mod frames;
 #[cfg(test)]
 mod hostile_tests;
@@ -27,6 +28,7 @@ pub mod period;
 #[cfg(test)]
 mod property_tests;
 mod read_at;
+pub mod retention;
 pub mod second;
 pub mod summary;
 #[cfg(test)]

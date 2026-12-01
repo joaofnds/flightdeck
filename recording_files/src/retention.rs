@@ -1,0 +1,232 @@
+//! The retention clock and period (docs/recording-format.md, Retention): a clock of elapsed time
+//! that follows the continuous clock within a boot and the wall clock only across a reboot, saved
+//! at each seal, and the period the app writes, which the process reads at each seal.
+use std::io;
+
+use crate::directory::Directory;
+use crate::names::Name;
+use crate::read_at::ReadAt;
+
+#[cfg(test)]
+mod tests;
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+const CLOCK_MAGIC: [u8; 8] = *b"FDCLOCK1";
+const CLOCK_BYTES: usize = 40;
+const PERIOD_DIGITS_MAX: usize = 20;
+
+/// What the Mac's clocks read at one moment: the boot, as its wall time in seconds, and the
+/// continuous and wall clocks in nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockReading {
+    pub boot: u64,
+    pub continuous_ns: u64,
+    pub wall_ns: u64,
+}
+
+/// The retention clock: elapsed time that only moves forward, and the moment it last moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    progress_ns: u64,
+    at: ClockReading,
+}
+
+impl Clock {
+    /// A clock that starts at the wall clock, as a recording's first does.
+    #[must_use]
+    pub fn started_at(now: &ClockReading) -> Self {
+        Self {
+            progress_ns: now.wall_ns,
+            at: *now,
+        }
+    }
+
+    /// The clock at `now`: the continuous time since it last moved within a boot, and the wall
+    /// time across a reboot, none where the wall clock went back.
+    #[must_use]
+    pub fn advanced_to(&self, now: &ClockReading) -> Self {
+        let elapsed_ns = if now.boot == self.at.boot {
+            now.continuous_ns.saturating_sub(self.at.continuous_ns)
+        } else {
+            now.wall_ns.saturating_sub(self.at.wall_ns)
+        };
+        Self {
+            progress_ns: self.progress_ns.saturating_add(elapsed_ns),
+            at: *now,
+        }
+    }
+
+    /// The clock `root` saved, advanced to `now`. A clock that is gone or does not read starts
+    /// at the wall clock and no lower than `newest_stamp`, the largest stamp in the newest day
+    /// directory's names, so a lost clock cannot make a file look young.
+    pub fn read(root: &Directory, now: &ClockReading, newest_stamp: u64) -> io::Result<Self> {
+        let mut bytes = [0_u8; CLOCK_BYTES + 1];
+        let saved = match bounded_read(root, &Name::text("clock"), &mut bytes)? {
+            Some(length) if length == CLOCK_BYTES && bytes[..8] == CLOCK_MAGIC => Some(Self {
+                progress_ns: word(&bytes, 8),
+                at: ClockReading {
+                    boot: word(&bytes, 16),
+                    continuous_ns: word(&bytes, 24),
+                    wall_ns: word(&bytes, 32),
+                },
+            }),
+            Some(_) | None => None,
+        };
+        Ok(match saved {
+            Some(saved) => saved.advanced_to(now),
+            None => Self {
+                progress_ns: now
+                    .wall_ns
+                    .max(newest_stamp.saturating_mul(NANOSECONDS_PER_SECOND)),
+                at: *now,
+            },
+        })
+    }
+
+    /// Saves the clock to `root`. Losing the write loses nothing, since the next read advances
+    /// the older value to the same place.
+    pub fn write(&self, root: &Directory) -> io::Result<()> {
+        let mut bytes = [0_u8; CLOCK_BYTES];
+        bytes[..8].copy_from_slice(&CLOCK_MAGIC);
+        for (offset, value) in [
+            (8_usize, self.progress_ns),
+            (16, self.at.boot),
+            (24, self.at.continuous_ns),
+            (32, self.at.wall_ns),
+        ] {
+            bytes[offset..offset.strict_add(8)].copy_from_slice(&value.to_be_bytes());
+        }
+        replace(root, &Name::text("clock"), &bytes)
+    }
+
+    #[must_use]
+    pub fn progress_ns(&self) -> u64 {
+        self.progress_ns
+    }
+
+    /// The clock's value less the continuous clock it was read at: what a run adds to a second's
+    /// continuous clock to place it on this clock.
+    #[must_use]
+    pub fn offset_ns(&self) -> i64 {
+        let progress = i128::from(self.progress_ns);
+        let continuous = i128::from(self.at.continuous_ns);
+        // Each is below 2^64, so the difference is within an i64 for any clock of this era, and
+        // a value past it is clamped rather than wrapped.
+        let offset = progress.strict_sub(continuous);
+        i64::try_from(offset).unwrap_or(if offset < 0 { i64::MIN } else { i64::MAX })
+    }
+
+    /// The stamp of a file whose newest second is now: the clock in whole seconds.
+    #[must_use]
+    pub fn stamp(&self) -> u64 {
+        self.progress_ns / NANOSECONDS_PER_SECOND
+    }
+
+    /// Whether a file stamped `stamp` has outlived `period`.
+    #[must_use]
+    pub fn expired(&self, stamp: u64, period: RetentionPeriod) -> bool {
+        stamp.saturating_add(period.seconds) < self.stamp()
+    }
+}
+
+/// The place of a second on the retention clock, in whole seconds: its run's offset plus its
+/// continuous clock.
+#[must_use]
+pub fn stamp_of(offset_ns: i64, continuous_ns: u64) -> u64 {
+    let place = i128::from(offset_ns).strict_add(i128::from(continuous_ns));
+    let place = u64::try_from(place.max(0)).unwrap_or(u64::MAX);
+    place / NANOSECONDS_PER_SECOND
+}
+
+/// How long the recording keeps each reading, in seconds, from a minute to ten years.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionPeriod {
+    seconds: u64,
+}
+
+impl RetentionPeriod {
+    pub const DEFAULT: Self = Self { seconds: 86_400 };
+    const SECONDS_MIN: u64 = 60;
+    const SECONDS_MAX: u64 = 10 * 366 * 86_400;
+
+    #[must_use]
+    pub fn from_seconds(seconds: u64) -> Option<Self> {
+        (Self::SECONDS_MIN..=Self::SECONDS_MAX)
+            .contains(&seconds)
+            .then_some(Self { seconds })
+    }
+
+    #[must_use]
+    pub fn seconds(self) -> u64 {
+        self.seconds
+    }
+
+    /// The period `root` holds, a day where it holds none. A period that does not read is
+    /// `InvalidData`, which says nothing of how long the user meant, so no caller takes a
+    /// default for it.
+    pub fn read(root: &Directory) -> io::Result<Self> {
+        let mut text = [0_u8; PERIOD_DIGITS_MAX + 2];
+        let Some(length) = bounded_read(root, &Name::text("period"), &mut text)? else {
+            return Ok(Self::DEFAULT);
+        };
+        std::str::from_utf8(text[..length].trim_ascii_end())
+            .ok()
+            .and_then(|digits| digits.parse().ok())
+            .and_then(Self::from_seconds)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Saves the period to `root`, as the app does.
+    pub fn write(self, root: &Directory) -> io::Result<()> {
+        let digits = Name::decimal(self.seconds);
+        replace(root, &Name::text("period"), digits.as_str().as_bytes())
+    }
+}
+
+/// Reads the file `name` of `root` into `bytes`, giving its length, or `None` where it is gone.
+/// A file longer than `bytes` less one is `InvalidData`.
+fn bounded_read(root: &Directory, name: &Name, bytes: &mut [u8]) -> io::Result<Option<usize>> {
+    let file = match root.open_file(name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut length = 0_usize;
+    for _read in 0..bytes.len() {
+        let count = ReadAt::read_at(
+            &file,
+            &mut bytes[length..],
+            crate::convert::u64_from_usize(length),
+        )?;
+        if count == 0 {
+            break;
+        }
+        length = length.strict_add(count);
+        if length == bytes.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(Some(length))
+}
+
+/// Writes `bytes` under a temporary name and renames it over `name`, so a reader finds the old
+/// file or the new one.
+fn replace(root: &Directory, name: &Name, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let temporary = name.temporary();
+    match root.remove(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = root.create_file(&temporary)?;
+    file.write_all(bytes)?;
+    drop(file);
+    root.rename(&temporary, root, name)
+}
+
+fn word(bytes: &[u8], offset: usize) -> u64 {
+    let mut word = [0_u8; 8];
+    word.copy_from_slice(&bytes[offset..offset.strict_add(8)]);
+    u64::from_be_bytes(word)
+}

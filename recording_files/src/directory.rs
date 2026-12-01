@@ -1,0 +1,307 @@
+//! The recording's directories, opened by descriptor, and the system calls the recording process
+//! makes in them (docs/recording-format.md, Where the files live): files made mode 600 with
+//! `O_CREAT | O_EXCL | O_NOFOLLOW`, directories mode 700, renames, deletes, syncs and bounded
+//! listings. Each takes a name the process wrote in a buffer of its own, so none allocates.
+use std::ffi::{CStr, c_char, c_int};
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::Path;
+
+use crate::names::Name;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+// <sys/fcntl.h>, <sys/file.h>, <sys/unistd.h> and <errno.h> of the macOS 27.2 SDK.
+const O_RDONLY: c_int = 0x0000;
+const O_WRONLY: c_int = 0x0001;
+const O_RDWR: c_int = 0x0002;
+const O_NONBLOCK: c_int = 0x0004;
+const O_CREAT: c_int = 0x0200;
+const O_EXCL: c_int = 0x0800;
+const O_NOFOLLOW: c_int = 0x0100;
+const O_DIRECTORY: c_int = 0x0010_0000;
+const O_CLOEXEC: c_int = 0x0100_0000;
+const AT_REMOVEDIR: c_int = 0x0080;
+const LOCK_EX: c_int = 2;
+const LOCK_NB: c_int = 4;
+/// `F_FULLFSYNC`: the drive writes its cache out before the call returns.
+const F_FULLFSYNC: c_int = 51;
+const FILE_MODE: u16 = 0o600;
+const DIRECTORY_MODE: u16 = 0o700;
+
+unsafe extern "C" {
+    fn openat(directory: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+    fn mkdirat(directory: c_int, path: *const c_char, mode: u16) -> c_int;
+    fn renameat(from: c_int, from_path: *const c_char, to: c_int, to_path: *const c_char) -> c_int;
+    fn unlinkat(directory: c_int, path: *const c_char, flags: c_int) -> c_int;
+    fn fcntl(descriptor: c_int, command: c_int, ...) -> c_int;
+    fn fsync(descriptor: c_int) -> c_int;
+    fn flock(descriptor: c_int, operation: c_int) -> c_int;
+    fn __getdirentries64(
+        descriptor: c_int,
+        buffer: *mut c_char,
+        size: usize,
+        base: *mut i64,
+    ) -> isize;
+}
+
+/// An open directory of the recording.
+pub struct Directory {
+    file: File,
+}
+
+/// How a sync reached the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Synced {
+    /// `F_FULLFSYNC`, which writes the drive's cache out.
+    Full,
+    /// `fsync`, where the file system refused `F_FULLFSYNC`, which the caller reports.
+    Plain,
+}
+
+impl Directory {
+    /// Opens the directory at `path`, refusing a link.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            .open(path)?;
+        Ok(Self { file })
+    }
+
+    /// A second descriptor of the same directory, for another thread.
+    pub fn duplicate(&self) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+        })
+    }
+
+    #[must_use]
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Opens the directory `name` within this one, refusing a link.
+    pub fn open_dir(&self, name: &Name) -> io::Result<Self> {
+        let file = self.open_at(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)?;
+        Ok(Self { file })
+    }
+
+    /// Makes the directory `name`, mode 700.
+    pub fn make_dir(&self, name: &Name) -> io::Result<()> {
+        // SAFETY: the name is NUL-ended and outlives the call.
+        let status = unsafe { mkdirat(self.raw(), name.c_str().as_ptr(), DIRECTORY_MODE) };
+        checked(status)
+    }
+
+    /// Makes the file `name`, mode 600, for writing, refusing a name already there or a link.
+    pub fn create_file(&self, name: &Name) -> io::Result<File> {
+        self.open_at(
+            name,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+            FILE_MODE,
+        )
+    }
+
+    /// Opens the file `name` for reading, refusing a link and never waiting on a FIFO.
+    pub fn open_file(&self, name: &Name) -> io::Result<File> {
+        self.open_at(name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0)
+    }
+
+    /// Opens the file `name` for reading and writing, making it mode 600 where it is new, and
+    /// refusing a link.
+    pub fn open_or_create(&self, name: &Name) -> io::Result<File> {
+        self.open_at(name, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, FILE_MODE)
+    }
+
+    /// Renames `from` in this directory to `to` in `target`.
+    pub fn rename(&self, from: &Name, target: &Self, to: &Name) -> io::Result<()> {
+        // SAFETY: both names are NUL-ended and outlive the call.
+        let status = unsafe {
+            renameat(
+                self.raw(),
+                from.c_str().as_ptr(),
+                target.raw(),
+                to.c_str().as_ptr(),
+            )
+        };
+        checked(status)
+    }
+
+    /// Deletes the file `name`.
+    pub fn remove(&self, name: &Name) -> io::Result<()> {
+        self.remove_c(name.c_str(), 0)
+    }
+
+    /// Deletes the empty directory `name`.
+    pub fn remove_dir(&self, name: &Name) -> io::Result<()> {
+        self.remove_c(name.c_str(), AT_REMOVEDIR)
+    }
+
+    /// Syncs the directory's entries to the disk.
+    pub fn sync(&self) -> io::Result<Synced> {
+        file_sync(&self.file)
+    }
+
+    /// Takes the exclusive lock of the file `name`, which it makes where it is new, and gives
+    /// `WouldBlock` where another process holds it.
+    pub fn lock(&self, name: &Name) -> io::Result<File> {
+        let file = self.open_or_create(name)?;
+        // SAFETY: `flock` takes a descriptor we own and an operation.
+        let status = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        checked(status)?;
+        Ok(file)
+    }
+
+    fn remove_c(&self, name: &CStr, flags: c_int) -> io::Result<()> {
+        // SAFETY: the name is NUL-ended and outlives the call.
+        let status = unsafe { unlinkat(self.raw(), name.as_ptr(), flags) };
+        checked(status)
+    }
+
+    fn open_at(&self, name: &Name, flags: c_int, mode: u16) -> io::Result<File> {
+        // SAFETY: the name is NUL-ended and outlives the call, and the mode is passed as the
+        // variadic `int` `openat` reads where it creates.
+        let descriptor =
+            unsafe { openat(self.raw(), name.c_str().as_ptr(), flags, c_int::from(mode)) };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor is new and ours alone.
+        Ok(unsafe { File::from_raw_fd(descriptor) })
+    }
+
+    fn raw(&self) -> c_int {
+        self.file.as_raw_fd()
+    }
+}
+
+/// Syncs `file` to the disk with `F_FULLFSYNC`, or `fsync` where the file system refuses it.
+pub fn file_sync(file: &File) -> io::Result<Synced> {
+    // SAFETY: `fcntl` with `F_FULLFSYNC` takes no argument and touches no memory of ours.
+    if unsafe { fcntl(file.as_raw_fd(), F_FULLFSYNC) } == 0 {
+        return Ok(Synced::Full);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() != io::ErrorKind::Unsupported && error.raw_os_error() != Some(25) {
+        return Err(error);
+    }
+    // SAFETY: `fsync` takes a descriptor we own.
+    checked(unsafe { fsync(file.as_raw_fd()) })?;
+    Ok(Synced::Plain)
+}
+
+fn checked(status: c_int) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The bytes of the buffer a listing reads entries into, taken once.
+pub const LISTING_BUFFER_BYTES: usize = 64 * 1024;
+
+/// Whether a listing read every entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    Whole,
+    /// The directory holds more names than the bound, so the listing stopped there.
+    PastBound,
+}
+
+/// Lists directories with `getdirentries` into one buffer taken when it is made, keeping no
+/// name past the batch it hands on (docs/recording-format.md, Listing directories).
+pub struct Listing {
+    buffer: Vec<u8>,
+}
+
+impl Listing {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buffer: vec![0; LISTING_BUFFER_BYTES],
+        }
+    }
+
+    /// Hands `visit` each name of `directory` but `.` and `..`, at most `bound` of them.
+    pub fn list(
+        &mut self,
+        directory: &Directory,
+        bound: usize,
+        mut visit: impl FnMut(&str),
+    ) -> io::Result<Listed> {
+        // A listing reads from a descriptor of its own, so it starts at the directory's first
+        // entry whatever another listing read.
+        let own = directory.open_dir(&Name::text("."))?;
+        let mut base = 0_i64;
+        let mut count = 0_usize;
+        // Each batch holds at least one entry, and a directory past the bound stops the loop, so
+        // it reads at most one batch for each name it hands on and one to find the end.
+        for _batch in 0..=bound.strict_add(3) {
+            // SAFETY: the buffer is ours and its length is its own.
+            let received = unsafe {
+                __getdirentries64(
+                    own.raw(),
+                    self.buffer.as_mut_ptr().cast(),
+                    self.buffer.len(),
+                    &raw mut base,
+                )
+            };
+            let Ok(length) = usize::try_from(received) else {
+                return Err(io::Error::last_os_error());
+            };
+            if length == 0 {
+                return Ok(Listed::Whole);
+            }
+            if length > self.buffer.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut offset = 0_usize;
+            for _entry in 0..length {
+                if offset == length {
+                    break;
+                }
+                let (record_length, name) = entry_decode(&self.buffer[offset..length])?;
+                offset = offset.strict_add(record_length);
+                if name == "." || name == ".." {
+                    continue;
+                }
+                if count == bound {
+                    return Ok(Listed::PastBound);
+                }
+                count = count.strict_add(1);
+                visit(name);
+            }
+        }
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The length and name of the Darwin `dirent64` at the start of `bytes`: `d_ino` and
+/// `d_seekoff` of 8 bytes each, `d_reclen` and `d_namlen` of 2, `d_type` of 1, then the name.
+fn entry_decode(bytes: &[u8]) -> io::Result<(usize, &str)> {
+    const NAME_OFFSET: usize = 21;
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let header = bytes.get(..NAME_OFFSET).ok_or_else(invalid)?;
+    let record_length = usize::from(u16::from_ne_bytes([header[16], header[17]]));
+    let name_length = usize::from(u16::from_ne_bytes([header[18], header[19]]));
+    if record_length <= NAME_OFFSET || record_length > bytes.len() {
+        return Err(invalid());
+    }
+    let name_end = NAME_OFFSET.strict_add(name_length);
+    if name_end >= record_length {
+        return Err(invalid());
+    }
+    let name = std::str::from_utf8(&bytes[NAME_OFFSET..name_end]).map_err(|_| invalid())?;
+    Ok((record_length, name))
+}

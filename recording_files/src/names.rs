@@ -234,3 +234,273 @@ impl FileName {
         }
     }
 }
+
+/// The most bytes of a name the process writes: a minute file's temporary name, a dot, its
+/// minute, run of 32 digits, part and stamp of up to 20 digits each, and `.minute.tmp`.
+pub const WRITTEN_NAME_BYTES_MAX: usize = 96;
+
+/// A name the process writes, in a buffer of its own ended by a NUL, so writing one allocates
+/// nothing and a system call takes it as it is.
+#[derive(Clone, Copy)]
+pub struct Name {
+    bytes: [u8; WRITTEN_NAME_BYTES_MAX + 1],
+    length: usize,
+}
+
+impl Name {
+    /// The name `parts` write, each a text or a number.
+    fn written(parts: &[Part<'_>]) -> Self {
+        let mut name = Self {
+            bytes: [0; WRITTEN_NAME_BYTES_MAX + 1],
+            length: 0,
+        };
+        for part in parts {
+            match *part {
+                Part::Text(text) => name.push(text.as_bytes()),
+                Part::Decimal(value) => name.push_decimal(value, 1),
+                Part::Padded(value, digits) => name.push_decimal(value, digits),
+                Part::Run(run) => {
+                    for byte in run {
+                        name.push(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xf)]]);
+                    }
+                }
+            }
+        }
+        name
+    }
+
+    /// The name `text`, one the code chooses, such as `lock` or `open`.
+    #[must_use]
+    pub fn text(text: &str) -> Self {
+        assert!(!text.is_empty());
+        assert!(!text.bytes().any(|byte| byte == b'/' || byte == 0));
+        Self::written(&[Part::Text(text)])
+    }
+
+    /// The name `value` in decimal.
+    #[must_use]
+    pub fn decimal(value: u64) -> Self {
+        Self::written(&[Part::Decimal(value)])
+    }
+
+    /// The temporary name of this one: a dot before it and `.tmp` after.
+    #[must_use]
+    pub fn temporary(&self) -> Self {
+        Self::written(&[
+            Part::Text("."),
+            Part::Text(self.as_str()),
+            Part::Text(".tmp"),
+        ])
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        let end = self.length.strict_add(bytes.len());
+        // Every name's parts are within the longest a name takes, and the NUL after it stays.
+        assert!(end <= WRITTEN_NAME_BYTES_MAX);
+        self.bytes[self.length..end].copy_from_slice(bytes);
+        self.length = end;
+    }
+
+    /// Writes `value` in decimal, padded with zeros to `digits`.
+    fn push_decimal(&mut self, value: u64, digits: usize) {
+        let mut text = [0_u8; 20];
+        let mut rest = value;
+        let mut count = 0_usize;
+        for slot in text.iter_mut().rev() {
+            *slot = b'0'.strict_add(u8::try_from(rest % 10).unwrap_or_else(|_| unreachable!()));
+            rest /= 10;
+            count = count.strict_add(1);
+            if rest == 0 && count >= digits {
+                break;
+            }
+        }
+        assert_eq!(rest, 0);
+        self.push(&text[text.len().strict_sub(count)..]);
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match std::str::from_utf8(&self.bytes[..self.length]) {
+            Ok(text) => text,
+            Err(error) => unreachable!("a written name is ASCII: {error}"),
+        }
+    }
+
+    #[must_use]
+    pub fn c_str(&self) -> &std::ffi::CStr {
+        match std::ffi::CStr::from_bytes_with_nul(&self.bytes[..=self.length]) {
+            Ok(text) => text,
+            Err(error) => unreachable!("a written name holds no NUL: {error}"),
+        }
+    }
+}
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Name {}
+
+const HEX: [u8; 16] = *b"0123456789abcdef";
+
+/// A part of a written name.
+enum Part<'text> {
+    Text(&'text str),
+    Decimal(u64),
+    Padded(u64, usize),
+    Run([u8; 16]),
+}
+
+/// `HH-MMZ-` of `wall_minute`, a minute since the epoch, UTC.
+fn minute_parts(wall_minute: u64) -> [Part<'static>; 4] {
+    let minute_of_day = wall_minute % 1_440;
+    [
+        Part::Padded(minute_of_day / 60, 2),
+        Part::Text("-"),
+        Part::Padded(minute_of_day % 60, 2),
+        Part::Text("Z-"),
+    ]
+}
+
+/// The name of the open file of `wall_minute`, run `run` and part `part`, in `open/`.
+#[must_use]
+pub fn open_name(wall_minute: u64, run: [u8; 16], part: u32) -> Name {
+    let [hour, dash, minute, zone] = minute_parts(wall_minute);
+    Name::written(&[
+        hour,
+        dash,
+        minute,
+        zone,
+        Part::Run(run),
+        Part::Text("-"),
+        Part::Decimal(u64::from(part)),
+        Part::Text(".open"),
+    ])
+}
+
+/// The name of a minute file in its date's directory.
+#[must_use]
+pub fn minute_name(wall_minute: u64, run: [u8; 16], part: u32, stamp: u64) -> Name {
+    minute_name_written("", wall_minute, run, part, stamp, "")
+}
+
+/// The name a seal writes a minute file under in `open/`, before it renames it in.
+#[must_use]
+pub fn minute_temp_name(wall_minute: u64, run: [u8; 16], part: u32, stamp: u64) -> Name {
+    minute_name_written(".", wall_minute, run, part, stamp, ".tmp")
+}
+
+fn minute_name_written(
+    before: &str,
+    wall_minute: u64,
+    run: [u8; 16],
+    part: u32,
+    stamp: u64,
+    after: &str,
+) -> Name {
+    let [hour, dash, minute, zone] = minute_parts(wall_minute);
+    Name::written(&[
+        Part::Text(before),
+        hour,
+        dash,
+        minute,
+        zone,
+        Part::Run(run),
+        Part::Text("-"),
+        Part::Decimal(u64::from(part)),
+        Part::Text("-"),
+        Part::Decimal(stamp),
+        Part::Text(".minute"),
+        Part::Text(after),
+    ])
+}
+
+/// The name of the hour file of `wall_hour`, an hour since the epoch, in its date's directory.
+#[must_use]
+pub fn hour_name(wall_hour: u64, stamp: u64) -> Name {
+    Name::written(&[
+        Part::Padded(wall_hour % 24, 2),
+        Part::Text("Z-"),
+        Part::Decimal(stamp),
+        Part::Text(".hour"),
+    ])
+}
+
+/// The name a build writes an hour file under in `open/`, before it is renamed in.
+#[must_use]
+pub fn hour_temp_name(wall_hour: u64, stamp: u64) -> Name {
+    Name::written(&[
+        Part::Text("."),
+        Part::Padded(wall_hour % 24, 2),
+        Part::Text("Z-"),
+        Part::Decimal(stamp),
+        Part::Text(".hour.tmp"),
+    ])
+}
+
+/// The name of a day file in its date's directory.
+#[must_use]
+pub fn day_name(stamp: u64) -> Name {
+    Name::written(&[Part::Text("day-"), Part::Decimal(stamp), Part::Text(".day")])
+}
+
+/// The name a build writes the day file of `wall_day` under in `open/`.
+#[must_use]
+pub fn day_temp_name(wall_day: u64, stamp: u64) -> Name {
+    let date = date_name(wall_day);
+    Name::written(&[
+        Part::Text("."),
+        Part::Text(date.as_str()),
+        Part::Text("-"),
+        Part::Decimal(stamp),
+        Part::Text(".day.tmp"),
+    ])
+}
+
+/// The name `YYYY-MM-DD` of the directory of `wall_day`, a day since 1970-01-01, UTC.
+#[must_use]
+pub fn date_name(wall_day: u64) -> Name {
+    // Howard Hinnant's civil_from_days, from the epoch of 0000-03-01, for a day before 10000.
+    assert!(wall_day < 2_932_897);
+    let shifted = wall_day.strict_add(719_468);
+    let era = shifted / 146_097;
+    let day_of_era = shifted.strict_sub(era.strict_mul(146_097));
+    let year_of_era = day_of_era
+        .strict_sub(day_of_era / 1_460)
+        .strict_add(day_of_era / 36_524)
+        .strict_sub(day_of_era / 146_096)
+        / 365;
+    let day_of_year = day_of_era.strict_sub(
+        year_of_era
+            .strict_mul(365)
+            .strict_add(year_of_era / 4)
+            .strict_sub(year_of_era / 100),
+    );
+    let month_from_march = day_of_year.strict_mul(5).strict_add(2) / 153;
+    let day = day_of_year
+        .strict_sub(month_from_march.strict_mul(153).strict_add(2) / 5)
+        .strict_add(1);
+    let month = if month_from_march < 10 {
+        month_from_march.strict_add(3)
+    } else {
+        month_from_march.strict_sub(9)
+    };
+    let year = year_of_era
+        .strict_add(era.strict_mul(400))
+        .strict_add(u64::from(month <= 2));
+    Name::written(&[
+        Part::Padded(year, 4),
+        Part::Text("-"),
+        Part::Padded(month, 2),
+        Part::Text("-"),
+        Part::Padded(day, 2),
+    ])
+}
