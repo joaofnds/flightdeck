@@ -123,7 +123,7 @@ impl Refusals {
             return false;
         }
 
-        budget.refused_bytes_take();
+        budget.refused_bytes_forget();
         #[cfg(test)]
         {
             self.attempts[attempt.index()] += 1;
@@ -135,7 +135,7 @@ impl Refusals {
     pub(super) fn refuse(&mut self, attempt: Attempt, budget: &ByteBudget) {
         // A refusal whose charge another holder's refusal hid waits for no fewer bytes than one,
         // so it runs again only once something came free.
-        let bytes = budget.refused_bytes_take().max(1);
+        let bytes = budget.refused_bytes().max(1);
         self.refused[attempt.index()] = Some(Refused {
             bytes,
             used: budget.used(),

@@ -77,11 +77,17 @@ impl ByteBudget {
         self.used_peak.load(Ordering::Relaxed)
     }
 
-    /// The largest charge refused since the last take, or zero where none was, which it clears.
-    /// Every holder of the budget charges it, so the charge may be another holder's. A holder
-    /// about to charge takes it to forget the refusals before its own.
-    pub fn refused_bytes_take(&self) -> usize {
-        self.refused_bytes.swap(0, Ordering::AcqRel)
+    /// The largest charge refused since the last `refused_bytes_forget`, or zero where none was.
+    /// Every holder of the budget charges it, so the charge may be another holder's.
+    #[must_use]
+    pub fn refused_bytes(&self) -> usize {
+        self.refused_bytes.load(Ordering::Acquire)
+    }
+
+    /// Forgets the charges refused so far, as a holder about to charge does, so that
+    /// `refused_bytes` then says what was refused since.
+    pub fn refused_bytes_forget(&self) {
+        self.refused_bytes.store(0, Ordering::Release);
     }
 
     #[must_use]
