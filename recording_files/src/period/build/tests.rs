@@ -585,6 +585,37 @@ fn an_hour_naming_more_keys_than_the_union_holds_keeps_what_fits_and_counts_the_
 }
 
 #[test]
+fn an_hour_past_the_union_s_bound_is_the_same_whatever_order_its_minutes_come_in() {
+    // Goal: which Apps an hour past the union's bound keeps follows from its minutes and not
+    // from the order the caller lists them in, so a rebuild writes the same file (review SP14).
+    // A minute file names at most 16,384 programs, so the union's 32,768 takes three to pass.
+    // Method: build an hour of three minute files of 13,000 tools each, 39,000 in all, the
+    // third's last tool busier than any other, in their order and reversed, and compare.
+    let mut minutes: Vec<Vec<u8>> = (0..3_u32)
+        .map(|minute| {
+            minute_file_of((1, HOUR * 60 + u64::from(minute)), 0..1, |_| {
+                (0..13_000)
+                    .map(|tool_index| {
+                        let busy = minute == 2 && tool_index == 12_999;
+                        tool(
+                            minute * 13_000 + tool_index,
+                            if busy { 1_000 } else { 1 },
+                            1,
+                        )
+                    })
+                    .collect()
+            })
+        })
+        .collect();
+    let (in_order, _) = hour_built(HOUR, &minutes);
+    minutes.reverse();
+
+    let (reversed, _) = hour_built(HOUR, &minutes);
+
+    assert!(in_order == reversed, "the two orders built different files");
+}
+
+#[test]
 fn an_hour_keeps_as_many_apps_as_a_period_holds() {
     // Goal: an hour of as many Apps as a period keeps builds and reads back whole, so its
     // ranking, two values a ten-second span for each App, stays within a column's bound

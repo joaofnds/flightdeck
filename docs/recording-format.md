@@ -241,8 +241,8 @@ columns one page reads next to each other, so a reader merges them into one read
   every instance of it, since a page draws a reading's instances together, such as every CPU,
   and one column for each App measure and each process group measure.
 
-**Column order.** The App and process group tables come first, then the App and process group
-summaries, measure by measure, then the whole-Mac summaries, and only then the seconds, the identity
+**Column order.** The App and process group tables come first, then every App measure's
+summaries, then every process group measure's, then the whole-Mac summaries, and only then the seconds, the identity
 tables, the whole-Mac readings, the per-process and per-coalition columns and the events. A page of
 an hour or more reads each minute file of the current hour for its tables and summaries, which then
 lie right after the header, in its first read or one more, and never reads past them into the
@@ -427,7 +427,8 @@ when it is made and allocates nothing after (coding-style.md, Memory), run in th
 (What the recording process allocates). It reads one input at a time
 through one reader:
 1. it reads each input's header, merges the inputs' runs into the run table, and adds their spans'
-   totals;
+   totals, taking the inputs in the order of their places, then their runs and parts, so a file
+   past a bound keeps the same keys whatever order its inputs come in;
 2. it merges each input's Apps and process groups into bounded unions sorted by key, maps each
    input's rows onto the unions', and cuts the unions to the file's bound where they pass it;
 3. for each column, it reads that column of every input, a chunk of 512 Apps or 256 whole-Mac

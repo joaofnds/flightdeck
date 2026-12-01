@@ -620,11 +620,13 @@ impl<I: Input> PeriodBuilder<I> {
         }
     }
 
-    /// Merges the kept inputs' runs into the period's run table, in the order of the sources,
-    /// and leaves out an input whose new runs pass its room, or that no longer reads.
+    /// Merges the kept inputs' runs into the period's run table, and leaves out an input whose
+    /// new runs pass its room, or that no longer reads. Every merge from here on takes the kept
+    /// inputs in the order of their places and identities, so where a bound leaves keys out,
+    /// which it leaves out follows from the inputs and not from the order they came in.
     fn runs_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) {
         self.runs.clear();
-        self.kept.sort_unstable_by_key(|kept| kept.source);
+        self.kept.sort_unstable_by_key(|kept| (kept.place, kept.identity));
         for kept in &mut self.kept {
             let source = sources[kept.source];
             let mut new_runs = 0_usize;
