@@ -12,6 +12,7 @@ use persistence::retention::Retained;
 use persistence::{Error, Manifest};
 
 use super::{CheckedCatalog, Found, LoadWindow, MINUTES_MAX, find_predecessor};
+use crate::cancellation::Operation;
 use crate::session::registered::{catalog_retry, first_retained_ns};
 use crate::session::{LEAD_IN_SECONDS, LOADED_SECONDS};
 use crate::store::Failure;
@@ -20,6 +21,7 @@ pub(super) fn find(
     root: &Path,
     found: &mut Vec<Found>,
     window: &LoadWindow<'_>,
+    operation: &Operation,
 ) -> Result<CheckedCatalog, Failure> {
     assert!(window.seconds > 0);
     assert!(window.seconds <= LOADED_SECONDS);
@@ -30,8 +32,18 @@ pub(super) fn find(
         }
     }
     let runs = find_runs(root, recording)?;
-    let catalog = super::find_window_catalog(root)?;
-    find_windows(root, recording, &runs, &catalog, found, window)
+    let catalog = super::find_window_catalog(root, operation)?;
+    let lookup = Lookup {
+        catalog: &catalog,
+        operation,
+    };
+    find_windows(root, recording, &runs, &lookup, found, window)
+}
+
+/// The catalog a discovery reads, and the operation whose cancellation ends its waits.
+struct Lookup<'a> {
+    catalog: &'a Catalog,
+    operation: &'a Operation,
 }
 
 /// The minutes a load continuing from `since` reads, newest first down to the one holding `since`,
@@ -46,6 +58,7 @@ pub(super) fn walk(
     root: &Path,
     since: &crate::store::Newest,
     window: &LoadWindow<'_>,
+    operation: &Operation,
 ) -> Result<Option<Vec<Found>>, Failure> {
     let recording = read_identity(root).map_err(|error| Failure::Recording(error.kind()))?;
     if since.run.recording != recording {
@@ -55,15 +68,20 @@ pub(super) fn walk(
     if runs.last() != Some(&since.run) {
         return Ok(None);
     }
-    let catalog = super::find_window_catalog(root)?;
+    let catalog = super::find_window_catalog(root, operation)?;
+    let lookup = Lookup {
+        catalog: &catalog,
+        operation,
+    };
 
     let mut walked = Vec::with_capacity(MINUTES_MAX);
-    let mut next = find_window_at_or_before(&catalog, &since.run, u64::MAX)?;
+    let mut next = find_window_at_or_before(&lookup, &since.run, u64::MAX)?;
     let first_ns = match next.as_ref() {
         Some(newest) if newest.wall_ns.is_none() => {
-            let newest_known =
-                catalog_retry(|| Ok(catalog.newest_known(&mut ReadWork::default())?))
-                    .map_err(find_failure)?;
+            let newest_known = catalog_retry(operation, || {
+                Ok(catalog.newest_known(&mut ReadWork::default())?)
+            })
+            .map_err(find_failure)?;
             find_newest_ns(newest, newest_known.as_ref())
         }
         Some(newest) => find_newest_ns(newest, None),
@@ -79,7 +97,7 @@ pub(super) fn walk(
                 return Ok(None);
             }
         }
-        let previous = find_previous(&catalog, &since.run, &manifest)?;
+        let previous = find_previous(&lookup, &since.run, &manifest)?;
         let minute = find_found(root, &runs, &manifest, previous.as_ref());
         // The listing keeps the minutes down to the one `find_predecessor` names, so the walk stops
         // where it would.
@@ -128,11 +146,11 @@ fn find_order(found: &mut Vec<Found>, runs: &[RunIdentity], window: &LoadWindow<
 
 /// The newest saved window of the newest run that saved one.
 fn find_windows_newest(
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
     runs: &[RunIdentity],
 ) -> Result<Option<Manifest>, Failure> {
     for run in runs.iter().rev() {
-        let newest = find_window_at_or_before(catalog, run, u64::MAX)?;
+        let newest = find_window_at_or_before(lookup, run, u64::MAX)?;
         if newest.is_some() {
             return Ok(newest);
         }
@@ -146,43 +164,47 @@ fn find_windows(
     root: &Path,
     recording: Identity,
     runs: &[RunIdentity],
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
     found: &mut Vec<Found>,
     window: &LoadWindow<'_>,
 ) -> Result<CheckedCatalog, Failure> {
     if let Some(since) = window.since {
         if !runs.contains(&since.run) {
-            if find_window_at_or_before(catalog, &since.run, u64::MAX)?.is_none() {
+            if find_window_at_or_before(lookup, &since.run, u64::MAX)?.is_none() {
                 return Err(Failure::ChangedIdentity);
             }
         }
     }
-    let newest = find_windows_newest(catalog, runs)?;
+    let newest = find_windows_newest(lookup, runs)?;
     let newest_run_sealed = newest.as_ref().is_some_and(|manifest| {
         runs.last()
             .is_some_and(|run| run.run == manifest.identity.run.run)
     });
-    let ends = find_windows_ends(root, catalog)?;
+    let ends = find_windows_ends(root, lookup)?;
     let newest_ns = match newest.as_ref() {
         Some(newest) => find_newest_ns(newest, ends.as_ref().map(|(_first, last)| last)),
         None => ends.map(|(_first, last)| last.wall_ns),
     };
     let first_ns = newest_ns.map(|newest| find_first_ns(window, newest));
-    let mut minutes = catalog_retry(|| {
+    let catalog = lookup.catalog;
+    let mut minutes = catalog_retry(lookup.operation, || {
         catalog.windows_in(first_ns.unwrap_or(0), u64::MAX, &mut ReadWork::default())
     })
     .map_err(find_failure)?;
-    let unknown_clock_ticks =
-        catalog_retry(|| Ok(catalog.unknown_count_within_page(&mut ReadWork::default())?))
-            .map_err(find_failure)?;
+    let unknown_clock_ticks = catalog_retry(lookup.operation, || {
+        Ok(catalog.unknown_count_within_page(&mut ReadWork::default())?)
+    })
+    .map_err(find_failure)?;
     if unknown_clock_ticks != Some(0) {
         minutes.extend(
-            catalog_retry(|| catalog.windows_without_clock(&mut ReadWork::default()))
-                .map_err(find_failure)?,
+            catalog_retry(lookup.operation, || {
+                catalog.windows_without_clock(&mut ReadWork::default())
+            })
+            .map_err(find_failure)?,
         );
     }
     let minutes = find_windows_covered(root, minutes);
-    find_windows_range(root, catalog, &minutes, runs, found)?;
+    find_windows_range(root, lookup, &minutes, runs, found)?;
     find_order(found, runs, window);
 
     Ok(CheckedCatalog {
@@ -250,9 +272,10 @@ fn find_newest_ns(newest: &Manifest, newest_known: Option<&KnownReading>) -> Opt
 /// newest clock.
 fn find_windows_ends(
     root: &Path,
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
 ) -> Result<Option<(u64, KnownReading)>, Failure> {
-    catalog_retry(|| {
+    let catalog = lookup.catalog;
+    catalog_retry(lookup.operation, || {
         let oldest = catalog.oldest_known(&mut ReadWork::default())?;
         let newest = catalog.newest_known(&mut ReadWork::default())?;
         let (Some(oldest), Some(newest)) = (oldest, newest) else {
@@ -267,7 +290,7 @@ fn find_windows_ends(
 
 fn find_windows_range(
     root: &Path,
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
     minutes: &[Manifest],
     runs: &[RunIdentity],
     found: &mut Vec<Found>,
@@ -276,7 +299,7 @@ fn find_windows_range(
         if found.len() == MINUTES_MAX {
             return Err(Failure::Commits(io::ErrorKind::InvalidData));
         }
-        let previous = find_previous(catalog, &manifest.identity.run, manifest)?;
+        let previous = find_previous(lookup, &manifest.identity.run, manifest)?;
         found.push(find_found(root, runs, manifest, previous.as_ref()));
     }
 
@@ -290,24 +313,28 @@ fn find_first_ns(window: &LoadWindow<'_>, newest_ns: u64) -> u64 {
 
 /// The window before `manifest` in `run`, its run, where it has one.
 fn find_previous(
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
     run: &RunIdentity,
     manifest: &Manifest,
 ) -> Result<Option<Manifest>, Failure> {
     match manifest.publication_first.checked_sub(1) {
-        Some(before) => find_window_at_or_before(catalog, run, before),
+        Some(before) => find_window_at_or_before(lookup, run, before),
         None => Ok(None),
     }
 }
 
 /// The saved window of `run` holding `publication`, or the newest one before it.
 fn find_window_at_or_before(
-    catalog: &Catalog,
+    lookup: &Lookup<'_>,
     run: &RunIdentity,
     publication: u64,
 ) -> Result<Option<Manifest>, Failure> {
-    catalog_retry(|| Ok(catalog.window_at_or_before(run, publication, &mut ReadWork::default())?))
-        .map_err(find_failure)
+    catalog_retry(lookup.operation, || {
+        Ok(lookup
+            .catalog
+            .window_at_or_before(run, publication, &mut ReadWork::default())?)
+    })
+    .map_err(find_failure)
 }
 
 /// The minute of `manifest`, whose window before it in its run is `previous`, where it has one.

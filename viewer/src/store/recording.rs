@@ -256,21 +256,31 @@ fn load_payload_window_using(
         capture,
     };
     let Some(since) = window.since.filter(|_| window.unread) else {
-        return load_payload_found(&input, window, load_payload_listed(root, window), take);
+        return load_payload_found(
+            &input,
+            window,
+            load_payload_listed(root, window, operation),
+            take,
+        );
     };
 
     thread::scope(|scope| {
         // Where the listing cannot start on a thread of its own, the load lists the hour first, as
         // a load that continues nothing does.
         let Ok(finder) = spawn_observed(scope, "flightdeck-finder", move || {
-            load_payload_listed(root, window)
+            load_payload_listed(root, window, operation)
         }) else {
-            return load_payload_found(&input, window, load_payload_listed(root, window), take);
+            return load_payload_found(
+                &input,
+                window,
+                load_payload_listed(root, window, operation),
+                take,
+            );
         };
         // A walk that fails leaves the load to the listing, which says why the recording cannot be
         // read, and a walk that found only the minute the load continues from leaves it nothing to
         // decode while the listing runs.
-        let walked = match catalog::walk(root, since, window) {
+        let walked = match catalog::walk(root, since, window, operation) {
             Ok(Some(walked)) if walked.len() > 1 => Some(walked),
             Ok(_) | Err(_) => None,
         };
@@ -329,9 +339,13 @@ fn load_payload_walked(
 }
 
 /// What listing the loaded hour, as a load in `window` lists it, found.
-fn load_payload_listed(root: &Path, window: &LoadWindow<'_>) -> Listing {
+fn load_payload_listed(
+    root: &Path,
+    window: &LoadWindow<'_>,
+    operation: &crate::cancellation::Operation,
+) -> Listing {
     let mut found = Vec::with_capacity(MINUTES_MAX);
-    let discovered = catalog::find(root, &mut found, window);
+    let discovered = catalog::find(root, &mut found, window, operation);
 
     Listing { found, discovered }
 }
@@ -1077,9 +1091,14 @@ fn decode_refusal(refused: &Refused) -> String {
 
 /// The catalog of the recording at `root`. A root no writer finished setting up is a recording not
 /// there yet, as one with no identity is, however far its setup got.
-pub(super) fn find_window_catalog(root: &Path) -> Result<Catalog, Failure> {
+pub(super) fn find_window_catalog(
+    root: &Path,
+    operation: &crate::cancellation::Operation,
+) -> Result<Catalog, Failure> {
     let budget = Arc::new(persistence::resources::ByteBudget::new(CATALOG_BYTES_MAX));
-    let opened = catalog_retry(|| Catalog::open(root, &budget).map_err(persistence::Error::from));
+    let opened = catalog_retry(operation, || {
+        Catalog::open(root, &budget).map_err(persistence::Error::from)
+    });
     opened.map_err(|error| match error {
         persistence::Error::Io(error) if error.kind() == io::ErrorKind::NotFound => {
             Failure::Recording(io::ErrorKind::NotFound)
@@ -1093,7 +1112,10 @@ pub(super) fn find_window_catalog(root: &Path) -> Result<Catalog, Failure> {
 /// finds them.
 #[cfg(test)]
 fn find(root: &Path, found: &mut Vec<Found>, since: Option<&super::Newest>) -> Result<(), Failure> {
-    catalog::find(root, found, &LoadWindow::all(since)).map(|_| ())
+    let operation = Arc::new(crate::cancellation::Cancellation::default())
+        .operation(0)
+        .unwrap();
+    catalog::find(root, found, &LoadWindow::all(since), &operation).map(|_| ())
 }
 
 /// The index in `found`, newest first, of the newest minute the store holds whole, which seeds

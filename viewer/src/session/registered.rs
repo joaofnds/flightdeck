@@ -86,7 +86,7 @@ impl Registered {
         budget: &Arc<ByteBudget>,
         operation: &Operation,
     ) -> Result<Self> {
-        let catalog = registered_retry(operation, || {
+        let catalog = catalog_retry(operation, || {
             Catalog::open(root, budget).map_err(Error::from)
         })?;
 
@@ -100,17 +100,17 @@ impl Registered {
     /// holds.
     pub(super) fn ends(&self, root: &Path, operation: &Operation) -> Result<Option<Ends>> {
         let mut work = ReadWork::default();
-        let oldest = registered_retry(operation, || {
+        let oldest = catalog_retry(operation, || {
             self.catalog.oldest_known(&mut work).map_err(Error::from)
         })?;
-        let newest = registered_retry(operation, || {
+        let newest = catalog_retry(operation, || {
             self.catalog.newest_known(&mut work).map_err(Error::from)
         })?;
         let (Some(oldest), Some(newest)) = (oldest, newest) else {
             return Ok(None);
         };
 
-        let first_ns = registered_retry(operation, || {
+        let first_ns = catalog_retry(operation, || {
             first_retained_ns(root, &self.catalog, &oldest, newest.wall_ns).map_err(Error::from)
         })?;
 
@@ -124,7 +124,7 @@ impl Registered {
     /// partial count is never taken for the whole.
     pub(super) fn unknown_clock_ticks(&self, operation: &Operation) -> Result<Option<u64>> {
         let mut work = ReadWork::default();
-        registered_retry(operation, || {
+        catalog_retry(operation, || {
             self.catalog
                 .unknown_count_within_page(&mut work)
                 .map_err(Error::from)
@@ -143,16 +143,16 @@ impl Registered {
         operation: &Operation,
     ) -> Result<SpanWindows> {
         let mut work = ReadWork::default();
-        let windows = registered_retry(operation, || {
+        let windows = catalog_retry(operation, || {
             self.catalog
                 .windows_in(needed.first_ns, needed.end_ns, &mut work)
         })?;
-        let older = registered_retry(operation, || {
+        let older = catalog_retry(operation, || {
             self.catalog
                 .windows_in(span.first_ns, needed.first_ns, &mut work)
         });
         let older = windows_beside(older, operation)?;
-        let newer = registered_retry(operation, || {
+        let newer = catalog_retry(operation, || {
             self.catalog
                 .windows_in(needed.end_ns, span.end_ns, &mut work)
         });
@@ -246,17 +246,14 @@ fn span_loaded(last_second: u64) -> Result<ContextRange> {
     })
 }
 
-fn registered_retry<T>(operation: &Operation, mut read: impl FnMut() -> Result<T>) -> Result<T> {
-    catalog_retry(|| {
-        operation.check()?;
-        read()
-    })
-}
-
 /// Runs `read` until no publication stands in its way, since a reader that meets one has learned
-/// nothing about what the recording holds.
-pub(crate) fn catalog_retry<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+/// nothing about what the recording holds, and stops as soon as `operation` is canceled.
+pub(crate) fn catalog_retry<T>(
+    operation: &Operation,
+    mut read: impl FnMut() -> Result<T>,
+) -> Result<T> {
     for _pass in 0..RETRY_PASSES_MAX {
+        operation.check()?;
         match read() {
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(RETRY_WAIT);

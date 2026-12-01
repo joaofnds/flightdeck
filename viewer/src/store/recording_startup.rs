@@ -357,8 +357,19 @@ impl Startup {
             .reserve(size_of::<Self>())
             .ok_or(Failure::Blocked)?;
         let mut found = Vec::with_capacity(MINUTES_MAX);
-        let checked = catalog::find(input.root, &mut found, &LoadWindow::all(None))
-            .map_err(Failure::Catalog)?;
+        let checked = match catalog::find(
+            input.root,
+            &mut found,
+            &LoadWindow::all(None),
+            input.operation,
+        ) {
+            Ok(checked) => checked,
+            Err(failure) => {
+                // A canceled listing reports its cancellation rather than the catalog.
+                input.operation.check()?;
+                return Err(Failure::Catalog(failure));
+            }
+        };
         found.reverse();
         let path_bytes: usize = found
             .iter()

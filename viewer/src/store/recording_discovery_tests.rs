@@ -444,6 +444,7 @@ fn exactly_full_discovery_succeeds_when_the_next_window_is_outside_the_period() 
             unread: false,
             grouping: super::payload::Grouping::OneMinuteAtATime,
         },
+        &discovery_operation(),
     );
 
     assert!(result.is_ok());
@@ -473,6 +474,7 @@ fn a_newest_minute_with_a_reading_of_no_clock_reads_only_the_period() {
             unread: false,
             grouping: super::payload::Grouping::OneMinuteAtATime,
         },
+        &discovery_operation(),
     );
 
     assert!(result.is_ok(), "{result:?}");
@@ -508,9 +510,88 @@ fn a_walk_from_a_newest_minute_with_a_reading_of_no_clock_stops_at_the_loaded_ho
             unread: true,
             grouping: super::payload::Grouping::OneMinuteAtATime,
         },
+        &discovery_operation(),
     );
 
     assert_eq!(walked.unwrap().map(|minutes| minutes.len()), None);
+}
+
+/// An operation nothing cancels, for a discovery the test does not cancel.
+fn discovery_operation() -> crate::cancellation::Operation {
+    Arc::new(Cancellation::default()).operation(0).unwrap()
+}
+
+/// A recording of one sealed minute whose namespace a removal holds busy, as a publication does,
+/// which every catalog read waits on, and a canceled operation.
+fn held_by_a_publication() -> (Fixture, crate::cancellation::Operation) {
+    let mut fixture = Fixture::new();
+    fixture.publish_with_events(10_000, &[]);
+    fixture.skip_run_ticks(59);
+    fixture.seal_minute(0);
+    let directory = collector::recording::private::PrivateDirectory::open(&fixture.root).unwrap();
+    let recording = collector::recording::read_identity(&fixture.root).unwrap();
+    let mut state = [0; 256];
+    collector::recording::bootstrap::codec::encode_state(
+        recording,
+        &collector::recording::bootstrap::codec::NamespaceState::Busy {
+            sequence: 1,
+            transaction: collector::recording::bootstrap::codec::RETIREMENT_TRANSACTION,
+        },
+        &mut state,
+    )
+    .unwrap();
+    collector::recording::private::atomic_write_in(&directory, "namespace-state", &state).unwrap();
+    let cancellation = Arc::new(Cancellation::default());
+    let operation = cancellation.clone().operation(0).unwrap();
+    cancellation.cancel().unwrap();
+
+    (fixture, operation)
+}
+
+#[test]
+fn a_canceled_listing_stops_waiting_on_a_publication() {
+    // Goal: a listing of the loaded hour that meets a publication still standing ends as soon as
+    // its operation is canceled, rather than waiting the retry out and reporting the wait.
+    // Method: hold the namespace busy, cancel the operation, and list.
+    let (fixture, operation) = held_by_a_publication();
+    let mut found = Vec::new();
+
+    let result = super::catalog::find(
+        &fixture.root,
+        &mut found,
+        &super::LoadWindow::all(None),
+        &operation,
+    );
+
+    assert_eq!(
+        result.map(|_| ()),
+        Err(Failure::Commits(ErrorKind::Interrupted))
+    );
+}
+
+#[test]
+fn a_canceled_walk_stops_waiting_on_a_publication() {
+    // Goal: a walk back to the minute a load continues from that meets a publication still
+    // standing ends as soon as its operation is canceled.
+    // Method: hold the namespace busy, cancel the operation, and walk.
+    let (fixture, operation) = held_by_a_publication();
+    let since = crate::store::Newest {
+        run: fixture.writer.identity().unwrap(),
+        publication: 1,
+        segment: 0,
+    };
+
+    let walked = super::catalog::walk(
+        &fixture.root,
+        &since,
+        &super::LoadWindow::all(Some(&since)),
+        &operation,
+    );
+
+    assert_eq!(
+        walked.map(|walked| walked.map(|minutes| minutes.len())),
+        Err(Failure::Commits(ErrorKind::Interrupted))
+    );
 }
 
 #[test]
