@@ -113,14 +113,22 @@ impl SampledSecond {
         }
     }
 
-    /// Admission precedes retention mutation. Explicit presentation refusals remain resolved.
+    /// Admission precedes retention mutation. A second whose Apps the budget refused stays
+    /// refused, with no ranks and nothing charged, since no later charge reads them back.
     pub(super) fn admitted(
         machine: &MachineSecond,
         apps: Second<'_>,
         budget: &Arc<ByteBudget>,
     ) -> Result<Self, Missing> {
         if apps.missing() == Some(&Missing::Budget) {
-            return Err(Missing::Budget);
+            return Ok(Self {
+                machine: machine.clone(),
+                observation: apps
+                    .observation()
+                    .unwrap_or_else(|| unreachable!("sampled identity")),
+                ranks: Err(Missing::Budget),
+                reservation: None,
+            });
         }
 
         let mut name_bytes = 0;

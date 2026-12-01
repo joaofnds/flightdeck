@@ -1328,6 +1328,32 @@ fn a_published_view_holds_the_stores_blocks_and_the_count_of_departed_seconds() 
     assert_eq!(view.apps.newest().map(wall_second), Some(count));
 }
 
+#[test]
+fn a_second_whose_apps_the_budget_refused_leaves_the_span_without_stopping_the_next() {
+    // Goal: a second a load kept without its Apps for the budget lets the live span take the next
+    // second once it leaves the span, as any other second does, with room in the budget.
+    // Method: take such a second into a one-second span, then take the second after it.
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = Held::without_recording_with_payload(budget);
+    held.span = crate::store::Span::new(1, Buffers::new(2, MachineSecond::default));
+    held.apps = BlockSpan::with_fewest_buffers(1);
+    let second = |tick: u64| MachineSecond {
+        publication: tick,
+        run_tick: tick,
+        wall_ns: tick * NS,
+        continuous_ns: Some(tick * NS),
+        ..MachineSecond::default()
+    };
+    assert!(held.take(&RUN, &second(1), TickApps::Missing(&Missing::Budget)));
+
+    let taken = held.take(&RUN, &second(2), TickApps::Missing(&Missing::Unread));
+
+    assert!(taken);
+    let sample = held.sampled.newest().unwrap();
+    assert_eq!(sample.observation.stamp.publication, 1);
+    assert!(matches!(sample.ranks(), Err(Missing::Budget)));
+}
+
 const NS: u64 = 1_000_000_000;
 
 const RUN: collector::ring::RunIdentity = collector::ring::RunIdentity {
