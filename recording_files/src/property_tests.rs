@@ -22,7 +22,8 @@ use crate::second::{
     SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use crate::summary::MEASURES;
-use crate::test_files::{columns_of, columns_written};
+use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
+use crate::varint::{Cursor, Writer};
 
 /// The largest single allocation a decoder may make: the room of its decoded file's largest
 /// list, which the bounds size.
@@ -46,12 +47,17 @@ impl Random {
     }
 }
 
-static NAMES: LazyLock<Vec<String>> =
-    LazyLock::new(|| (0..16).map(|entry| format!("tool-{entry}")).collect());
+/// Enough names that a file of a few hundred processes names as many Apps.
+const NAMES_COUNT: u32 = 1_024;
+static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..NAMES_COUNT)
+        .map(|entry| format!("tool-{entry}"))
+        .collect()
+});
 
 fn programs(entry: u32) -> Program<'static> {
     Program {
-        executable_name: NAMES[usize::try_from(entry % 16).unwrap()].as_bytes(),
+        executable_name: NAMES[usize::try_from(entry % NAMES_COUNT).unwrap()].as_bytes(),
         app_path: entry
             .is_multiple_of(3)
             .then_some(b"/Applications/Tool.app".as_slice()),
@@ -62,6 +68,11 @@ const MINUTE: u64 = 29_000_000;
 
 /// A valid open file of twenty seconds of six processes, with every kind of item.
 fn open_file() -> Vec<u8> {
+    open_file_of(6)
+}
+
+/// A valid open file of twenty seconds of `processes` processes, with every kind of item.
+fn open_file_of(processes: u64) -> Vec<u8> {
     let header = OpenHeader {
         run: [3; 16],
         part: 1,
@@ -91,7 +102,7 @@ fn open_file() -> Vec<u8> {
             },
             value: i64::try_from(offset).unwrap(),
         });
-        for unique_id in 0..6 {
+        for unique_id in 0..processes {
             let mut values = [7; PROCESS_READINGS];
             values[USER_NS] = i64::try_from(offset * unique_id).unwrap();
             values[RESIDENT_BYTES] = i64::try_from(unique_id << 20).unwrap();
@@ -132,18 +143,28 @@ fn open_file() -> Vec<u8> {
 }
 
 fn minute_file() -> Vec<u8> {
+    minute_file_of(6)
+}
+
+/// A valid minute file of `processes` processes, which past a few hundred takes more than the
+/// 64 KiB of a reader's first read, so its columns come from loads.
+fn minute_file_of(processes: u64) -> Vec<u8> {
     let mut file = DecodedFile::new();
-    OpenFileReader::new().read(open_file().as_slice(), &mut file);
+    OpenFileReader::new().read(open_file_of(processes).as_slice(), &mut file);
     let mut bytes = Vec::new();
     MinuteEncoder::new().encode(&file, 5, &mut bytes).unwrap();
     bytes
 }
 
 fn hour_file() -> Vec<u8> {
-    let minute = minute_file();
+    hour_file_of(&minute_file())
+}
+
+/// The hour file of minute file `minute`.
+fn hour_file_of(minute: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     HourBuilder::hour()
-        .build(&[minute.as_slice()], (MINUTE / 60, 5), &mut bytes)
+        .build(&[minute], (MINUTE / 60, 5), &mut bytes)
         .unwrap();
     bytes
 }
@@ -258,13 +279,62 @@ fn open_file_set(valid: &[u8], record: usize, place: usize, value: u8) -> Option
     Some(rebuilt)
 }
 
-/// `valid`, a minute or hour file, written again with one column's decompressed bytes, its value
-/// count or one byte of the header's fields changed, every CRC made to match.
+/// A value at the edge of a varint field: zero, one, the largest of each width a field is read
+/// into, and the largest a varint holds, which a sum of two overflows.
+fn edge_value(random: &mut Random) -> u64 {
+    const EDGES: [u64; 9] = [
+        0,
+        1,
+        0x7F,
+        0x80,
+        0xFFFF_FFFF,
+        0x7FFF_FFFF_FFFF_FFFF,
+        0x8000_0000_0000_0000,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    if random.below(4) == 0 {
+        random.next()
+    } else {
+        EDGES[random.below(EDGES.len())]
+    }
+}
+
+/// `raw` with one of its varints replaced whole by an edge value, where `raw` is varints alone.
+fn varint_mutated(raw: &[u8], random: &mut Random) -> Option<Vec<u8>> {
+    let mut cursor = Cursor::new(raw);
+    let mut values = Vec::new();
+    while !cursor.is_empty() {
+        values.push(cursor.unsigned().ok()?);
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let chosen = random.below(values.len());
+    values[chosen] = edge_value(random);
+    let mut mutated = vec![0_u8; values.len() * 10];
+    let mut writer = Writer::new(&mut mutated);
+    for value in values {
+        writer.unsigned(value).ok()?;
+    }
+    let length = writer.length();
+    mutated.truncate(length);
+    Some(mutated)
+}
+
+/// `valid`, a minute or hour file, written again with one column's decompressed bytes, one of
+/// its varints, its value count or one byte of the header's fields changed, every CRC made to
+/// match.
 fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<u8> {
     let (mut columns, mut fields) = columns_of(valid, magic);
     let chosen = random.below(columns.len());
-    match random.below(3) {
+    match random.below(4) {
         0 => mutate(&mut columns[chosen].bytes, random),
+        3 => {
+            if let Some(mutated) = varint_mutated(&columns[chosen].bytes, random) {
+                columns[chosen].bytes = mutated;
+            }
+        }
         1 => {
             let count = &mut columns[chosen].count;
             *count = match random.below(3) {
@@ -300,6 +370,36 @@ fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
         }
     }
     files
+}
+
+/// `valid`, a minute file, with one of its header's spans' totals set to an edge value, every
+/// CRC made to match, so values whose sums overflow reach every reader and build.
+fn minute_header_mutated(valid: &[u8], random: &mut Random) -> Vec<u8> {
+    let (span, seconds, value) = (random.below(7), random.below(2) == 0, edge_value(random));
+    minute_with_header(valid, |header| {
+        let totals = &mut header.spans[span];
+        if seconds {
+            totals.seconds = value;
+        } else {
+            totals.elapsed_ns = value;
+        }
+    })
+}
+
+/// `valid`, an hour file, with one span's totals of one level set to an edge value, every CRC
+/// made to match.
+fn hour_header_mutated(valid: &[u8], random: &mut Random) -> Vec<u8> {
+    let (level, seconds, value) = (random.below(2), random.below(2) == 0, edge_value(random));
+    let place = random.next();
+    period_with_header(valid, Period::Hour, |header| {
+        let spans = &mut header.totals[level];
+        let at = usize::try_from(place % u64::try_from(spans.len()).unwrap()).unwrap();
+        if seconds {
+            spans[at].seconds = value;
+        } else {
+            spans[at].elapsed_ns = value;
+        }
+    })
 }
 
 /// Runs `decode` on `bytes` and fails the test where it panics or allocates past the bound.
@@ -361,6 +461,15 @@ fn minute_readers(bytes: &[u8]) {
     let Ok(mut minute) = MinuteFile::read(bytes) else {
         return;
     };
+    let ids: Vec<u64> = minute
+        .columns
+        .entries
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    if minute.load(bytes, &ids).is_err() {
+        return;
+    }
     let mut file = DecodedFile::new();
     if minute.decode_whole(bytes, &mut file).is_ok() {
         decoded_valid(&file);
@@ -391,6 +500,10 @@ fn period_readers(period: Period, bytes: &[u8]) {
     let Ok(mut file) = PeriodFile::read(bytes, period) else {
         return;
     };
+    let ids: Vec<u64> = file.columns.entries.iter().map(|entry| entry.id).collect();
+    if file.load(bytes, &ids).is_err() {
+        return;
+    }
     let runs = file.header.runs;
     tables_read(&mut file, bytes);
     for &level in period.levels() {
@@ -446,7 +559,7 @@ fn frames_row_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<
         .filter(|&place| columns[place].frames.is_some())
         .collect();
     let chosen = frames_columns[random.below(frames_columns.len())];
-    let mut cursor = crate::varint::Cursor::new(&columns[chosen - 1].bytes);
+    let mut cursor = Cursor::new(&columns[chosen - 1].bytes);
     let index: Vec<u64> = (0..columns[chosen - 1].count)
         .map(|_| cursor.unsigned().unwrap())
         .collect();
@@ -478,7 +591,7 @@ fn frames_row_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<
             .unwrap();
     }
     let mut raw_index = vec![0_u8; 64 * frames.rows().len() + 16];
-    let mut writer = crate::varint::Writer::new(&mut raw_index);
+    let mut writer = Writer::new(&mut raw_index);
     for row in frames.rows() {
         for value in [
             u64::from(row.stored),
@@ -685,6 +798,122 @@ fn the_day_file_readers_survive_any_bytes() {
     // Goal: a day file, however crafted, gives a gap or its summaries, never a panic.
     // Method: as for an hour file.
     period_files_survive(Period::Day, &day_file(), 0xDA7E);
+}
+
+#[test]
+fn the_readers_survive_files_past_their_first_read() {
+    // Goal: the loads that read the columns past a reader's first 64 KiB, at offsets a file
+    // gives, refuse a crafted file as the first read does.
+    // Method: mutate a minute file of 800 processes, and its hour, both past 64 KiB, and read
+    // each through every reader, which loads every column first.
+    let minute = minute_file_of(800);
+    let hour = hour_file_of(&minute);
+    assert!(minute.len() > crate::bounds::FIRST_READ_BYTES);
+    assert!(hour.len() > crate::bounds::FIRST_READ_BYTES);
+    let mut random = Random(0xB16F);
+
+    for case in 0..CASES / 40 {
+        let bytes = match random.below(3) {
+            0 => damaged(&minute, &mut random),
+            1 => column_file_mutated(&minute, MINUTE_MAGIC, &mut random),
+            _ => minute_header_mutated(&minute, &mut random),
+        };
+        survives(case, &bytes, minute_readers);
+        let bytes = column_file_mutated(&hour, Period::Hour.magic(), &mut random);
+        survives(case, &bytes, |bytes| period_readers(Period::Hour, bytes));
+    }
+}
+
+#[test]
+fn the_seal_survives_any_open_file() {
+    // Goal: the seal of whatever a crash, a disk or a hand left in `open/` writes a minute every
+    // reader takes, or refuses it, never a panic, so recovery never aborts the recording.
+    // Method: read random, cut, flipped and re-framed mutated open files, seal what reads, and
+    // read the minute back.
+    let valid = open_file();
+    let mut random = Random(0x5EA1);
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::new();
+    let mut encoder = MinuteEncoder::new();
+    let mut sealed = Vec::new();
+
+    for case in 0..CASES {
+        let bytes = if random.below(2) == 0 {
+            damaged(&valid, &mut random)
+        } else {
+            open_file_mutated(&valid, &mut random)
+        };
+
+        survives(case, &bytes, |bytes| {
+            reader.read(bytes, &mut file);
+            if file.seconds.is_empty() {
+                return;
+            }
+            sealed.clear();
+            if encoder.encode(&file, 5, &mut sealed).is_ok() {
+                assert!(MinuteFile::read(sealed.as_slice()).is_ok());
+            }
+        });
+    }
+}
+
+#[test]
+fn the_hour_build_survives_any_minute_files() {
+    // Goal: a build over any minute files, a crafted one among them, writes an hour every reader
+    // takes or fails, never a panic, and leaves out what fails its checks.
+    // Method: build an hour of a valid minute and a damaged, rewritten or header-mutated copy of
+    // another minute, and read the hour back.
+    let valid = minute_file();
+    let other = minute_with_header(&valid, |header| header.wall_minute += 1);
+    let mut random = Random(0x4B1D);
+    let mut builder = HourBuilder::hour();
+    let mut hour = Vec::new();
+
+    for case in 0..CASES {
+        let bytes = match random.below(3) {
+            0 => damaged(&other, &mut random),
+            1 => column_file_mutated(&other, MINUTE_MAGIC, &mut random),
+            _ => minute_header_mutated(&other, &mut random),
+        };
+
+        survives(case, &bytes, |bytes| {
+            hour.clear();
+            let built = builder.build(&[valid.as_slice(), bytes], (MINUTE / 60, 5), &mut hour);
+            if built.is_ok() {
+                assert!(PeriodFile::read(hour.as_slice(), Period::Hour).is_ok());
+            }
+        });
+    }
+}
+
+#[test]
+fn the_day_build_survives_any_hour_files() {
+    // Goal: as for an hour, a day's build over any hour files.
+    // Method: build a day of a valid hour and a damaged, rewritten, frame-mutated or
+    // header-mutated copy of another hour, and read the day back.
+    let valid = hour_file();
+    let other = period_with_header(&valid, Period::Hour, |header| header.start += 1);
+    let magic = Period::Hour.magic();
+    let mut random = Random(0xDA75);
+    let mut builder = DayBuilder::day();
+    let mut day = Vec::new();
+
+    for case in 0..CASES {
+        let bytes = match random.below(4) {
+            0 => damaged(&other, &mut random),
+            1 => column_file_mutated(&other, magic, &mut random),
+            2 => frames_row_mutated(&other, magic, &mut random),
+            _ => hour_header_mutated(&other, &mut random),
+        };
+
+        survives(case, &bytes, |bytes| {
+            day.clear();
+            let built = builder.build(&[valid.as_slice(), bytes], (MINUTE / 60 / 24, 6), &mut day);
+            if built.is_ok() {
+                assert!(PeriodFile::read(day.as_slice(), Period::Day).is_ok());
+            }
+        });
+    }
 }
 
 #[test]
