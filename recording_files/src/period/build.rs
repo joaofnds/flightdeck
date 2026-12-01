@@ -626,7 +626,8 @@ impl<I: Input> PeriodBuilder<I> {
     /// which it leaves out follows from the inputs and not from the order they came in.
     fn runs_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) {
         self.runs.clear();
-        self.kept.sort_unstable_by_key(|kept| (kept.place, kept.identity));
+        self.kept
+            .sort_unstable_by_key(|kept| (kept.place, kept.identity));
         for kept in &mut self.kept {
             let source = sources[kept.source];
             let mut new_runs = 0_usize;

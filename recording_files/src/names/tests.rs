@@ -176,45 +176,76 @@ mod when_a_header_is_checked_against_its_name {
         a_minute_of_another_stamp_is_refused: |header| header.stamp += 1 => false;
     }
 
-    #[test]
-    fn an_hour_reads_under_its_own_name_and_no_other() {
-        // Goal: an hour file reads only under its own hour and stamp, and never as a day.
-        // Method: check an hour's header against its name, a later hour's name and a day's.
-        let header = period_header(20_788 * 24 + 12, 1_764_590_400);
-        let own = name_parse("2026-12-01", "12Z-1764590400.hour").unwrap();
-        let later = name_parse("2026-12-01", "13Z-1764590400.hour").unwrap();
-        let day = name_parse("2026-12-01", "day-1764590400.day").unwrap();
+    macro_rules! period_cases {
+        ($($name:ident: $period:expr, $change:expr => $read:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: an hour or day file reads only under the name its header gives, so
+                    // a copy under another hour, day or stamp is refused (review T6).
+                    // Method: change one field of the header and check it against the name.
+                    let (period, name, mut header) = $period;
+                    let change: fn(&mut PeriodHeader) = $change;
+                    change(&mut header);
 
-        assert!(own.period_check(Period::Hour, &header).is_ok());
-        assert!(later.period_check(Period::Hour, &header).is_err());
-        assert!(day.period_check(Period::Day, &header).is_err());
-        assert!(own.period_check(Period::Day, &header).is_err());
+                    assert_eq!(name.period_check(period, &header).is_ok(), $read);
+                }
+            )*
+        };
     }
 
-    #[test]
-    fn a_day_reads_under_its_own_name_and_no_other() {
-        // Goal: a day file reads only under its own day and stamp.
-        // Method: check a day's header against its name and the next day's.
-        let header = period_header(20_788, 1_796_169_600);
-        let own = name_parse("2026-12-01", "day-1796169600.day").unwrap();
-        let next = name_parse("2026-12-02", "day-1796169600.day").unwrap();
-
-        assert!(own.period_check(Period::Day, &header).is_ok());
-        assert!(next.period_check(Period::Day, &header).is_err());
+    /// Hour 12 of 2026-12-01, its name and its header.
+    fn hour() -> (Period, FileName, PeriodHeader) {
+        let name = name_parse("2026-12-01", "12Z-1764590400.hour").unwrap();
+        (
+            Period::Hour,
+            name,
+            period_header(20_788 * 24 + 12, 1_764_590_400),
+        )
     }
 
-    #[test]
-    fn an_open_file_reads_under_its_own_name_and_no_other() {
-        // Goal: recovery seals an open file only under the minute, run and part it names.
-        // Method: check an open file's header against its name and against another part's.
-        let mut file = DecodedFile::new();
-        file.run = run_bytes();
-        file.part = 7;
-        file.wall_minute = 20_788 * 1_440 + 13 * 60 + 5;
-        let own = name_parse("open", &format!("13-05Z-{RUN}-7.open")).unwrap();
-        let other = name_parse("open", &format!("13-05Z-{RUN}-8.open")).unwrap();
+    /// 2026-12-01, its day file's name and its header.
+    fn day() -> (Period, FileName, PeriodHeader) {
+        let name = name_parse("2026-12-01", "day-1796169600.day").unwrap();
+        (Period::Day, name, period_header(20_788, 1_796_169_600))
+    }
 
-        assert!(own.open_check(&file).is_ok());
-        assert!(other.open_check(&file).is_err());
+    period_cases! {
+        an_hour_under_its_own_name_reads: hour(), |_| {} => true;
+        an_hour_of_another_hour_is_refused: hour(), |header| header.start += 1 => false;
+        an_hour_of_another_stamp_is_refused: hour(), |header| header.stamp += 1 => false;
+        an_hour_read_as_a_day_is_refused: (Period::Day, hour().1, hour().2), |_| {} => false;
+        a_day_under_its_own_name_reads: day(), |_| {} => true;
+        a_day_of_another_day_is_refused: day(), |header| header.start += 1 => false;
+        a_day_of_another_stamp_is_refused: day(), |header| header.stamp += 1 => false;
+    }
+
+    macro_rules! open_cases {
+        ($($name:ident: $change:expr => $read:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: recovery seals an open file only under the minute, run and part it
+                    // names (review T6).
+                    // Method: change one field of the header and check it against the name.
+                    let name = name_parse("open", &format!("13-05Z-{RUN}-7.open")).unwrap();
+                    let mut file = DecodedFile::new();
+                    file.run = run_bytes();
+                    file.part = 7;
+                    file.wall_minute = 20_788 * 1_440 + 13 * 60 + 5;
+                    let change: fn(&mut DecodedFile) = $change;
+                    change(&mut file);
+
+                    assert_eq!(name.open_check(&file).is_ok(), $read);
+                }
+            )*
+        };
+    }
+
+    open_cases! {
+        an_open_file_under_its_own_name_reads: |_| {} => true;
+        an_open_file_of_another_minute_is_refused: |file| file.wall_minute += 1 => false;
+        an_open_file_of_another_run_is_refused: |file| file.run[15] ^= 1 => false;
+        an_open_file_of_another_part_is_refused: |file| file.part += 1 => false;
     }
 }

@@ -442,7 +442,8 @@ fn decoded_valid(file: &DecodedFile) {
             &second.events,
         ];
         for (end, range) in ends.iter_mut().zip(ranges) {
-            assert!(range.start == *end && range.start <= range.end);
+            assert_eq!(range.start, *end);
+            assert!(range.start <= range.end);
             *end = range.end;
         }
     }
