@@ -9,6 +9,7 @@
 mod allocator_count;
 pub mod apps;
 pub mod bounds;
+pub mod build_process;
 pub mod column;
 pub mod compression;
 mod convert;

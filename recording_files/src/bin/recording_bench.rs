@@ -9,6 +9,11 @@
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
 //! `recording_bench read --directory PATH --range day|week|month [--runs N] [--cold yes|no]
 //!     [--pixels N]`
+//! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
+//!
+//! `seal` writes and seals minutes as the recording process does, through one writer, reader
+//! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
+//! the recording process's share of the format without acquisition.
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -97,12 +102,19 @@ fn main() -> io::Result<()> {
                 cold,
             )
         }
+        "seal" => seal(
+            &directory,
+            number("--processes", 1_000)?,
+            number("--changing", 25)?,
+            number("--minutes", 3)?,
+        ),
         _ => Err(usage()),
     }
 }
 
 /// The flags the bench takes, each with a value.
-const FLAGS: [&str; 8] = [
+const FLAGS: [&str; 9] = [
+    "--minutes",
     "--directory",
     "--processes",
     "--changing",
@@ -115,7 +127,7 @@ const FLAGS: [&str; 8] = [
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
 /// value and a flag given twice.
-fn flags_parsed(flags: &[String], known: [&str; 8]) -> io::Result<Vec<(String, String)>> {
+fn flags_parsed(flags: &[String], known: [&str; 9]) -> io::Result<Vec<(String, String)>> {
     let (pairs, rest) = flags.as_chunks::<2>();
     if !rest.is_empty() {
         return Err(usage());
@@ -135,7 +147,7 @@ fn usage() -> io::Error {
     io::Error::other(
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
          [--days N] | read --directory PATH --range day|week|month [--runs N] [--cold yes|no] \
-         [--pixels N]",
+         [--pixels N] | seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]",
     )
 }
 
@@ -305,7 +317,6 @@ fn minute_bytes(
     changing: u64,
     names: &[String],
 ) -> io::Result<Vec<u8>> {
-    let programs_count = (processes / 3).max(1);
     let programs = |entry: u32| Program {
         executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
         app_path: entry
@@ -325,22 +336,7 @@ fn minute_bytes(
     writer.begin(&header, &mut open)?;
     let mut second = Second::new();
     for offset in 0..60 {
-        let tick = wall_minute * 60 + offset;
-        second.clear();
-        second.tick = Tick {
-            tick,
-            wall_ns: tick * 1_000_000_000,
-            continuous_ns: tick * 1_000_000_000,
-            awake_ns: tick * 1_000_000_000,
-            elapsed_ns: Some(1_000_000_000),
-            sources: 0b1_1111,
-        };
-        machine_fill(&mut second, tick);
-        for process in 0..processes {
-            second
-                .processes
-                .push(process_at(process, tick, changing, programs_count));
-        }
+        second_fill(&mut second, wall_minute * 60 + offset, processes, changing);
         writer.append(&second, programs, &mut open)?;
     }
     let mut file = DecodedFile::new();
@@ -348,6 +344,83 @@ fn minute_bytes(
     let mut sealed = Vec::new();
     MinuteEncoder::new().encode(&file, wall_minute * 60, &mut sealed)?;
     Ok(sealed)
+}
+
+/// Fills `second` with second `tick` of a Mac running `processes` processes, of which `changing`
+/// percent change.
+fn second_fill(second: &mut Second, tick: u64, processes: u64, changing: u64) {
+    let programs_count = (processes / 3).max(1);
+    second.clear();
+    second.tick = Tick {
+        tick,
+        wall_ns: tick * 1_000_000_000,
+        continuous_ns: tick * 1_000_000_000,
+        awake_ns: tick * 1_000_000_000,
+        elapsed_ns: Some(1_000_000_000),
+        sources: 0b1_1111,
+    };
+    machine_fill(second, tick);
+    for process in 0..processes {
+        second
+            .processes
+            .push(process_at(process, tick, changing, programs_count));
+    }
+}
+
+/// Writes and seals `minutes` minutes of a Mac running `processes` processes as the recording
+/// process does, through one writer, reader and encoder, to files in `directory`, and prints
+/// the time a seal took. The files are removed after.
+fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let names: Vec<String> = (0..processes)
+        .map(|program| format!("generated-tool-{program}"))
+        .collect();
+    let programs = |entry: u32| Program {
+        executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
+        app_path: entry
+            .is_multiple_of(3)
+            .then_some(b"/Applications/Generated.app".as_slice()),
+    };
+    let mut writer = OpenFileWriter::new();
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::new();
+    let mut encoder = MinuteEncoder::new();
+    let mut second = Second::new();
+    let open_path = directory.join("open");
+    let sealed_path = directory.join("sealed.minute");
+    let mut seal_ms = 0.0;
+    for minute in 0..minutes {
+        let wall_minute = NEWEST_HOUR * 60 + minute;
+        let header = OpenHeader {
+            run: [0xAB; 16],
+            part: 0,
+            wall_minute,
+            boot: 1,
+            retention_offset_ns: 0,
+            facts: b"Mac17,8 Apple M5 Pro",
+        };
+        let mut open = io::BufWriter::new(File::create(&open_path)?);
+        writer.begin(&header, &mut open)?;
+        for offset in 0..60 {
+            second_fill(&mut second, wall_minute * 60 + offset, processes, changing);
+            writer.append(&second, programs, &mut open)?;
+        }
+        open.flush()?;
+        drop(open);
+        let started = Instant::now();
+        reader.read(&File::open(&open_path)?, &mut file);
+        let mut sealed = File::create(&sealed_path)?;
+        encoder.encode(&file, wall_minute * 60, &mut sealed)?;
+        seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
+        fs::remove_file(&open_path)?;
+        fs::remove_file(&sealed_path)?;
+    }
+    let minutes_count = f64::from(u32::try_from(minutes).unwrap_or(u32::MAX));
+    writeln!(
+        io::stdout(),
+        "processes {processes} changing {changing}%: {minutes} minutes, a seal {:.0} ms",
+        seal_ms / minutes_count
+    )
 }
 
 /// A process's readings in second `tick`: idle, or, for the share that changes, CPU, energy,
