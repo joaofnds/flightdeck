@@ -103,7 +103,8 @@ const SENSOR_HELP: &str = "The sensor's temperature at the selected second, as t
 
 impl LiveDashboard {
     /// The Energy page's cooling charts: fan speed beside the thermal state, then the fans'
-    /// readings at the selected time. The prototype leaves no gap between the two grids.
+    /// readings at the selected time across their width. The prototype leaves no gap between
+    /// the two rows.
     pub fn energy_cooling(
         &self,
         panels: &[&Option<std::rc::Rc<crate::data::Panel>>; 2],
@@ -148,32 +149,26 @@ impl LiveDashboard {
                     .child(cell(panels[0], cx))
                     .child(cell(panels[1], cx)),
             )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(columns)
-                    .gap(px(8.0))
-                    .child(quantity_panel(
-                        "area-readings",
-                        "At the selected time",
-                        AREA_HELP,
-                        readings,
-                    )),
-            )
+            .child(quantity_panel(
+                "fan-readings",
+                "At the selected time",
+                FAN_HELP,
+                readings,
+            ))
             .into_any_element()
     }
 
     /// The prototype's temperature row: the component's chart beside a card with its sensor
-    /// at the selected time, read from the summary key `recorded`.
+    /// at the selected time, read from the summary key `sensor_key`.
     pub fn temperature(
         &self,
-        recorded: &'static str,
+        sensor_key: &'static str,
         label: &'static str,
         panel: Option<&std::rc::Rc<crate::data::Panel>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let summary = self.shown_summary();
-        let reading = self.shown_reading(hardware_reading(&summary, recorded, " °C", 1));
+        let reading = self.shown_reading(hardware_reading(&summary, sensor_key, " °C", 1));
         let details = quantity_panel(
             "temperature-now",
             "At the selected time",
@@ -199,7 +194,7 @@ impl LiveDashboard {
     }
 }
 
-const AREA_HELP: &str = "Each fan channel's speed at the selected second.";
+const FAN_HELP: &str = "Each fan channel's speed at the selected second.";
 
 const BATTERY_HELP: &str = "Health compares the full-charge capacity with the design \
     capacity. The adapter rating is the charger's limit, not a measurement of the power drawn.";

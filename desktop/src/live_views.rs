@@ -160,11 +160,11 @@ impl LiveDashboard {
             Row::OverviewStatus => self.overview_status(cx).into_any_element(),
             Row::BatteryState(panel) => self.battery_state(panel.as_ref(), cx),
             Row::Temperature {
-                recorded,
+                sensor_key,
                 label,
                 panel,
                 ..
-            } => self.temperature(recorded, label, panel.as_ref(), cx),
+            } => self.temperature(sensor_key, label, panel.as_ref(), cx),
             Row::OverviewRankings(slots) => {
                 self.overview_rankings(slots, self.overview_ranking_columns(), cx)
             }

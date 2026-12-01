@@ -296,7 +296,7 @@ pub enum Row {
         /// The component, which names the row.
         area: &'static str,
         /// The summary key of the sensor the collector records for the component.
-        recorded: &'static str,
+        sensor_key: &'static str,
         /// The card's label for the reading.
         label: &'static str,
         panel: Option<Rc<Panel>>,

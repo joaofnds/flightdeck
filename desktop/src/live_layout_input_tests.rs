@@ -172,6 +172,28 @@ fn overview_top_apps_are_a_two_by_two_grid_in_the_prototype_order(cx: &mut TestA
 }
 
 #[gpui::test]
+fn the_energy_page_s_fan_readings_span_the_cooling_charts_above_them(cx: &mut TestAppContext) {
+    // Goal: the card of the fans' readings at the selected time spans the row of the fan and
+    // thermal charts above it, so no empty half stands beside it now that the area maxima chart
+    // that shared its row is gone.
+    // Method: open Energy at the wide layout and compare the card's edges with the charts'.
+    let mut harness = InputHarness::setup_route(cx, "energy");
+    harness
+        .driver
+        .context
+        .simulate_resize(gpui::size(px(1320.0), px(6000.0)));
+    harness.driver.context.run_until_parked();
+
+    let fans = harness.driver.chart_bounds("chart-card:live-fans");
+    let thermal = harness.driver.chart_bounds("chart-card:live-thermal");
+    let readings = harness.driver.chart_bounds("overview-context:fan-readings");
+
+    assert_eq!(readings.left(), fans.left());
+    assert_eq!(readings.right(), thermal.right());
+    harness.teardown();
+}
+
+#[gpui::test]
 fn chart_tooltips_stay_in_the_window_beside_the_pointer_at_both_plot_edges(
     cx: &mut TestAppContext,
 ) {

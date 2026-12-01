@@ -88,7 +88,7 @@ impl LiveDashboard {
         let panel = self.named_panels(&[crate::live_projection::CPU_TEMPERATURE_ID]);
         rows.push(Row::Temperature {
             area: "cpu",
-            recorded: crate::live_projection::CPU_TEMPERATURE_KEY,
+            sensor_key: crate::live_projection::CPU_TEMPERATURE_KEY,
             label: "CPU core sensor",
             panel: panel.into_iter().next(),
         });
@@ -227,7 +227,7 @@ impl LiveDashboard {
         let temperature = self.named_panels(&[crate::live_projection::GPU_TEMPERATURE_ID]);
         rows.push(Row::Temperature {
             area: "gpu",
-            recorded: crate::live_projection::GPU_TEMPERATURE_KEY,
+            sensor_key: crate::live_projection::GPU_TEMPERATURE_KEY,
             label: "GPU sensor",
             panel: temperature.into_iter().next(),
         });
