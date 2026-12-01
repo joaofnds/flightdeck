@@ -584,7 +584,7 @@ fn merged_frames(bytes: &[u8]) -> Vec<(u64, u64)> {
         })
         .collect();
     let counted: Vec<(u64, u64)> = file
-        .entries
+        .entries()
         .iter()
         .filter(|entry| ids.contains(&entry.id))
         .map(|entry| {

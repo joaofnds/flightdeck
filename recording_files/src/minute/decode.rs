@@ -41,8 +41,8 @@ pub struct MinuteHeader {
 
 /// A minute file whose header a reader has checked, and the buffers it reads columns through.
 pub struct MinuteFile {
-    pub columns: ColumnFile,
-    pub header: MinuteHeader,
+    pub(super) columns: ColumnFile,
+    pub(super) header: MinuteHeader,
     decompressor: Decompressor,
     stored: Vec<u8>,
     output: Vec<u8>,
@@ -81,7 +81,19 @@ impl MinuteFile {
     /// Reads and checks the prefix and header of another minute file into this reader.
     pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         self.columns.read(source, MINUTE_MAGIC)?;
-        header_decode(&self.columns.fields, &mut self.header).map_err(ReadError::from)
+        header_decode(self.columns.fields(), &mut self.header).map_err(ReadError::from)
+    }
+
+    /// The file's fields and directory, as the last read checked them.
+    #[must_use]
+    pub fn columns(&self) -> &ColumnFile {
+        &self.columns
+    }
+
+    /// The file's header, as the last read checked it.
+    #[must_use]
+    pub fn header(&self) -> &MinuteHeader {
+        &self.header
     }
 
     /// Reads the columns `ids` names in as few reads as lie between them, so the columns read
@@ -112,7 +124,7 @@ impl MinuteFile {
     pub fn machine_codes(&self) -> impl Iterator<Item = u16> + '_ {
         let summaries = ids::machine_summary(ids::TEN_SECONDS, 0);
         self.columns
-            .entries
+            .entries()
             .iter()
             .filter(move |entry| entry.id & !0xFFFF == summaries)
             .filter_map(|entry| u16::try_from(entry.id & 0xFFFF).ok())

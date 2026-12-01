@@ -622,7 +622,7 @@ fn invalid<E>(_: E) -> io::Error {
 fn restarted(template: &[u8], period: Period, start: u64) -> io::Result<Vec<u8>> {
     let mut file = ColumnFile::new();
     file.read(template, period.magic()).map_err(invalid)?;
-    let mut cursor = recording_files::varint::Cursor::new(&file.fields);
+    let mut cursor = recording_files::varint::Cursor::new(file.fields());
     cursor.unsigned().map_err(invalid)?;
     cursor.unsigned().map_err(invalid)?;
     let rest = cursor.take(cursor.remaining()).map_err(invalid)?;
@@ -633,15 +633,15 @@ fn restarted(template: &[u8], period: Period, start: u64) -> io::Result<Vec<u8>>
     let length = writer.length();
     fields.truncate(length);
     fields.extend_from_slice(rest);
-    let old_start = file.entries.first().map_or(0, |entry| entry.offset);
-    let header_length = 4 + fields.len() + file.entries.len() * 32;
+    let old_start = file.entries().first().map_or(0, |entry| entry.offset);
+    let header_length = 4 + fields.len() + file.entries().len() * 32;
     let new_start = u32::try_from(64 + header_length).map_err(io::Error::other)?;
     let mut header = u32::try_from(fields.len())
         .unwrap_or(0)
         .to_le_bytes()
         .to_vec();
     header.extend_from_slice(&fields);
-    for entry in &file.entries {
+    for entry in file.entries() {
         let mut moved = *entry;
         moved.offset = entry.offset - old_start + new_start;
         header.extend_from_slice(&moved.encode());
@@ -1003,7 +1003,7 @@ fn period_ranks(
     gathered: &mut Gathered,
 ) -> Option<Ranked> {
     let mut period_file = PeriodFile::read(file, period).ok()?;
-    name?.period_check(period, &period_file.header).ok()?;
+    name?.period_check(period, period_file.header()).ok()?;
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
     // A reading of up to 1,024 instances takes up to four chunk columns; a load skips the rest.
@@ -1098,7 +1098,7 @@ fn period_frames(file: &Counted, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> 
     if period_file.load_ranges(file, &ranges).is_err() {
         return 0;
     }
-    let spans = period_file.period.spans(level);
+    let spans = period_file.period().spans(level);
     let mut values = 0;
     for ((measure, rows), ranks) in OVERVIEW_MEASURES.into_iter().zip(&rows).zip(&ranked.ranks) {
         let Ok(frames) = period_file.frames_index(file, level, (measure, false)) else {
@@ -1136,7 +1136,7 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
     let Ok(mut minute) = MinuteFile::read(file) else {
         return false;
     };
-    if name.is_none_or(|name| name.minute_check(&minute.header).is_err()) {
+    if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
         return false;
     }
     let mut wanted = vec![minute_ids::APPS];

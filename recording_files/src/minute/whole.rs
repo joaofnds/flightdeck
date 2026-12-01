@@ -238,7 +238,7 @@ impl MinuteFile {
         let seconds = file.seconds.len();
         let entries: Vec<u64> = self
             .columns
-            .entries
+            .entries()
             .iter()
             .map(|entry| entry.id)
             .filter(|id| id >> 56 == ids::MACHINE >> 56)

@@ -554,9 +554,12 @@ pub struct Frames {
 /// An hour or a day file whose header a reader has checked, and the buffers it reads columns
 /// through.
 pub struct PeriodFile {
-    pub period: Period,
-    pub columns: ColumnFile,
-    pub header: PeriodHeader,
+    period: Period,
+    columns: ColumnFile,
+    header: PeriodHeader,
+    /// The header the last read decoded, which takes the place of `header` once it checks out,
+    /// so a refused read leaves the header of the file read before whole.
+    decoded: PeriodHeader,
     decompressor: Decompressor,
     stored: Vec<u8>,
     output: Vec<u8>,
@@ -575,6 +578,7 @@ impl PeriodFile {
             period,
             columns: ColumnFile::new(),
             header: PeriodHeader::empty(),
+            decoded: PeriodHeader::empty(),
             decompressor: Decompressor::new(),
             stored: Vec::new(),
             output: Vec::new(),
@@ -600,16 +604,20 @@ impl PeriodFile {
         else {
             unreachable!("a period keeps at least one level");
         };
-        let mut header = PeriodHeader::empty();
-        header.totals = period
-            .levels()
-            .iter()
-            .map(|&level| Vec::with_capacity(period.spans(level)))
-            .collect();
+        let header_with_room = || {
+            let mut header = PeriodHeader::empty();
+            header.totals = period
+                .levels()
+                .iter()
+                .map(|&level| Vec::with_capacity(period.spans(level)))
+                .collect();
+            header
+        };
         Self {
             period,
             columns: ColumnFile::new(),
-            header,
+            header: header_with_room(),
+            decoded: header_with_room(),
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
@@ -624,7 +632,27 @@ impl PeriodFile {
     /// Reads and checks the prefix and header of another file of the same period.
     pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
         self.columns.read(source, self.period.magic())?;
-        header_decode(self.period, &self.columns.fields, &mut self.header).map_err(ReadError::from)
+        header_decode(self.period, self.columns.fields(), &mut self.decoded)?;
+        std::mem::swap(&mut self.header, &mut self.decoded);
+        Ok(())
+    }
+
+    /// The period of the files this reader reads.
+    #[must_use]
+    pub fn period(&self) -> Period {
+        self.period
+    }
+
+    /// The file's fields and directory, as the last read checked them.
+    #[must_use]
+    pub fn columns(&self) -> &ColumnFile {
+        &self.columns
+    }
+
+    /// The file's header, as the last read checked it.
+    #[must_use]
+    pub fn header(&self) -> &PeriodHeader {
+        &self.header
     }
 
     /// Reads the columns `ids` names in as few reads as lie between them.
@@ -731,7 +759,7 @@ impl PeriodFile {
     /// The whole-Mac readings the file summarizes at `level` that this build knows.
     pub fn machine_codes(&self, level: Level) -> impl Iterator<Item = u16> + '_ {
         self.columns
-            .entries
+            .entries()
             .iter()
             .filter_map(move |entry| ids::machine_of(level, entry.id))
             .filter(|&(code, chunk)| chunk == 0 && machine_reading(code).is_some())

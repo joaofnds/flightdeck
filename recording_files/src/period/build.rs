@@ -128,15 +128,15 @@ impl Input for MinuteFile {
     }
 
     fn start(&self) -> u64 {
-        self.header.wall_minute
+        self.header().wall_minute
     }
 
     fn stamp(&self) -> u64 {
-        self.header.stamp
+        self.header().stamp
     }
 
     fn identity(&self) -> ([u8; 16], u32) {
-        (self.header.run, self.header.part)
+        (self.header().run, self.header().part)
     }
 
     fn runs_each<S: ReadAt + ?Sized>(
@@ -144,12 +144,12 @@ impl Input for MinuteFile {
         _source: &S,
         mut each: impl FnMut(&[u8; 16]),
     ) -> Result<usize, ReadError> {
-        each(&self.header.run);
+        each(&self.header().run);
         Ok(1)
     }
 
     fn totals(&self) -> &[SpanTotals] {
-        &self.header.spans[..SPANS]
+        &self.header().spans[..SPANS]
     }
 
     fn apps_each<S: ReadAt + ?Sized>(

@@ -477,8 +477,8 @@ fn minute_readers(bytes: &[u8]) {
         return;
     };
     let ids: Vec<u64> = minute
-        .columns
-        .entries
+        .columns()
+        .entries()
         .iter()
         .map(|entry| entry.id)
         .collect();
@@ -515,11 +515,16 @@ fn period_readers(period: Period, bytes: &[u8]) {
     let Ok(mut file) = PeriodFile::read(bytes, period) else {
         return;
     };
-    let ids: Vec<u64> = file.columns.entries.iter().map(|entry| entry.id).collect();
+    let ids: Vec<u64> = file
+        .columns()
+        .entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
     if file.load(bytes, &ids).is_err() {
         return;
     }
-    let runs = file.header.runs;
+    let runs = file.header().runs;
     tables_read(&mut file, bytes);
     for &level in period.levels() {
         let spans = period.spans(level);
@@ -538,9 +543,9 @@ fn period_readers(period: Period, bytes: &[u8]) {
         for measure in 0..MEASURES.len() {
             for groups in [false, true] {
                 let owners = if groups {
-                    file.header.groups
+                    file.header().groups
                 } else {
-                    file.header.apps
+                    file.header().apps
                 };
                 if let Ok(summaries) = file.owner_summaries(bytes, level, (measure, groups)) {
                     assert_eq!(summaries.len(), owners);
@@ -636,15 +641,15 @@ fn frames_row_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<
 /// each group against the App table.
 fn tables_read(file: &mut PeriodFile, bytes: &[u8]) {
     if let Ok(runs) = file.runs(bytes) {
-        assert_eq!(runs.len(), file.header.runs);
+        assert_eq!(runs.len(), file.header().runs);
     }
     if let Ok(apps) = file.apps(bytes) {
-        assert_eq!(apps.len(), file.header.apps);
+        assert_eq!(apps.len(), file.header().apps);
     }
     if let Ok(groups) = file.groups(bytes) {
-        assert_eq!(groups.len(), file.header.groups);
+        assert_eq!(groups.len(), file.header().groups);
         for (app, _) in &groups {
-            assert!(usize::try_from(*app).unwrap() < file.header.apps);
+            assert!(usize::try_from(*app).unwrap() < file.header().apps);
         }
     }
 }
@@ -678,7 +683,7 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
     let Ok(mut file) = PeriodFile::read(bytes, period) else {
         return;
     };
-    let runs = file.header.runs;
+    let runs = file.header().runs;
     match id {
         ids::RUNS | ids::APPS | ids::GROUPS => tables_read(&mut file, bytes),
         _ => {

@@ -422,9 +422,9 @@ pub const LOAD_GAP_BYTES: u64 = 128 * 1024;
 /// through one, and allocates nothing.
 #[derive(Debug)]
 pub struct ColumnFile {
-    pub fields: Vec<u8>,
-    pub entries: Vec<Entry>,
-    pub length: u64,
+    fields: Vec<u8>,
+    entries: Vec<Entry>,
+    length: u64,
     /// The file's first bytes, from its first read, and its header where that is longer.
     header: Vec<u8>,
     /// The bytes of the file the first read took.
@@ -536,6 +536,25 @@ impl ColumnFile {
         }
         self.fields.extend_from_slice(&header[4..fields_end]);
         Ok(())
+    }
+
+    /// The fields of the file's header, after its magic and version, as the last read checked
+    /// them.
+    #[must_use]
+    pub fn fields(&self) -> &[u8] {
+        &self.fields
+    }
+
+    /// The file's directory, every entry checked against the file, in order of id.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The file's length in bytes, as the last read found it.
+    #[must_use]
+    pub fn length(&self) -> u64 {
+        self.length
     }
 
     /// The entry of column `id`, if the file has one.

@@ -171,6 +171,26 @@ fn a_header_whose_ten_second_totals_differ_from_its_minutes_is_refused() {
 }
 
 #[test]
+fn a_refused_reread_keeps_the_header_of_the_file_read_before() {
+    // Goal: a reader that refuses another file's header keeps the header it last checked whole,
+    // rather than one with the refused file's first fields over the totals of the file before.
+    // Method: read an hour, then reread one whose start and a ten-second total differ, which
+    // its nesting check refuses after its first fields decode.
+    let valid = hour_file();
+    let refused = period_with_header(&valid, Period::Hour, |header| {
+        header.start += 1;
+    });
+    let refused = with_ten_second_total_raised(&refused);
+    let mut file = PeriodFile::read(valid.as_slice(), Period::Hour).unwrap();
+    let before = file.header().clone();
+
+    let reread = file.reread(refused.as_slice());
+
+    assert!(reread.is_err());
+    assert_eq!(*file.header(), before);
+}
+
+#[test]
 fn a_span_without_a_member_that_ranks_is_refused() {
     // Goal: a ranking that gives a value to a span its frame says no member was in is refused,
     // rather than drawn as an App with no member.

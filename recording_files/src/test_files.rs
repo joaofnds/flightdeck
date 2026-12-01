@@ -23,7 +23,7 @@ pub(crate) fn columns_of(valid: &[u8], magic: [u8; 8]) -> Columns {
     file.read(valid, magic).unwrap();
     let mut decompressor = Decompressor::new();
     let mut columns = Vec::new();
-    for entry in &file.entries {
+    for entry in file.entries() {
         let (mut stored, mut raw) = (Vec::new(), Vec::new());
         let frames = (entry.stored == STORED_FRAMES).then_some(entry.decompressed_bytes);
         if frames.is_some() {
@@ -41,7 +41,7 @@ pub(crate) fn columns_of(valid: &[u8], magic: [u8; 8]) -> Columns {
             frames,
         });
     }
-    (columns, file.fields.clone())
+    (columns, file.fields().to_vec())
 }
 
 /// Writes `columns` and `fields` as a file again, every CRC made to match, none where the
@@ -86,7 +86,7 @@ pub(crate) fn minute_with_header(
     change: impl FnOnce(&mut crate::minute::MinuteHeader),
 ) -> Vec<u8> {
     use crate::minute::{MINUTE_MAGIC, MinuteFile};
-    let mut header = MinuteFile::read(valid).unwrap().header;
+    let mut header = MinuteFile::read(valid).unwrap().header().clone();
     change(&mut header);
     let mut buffer = vec![0; 64 * 1024];
     let mut fields = Writer::new(&mut buffer);
@@ -120,7 +120,7 @@ pub(crate) fn period_with_header(
     change: impl FnOnce(&mut crate::period::PeriodHeader),
 ) -> Vec<u8> {
     use crate::period::{HeaderParts, PeriodFile, header_encode};
-    let mut header = PeriodFile::read(valid, period).unwrap().header;
+    let mut header = PeriodFile::read(valid, period).unwrap().header().clone();
     change(&mut header);
     let mut buffer = vec![0; 1024 * 1024];
     let mut fields = Writer::new(&mut buffer);
