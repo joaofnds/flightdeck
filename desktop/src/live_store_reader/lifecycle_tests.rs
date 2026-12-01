@@ -1617,6 +1617,7 @@ impl Adapter {
             shared: Arc::clone(&self.shared),
             thread: None,
             mode: crate::live_source_mode::SourceMode::Live,
+            store_handle: None,
         };
         let kept = closing.hand_over().unwrap().unwrap();
         let mut command = Some(std::mem::replace(&mut self.command, Self::placeholder()));

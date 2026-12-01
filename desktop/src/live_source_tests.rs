@@ -1519,6 +1519,7 @@ impl SnapshotReader {
             shared: Arc::clone(&self.shared),
             thread: None,
             mode: crate::live_source_mode::SourceMode::Live,
+            store_handle: None,
         };
         closing.hand_over().unwrap().unwrap()
     }
@@ -2333,6 +2334,7 @@ fn a_worker_without_a_thread() -> Worker {
         shared: Arc::new(Shared::new()),
         thread: None,
         mode: crate::live_source_mode::SourceMode::Live,
+        store_handle: None,
     }
 }
 

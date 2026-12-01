@@ -352,6 +352,38 @@ fn a_context_limit_that_lasts_says_so() {
 }
 
 #[test]
+fn a_question_the_budget_refused_names_the_budget() {
+    // Goal: a page whose question the Store's budget refused reads the budget's text, where its
+    // notice named the refusal's kind.
+    // Method: read a page, lease every byte of the Store's budget, then ask again.
+    let mut recording = LiveRecording::new();
+    recording.publish_resources();
+    recording.publish_resources();
+    let identity = collector::recording::read_identity(&recording.root).unwrap();
+    let trace = persistence::work::ingestion::Trace::new(identity);
+    let scope = trace.enter();
+    let budget = Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024));
+    let store =
+        viewer::store::Store::start_with_budget(&recording.root, Arc::clone(&budget)).unwrap();
+    let worker = Worker::start_from_store(recording.root.clone(), store.query_handle()).unwrap();
+    let mut harness = Harness {
+        worker,
+        store: Some(store),
+        recording: Some(recording),
+        trace,
+        scope: Some(scope),
+    };
+    harness.worker.request(request("memory")).unwrap();
+    harness.ready();
+    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
+
+    harness.worker.request(request("memory")).unwrap();
+
+    assert_eq!(harness.failure(), crate::live_source::BUDGET_REFUSED);
+    drop(lease);
+}
+
+#[test]
 fn an_inspected_overview_reading_needs_no_store_caught_up() {
     // Goal: a picked reading of the Overview shows at once from what the Store already answered.
     // Method: pick the older of two readings while the Store stays behind the newest one.

@@ -14,8 +14,8 @@ use std::time::Instant;
 
 use viewer::LiveSession;
 use viewer::store::{
-    ChartPoints, QueryContext, QueryHandle, QueryKey, QueryNeedsLoad, QueryOutcome, QueryReadiness,
-    QueryRequest, QuerySelection, QueryToken, QueryUnavailable, RankedSeconds,
+    ChartPoints, Failure, QueryContext, QueryHandle, QueryKey, QueryNeedsLoad, QueryOutcome,
+    QueryReadiness, QueryRequest, QuerySelection, QueryToken, QueryUnavailable, RankedSeconds,
 };
 
 use super::{Command, Context, Histories, PointsKeeping, Reader, Shared, Snapshot, Update};
@@ -521,6 +521,9 @@ impl StoreReader {
                 self.store_waits += 1;
                 Ok(Answer::Waiting)
             }
+            QueryUnavailable::Budget | QueryUnavailable::SourceFailure(Failure::Budget) => {
+                Err(super::BUDGET_REFUSED.to_owned())
+            }
             reason => Err(format!("Store readings unavailable: {reason:?}")),
         }
     }
@@ -716,8 +719,19 @@ pub(super) fn read(
                 Err(message) => Some(super::reader_failed(reader, command, message)),
             }
         }
-        Err(message) => Some(super::reader_failed(reader, command, message)),
+        Err(message) => Some(super::reader_failed(reader, command, read_failure(message))),
     }
+}
+
+/// What the page reads of `message`, the text of what stopped a read through the Store: the
+/// budget's text where the Store's budget refused part of the answer, which the text otherwise
+/// names in the Store's own words, and `message` where anything else stopped it.
+fn read_failure(message: String) -> String {
+    let refused = persistence::Error::Bound(viewer::store::ANSWER_BUDGET_REFUSED).to_string();
+    if message == refused {
+        return super::BUDGET_REFUSED.to_owned();
+    }
+    message
 }
 
 /// Answers from the saved recording, since the Store alone takes in the live Mac's readings.

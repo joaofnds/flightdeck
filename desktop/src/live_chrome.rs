@@ -4,8 +4,9 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use crate::charts::{self, BLUE, GREEN, MUTED, PANEL, TEXT};
+use crate::charts::{self, BLUE, GREEN, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_dashboard::{LiveDashboard, NAVIGATION, ROUTES};
+use crate::live_source::BUDGET_REFUSED;
 use crate::live_source_mode::SourceMode;
 
 /// The window bar's height, which also places the macOS window buttons inside it.
@@ -53,6 +54,19 @@ fn pill_label(route: &str, status: &str) -> String {
         return "Flightdeck diagnostic run".to_owned();
     }
     status.to_owned()
+}
+
+/// The colour of the dot beside the source pill's `status`: orange where the Store's budget
+/// refused what it must read next, green where the page `follows` the newest reading with one
+/// in hand, and muted otherwise.
+pub(crate) fn source_pill_dot(status: &str, follows: bool) -> u32 {
+    if status == BUDGET_REFUSED {
+        return ORANGE;
+    }
+    if follows {
+        return GREEN;
+    }
+    MUTED
 }
 
 impl LiveDashboard {
@@ -277,7 +291,10 @@ impl LiveDashboard {
 
     fn source_pill(&self) -> impl IntoElement {
         let status = self.status();
-        let following = self.request.second.is_none() && self.snapshot.is_some();
+        let dot = source_pill_dot(
+            &status,
+            self.request.second.is_none() && self.snapshot.is_some(),
+        );
 
         div()
             .debug_selector(|| format!("source-status:{status}"))
@@ -287,11 +304,7 @@ impl LiveDashboard {
             .px(px(8.0))
             .text_size(px(11.0))
             .text_color(rgb(MUTED))
-            .child(div().size(px(6.0)).rounded_full().bg(rgb(if following {
-                GREEN
-            } else {
-                MUTED
-            })))
+            .child(div().size(px(6.0)).rounded_full().bg(rgb(dot)))
             .child(pill_label(&self.request.route, &status))
     }
 

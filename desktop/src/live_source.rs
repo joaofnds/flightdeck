@@ -31,6 +31,10 @@ pub fn store_start(
     Ok((store, handle))
 }
 
+/// What a page reads where the live Store's byte budget refused what it must read next, or a
+/// question the page asked, so the page shows no newer readings until the bytes come free.
+pub(crate) const BUDGET_REFUSED: &str = "Too many readings to show live";
+
 pub struct Worker {
     root: PathBuf,
     shared: Arc<Shared>,
@@ -38,6 +42,9 @@ pub struct Worker {
     mode: SourceMode,
     /// The Store of a worker no window shares one with, so the reader goes on while it lives.
     store: Option<viewer::store::Store>,
+    /// The handle of the Store the reader reads, through which the page learns whether the
+    /// Store's budget refused what it must read next, or none for a recording the user opened.
+    store_handle: Option<viewer::store::QueryHandle>,
 }
 
 /// Whether a selection carries the readings older than its full-detail context.
@@ -546,6 +553,7 @@ impl Worker {
         if let Some(handle) = &store {
             worker_answer_wakes(&shared, handle);
         }
+        let store_handle = store.clone();
         let control = Arc::clone(&shared);
         let worker_root = root.clone();
         let observation =
@@ -565,7 +573,16 @@ impl Worker {
             thread: Some(thread),
             mode,
             store: None,
+            store_handle,
         })
+    }
+
+    /// Whether the budget of the Store this worker reads refused what the Store must read next,
+    /// so the Store shows no newer readings until the bytes it asked for come free.
+    pub(crate) fn budget_refused(&self) -> bool {
+        self.store_handle
+            .as_ref()
+            .is_some_and(viewer::store::QueryHandle::budget_refused)
     }
 
     /// Whether this worker holds a Store of its own.
@@ -773,6 +790,7 @@ impl Worker {
             thread: self.thread.take(),
             mode: self.mode,
             store: self.store.take(),
+            store_handle: self.store_handle.clone(),
         }))
     }
 

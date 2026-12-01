@@ -5,7 +5,7 @@ use crate::charts::TEXT;
 use crate::data::Panel;
 use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_hover::Origin;
-use crate::live_source::{PointsKeeping, Request, Snapshot, Update, Worker};
+use crate::live_source::{BUDGET_REFUSED, PointsKeeping, Request, Snapshot, Update, Worker};
 use gpui::{
     Context, ListAlignment, ListOffset, ListState, Render, Window, div, list, prelude::*, px, rgb,
 };
@@ -1686,31 +1686,45 @@ impl LiveDashboard {
     }
 
     pub(crate) fn status_at(&self, now: SystemTime) -> String {
+        // While the Store's budget refuses what it must read next, the page names that in place of
+        // what it reads while it waits. A page whose newest second keeps up with the clock still
+        // reads Live, so a refusal that clears within three seconds never shows on it.
+        let refused = self.worker.budget_refused();
+        let waiting = |status: &str| -> String {
+            if refused {
+                return BUDGET_REFUSED.into();
+            }
+            status.into()
+        };
         // Computer shows the machine facts of the latest reading, with no time selection.
         if self.request.route == "computer" {
-            return "System snapshot".into();
+            return waiting("System snapshot");
         }
         let Some(snapshot) = &self.snapshot else {
             // At launch the store's View draws the page before the worker's first reading.
             if let Some(newest) = self.store_view_last_second() {
-                return self.status_at_newest(newest, now);
+                return self.status_at_newest(newest, now, refused);
             }
-            if self.error.is_some() {
+            // A question the budget refused names the budget, and any other error its own notice.
+            if let Some(error) = &self.error {
+                if error == BUDGET_REFUSED {
+                    return BUDGET_REFUSED.into();
+                }
                 return "Reading unavailable".into();
             }
 
             if self.pending_snapshot.is_some() {
-                return "Reading selection".into();
+                return waiting("Reading selection");
             }
 
-            return "No live readings".into();
+            return waiting("No live readings");
         };
         if self.native.source == crate::live_source_mode::SourceMode::Recorded {
             return "Recorded".into();
         }
 
         if self.request.route == "self" {
-            return "Reader connected".into();
+            return waiting("Reader connected");
         }
 
         // The store's View the page draws may hold seconds the worker has not read yet, and the
@@ -1720,20 +1734,22 @@ impl LiveDashboard {
         if snapshot.catalog["collector_completed"].as_bool() == Some(true)
             && view_newest <= worker_newest
         {
-            return "Collector stopped".into();
+            return waiting("Collector stopped");
         }
+        // A held page names a refusal too, since letting go of the hold may end it.
         if self.request.second.is_some() {
-            return "Paused".into();
+            return waiting("Paused");
         }
         let Some(newest) = view_newest.or(worker_newest) else {
-            return "No live readings".into();
+            return waiting("No live readings");
         };
 
-        self.status_at_newest(newest, now)
+        self.status_at_newest(newest, now, refused)
     }
 
-    /// Whether `newest`, the newest second the page shows, keeps up with the clock at `now`.
-    fn status_at_newest(&self, newest: u64, now: SystemTime) -> String {
+    /// Whether `newest`, the newest second the page shows, keeps up with the clock at `now`, and
+    /// where it fell behind while the Store's budget is `refused`, that the budget is why.
+    fn status_at_newest(&self, newest: u64, now: SystemTime, refused: bool) -> String {
         let judged = if self.preview.is_some() {
             self.received_at
         } else {
@@ -1746,6 +1762,9 @@ impl LiveDashboard {
                     return "Clock changed".into();
                 }
                 if now > observed + Duration::from_secs(3) {
+                    if refused {
+                        return BUDGET_REFUSED.into();
+                    }
                     return "Waiting".into();
                 }
                 "Live".into()
@@ -1815,6 +1834,10 @@ pub(crate) use store_view::{store_active, store_paused, wake_store_with};
 #[cfg(test)]
 #[path = "live_input_tests.rs"]
 pub(crate) mod input_tests;
+
+#[cfg(test)]
+#[path = "live_budget_status_tests.rs"]
+mod budget_status_tests;
 
 impl LiveDashboard {
     /// The error that stopped the latest refresh, above the page it left in place.
