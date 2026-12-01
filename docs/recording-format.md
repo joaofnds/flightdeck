@@ -404,7 +404,7 @@ past one: it opens a new file with the next part, or it leaves something out and
 
 | Value | Bound | What the writer does |
 |---|---|---|
-| An open file's record, stored | 257 KiB | A second is cut into pieces of 256 KiB raw. |
+| An open file's record, stored | 257 KiB of frame and 6 bytes of fields | A second is cut into pieces of 256 KiB raw. |
 | A piece's `raw_length` | 256 KiB | As above. |
 | A header | 1 MiB | Follows from the bounds below. |
 | Columns in a directory | 30,000 | Follows from the bounds below. |
@@ -703,7 +703,10 @@ again when an input needs more, and after 128 calls with three times what they n
 process instead sizes each context at startup with `ZSTD_estimateCCtxSize_usingCParams` and
 `ZSTD_estimateDCtxSize`, for its level and its largest input, and makes it over that buffer with
 `ZSTD_initStaticCCtx` and `ZSTD_initStaticDCtx`. A static context never allocates, refuses frames of
-zstd's legacy formats, and fails a call whose input it cannot hold, which the seal reports. These
+zstd's legacy formats, and fails a call whose input it cannot hold, which the seal reports. It
+starts with every parameter at zero, the content size flag among them, so the process sets the
+level, the content size flag and the checksum flag itself, or frames would carry no content size
+and every decoder would refuse them. These
 calls exist only in `zstd-sys` with its `experimental` feature, so the dependency case names
 `zstd-sys` with `default-features = false` and `features = ["experimental"]`. The collector's
 allocation counter (`collector/src/allocator_count.rs`) proves in a test that a tick, a seal and an

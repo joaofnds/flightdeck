@@ -1,0 +1,416 @@
+use std::io::{self, Write};
+use std::sync::LazyLock;
+
+use model::programs::Program;
+
+use super::{Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::allocator_count::allocator_calls_in;
+use crate::second::{
+    Absence, Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
+    Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
+};
+
+const MINUTE: u64 = 29_000_000;
+const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
+
+fn header() -> OpenHeader<'static> {
+    OpenHeader {
+        run: [7; 16],
+        part: 3,
+        wall_minute: MINUTE,
+        boot: 1_764_000_000,
+        retention_offset_ns: -5,
+        facts: b"Mac17,8",
+    }
+}
+
+/// The names of the run's dictionary, made once, so looking one up allocates nothing.
+static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..10_000)
+        .map(|entry| format!("tool-{entry}-{}", "x".repeat(entry % 200)))
+        .collect()
+});
+
+/// The run's dictionary: entry `n` is `tool-n`, and entries from 1,000 run from Brave's bundle.
+fn programs(entry: u32) -> Program<'static> {
+    Program {
+        executable_name: NAMES[usize::try_from(entry).unwrap()].as_bytes(),
+        app_path: (entry >= 1_000).then_some(b"/Applications/Brave Browser.app".as_slice()),
+    }
+}
+
+fn identity(unique_id: u64) -> ProcessIdentity {
+    ProcessIdentity {
+        pid: i32::try_from(unique_id % 90_000).unwrap(),
+        unique_id,
+        pid_version: 1,
+    }
+}
+
+fn process(unique_id: u64, program: u32, cpu: i64, resident: i64) -> SecondProcess {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = cpu;
+    values[RESIDENT_BYTES] = resident;
+    values[THREADS] = 4;
+    SecondProcess {
+        identity: identity(unique_id),
+        program,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
+    }
+}
+
+/// A second at `offset` seconds into the minute with `processes` processes, the first of which
+/// spends `offset` ms of CPU, and the rest idle.
+fn second_at(second: &mut Second, offset: u64, processes: u64) {
+    second.clear();
+    second.tick = Tick {
+        tick: 100 + offset,
+        wall_ns: MINUTE_NS + offset * 1_000_000_000,
+        continuous_ns: 5_000 + offset,
+        awake_ns: 4_000 + offset,
+        elapsed_ns: (offset > 0).then_some(1_000_000_000),
+        sources: 0b101,
+    };
+    let interface = Series {
+        reading: 30,
+        instance: 2,
+    };
+    second.label_text.extend_from_slice(b"en0");
+    second.labels.push(Label {
+        series: interface,
+        number: 0,
+        text: 0..3,
+    });
+    second.machine.push(MachineValue {
+        series: interface,
+        value: i64::try_from(offset).unwrap() * 1_500,
+    });
+    second.machine.push(MachineValue {
+        series: Series {
+            reading: 2,
+            instance: 0,
+        },
+        value: f64::to_bits(12.5).cast_signed(),
+    });
+    for unique_id in 0..processes {
+        let cpu = if unique_id == 0 {
+            offset * 1_000_000
+        } else {
+            0
+        };
+        let program = u32::try_from(unique_id % 2_000).unwrap();
+        second.processes.push(process(
+            unique_id,
+            program,
+            i64::try_from(cpu).unwrap(),
+            1 << 20,
+        ));
+    }
+}
+
+fn written(seconds: &[(u64, u64)]) -> Vec<u8> {
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    for &(offset, processes) in seconds {
+        second_at(&mut second, offset, processes);
+        let appended = writer.append(&second, programs, &mut sink).unwrap();
+        assert!(matches!(appended, Appended::Written));
+    }
+    sink
+}
+
+fn read(bytes: &[u8]) -> (DecodedFile, super::Recovered) {
+    let mut file = DecodedFile::new();
+    let recovered = OpenFileReader::new().read(bytes, &mut file);
+    (file, recovered)
+}
+
+#[test]
+fn a_second_reads_back_as_it_was_written() {
+    // Goal: every value of a second survives the open file, gauges included, which the file
+    // stores as their change since the process's previous second.
+    // Method: write two seconds of three processes, one with readings withheld and one across
+    // an exec, plus coalitions and an event, read the file back and compare.
+    let mut second = Second::new();
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 3);
+    writer.append(&second, programs, &mut sink).unwrap();
+    second_at(&mut second, 1, 3);
+    second.processes[1].usage.values[RESIDENT_BYTES] = 3 << 20;
+    second.processes[2]
+        .usage
+        .withhold(USER_NS, Absence::WentBack);
+    second.processes[2].attribution = Attribution::WithheldAcrossExec;
+    second.coalitions.push(SecondCoalition {
+        coalition: 41,
+        usage: Usage::read([1, 0, 30, 0, 0, 0, 0, 0, 0]),
+    });
+    second.events.push(SecondEvent {
+        number: 9,
+        kind: 2,
+        identity: identity(77),
+        program: 1_005,
+        coalition: 41,
+        noticed: 1,
+    });
+    writer.append(&second, programs, &mut sink).unwrap();
+
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(recovered.whole_length, u64::try_from(sink.len()).unwrap());
+    assert_eq!(
+        (file.run, file.part, file.facts.as_slice()),
+        ([7; 16], 3, &b"Mac17,8"[..])
+    );
+    assert_eq!(file.seconds.len(), 2);
+    assert_eq!(file.seconds[1].tick, second.tick);
+    let rows = &file.process_rows[3..6];
+    for (row, written) in rows.iter().zip(&second.processes) {
+        assert_eq!(row.usage, written.usage);
+        assert_eq!(row.attribution, written.attribution);
+    }
+    assert_eq!(file.machine[2..4], second.machine[..]);
+    assert_eq!(file.coalition_rows[0].usage, second.coalitions[0].usage);
+    assert_eq!(file.coalitions, [41]);
+    let event = file.events[0];
+    assert_eq!(
+        file.processes[crate::open_file::file_index(event.process)].identity,
+        identity(77)
+    );
+    assert_eq!(file.processes.len(), 4);
+    assert_eq!(file.labels.len(), 1);
+}
+
+#[test]
+fn a_second_larger_than_a_piece_spans_pieces_and_reads_back() {
+    // Goal: a second of thousands of processes with long names, past one piece's 256 KiB, is cut
+    // into pieces that read back whole.
+    // Method: write a second of 9,000 processes of distinct programs and compare the rows read.
+    let mut second = Second::new();
+    second_at(&mut second, 0, 0);
+    for unique_id in 0..9_000 {
+        let program = u32::try_from(unique_id).unwrap();
+        let cpu = i64::try_from(unique_id).unwrap() * 977;
+        second
+            .processes
+            .push(process(unique_id, program, cpu, 1 << 30));
+    }
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+
+    writer.append(&second, programs, &mut sink).unwrap();
+    let (file, recovered) = read(&sink);
+
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.process_rows.len(), 9_000);
+    assert_eq!(
+        file.process_rows[8_999].usage,
+        second.processes[8_999].usage
+    );
+    assert_eq!(file.programs.len(), 9_000);
+    assert!(file.program_text.len() > crate::bounds::PIECE_RAW_BYTES_MAX);
+}
+
+#[test]
+fn appending_a_second_allocates_nothing() {
+    // Goal: the collector appends a second every tick, so an append may not allocate
+    // (coding-style.md, Memory).
+    // Method: make the writer, the sink's room and the second first, then count the allocator's
+    // calls over sixty appends of a thousand processes, new programs among them.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::with_capacity(64 << 20);
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    programs(0);
+
+    let calls = allocator_calls_in(|| {
+        for offset in 0..60 {
+            second_at(&mut second, offset, 1_000);
+            writer.append(&second, programs, &mut sink).unwrap();
+        }
+    });
+
+    assert_eq!(calls, 0);
+}
+
+mod when_the_file_is_damaged {
+    use super::*;
+
+    #[test]
+    fn a_file_cut_inside_a_second_keeps_the_seconds_before_it() {
+        // Goal: a crash mid-write leaves every second before the torn one whole (Recovery).
+        // Method: write three seconds, cut the file one byte short, and read it.
+        let bytes = written(&[(0, 50), (1, 50), (2, 50)]);
+        let two = written(&[(0, 50), (1, 50)]).len();
+
+        let (file, recovered) = read(&bytes[..bytes.len() - 1]);
+
+        assert_eq!(file.seconds.len(), 2);
+        assert_eq!(recovered.whole_length, u64::try_from(two).unwrap());
+        assert!(recovered.stopped_early);
+        assert_eq!(file.process_rows.len(), 100);
+    }
+
+    #[test]
+    fn a_flipped_bit_stops_the_read_at_its_record() {
+        // Goal: a record whose bytes changed is refused by its CRC, and nothing after it is
+        // read, since a later second's gauges are changes from the lost one.
+        // Method: flip one bit inside the second second's record and read.
+        let one = written(&[(0, 50)]).len();
+        let mut bytes = written(&[(0, 50), (1, 50), (2, 50)]);
+        bytes[one + 20] ^= 0x10;
+
+        let (file, recovered) = read(&bytes);
+
+        assert_eq!(file.seconds.len(), 1);
+        assert_eq!(recovered.whole_length, u64::try_from(one).unwrap());
+    }
+
+    #[test]
+    fn a_second_cut_in_its_last_piece_leaves_nothing_of_its_earlier_pieces() {
+        // Goal: a torn second is dropped whole, even where its first pieces were whole, so no
+        // process of it reads as if the second had held only those.
+        // Method: write a small second, then one of 9,000 processes that takes several pieces,
+        // cut the file one byte short, and read it.
+        let mut second = Second::new();
+        let mut writer = OpenFileWriter::new();
+        let mut sink = Vec::new();
+        writer.begin(&header(), &mut sink).unwrap();
+        second_at(&mut second, 0, 10);
+        writer.append(&second, programs, &mut sink).unwrap();
+        let one = sink.len();
+        second_at(&mut second, 1, 9_000);
+        writer.append(&second, programs, &mut sink).unwrap();
+
+        let (file, recovered) = read(&sink[..sink.len() - 1]);
+
+        assert_eq!(file.seconds.len(), 1);
+        assert_eq!(file.process_rows.len(), 10);
+        assert_eq!(file.processes.len(), 10);
+        assert_eq!(file.programs.len(), 10);
+        assert_eq!(recovered.whole_length, u64::try_from(one).unwrap());
+    }
+
+    #[test]
+    fn a_record_whose_crc_differs_is_refused() {
+        // Goal: a record is used only where its CRC32C matches its bytes, whatever else in it
+        // would still decode.
+        // Method: flip a bit of the second second's stored CRC, leaving its bytes as written.
+        let one = written(&[(0, 5)]).len();
+        let mut bytes = written(&[(0, 5), (1, 5)]);
+        bytes[one + 4] ^= 1;
+
+        let (file, _recovered) = read(&bytes);
+
+        assert_eq!(file.seconds.len(), 1);
+    }
+
+    #[test]
+    fn a_file_without_its_header_holds_nothing() {
+        // Goal: a file whose header record is damaged gives no second, since nothing says whose
+        // seconds they are.
+        // Method: flip a bit of the header record and read.
+        let mut bytes = written(&[(0, 5)]);
+        bytes[10] ^= 1;
+
+        let (file, recovered) = read(&bytes);
+
+        assert!(!recovered.header);
+        assert!(file.seconds.is_empty());
+    }
+}
+
+/// A sink that takes `room` bytes and then fails every write, as a full disk does.
+struct FullDisk {
+    bytes: Vec<u8>,
+    room: usize,
+}
+
+impl Write for FullDisk {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let count = buffer.len().min(self.room - self.bytes.len());
+        if count == 0 {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.bytes.extend_from_slice(&buffer[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_write_leaves_the_writer_as_before_the_second() {
+    // Goal: after a write fails and the file is cut back to its whole seconds, the next second
+    // appends as if the failed one never happened, so its new processes and its gauges read back
+    // right (When a write fails).
+    // Method: fail the second second part-way, cut the bytes back to `whole_length`, append a
+    // third second with a new process and moved gauges, and read the file.
+    let mut writer = OpenFileWriter::new();
+    let mut second = Second::new();
+    let mut disk = FullDisk {
+        bytes: Vec::new(),
+        room: usize::MAX,
+    };
+    writer.begin(&header(), &mut disk).unwrap();
+    second_at(&mut second, 0, 20);
+    writer.append(&second, programs, &mut disk).unwrap();
+    disk.room = disk.bytes.len() + 30;
+    second_at(&mut second, 1, 40);
+    second.processes[0].usage.values[RESIDENT_BYTES] = 9 << 20;
+
+    let failed = writer.append(&second, programs, &mut disk);
+    disk.bytes
+        .truncate(usize::try_from(writer.whole_length()).unwrap());
+    disk.room = usize::MAX;
+    second_at(&mut second, 2, 30);
+    second.processes[0].usage.values[RESIDENT_BYTES] = 5 << 20;
+    writer.append(&second, programs, &mut disk).unwrap();
+    let (file, recovered) = read(&disk.bytes);
+
+    assert!(failed.is_err());
+    assert!(!recovered.stopped_early);
+    assert_eq!(file.seconds.len(), 2);
+    assert_eq!(file.processes.len(), 30);
+    assert_eq!(file.process_rows[20].usage, second.processes[0].usage);
+    assert_eq!(file.process_rows[49].usage, second.processes[29].usage);
+}
+
+#[test]
+fn a_file_past_its_seconds_asks_for_a_new_part() {
+    // Goal: the writer never passes a file's bound of 120 seconds, and writes nothing of the
+    // second that would.
+    // Method: append 121 seconds that tick 500 ms apart, inside one wall minute.
+    let mut writer = OpenFileWriter::new();
+    let mut second = Second::new();
+    let mut sink = Vec::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let mut appended = Vec::new();
+    for half in 0..121 {
+        second_at(&mut second, 0, 2);
+        second.tick.tick = half;
+        second.tick.wall_ns = MINUTE_NS + half * 400_000_000;
+        appended.push(writer.append(&second, programs, &mut sink).unwrap());
+    }
+
+    let length = sink.len();
+    let last = appended.pop();
+
+    assert!(matches!(last, Some(Appended::NewPartNeeded)));
+    assert!(
+        appended
+            .iter()
+            .all(|done| matches!(done, Appended::Written))
+    );
+    assert_eq!(writer.whole_length(), u64::try_from(length).unwrap());
+    assert_eq!(read(&sink).0.seconds.len(), 120);
+}

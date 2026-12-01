@@ -1,0 +1,683 @@
+//! The open file (docs/recording-format.md, The open file): a header record, then each second as
+//! one or more records, each a piece of at most 256 KiB raw in its own zstd frame. A piece is a
+//! run of items, and no item straddles two pieces, so a reader decodes one piece at a time.
+use std::io::{self, Write};
+
+use model::programs::Program;
+
+use crate::bounds::{
+    COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABELS_MAX, MACHINE_SERIES_MAX,
+    NAME_BYTES_MAX, PIECE_FRAME_BYTES_MAX, PIECE_RAW_BYTES_MAX, PIECES_MAX, PROCESS_ROWS_MAX,
+    PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX, RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES, RUN_PROGRAMS_MAX,
+    SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
+};
+use crate::compression::Compressor;
+use crate::crc::crc32c;
+use crate::interner::{Interned, Interner};
+use crate::second::{
+    COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity,
+    Second, SecondCoalition, SecondProcess, Series, Usage,
+};
+use crate::varint::Writer;
+
+mod reader;
+#[cfg(test)]
+mod tests;
+
+pub use reader::{
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
+    FileProgram, OpenFileReader, Recovered,
+};
+
+/// The magic an open file's header starts with.
+pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN01";
+pub const FORMAT_VERSION: u64 = 1;
+
+/// The kinds of record.
+const RECORD_HEADER: u8 = 1;
+const RECORD_PIECE: u8 = 2;
+/// The bit of a record's piece byte that marks a second's last piece.
+const PIECE_LAST: u8 = 0x80;
+
+/// The kinds of item in a piece.
+const ITEM_TICK: u8 = 1;
+const ITEM_PROGRAM: u8 = 2;
+const ITEM_PROCESS: u8 = 3;
+const ITEM_COALITION: u8 = 4;
+const ITEM_LABEL: u8 = 5;
+const ITEM_MACHINE: u8 = 6;
+const ITEM_PROCESS_ROW: u8 = 7;
+const ITEM_COALITION_ROW: u8 = 8;
+const ITEM_EVENT: u8 = 9;
+
+/// The bit of a row's state byte that says every reading is present and none moved, so the row
+/// holds nothing more. Its low bits hold the process's attribution.
+const STATE_IDLE: u8 = 0x08;
+const STATE_ATTRIBUTION: u8 = 0x07;
+
+/// The most bytes an item takes: a program with a name and a path of the longest.
+const ITEM_BYTES_MAX: usize = 1 + 2 * (2 + NAME_BYTES_MAX) + 1;
+
+const _: () = assert!(ITEM_BYTES_MAX * 4 < PIECE_RAW_BYTES_MAX);
+
+/// An open file's header: whose file it is and where its seconds stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenHeader<'facts> {
+    pub run: [u8; 16],
+    pub part: u32,
+    /// The wall minute of the file's seconds, in minutes since the Unix epoch, UTC.
+    pub wall_minute: u64,
+    /// The boot the run read in, as the boot's wall time in seconds.
+    pub boot: u64,
+    /// The retention clock less the continuous clock as the run started, in nanoseconds.
+    pub retention_offset_ns: i64,
+    /// The machine's facts, as the collector encodes them.
+    pub facts: &'facts [u8],
+}
+
+/// What an append did.
+#[derive(Debug)]
+pub enum Appended {
+    /// The second is in the file.
+    Written,
+    /// The second would pass one of the file's bounds, so the writer wrote nothing, and the
+    /// caller opens a new file with the next part and appends it there.
+    NewPartNeeded,
+}
+
+/// The counts a file's bounds hold.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    seconds: usize,
+    process_rows: usize,
+    coalition_rows: usize,
+    events: usize,
+    programs: usize,
+    program_text_bytes: usize,
+}
+
+/// A process's gauges as the file last held them, for the change the next second stores.
+#[derive(Clone, Copy, Default)]
+struct Gauges {
+    values: [i64; PROCESS_GAUGES],
+    known: u8,
+}
+
+/// Appends seconds to an open file through buffers and tables taken when it is made, so an
+/// append allocates nothing (coding-style.md, Memory).
+pub struct OpenFileWriter {
+    compressor: Compressor,
+    piece: Vec<u8>,
+    piece_length: usize,
+    piece_number: usize,
+    record: Vec<u8>,
+    processes: Interner<(u64, i32)>,
+    coalitions: Interner<u64>,
+    series: Interner<u64>,
+    labels: Interner<u64>,
+    /// Each run dictionary entry's number in the file's program table plus one, zero where the
+    /// file has not named it, and `PROGRAM_LEFT_OUT` where its name did not fit.
+    programs: Vec<u32>,
+    programs_since_mark: Vec<u32>,
+    gauges: Vec<Gauges>,
+    gauges_since_mark: Vec<(u32, Gauges)>,
+    counts: Counts,
+    counts_at_mark: Counts,
+    /// The bytes of the file's whole records, where a failed write truncates the file back to.
+    whole_length: u64,
+}
+
+/// A program that did not fit the file's table, whose processes count as ungrouped.
+const PROGRAM_LEFT_OUT: u32 = u32::MAX;
+
+impl OpenFileWriter {
+    #[must_use]
+    pub fn new() -> Self {
+        let per_second = SECOND_PROCESSES_MAX + SECOND_EVENTS_MAX;
+        Self {
+            compressor: Compressor::new(1, PIECE_RAW_BYTES_MAX),
+            piece: vec![0; PIECE_RAW_BYTES_MAX],
+            piece_length: 0,
+            piece_number: 0,
+            record: vec![0; RECORD_HEAD_BYTES + RECORD_FIELDS_BYTES + PIECE_FRAME_BYTES_MAX],
+            processes: Interner::new(PROCESS_ROWS_MAX, per_second, (0, 0)),
+            coalitions: Interner::new(COALITION_ROWS_MAX, SECOND_COALITIONS_MAX, 0),
+            series: Interner::new(MACHINE_SERIES_MAX, MACHINE_SERIES_MAX, 0),
+            labels: Interner::new(LABELS_MAX, LABELS_MAX, 0),
+            programs: vec![0; RUN_PROGRAMS_MAX],
+            programs_since_mark: Vec::with_capacity(per_second),
+            gauges: vec![Gauges::default(); PROCESS_ROWS_MAX],
+            gauges_since_mark: Vec::with_capacity(SECOND_PROCESSES_MAX),
+            counts: Counts::default(),
+            counts_at_mark: Counts::default(),
+            whole_length: 0,
+        }
+    }
+
+    /// The bytes of the file's whole seconds, the length a caller truncates the file back to
+    /// after a failed write.
+    #[must_use]
+    pub fn whole_length(&self) -> u64 {
+        self.whole_length
+    }
+
+    /// The seconds the file holds.
+    #[must_use]
+    pub fn seconds(&self) -> usize {
+        self.counts.seconds
+    }
+
+    /// Starts a new file: forgets every table and writes its header record to `sink`.
+    pub fn begin(&mut self, header: &OpenHeader<'_>, sink: &mut impl Write) -> io::Result<()> {
+        assert!(header.facts.len() <= FACTS_BYTES_MAX);
+        self.processes.clear();
+        self.coalitions.clear();
+        self.series.clear();
+        self.labels.clear();
+        self.programs.fill(0);
+        self.counts = Counts::default();
+        self.whole_length = 0;
+        self.piece_length = 0;
+
+        let mut writer = Writer::new(&mut self.piece);
+        header_encode(header, &mut writer).unwrap_or_else(|_| unreachable!());
+        let length = writer.length();
+        let record = self.record_fill(RECORD_HEADER, PIECE_LAST, length)?;
+        sink.write_all(&self.record[..record])?;
+        self.whole_length = u64::try_from(record).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    /// Appends `second`, whose processes name their programs by the run's dictionary entries,
+    /// which `programs` gives. A failed write leaves the writer as it was before the second, and
+    /// the caller truncates the file back to `whole_length`.
+    pub fn append<'names>(
+        &mut self,
+        second: &Second,
+        programs: impl Fn(u32) -> Program<'names>,
+        sink: &mut impl Write,
+    ) -> io::Result<Appended> {
+        if !self.fits(second, &programs) {
+            return Ok(Appended::NewPartNeeded);
+        }
+        self.mark();
+        match self.append_items(second, &programs, sink) {
+            Ok(written) => {
+                self.whole_length += written;
+                self.counts.seconds += 1;
+                Ok(Appended::Written)
+            }
+            Err(error) => {
+                self.undo();
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Default for OpenFileWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn header_encode(header: &OpenHeader<'_>, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    writer.bytes(&OPEN_MAGIC)?;
+    writer.unsigned(FORMAT_VERSION)?;
+    writer.bytes(&header.run)?;
+    writer.unsigned(u64::from(header.part))?;
+    writer.unsigned(header.wall_minute)?;
+    writer.unsigned(header.boot)?;
+    writer.signed(header.retention_offset_ns)?;
+    writer.unsigned(u64::try_from(header.facts.len()).unwrap_or(u64::MAX))?;
+    writer.bytes(header.facts)
+}
+
+impl OpenFileWriter {
+    /// Whether `second` fits the file's bounds. A file with no second yet takes any second,
+    /// since each of a second's bounds is within a file's, and programs past its table are left
+    /// out.
+    fn fits<'names>(&self, second: &Second, programs: &impl Fn(u32) -> Program<'names>) -> bool {
+        let counts = self.counts;
+        if counts.seconds == 0 {
+            return true;
+        }
+        let (program_count, program_bytes) = self.fits_programs(second, programs);
+        counts.seconds < SECONDS_MAX
+            && counts.process_rows + second.processes.len() <= PROCESS_ROWS_MAX
+            && counts.coalition_rows + second.coalitions.len() <= COALITION_ROWS_MAX
+            && counts.events + second.events.len() <= EVENTS_MAX
+            && self.processes.count() + second.processes.len() + second.events.len()
+                <= PROCESS_ROWS_MAX
+            && self.coalitions.count() + second.coalitions.len() <= COALITION_ROWS_MAX
+            && self.series.count() + second.machine.len() <= MACHINE_SERIES_MAX
+            && self.labels.count() + second.labels.len() <= LABELS_MAX
+            && counts.programs + program_count <= PROGRAMS_MAX
+            && counts.program_text_bytes + program_bytes <= PROGRAM_TEXT_BYTES_MAX
+    }
+
+    /// The programs `second` names that the file has not, and their names' bytes, counting a
+    /// program once for each row that names it, which can only overstate them.
+    fn fits_programs<'names>(
+        &self,
+        second: &Second,
+        programs: &impl Fn(u32) -> Program<'names>,
+    ) -> (usize, usize) {
+        let entries = second.processes.iter().map(|process| process.program);
+        let entries = entries.chain(second.events.iter().map(|event| event.program));
+        let mut count = 0;
+        let mut bytes = 0;
+        for entry in entries {
+            if self.programs[entry_index(entry)] == 0 {
+                count += 1;
+                bytes += program_bytes(programs(entry));
+            }
+        }
+        (count, bytes)
+    }
+
+    fn mark(&mut self) {
+        self.processes.mark();
+        self.coalitions.mark();
+        self.series.mark();
+        self.labels.mark();
+        self.programs_since_mark.clear();
+        self.gauges_since_mark.clear();
+        self.counts_at_mark = self.counts;
+        self.piece_length = 0;
+        self.piece_number = 0;
+    }
+
+    fn undo(&mut self) {
+        self.processes.undo();
+        self.coalitions.undo();
+        self.series.undo();
+        self.labels.undo();
+        while let Some(entry) = self.programs_since_mark.pop() {
+            self.programs[entry_index(entry)] = 0;
+        }
+        while let Some((process, gauges)) = self.gauges_since_mark.pop() {
+            self.gauges[file_index(process)] = gauges;
+        }
+        self.counts = self.counts_at_mark;
+    }
+
+    /// Writes the items of `second` and returns the bytes written.
+    fn append_items<'names>(
+        &mut self,
+        second: &Second,
+        programs: &impl Fn(u32) -> Program<'names>,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        let mut written = self.item(sink, |writer| tick_encode(second, writer))?;
+        for label in &second.labels {
+            let key = series_key(label.series);
+            if let Interned::New(_) = self.labels.intern(key) {
+                let text = second.label_text(label);
+                written += self.item(sink, |writer| {
+                    writer.byte(ITEM_LABEL)?;
+                    series_encode(label.series, writer)?;
+                    writer.unsigned(label.number)?;
+                    name_encode(text, writer)
+                })?;
+            }
+        }
+        for value in &second.machine {
+            let interned = self.series.intern(series_key(value.series));
+            assert_ne!(interned, Interned::Full);
+            written += self.item(sink, |writer| {
+                writer.byte(ITEM_MACHINE)?;
+                series_encode(value.series, writer)?;
+                writer.signed(value.value)
+            })?;
+        }
+        for process in &second.processes {
+            written += self.process_row(process, programs, sink)?;
+        }
+        for coalition in &second.coalitions {
+            written += self.coalition_row(coalition, sink)?;
+        }
+        for event in &second.events {
+            let (number, item) = self.process_number(event.identity, event.program, programs);
+            written += self.identity_items(item, sink)?;
+            written += self.item(sink, |writer| {
+                writer.byte(ITEM_EVENT)?;
+                writer.unsigned(event.number)?;
+                writer.byte(event.kind)?;
+                writer.unsigned(u64::from(number))?;
+                writer.unsigned(event.coalition)?;
+                writer.byte(event.noticed)
+            })?;
+        }
+        self.counts.events += second.events.len();
+        Ok(written + self.flush_piece(PIECE_LAST, sink)?)
+    }
+}
+
+/// The identity items a row needs ahead of it, where the file names its program or its process
+/// for the first time.
+#[derive(Clone, Copy)]
+struct NewIdentity<'names> {
+    program: Option<Program<'names>>,
+    process: Option<(ProcessIdentity, u32)>,
+}
+
+impl OpenFileWriter {
+    /// The file's number of the process `identity` runs, and the identity items it needs.
+    fn process_number<'names>(
+        &mut self,
+        identity: ProcessIdentity,
+        entry: u32,
+        programs: &impl Fn(u32) -> Program<'names>,
+    ) -> (u32, NewIdentity<'names>) {
+        let (program_number, program) = self.program_number(entry, programs);
+        match self
+            .processes
+            .intern((identity.unique_id, identity.pid_version))
+        {
+            Interned::Known(number) => (
+                number,
+                NewIdentity {
+                    program,
+                    process: None,
+                },
+            ),
+            Interned::New(number) => {
+                self.gauges_since_mark
+                    .push((number, self.gauges[file_index(number)]));
+                self.gauges[file_index(number)] = Gauges::default();
+                (
+                    number,
+                    NewIdentity {
+                        program,
+                        process: Some((identity, program_number)),
+                    },
+                )
+            }
+            Interned::Full => unreachable!("`fits` keeps the process table within its bound"),
+        }
+    }
+
+    /// The file's number of the program of run dictionary entry `entry`, and the program where
+    /// the file names it for the first time. A program whose name does not fit the file's
+    /// table is left out.
+    fn program_number<'names>(
+        &mut self,
+        entry: u32,
+        programs: &impl Fn(u32) -> Program<'names>,
+    ) -> (u32, Option<Program<'names>>) {
+        let slot = self.programs[entry_index(entry)];
+        if slot == PROGRAM_LEFT_OUT {
+            return (PROGRAM_LEFT_OUT, None);
+        }
+        if slot > 0 {
+            return (slot - 1, None);
+        }
+        let program = programs(entry);
+        let bytes = program_bytes(program);
+        self.programs_since_mark.push(entry);
+        if self.counts.programs < PROGRAMS_MAX
+            && self.counts.program_text_bytes + bytes <= PROGRAM_TEXT_BYTES_MAX
+        {
+            let number = u32::try_from(self.counts.programs).unwrap_or(u32::MAX);
+            self.programs[entry_index(entry)] = number + 1;
+            self.counts.programs += 1;
+            self.counts.program_text_bytes += bytes;
+            (number, Some(program))
+        } else {
+            self.programs[entry_index(entry)] = PROGRAM_LEFT_OUT;
+            (PROGRAM_LEFT_OUT, None)
+        }
+    }
+
+    fn identity_items(
+        &mut self,
+        identity: NewIdentity<'_>,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        let mut written = 0;
+        if let Some(program) = identity.program {
+            written += self.item(sink, |writer| {
+                writer.byte(ITEM_PROGRAM)?;
+                name_encode(program.executable_name, writer)?;
+                match program.app_path {
+                    Some(path) => {
+                        writer.byte(1)?;
+                        name_encode(path, writer)
+                    }
+                    None => writer.byte(0),
+                }
+            })?;
+        }
+        if let Some((process, program)) = identity.process {
+            written += self.item(sink, |writer| {
+                writer.byte(ITEM_PROCESS)?;
+                writer.signed(i64::from(process.pid))?;
+                writer.unsigned(process.unique_id)?;
+                writer.signed(i64::from(process.pid_version))?;
+                writer.unsigned(program_reference(program))
+            })?;
+        }
+        Ok(written)
+    }
+}
+
+impl OpenFileWriter {
+    fn process_row<'names>(
+        &mut self,
+        process: &SecondProcess,
+        programs: &impl Fn(u32) -> Program<'names>,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        let (number, identity) = self.process_number(process.identity, process.program, programs);
+        let mut written = self.identity_items(identity, sink)?;
+
+        let prior = self.gauges[file_index(number)];
+        let (stored, next) = gauges_stored(&process.usage, prior);
+        self.gauges_since_mark.push((number, prior));
+        self.gauges[file_index(number)] = next;
+        let attribution = process.attribution.code();
+        written += self.item(sink, |writer| {
+            writer.byte(ITEM_PROCESS_ROW)?;
+            writer.unsigned(u64::from(number))?;
+            usage_encode(&stored, PROCESS_GAUGE_FIRST, attribution, writer)
+        })?;
+        self.counts.process_rows += 1;
+        Ok(written)
+    }
+
+    fn coalition_row(
+        &mut self,
+        coalition: &SecondCoalition,
+        sink: &mut impl Write,
+    ) -> io::Result<u64> {
+        let (number, new) = match self.coalitions.intern(coalition.coalition) {
+            Interned::Known(number) => (number, false),
+            Interned::New(number) => (number, true),
+            Interned::Full => unreachable!("`fits` keeps the coalition table within its bound"),
+        };
+        let mut written = 0;
+        if new {
+            written += self.item(sink, |writer| {
+                writer.byte(ITEM_COALITION)?;
+                writer.unsigned(coalition.coalition)
+            })?;
+        }
+        written += self.item(sink, |writer| {
+            writer.byte(ITEM_COALITION_ROW)?;
+            writer.unsigned(u64::from(number))?;
+            usage_encode(&coalition.usage, COALITION_READINGS, 0, writer)
+        })?;
+        self.counts.coalition_rows += 1;
+        Ok(written)
+    }
+
+    /// Encodes one item into the piece, after writing the piece out as a record where the item
+    /// might not fit, and returns the bytes written out.
+    fn item(
+        &mut self,
+        sink: &mut impl Write,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<(), crate::Refusal>,
+    ) -> io::Result<u64> {
+        let mut written = 0;
+        if self.piece_length + ITEM_BYTES_MAX > PIECE_RAW_BYTES_MAX {
+            written = self.flush_piece(0, sink)?;
+        }
+        let mut writer = Writer::new(&mut self.piece[self.piece_length..]);
+        let encoded = encode(&mut writer);
+        assert!(encoded.is_ok());
+        assert!(writer.length() <= ITEM_BYTES_MAX);
+        self.piece_length += writer.length();
+        Ok(written)
+    }
+
+    /// Writes the piece out as a record, marked last with `PIECE_LAST`, and returns its bytes.
+    fn flush_piece(&mut self, last: u8, sink: &mut impl Write) -> io::Result<u64> {
+        assert!(self.piece_number < PIECES_MAX);
+        let number = u8::try_from(self.piece_number).unwrap_or(u8::MAX);
+        let record = self.record_fill(RECORD_PIECE, number | last, self.piece_length)?;
+        sink.write_all(&self.record[..record])?;
+        self.piece_number += 1;
+        self.piece_length = 0;
+        Ok(u64::try_from(record).unwrap_or(u64::MAX))
+    }
+
+    /// Fills the record buffer with the first `raw_length` bytes of the piece, compressed, and
+    /// returns the record's length.
+    fn record_fill(&mut self, kind: u8, piece: u8, raw_length: usize) -> io::Result<usize> {
+        let frame_start = RECORD_HEAD_BYTES + RECORD_FIELDS_BYTES;
+        let frame = self
+            .compressor
+            .compress(&self.piece[..raw_length], &mut self.record[frame_start..])
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let length = RECORD_FIELDS_BYTES + frame;
+        let raw = u32::try_from(raw_length).unwrap_or(u32::MAX);
+        self.record[8] = kind;
+        self.record[9] = piece;
+        self.record[10..14].copy_from_slice(&raw.to_le_bytes());
+        let crc = crc32c(&self.record[RECORD_HEAD_BYTES..RECORD_HEAD_BYTES + length]);
+        let length_field = u32::try_from(length).unwrap_or(u32::MAX);
+        self.record[0..4].copy_from_slice(&length_field.to_le_bytes());
+        self.record[4..8].copy_from_slice(&crc.to_le_bytes());
+        Ok(RECORD_HEAD_BYTES + length)
+    }
+}
+
+/// A process's readings as the file stores them, gauges as their change since the file last
+/// held them, and the gauges the file holds after this second. An absent gauge leaves the held
+/// value as it was.
+fn gauges_stored(
+    usage: &Usage<PROCESS_READINGS>,
+    prior: Gauges,
+) -> (Usage<PROCESS_READINGS>, Gauges) {
+    let mut stored = *usage;
+    let mut next = prior;
+    for gauge in 0..PROCESS_GAUGES {
+        let reading = PROCESS_GAUGE_FIRST + gauge;
+        if usage.has(reading) {
+            let value = usage.values[reading];
+            if prior.known & (1 << gauge) != 0 {
+                stored.values[reading] = value.wrapping_sub(prior.values[gauge]);
+            }
+            next.values[gauge] = value;
+            next.known |= 1 << gauge;
+        }
+    }
+    (stored, next)
+}
+
+/// Encodes a row's readings: the state byte, then, unless every reading is present and zero,
+/// the presence bits, each present value, counters before `counters_end` unsigned and the rest
+/// signed, and each absent reading's reason.
+fn usage_encode<const READINGS: usize>(
+    usage: &Usage<READINGS>,
+    counters_end: usize,
+    attribution: u8,
+    writer: &mut Writer<'_>,
+) -> Result<(), crate::Refusal> {
+    assert!(attribution <= STATE_ATTRIBUTION);
+    let all = (1_u32 << READINGS) - 1;
+    if usage.present == all && usage.values.iter().all(|&value| value == 0) {
+        return writer.byte(attribution | STATE_IDLE);
+    }
+    writer.byte(attribution)?;
+    writer.unsigned(u64::from(usage.present))?;
+    for reading in 0..READINGS {
+        if usage.has(reading) {
+            let value = usage.values[reading];
+            if reading < counters_end {
+                assert!(value >= 0, "a counter's change is never negative");
+                writer.unsigned(value.cast_unsigned())?;
+            } else {
+                writer.signed(value)?;
+            }
+        }
+    }
+    for reading in 0..READINGS {
+        if !usage.has(reading) {
+            let absence = usage.absences[reading];
+            assert!(absence.is_some(), "an absent reading has its reason");
+            writer.byte(absence.map_or(0, crate::second::Absence::code))?;
+        }
+    }
+    Ok(())
+}
+
+fn tick_encode(second: &Second, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    let tick = second.tick;
+    writer.byte(ITEM_TICK)?;
+    writer.unsigned(tick.tick)?;
+    writer.unsigned(tick.wall_ns)?;
+    writer.unsigned(tick.continuous_ns)?;
+    writer.unsigned(tick.awake_ns)?;
+    match tick.elapsed_ns {
+        Some(elapsed) => {
+            writer.byte(1)?;
+            writer.unsigned(elapsed)?;
+        }
+        None => writer.byte(0)?,
+    }
+    writer.byte(tick.sources)
+}
+
+fn series_encode(series: Series, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    writer.unsigned(u64::from(series.reading))?;
+    writer.unsigned(u64::from(series.instance))
+}
+
+fn name_encode(name: &[u8], writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    assert!(name.len() <= NAME_BYTES_MAX);
+    writer.unsigned(u64::try_from(name.len()).unwrap_or(u64::MAX))?;
+    writer.bytes(name)
+}
+
+fn series_key(series: Series) -> u64 {
+    (u64::from(series.reading) << 32) | u64::from(series.instance)
+}
+
+/// A program's reference in a process item: zero for a program left out, else its number plus
+/// one.
+fn program_reference(program: u32) -> u64 {
+    if program == PROGRAM_LEFT_OUT {
+        0
+    } else {
+        u64::from(program) + 1
+    }
+}
+
+fn program_bytes(program: Program<'_>) -> usize {
+    program.executable_name.len() + program.app_path.map_or(0, <[u8]>::len)
+}
+
+fn entry_index(entry: u32) -> usize {
+    let index = usize::try_from(entry).unwrap_or(usize::MAX);
+    assert!(
+        index < RUN_PROGRAMS_MAX,
+        "a run dictionary entry is within its bound"
+    );
+    index
+}
+
+pub(crate) fn file_index(number: u32) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
+}
