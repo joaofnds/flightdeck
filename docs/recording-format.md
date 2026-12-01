@@ -2,25 +2,27 @@
 
 This is the format the recording process will write, and every reader will decode, once the
 recording moves to plain files. That move takes away the persister, the shared-memory ring and the
-Store. The recording process is the `collector` binary. It appends each second to the open minute's
-file, turns each minute into a minute file, and builds an hour file for each ended hour. The app
-and File > Open Recording read the same files. Until the switch, the app records as
+Store. The recording process is the `collector` binary. It appends each second to the open file,
+turns each minute into a minute file, and builds an hour file for each ended hour. The app and
+File > Open Recording read the same files. Until the switch, the app records as
 [collector.md](collector.md) describes, and nothing reads these files.
 
 Each choice gives its reason. A figure marked *measured* says where and when it was measured. A
-figure marked *computed* is arithmetic from the fields the collector reads today, and the
-measurements of the recording process replace it.
+figure marked *computed* is arithmetic from the fields the collector reads today, and one marked
+*estimated* also rests on a speed nobody has measured here. The measurements of the recording
+process replace all of them.
 
 ## Terms
 
 - **Minute file:** one run's part of one wall minute, sealed and immutable. Today's glossary
   calls the saved unit a sealed minute, "a window of 60 elapsed seconds of a collector run". A
-  minute file is a different unit, so the glossary entry changes at the switch, when today's
+  minute file is a different unit, so that glossary entry changes at the switch, when today's
   recording goes.
 - **Hour file:** the summaries of one ended wall hour, across every run that read it.
-- **Open file:** the file the process appends the current minute's seconds to.
+- **Open file:** a file the process appends seconds to, which a seal turns into a minute file.
 - **Run:** one start of the recording process, named by 128 random bits, as today's runs are.
-- **Part:** the number of a run's file for one wall minute, from 0.
+- **Part:** a number that grows by one with every file a run opens, from 0. A run never uses a
+  part twice, so no two files of a run share a name, whatever the wall clock does.
 - **Retained stamp:** a file's place on the retention clock, under Retention.
 
 ## Where the files live
@@ -28,12 +30,15 @@ measurements of the recording process replace it.
 ```
 ~/Library/Application Support/Flightdeck/recording/          mode 700
     lock                                                      mode 600, held with flock
+    period                                                    mode 600, the retention period
     clock                                                     mode 600, the retention clock
+    reserve                                                   mode 600, 1 MiB kept for deletes
     open/                                                     mode 700
-        13-05Z-<run>-0.open                                   the open file of 13:05
-        .13-04Z-<run>-0-<stamp>.minute.tmp                    a seal under way
+        13-05Z-<run>-7.open                                   an open file
+        .13-04Z-<run>-6-<stamp>.minute.tmp                    a seal under way
+        .12Z-<stamp>.hour.tmp                                 an hour build under way
     2026-12-01/                                               mode 700, one directory a UTC day
-        13-04Z-<run>-0-<stamp>.minute                         a minute file, mode 600
+        13-04Z-<run>-6-<stamp>.minute                         a minute file, mode 600
         12Z-<stamp>.hour                                      an hour file, mode 600
 ```
 
@@ -41,9 +46,9 @@ measurements of the recording process replace it.
   change. The wall time in a name places a file on charts and in directories, and never decides
   its age.
 - **One directory a UTC day.** A range lists only the days it covers. At the ten-year retention
-  the settings allow, a single directory would hold 5.3 million files.
-- **`<run>`** is 32 lowercase hexadecimal digits. **`<stamp>`** is the retained stamp in whole
-  seconds, in decimal. The open file's name has no stamp, since it is not final.
+  the settings allow, one directory would hold 5.3 million files.
+- **`<run>`** is 32 lowercase hexadecimal digits, **`<part>`** and **`<stamp>`** are decimal. The
+  stamp is in whole seconds. An open file's name has no stamp, since it is not final.
 - **Open and temporary files live in `open/`.** A start then finds a crash's leftovers by listing
   one directory. A rename from `open/` into a day directory stays on one volume, so it is atomic.
 - **Modes.** Directories are made with mode 700 and files with mode 600, with
@@ -54,15 +59,38 @@ measurements of the recording process replace it.
   anything else. A refusal stops it with the reason "another recording process holds the lock".
   The kernel drops the lock when the process exits, by a crash too, so the file is never deleted
   and never read.
+- **The period** is the retention period in seconds, as decimal text, as today's
+  `retention/period` holds it (`persistence/src/retention.rs`), between 60 seconds and ten years.
+  The app writes it and the process reads it at each seal.
+- **The reserve** is 1 MiB that the process deletes when a delete fails for want of space, and
+  makes again once space comes back. Today's retention keeps the same reserve, since APFS refused
+  the file and rename a removal needs with less than 256 KiB free.
+
+### Listing directories
+
+Every listing has a bound, so a damaged or crafted recording cannot make a reader or the process
+list without end.
+
+| Listing | Bound |
+|---|---|
+| Day directories in a recording | 4,096 |
+| Entries in a day directory | 65,536 |
+| Entries in `open/` | 4,096 |
+
+- The process lists with `getdirentries` into a 64 KiB buffer taken at startup, one batch at a
+  time, and keeps no names beyond the batch it works on. Day names it must order are kept in a
+  startup table of 4,096 dates. A listing that passes its bound is reported, and the process works
+  on the entries it has read.
+- A reader stops at the bound, reports it, and draws what lies past it as a gap.
+- A name that does not parse is skipped by readers and left alone by the process.
 
 ## What one second holds
 
-Each tick reads what today's collector reads, with its readers unchanged. One second's record
-holds:
+Each tick reads what today's collector reads, with its readers unchanged. One second holds:
 
 - **The tick:** its tick number in the run, which counts missed ticks too, so a gap in the numbers
-  is a missed tick; its wall, continuous and awake clocks; **its elapsed continuous nanoseconds
-  since the previous tick of its run**, absent for a run's first tick and after a missed tick; and
+  is a missed tick; its wall, continuous and awake clocks; its elapsed continuous nanoseconds
+  since the previous tick of its run, absent for a run's first tick and after a missed tick; and
   which sources it read (IOReport, SMC, the battery every 60 s, the disks, the system readings).
 - **The whole Mac:** each CPU's clock ticks in each state, each core's and the GPU's time in each
   frequency state, the memory readings, each network interface's counters, each physical disk's
@@ -70,17 +98,19 @@ holds:
   files and thermal pressure.
 - **Each process the tick read, live or exited during the tick:**
   - its index in the file's process table;
-  - **its usage state:** read, refused, gone, or the reason the rule withheld its change (another
-    creation under the pid, no baseline, a counter that went back, an overflow, an exit whose
-    final usage is not known);
-  - **its App attribution, stored apart:** none, or the reason no App takes its change, such as an
-    exec. Across an exec `derive_process` (`model/src/apps.rs`) keeps the process's own change
-    known and withholds only its App's share, so one state could not carry both;
-  - its readings: CPU time (user and system), energy, instructions, super-core instructions,
-    cycles, idle and interrupt wakeups, page-ins, disk bytes read and written, faults, context
-    switches, Mach and Unix system calls, resident memory, memory footprint and threads.
+  - **its readings, each with its own presence:** CPU time (user and system), energy,
+    instructions, super-core instructions, cycles, idle and interrupt wakeups, page-ins, disk bytes
+    read and written, faults, context switches, Mach and Unix system calls, resident memory,
+    memory footprint and threads. A bitmap says which readings are present, and each absent one
+    has its reason: refused, gone, another creation under the pid, no baseline, a counter that went
+    back, an overflow, an exit whose final usage is not known. The App rule withholds each counter
+    on its own (`derive_deltas` in `model/src/apps.rs`), so a process can have a known CPU change
+    beside a wakeups counter that went back;
+  - **its App attribution:** none, or the reason no App takes its changes, such as an exec. Across
+    an exec `derive_process` keeps the process's own changes known and withholds only its App's
+    share, so the attribution is stored apart from the readings.
 - **Each resource coalition the tick read:** its index in the file's coalition table and its
-  totals.
+  totals, with presence and reasons as for processes.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
   coalition and how it was noticed, and the events the tracker dropped, by kind.
 - **The counts** of processes refused and gone.
@@ -89,12 +119,17 @@ holds:
 needs no tick before it in another file. The collector derives each change with the App rule of
 `model/src/apps.rs`, extended to every counter, so the rules that withhold a change live in one
 place. Today that rule runs in the persister and the viewer. A withheld change is stored as its
-reason, never as a zero. The first tick of a run has no elapsed time and every counter is "no
-baseline". Its gauges are stored as read.
+reason, never as a zero. The first tick of a run has no elapsed time, every counter is "no
+baseline", and its gauges are stored as read.
+
+**Per-process GPU time is not recorded.** The GPU driver names each client only by a process ID,
+which cannot say which process created it after the ID is reused, so the collector keeps it
+unavailable (`collector/src/collector.rs`, `prepare_process_gpu`). Recording it later is a new
+column, under Versions.
 
 **Reading one second.** In a minute file a hold decodes the columns of that one file that its page
 shows. In the open file, gauges are stored as changes within the file, so a hold replays the file
-up to its record. Neither reads another file.
+up to its second. Neither reads another file.
 
 **Never stored:** a made-up value. A failed source leaves its readings absent for that second, and
 an absent reading is a gap on the chart.
@@ -102,21 +137,20 @@ an absent reading is a gap on the chart.
 ### Identity, written once a file
 
 A process's identity (pid, the kernel's unique id, pid version and program) is written once in
-each file, the first time a record names the process. Each second names it by its index in the
-file's table. The same holds for programs (executable name and the path of the outermost `.app`
-bundle), coalitions, network interfaces, physical disks and frequency states. The machine's facts
-(model, chip, architecture, core counts, memory size, the names of its core clusters and the boot's
-wall time) are written once, in the header. An exec changes the pid version, so the process after
-an exec is a new entry.
+each file, in the first second that names the process, ahead of that second's process rows. Each
+second names it by its index in the file's table. The same holds for programs (executable name and
+the path of the outermost `.app` bundle), coalitions, network interfaces, physical disks and
+frequency states. The machine's facts (model, chip, architecture, core counts, memory size, the
+names of its core clusters and the boot's wall time) are written once, in the header. An exec
+changes the pid version, so the process after an exec is a new entry.
 
 ### Two ticks in one wall second
 
 Today's viewer keeps both: "Two ticks can fall in one wall second, so only a later wall second is a
 set back" (`viewer/src/store/cohorts.rs`, `viewer/src/store/block.rs`). The files follow the same
-rule. A file may hold two records of one wall second, kept in tick order, and the tick number tells
-them apart. A run opens a new part only when the wall clock goes back to an earlier wall second
-than its last record's. A file holds at most 120 records, twice a minute's ticks, and a run that
-reaches it opens a new part.
+rule. A file may hold two seconds of one wall second, kept in tick order, and the tick number tells
+them apart. A run opens a new file, with the next part, when the wall clock goes back to an earlier
+wall second than its last second's, and at every bound under Bounds and what the writer does.
 
 A reading is named by its wall second, run, part and tick number, and every tie in this document
 is broken in that order: earliest wall second, then the run whose 128 bits sort first, then the
@@ -124,29 +158,25 @@ lowest part, then the lowest tick number.
 
 ## The open file
 
-The process appends each second to `open/<minute>-<run>-<part>.open` as one record:
+The process appends each second to `open/<minute>-<run>-<part>.open` as one or more records:
 
 ```
 length       u32 little-endian, the bytes after these 8
 crc32c       u32 little-endian, of the bytes after it
-kind         u8
-raw_length   u32 little-endian, the payload's decompressed length
-payload      zstd frame (kinds 1 to 8) of raw_length bytes
+kind         u8: 1 header, 2 piece of a second
+piece        u8: the piece's number in its second, and whether it is the last
+raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
+payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-| Kind | Record |
-|---|---|
-| 1 | Header: magic `FDOPEN01`, version, run, part, minute, boot, retention offset, machine facts |
-| 2 | Program |
-| 3 | Process |
-| 4 | Coalition |
-| 5 | Network interface |
-| 6 | Physical disk |
-| 7 | Frequency state |
-| 8 | Second |
-
-- The header is the first record. An identity record comes before the second that first names
-  it, so every index a second uses is already in the file.
+- The header record comes first: magic `FDOPEN01`, format version, run, part, wall minute, boot,
+  the run's retention offset and the machine's facts.
+- **A second is one or more pieces.** The process encodes a second, its new identities first, into
+  pieces of at most 256 KiB raw, and compresses each with `ZSTD_compress2` at level 1, which
+  writes the content size into the frame. Each piece is a whole record, so the process writes it
+  with one `write` once it is complete, and a decoder decompresses one piece at a time into a
+  256 KiB buffer.
+- A second whose last piece is missing is torn, and so is every second after it.
 - **Integers are LEB128 varints**, signed ones zigzagged. An idle process's changes are zero, and
   fixed 8-byte fields would make most of the record zeros.
 - **A process whose changes are all zero and whose gauges did not move** is its index and one state
@@ -155,23 +185,17 @@ payload      zstd frame (kinds 1 to 8) of raw_length bytes
   day showed 54 of 994 with idle wakeups and 43 of 994 with CPU in one second. The sizes below
   assume a quarter of processes change at rest, which these counts suggest is high.
 - **Gauges** (resident memory, footprint, threads) are stored as their change since the same
-  process's previous record in the file, and as read where the file first names the process.
-- **The payload is compressed** with zstd at level 1, streamed in 256 KiB pieces. The process
-  writes a zeroed length and CRC first, appends the compressed pieces as they come, and then
-  writes the length and CRC in place. A record whose length and CRC are not yet written reads as
-  torn. The computed uncompressed writes below reach the 4 GiB budget at 2,163 processes under a
-  heavy build, the most processes recording-research.md saw in a week. Level 1 takes well under a
-  millisecond for a second's record, by inference from its speed of hundreds of megabytes a
-  second, not measured here.
-- **Recovery** reads record by record and stops at the first that fails: a length past the file's
-  end or past 17 MiB, a CRC that differs, a `raw_length` over 16 MiB, a payload that does not
-  decompress to exactly `raw_length` bytes, or one that does not decode. Everything before it is
-  whole.
+  process's previous second in the file, and as read where the file first names the process.
+- **Recovery** reads record by record and stops at the first that fails: a length shorter than its
+  header and kind, or past the file's end, or past 257 KiB; a CRC that differs; a kind it does not
+  know; a payload without the zstd frame magic; a frame whose content size is not `raw_length`;
+  `raw_length` over 256 KiB; a payload that does not decompress to exactly `raw_length` bytes; or
+  one that does not decode. Everything before it is whole.
 
 ### When a write fails
 
 - **A short write or a failed write** (`ENOSPC`, `EIO`) leaves a torn record. The process
-  truncates the open file back to the end of its last whole record, with `ftruncate`, before it
+  truncates the open file back to the end of its last whole second, with `ftruncate`, before it
   appends again, so nothing after the tear is lost to recovery. That second is a gap.
 - **A full disk** ends no process. It stops appending, and its seconds are a gap. The process
   reports that the recording is paused, checks the free space each minute, and resumes on its own.
@@ -180,61 +204,79 @@ payload      zstd frame (kinds 1 to 8) of raw_length bytes
 
 ```
 prefix      64 bytes: magic FDMINUT1, format version, header length, header CRC32C
-header      run, part, wall minute, boot, retained stamp, machine facts, record count,
+header      run, part, wall minute, boot, retained stamp, machine facts, second count,
+            the record count and interval elapsed sum of each ten-second span and of the minute,
             and the column directory
 columns     each a zstd frame, or raw bytes where it is under 64 bytes
 ```
 
 Each entry of the column directory is 32 bytes: the column's id (what it holds and for which
 instance, such as CPU 7's user ticks), encoding, value count, offset, stored length, decompressed
-length, and the CRC32C of its stored bytes. Entries are sorted by id, and ids put the columns one
-chart reads next to each other, so a reader merges them into one read.
+length, and the CRC32C of its stored bytes. Entries are sorted by id, each id once, and ids put the
+columns one page reads next to each other, so a reader merges them into one read.
 
 **The columns:**
-- The records: each record's offset in the minute (0 to 59, never decreasing), tick number,
+- The seconds: each second's offset in the minute (0 to 59, never decreasing), tick number,
   clocks, elapsed time and sources read.
 - One column per whole-Mac reading and instance, such as CPU 7's user ticks. A core's frequency
-  states are one column for the core. *Computed:* about 400 columns on this Mac's 18 CPUs and 34
-  interfaces, a directory of about 13 KB.
+  states are one column for the core.
 - The identity tables, each a column with its own CRC: processes, programs, coalitions,
-  interfaces, disks, frequency states, and the App and process group tables.
-- Per process: an occurrence column, which gives each process's count of records, and one column
-  per reading with each process's values for the minute together, sorted by process and then by
-  record. *Measured* in recording-research.md, Compression: data sorted by process first
-  compressed 1.9 to 7.8 times better than data sorted by time first.
-- The same for coalitions, and the minute's events.
+  interfaces, disks, frequency states, and the App and process group tables sorted by key.
+- **Per process:** a presence column holding, for each process in table order, a bitmap over the
+  file's seconds (at most 120 bits), so each value lands at its second; then one column per
+  reading, with each process's values for the minute together, sorted by process and then by
+  second; then a presence bitmap and a reason column for each reading's absent values. *Measured*
+  in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
+  better than data sorted by time first.
+- The same for coalitions.
+- The events, each with the index of its second.
 - The six ten-second summaries, under Summaries.
 
-**Reading one series** is one read of the first 16 KiB, which holds the prefix and a directory of
-this size, a second read only where the header is longer, then one read of the column, checked
-against its CRC32C before it is decompressed. A chart of an App over its newest sixteen minutes
-reads, from each minute file, the program and process tables, the occurrence column and the one
-reading's column, and sums each second by App.
+*Computed* on this Mac's 18 CPUs and 42 interfaces: about 550 whole-Mac columns, about 60 process,
+coalition, event and identity columns, and about 270 summary columns, a directory of about 28 KB.
+
+**Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
+this size, a second read only where the header is longer, then one read of the columns a page
+needs, checked against their CRC32C before they are decompressed. A chart of an App over its newest
+sixteen minutes reads, from each minute file, the program and process tables, the presence column
+and the one reading's columns, and sums each second by App.
 
 **Readers group processes into Apps.** The file stores no per-second App totals. One function in
-the format's crate groups a minute's process column, for the seal's summaries and for every reader,
-so the knowledge lives once.
+the format's crate groups a minute's process columns, for the seal's summaries and for every
+reader, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
-stored as its IEEE bits. A reading that can be absent has a presence bitmap ahead of its values.
-Columns are zstd frames at level 3, except one under 64 bytes, which is stored raw.
+stored as its IEEE bits. Columns are zstd frames at level 3, made with `ZSTD_compress2`, except one
+under 64 bytes, which is stored raw.
 
 ## The hour file
 
 ```
 prefix      64 bytes: magic FDHOURF1, format version, header length, header CRC32C
-header      wall hour, retained stamp, record count of each span, the column directory
+header      wall hour, retained stamp, the record count and interval elapsed sum of each of the
+            360 ten-second spans and 60 minutes, the counts of Apps, process groups and minute
+            files left out, and the column directory
 columns     as in a minute file
 ```
 
 An hour file holds an ended wall hour's 360 ten-second and 60 minute summaries for the whole Mac,
 its Apps and its process groups, across every run that read the hour. Its run table and its App and
-process group tables are columns with their own CRC, like every other. The run of a kept reading is
-an index into its run table. An App summary column holds one measure of one minute's six spans, so
-a column stays small to build, and a reader of a measure reads the hour's 60 columns of it, which
-lie next to each other, in one read.
+process group tables are columns with their own CRC. The run of a kept reading is an index into
+its run table.
 
-**Which hours get a file.** An hour file exists only for an ended hour, one whose wall hour is
+**Column order**, so a page's columns lie together and one read takes them:
+1. the run table;
+2. for each resolution, minute first and then ten-second, the whole-Mac series of each page in the
+   pages' order, then the App table, the App measures in the order CPU, memory, disk, power, then
+   the other measures, then the same for process groups.
+
+The Overview's four App measures are the first four of a resolution, so a 30-day Overview reads its
+App table and four measures in one read. A page that draws one measure reads the App table and that
+measure, which lie at most four columns apart. Each App measure is one column per resolution: the
+minute column holds the hour's 60 minute summaries of every App, and the ten-second column its 360
+ten-second summaries, rows sorted by App and then by span.
+
+**Which hours get a file.** An hour file exists only for an ended hour: one whose wall hour is
 before the current one and that holds no open file.
 - At start, and at every seal, the process finds ended hours, within the retention period, that
   have minute files and no hour file, and writes them, at most one a seal. The start finds them by
@@ -248,52 +290,78 @@ before the current one and that holds no open file.
 - No hour file is written for the current hour. When the wall clock goes back into an hour that
   has a file, the first minute sealed there deletes it, and it is written again once that hour has
   ended.
-- A rebuilt hour file has a new retained stamp, so a new name. The new file is renamed in before
-  the old is deleted, and a start that finds two files of one hour keeps the one with the larger
-  stamp.
+- A wall clock that went back can leave an ended hour in an older day directory that the start's
+  newest-first search does not reach. Readers then read that hour from its minute files until they
+  expire.
+
+**Building one.** The build reads at most 120 minute files of the hour. Each that fails its checks,
+and each past the 120th, is left out, and the hour file counts the minutes left out, so a page can
+say so. A build never stalls the list: a failed build is retried at the next two seals, then
+reported, dropped from the list, and left to the minute files.
+
+It works in two passes, one column of one minute file at a time:
+1. it reads each minute file's App and process group tables and ranking measures, merges them by
+   key into the hour's union, and chooses the rows it keeps;
+2. for each measure and resolution, it reads that column from each minute file, merges it into the
+   kept rows, and writes the hour's column.
+
+It writes the hour file under `open/.<hour>Z-<stamp>.hour.tmp`, then `F_FULLFSYNC`, rename into the
+day directory, and a sync of that directory, as a seal does. A rebuilt hour file has a new stamp,
+so a new name. The new file is renamed in before the old is deleted.
 
 **The tables' rows are capped.** An hour keeps at most 4,096 Apps and 4,096 process groups. Where
 the hour names more, it keeps the union of the top 1,024 of each by each ranked measure: CPU by
-mean, memory by highest, power by mean and disk by mean. It records how many it left out, so a page
-can say so. An App among the top by its highest memory is never left out for low CPU.
+mean, memory by highest, power by mean and disk by mean, and counts the rest as left out. An App
+among the top by highest memory is never left out for low CPU. The union the build merges from is
+bounded at 32,768 keys and 4 MiB of names. A key past it is left out and counted. The hour's worst
+case, 120 minute files of 16,384 Apps each, could name nearly two million keys and 480 MiB of
+names, which no build within the memory cap could hold. An App running for the hour appears in
+every minute, so the union passes 32,768 only where an hour starts that many distinct programs.
 
 ## Summaries
 
 A summary is written once, when its file is sealed. It covers a wall ten seconds or a wall minute.
 
 **A summary is of the reading a chart draws.** A gauge is its value. A counter is its rate, its
-change over the record's elapsed time. A quantity made of several counters, such as a CPU's busy
+change over the second's elapsed time. A quantity made of several counters, such as a CPU's busy
 share from its four tick counts, is its own summary series. The format's crate lists every summary
-series beside the one function that computes it from a record.
+series beside the one function that computes it from a second.
 
 **Integers until a read.** A summary keeps integers in each counter's own unit: a change and an
 elapsed time in nanoseconds, or a numerator and denominator such as busy ticks and all ticks. Two
 rates compare exactly by cross-multiplying in 128 bits. Sums of integers merge to the same value in
-any order, across runs and up into an hour. A float reading (watts, degrees) is kept as the bits
-it was read with. A reader makes the f64 it draws, so a summary's highest and a hold of the reading
-it kept give the same value.
+any order, across runs and up into an hour. A float reading (watts, degrees) keeps the bits it was
+read with. A reader makes the f64 it draws, so a summary's highest and a hold of the reading it kept
+give the same value.
 
 **For each whole-Mac series, including each CPU and each core:**
-- the first reading, the earliest by the tie-break order above;
+- the first reading: the earliest second of the span that has the reading, by the tie-break order
+  above. For a counter that is the earliest second with an elapsed time, since a second without
+  one has no rate. A span with no such second has no first reading;
 - the highest reading, the earliest by that order where two are equal;
 - the name of the highest reading: its wall second's offset in the span, its run, part and tick
   number.
 
+**Each span's denominators belong to the file.** Each file keeps, for each ten-second span and
+each minute, the count of seconds it holds and the sum of their elapsed times, for the seconds that
+have one. A merge adds every file's span counts and sums. So an App with no row in a file adds
+nothing to its own sums but still takes that file's counts and elapsed time into its denominator,
+which is the rule's "an App with no process adds zero".
+
 **For each App and each process group, and each measure** (CPU, power, disk read, disk written,
 disk read and written, idle wakeups, page-ins, resident memory, memory footprint, threads):
-- **A counter measure** keeps the sum of the App's changes and the sum of the elapsed times of the
-  records with an interval for that App: records that have an elapsed time, where the App has no
-  process (it adds zero change) or has a member whose change is known. A record with no interval,
-  such as a run's first tick or the tick after a missed tick, counts in neither sum, and so does a
-  record where every member's change is withheld. The mean is the change sum over the elapsed sum.
-- **A gauge measure** keeps the sum of the App's values and the count of records where it was read:
-  every record held, where an App with no process adds zero, and none where every member's reading
-  is missing. The mean is the sum over the count.
-- the highest per-record value, as a change and an elapsed time or as a value, and its name, by the
-  same tie-break.
+- **a counter measure** keeps the sum of the App's changes, and the elapsed time of the span's
+  seconds in which every member's change was withheld. The mean is the change sum over the span's
+  elapsed sum less that withheld time. A second with no elapsed time, such as a run's first tick or
+  the tick after a missed tick, is in neither sum;
+- **a gauge measure** keeps the sum of the App's values, and the count of the span's seconds in
+  which no member's reading was read. The mean is the value sum over the span's second count less
+  that count;
+- the highest per-second value, as a change and an elapsed time or as a value, and its name, by
+  the same tie-break;
 - the count of members whose change was not known, so a page can say a value is partial.
 
-**Across runs.** A minute file holds its own run's part, an hour file merges every part of the
+**Across runs.** A minute file holds its own run's part, an hour file merges every file of the
 hour, and a reader of the current hour merges the minute files of one wall minute with the same
 merge. The highest is the highest of every run, and its name gives run, part and tick number, so a
 hold reaches the exact reading, as the glossary's Peak requires.
@@ -303,65 +371,69 @@ bundle (`AppKey`, `model/src/programs.rs`). A process group is keyed by its App'
 executable's name. A merge matches rows by those bytes, so one App keeps one key across runs,
 minutes and boots.
 
-**Adding a series changes no version.** A new summary series or reading, such as each process's
-network bytes, gets a new column id, and a file without the column reads as a gap for it. A format
-version changes only when an existing column changes meaning. It costs every earlier file, which
-readers then refuse as a gap, until those files age out of the retention period, since earlier
-recordings need not be read (owner, 2026-11-02).
+## Versions
+
+A new summary series or reading, such as each process's network bytes or its GPU time, gets a new
+column id, and a file without the column reads as a gap for it. So adding one changes no version.
+A format version changes only when an existing column changes meaning. It costs every earlier file,
+which readers then refuse as a gap, until those files age out of the retention period, since
+earlier recordings need not be read (owner, 2026-11-02).
 
 ## Which file a reader takes
 
-- A minute file replaces the open file of the same minute, run and part. Between a seal's rename
-  and its deletion of the open file both exist, and the reader counts the minute file only.
-- The current hour, and any ended hour that has no hour file yet, are read from minute files.
-- For a range that reads summaries, an hour file replaces its hour's minute files.
-- The seconds of the newest sixteen minutes are read from minute files and the open file.
+- **Order of listing.** A reader lists `open/` first and the day directories after. A seal renames
+  the minute file into its day directory before it deletes the open file, so a minute is in at
+  least one of the two listings.
+- **A file gone when opened.** A listed file that is gone when the reader opens it (`ENOENT`) was
+  sealed, rebuilt or deleted after the listing, so the reader lists again, at most three times,
+  and never draws it as a gap.
+- **Open files.** Every open file counts, each told apart by its run and part: the current one, one
+  whose seal failed, and a dead run's leftover. A minute file replaces the open file of the same
+  minute, run and part.
+- **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
+  files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
+  hour files of one hour, a reader takes the one with the larger stamp.
+- The seconds of the newest sixteen minutes are read from minute files and open files.
 - A file whose retained stamp is past the retention period is never read, though retention may not
   have deleted it yet.
 
-## Sizes
+## Bounds and what the writer does at each
 
-*Measured* on 2026-12-01 over the newest 120 sealed windows of today's recording, at 977
-processes: 490,473 bytes a minute, 0.71 GB a day. Processes take 292,760 bytes a minute,
-coalitions 101,044, core states 42,867, ticks 23,947, CPUs 10,927, memory 8,979, interfaces 6,281,
-GPU states 2,204 and fans 1,464. Events add 47 KB a minute, 0.068 GB a day. Those windows are
-Parquet with zstd at level 3 over one minute, which recording-research.md measured at 0.24 bytes
-a value for all 18 process columns, against 0.19 for five minutes and 0.49 for ten seconds.
+Every bound is a constant of the format. A decoder refuses a file past one. The writer never writes
+past one: it opens a new file with the next part, or it leaves something out and counts it.
 
-The minute files hold the same readings at the same window, so the estimate takes today's bytes
-for them. Counters stored as changes compressed to 0.218 bytes a value in recording-research.md
-against 0.316 without, so the readings may come out smaller, which the measurements settle.
+| Value | Bound | What the writer does |
+|---|---|---|
+| An open file's record, stored | 257 KiB | A second is cut into pieces of 256 KiB raw. |
+| A piece's `raw_length` | 256 KiB | As above. |
+| A header | 1 MiB | Follows from the bounds below. |
+| Columns in a directory | 30,000 | Follows from the bounds below. |
+| A column's stored or decompressed bytes | 32 MiB | Follows from the bounds below. |
+| A column's value count | 2,097,152 | Follows from the bounds below. |
+| Seconds in a file | 120 | A new part when a file holds 120. |
+| Process rows in a minute file, over all its seconds | 131,072 | A new part before passing it. |
+| Coalition rows in a minute file, the same | 131,072 | The same. |
+| Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
+| Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
+| Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
+| Apps and process groups in an hour file | 4,096 each | The top rows kept, the rest counted. |
+| Minute files an hour build reads | 120 | The rest counted as left-out minutes. |
+| Runs in an hour file | 1,024 | The minute files of further runs counted as left-out minutes. |
+| CPUs and cores | 1,024 | The system has fewer. |
+| Frequency states of a core or the GPU | 64 | `ACTIVE_STATES_MAX` of the IOReport reader. |
+| Network interfaces | 1,024 | The interfaces past it are left out and counted. |
+| Physical disks | 16 | `DISKS_MAX` of the disk reader. |
+| Fans | 10 | `FANS_MAX` of the SMC reader. |
+| A name or a path | 4,095 bytes | The program path bound of `collector/src/ring/identity.rs`. |
+| A varint | 10 bytes, within its type's range | |
 
-*Computed* at 977 processes:
+\* A single second that names more programs than a fresh file holds leaves its further programs
+out, and their processes count as ungrouped.
 
-| Part | A day at rest |
-|---|---|
-| Readings and events, as today's windows | 0.78 GB |
-| Identity tables, about 1,000 processes and 400 programs a file | 0.02 GB |
-| Ten-second summaries in the minute files | 0.12 GB |
-| Hour files | 0.14 GB |
-| Total | 1.06 GB |
-
-The summaries assume about 300 Apps and 450 process groups, ten measures each, with about 50 Apps
-active. An active App's row is about 14 bytes compressed and an idle one's about 1.
-
-**A heavy build** is not measured. As an upper bound, if every process changed every second, its
-uncompressed process record would be about 28 KB a second, and compressing it only 1.5 times would
-make the process columns alone 1.6 GB a day. So the 1.5 GB budget holds at rest with about a third
-to spare, and a day of heavy builds at that bound passes it. The measurements of the recording
-process record an hour of a heavy build to settle it. None of the decision's listed levers shrinks
-the files: a day file, reading costly sources less often, and appending every few seconds each
-answer another target. The lever inside the format is a longer sealed span, since five-minute
-windows measured 0.19 bytes a value against 0.24, about a fifth smaller. It would change the
-minute file, so it is the owner's decision if the measurement calls for it.
-
-**Writes a day.** A second's uncompressed record is about 17.5 KB at rest and 33 KB under a heavy
-build (*computed*: about 46 bytes for a process that changed, 2 for one that did not, and 4.5 KB
-for coalitions and the whole Mac). That is 1.5 to 2.8 GB a day uncompressed. Compressed at an
-assumed three times, it is 0.5 to 0.95 GB, plus the 1.06 GB of files sealed at rest, about 1.6 to
-2.9 GB a day against the 4 GiB budget. *Measured* on 2026-12-01 over 120 s of this Mac's samples:
-fixed-width records of 1,000 processes came to 47 KiB a second, 3.9 GiB a day, so fixed widths
-alone would miss the budget.
+A tick holds at most 12,000 live processes on this Mac (`kern.maxproc`) and 16,384 events, 28,384
+rows, so one second always fits a new file. *Computed:* 1,000 processes fill 60,000 process rows a
+minute, and 1,000 forks a second, each seen in one or two seconds, add about 90,000, so a minute
+under that load opens a new part about every 50 seconds.
 
 ## Every read checks its bytes and bounds
 
@@ -371,54 +443,35 @@ and reads with `pread` into buffers it owns, never through `mmap`, so a FIFO can
 file truncated or failing under it gives an error instead of SIGBUS. A day directory is opened the
 same way with `O_DIRECTORY`. Every arithmetic step on a value from a file is checked.
 
-**The bounds, each a constant of the format:**
-
-| Value | Bound |
-|---|---|
-| An open file's record, stored | 17 MiB |
-| A record's `raw_length` | 16 MiB |
-| A header | 1 MiB |
-| Columns in a directory | 30,000 |
-| A column's stored or decompressed bytes | 32 MiB |
-| A column's value count | 2,097,152 |
-| Records in a file | 120 |
-| Processes, and process-records, in a minute file | 262,144 |
-| Coalitions in a minute file | 262,144 |
-| Programs in a minute file | 16,384, and 4 MiB of names |
-| Apps and process groups in a minute file | 16,384 each |
-| Apps and process groups in an hour file | 4,096 each |
-| Runs in an hour file | 1,024 |
-| CPUs and cores | 1,024 |
-| Frequency states of a core or the GPU | 64 |
-| Network interfaces | 1,024 |
-| Physical disks | 16 |
-| Fans | 10 |
-| A name or a path | 4,095 bytes, the program path bound of `collector/src/ring/identity.rs` |
-| A varint | 10 bytes, within its type's range |
-
-**The checks, before any value is used:**
+It checks, before any value is used:
 - the magic, a format version it knows, and the header's length against the prefix, the file's
   size and its bound;
 - the header's CRC32C, then each column's CRC32C before it is decompressed;
-- the wall minute or hour and the stamp in the header against the file's name;
+- the run, part, wall minute or hour, and stamp in the header against the file's name, so a copy
+  under another name is refused rather than counted twice;
+- the directory's ids in strictly increasing order, so no id appears twice;
 - every column's offset and length against the header's end and the file's size, with no two
   columns overlapping;
 - every decompressed length against its bound and against the value count times the widest value of
   its encoding;
+- **the zstd frame's magic**, `0xFD2FB528`, before any decompression, so no other frame format
+  reaches the decoder. The crate also builds zstd with `default-features = false`, without its
+  legacy decoders;
 - **decompression in one shot**, with `ZSTD_decompressDCtx` into a buffer of exactly the stated
-  length, after `ZSTD_getFrameContentSize` gives that same length. It never streams, so the frame's
+  length, after `ZSTD_getFrameContentSize` gives that same length. It never streams, so a frame's
   window can claim no memory beyond the buffer, and a frame that would give more is refused;
 - every column consumed exactly: its varints end at its decompressed length, and its value count is
   what it holds;
-- **the columns against each other:** the occurrence column's total against every per-process
-  column's value count, each process's occurrences against the record count, a presence bitmap's
-  population against its column's values, and every per-record column's count against the record
-  count;
+- **the columns against each other:** the set bits of the per-process presence column against
+  every per-process reading column's value count, each process's bitmap against the second count,
+  each reading's presence bitmap population against its values and its reasons, the same for
+  coalitions, each event's second index against the second count, and every per-second column's
+  count against the second count;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
-- record offsets never decreasing and under 60, and tick numbers increasing within a run;
+- second offsets never decreasing and under 60, and tick numbers increasing within a run;
 - every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour), the
-  file's records and its run table;
+  file's seconds and its run table;
 - every float in a summary against NaN and infinity.
 
 A failed check makes that column, or the whole file where the header fails, a gap. The chart draws
@@ -442,31 +495,41 @@ from a fixed seed, and requires an error or a valid value, never a panic.
 5. only then delete the open file, and sync `open/`.
 
 **When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
-rename keeps the open file, deletes the temporary file, reports the failure, and leaves the seal
-for the next minute. The open file is deleted only after the minute file and its directory are
-synced.
+rename keeps the open file, deletes the temporary file and reports the failure. The open file is
+deleted only after the minute file and its directory are synced. The seal is tried again at the
+next two seals, then the open file is reported and left until the next start, which tries it once
+more as a recovery.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
-tick. Once a minute it seals each open file that the acquisition thread has left, oldest first,
-then writes at most one pending hour file, then runs retention. The acquisition thread only
+tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
+first, then writes at most one pending hour file, then runs retention. The acquisition thread only
 appends.
 
-**What a seal costs**, *computed*, for measurement: the seal reads the open file back through a
-1 MiB buffer, once to count each process's records and once for each of 18 process readings, 10
-coalition readings and the events, about 30 passes, with one more pass filling every whole-Mac
-column, since those are a record's few hundred values. At about 1 MB a minute from the page cache,
-decompressing and decoding takes about 3 ms a pass, about 100 ms a minute. Compressing about 1.5 MB
-at level 3 adds about 5 ms, and `F_FULLFSYNC` 3 to 4 ms (*measured* on 2026-12-01). An hour file
-reads one column of each minute file at a time, about 50 ms an hour. Together that is about 0.2% of
-a core, which the measurements check against the budget of 5% with acquisition.
+**How a seal transposes.** The seal reads the open file back through a 1 MiB buffer, decompressing
+one piece at a time, in three passes: one counts each process's and coalition's seconds and fills
+every whole-Mac column, one fills every process reading into the staging in process order, and one
+does the same for coalitions and the events. It then encodes and compresses each column from the
+staging and writes it.
+
+**What a seal costs**, *estimated*, for measurement. Decoding takes about 3 ms for each megabyte of
+uncompressed seconds a pass.
+- At rest, an open file holds about 1.1 MB of seconds a minute. Three passes take about 10 ms, and
+  compressing at level 3 and the syncs add about 10 ms, about 0.03% of a core.
+- At 1,000 forks a second, each fork adds about 145 bytes a second (two identities, three events
+  and one or two process rows), so the open files hold about 9.8 MB a minute. Three passes take
+  about 90 ms, and compressing about 30 ms more, about 0.2% of a core. One pass for each reading,
+  about 30 passes, would take about 0.9 s a minute, 1.5% of a core, beside acquisition's 3 to 4.7%
+  under the 5% gate, which is why the seal stages every reading in one pass.
+- `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01), and an hour build about
+  50 ms an hour.
 
 ## Recovery
 
 A start, after it takes the lock:
 1. deletes each temporary file in `open/`, since no seal finished it;
-2. for each open file, keeps the minute file and deletes the open file where both exist, and
-   otherwise seals the open file up to its last whole record. An open file with no whole second is
-   deleted, since an empty minute is not saved;
+2. for each open file, keeps the minute file and deletes the open file where both exist, matching
+   minute, run and part, and otherwise seals the open file up to its last whole second. An open file
+   with no whole second is deleted, since an empty minute is not saved;
 3. writes the hour files of ended hours, as under The hour file, which covers an hour whose last
    seal came before a quit or a crash;
 4. keeps, where it finds two hour files of one hour, the one with the larger stamp.
@@ -474,29 +537,32 @@ A start, after it takes the lock:
 ## Retention
 
 Retention never compares a file's wall time with the wall clock. It follows today's rule
-(`persistence/src/retention.rs`): a retention clock counts elapsed time, so a wall clock that steps
-or freezes changes no reading's age.
+(`persistence/src/retention.rs`): a retention clock counts elapsed time.
 
-- **The clock.** Within a boot it follows the continuous clock, which counts sleep. Across a
-  reboot only the wall clock can say how long the Mac was away, and a wall clock that went back
-  counts as no time. The process saves the clock to `clock` at each seal: its value, and the boot,
+- **Within a boot**, the clock follows the continuous clock, which counts sleep, so no step of the
+  wall clock changes any file's age.
+- **Across a reboot**, only the wall clock can say how long the Mac was away. A wall clock that went
+  back counts as no time. A wall clock set ahead before a reboot ages the recording as if that time
+  had passed, so a clock set a week ahead and a reboot expire a one-day recording, as today's rule
+  does.
+- **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
   continuous and wall clocks it was read at. Losing that write loses nothing, since the next read
   advances the older value to the same place. A clock file that is gone or does not read starts at
   the wall clock and no lower than the largest stamp in the newest day directory's names, so a
   lost clock cannot make a file look young.
-- **The stamp.** Each file's name carries its newest record's place on the clock, in seconds. A run
+- **The stamp.** Each file's name carries its newest second's place on the clock, in seconds. A run
   records its retention offset in its open file's header: the clock's value less the continuous
-  clock, as the run starts. A record's place is that offset plus its continuous clock. A recovery
+  clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   in the same boot uses the offset. A recovery in another boot can only count the open file's
-  newest record as taken now, as today's rule does, so a minute recovered after a reboot outlives
+  newest second as taken now, as today's rule does, so a minute recovered after a reboot outlives
   the period by the time the Mac was off at most. An hour file's stamp is the largest of its
   minutes' stamps.
 - **Deleting.** At each seal the process deletes each minute and hour file whose stamp is older than
   the retention period, reading no file to decide, and each day directory left empty. It lists day
   directories oldest name first and stops at the first that keeps a file, or after 4,096
   deletions, so each seal stays bounded. A wall clock that went back can leave a younger file in an
-  older day directory. Stopping there only keeps files longer, which errs on the side of the user's
-  readings.
+  older day directory, which stops retention there for up to one retention period. Stopping only
+  keeps files longer, which errs on the side of the user's readings.
 - **How long a shortened period takes.** Cutting ten years to one day leaves about 5.36 million
   files, about 21.8 hours of seals at 4,096 each. Readers stop reading expired files at once, by
   their stamp, so the user sees the shorter period immediately. Only the disk space comes back
@@ -504,113 +570,176 @@ or freezes changes no reading's age.
 - **An hour outlives its minutes** by up to 59 minutes, since its stamp is its newest minute's. A
   hold of an hour summary's highest whose minute has expired shows the summary's value and a gap
   for the second's other readings.
+- **An opened recording**, through File > Open Recording, uses its own period and its own clock as
+  saved, and is read-only: the app never deletes from it. While another process holds its lock,
+  its clock is advanced as that process would. Otherwise it stays as saved, so a recording copied
+  last week still shows what it kept when it was copied.
+
+## Sizes
+
+*Measured* on 2026-12-01 over the newest 120 sealed windows of today's recording, at 977
+processes: 490,473 bytes a minute, 0.71 GB a day. Processes take 292,760 bytes a minute,
+coalitions 101,044, core states 42,867, ticks 23,947, CPUs 10,927, memory 8,979, interfaces 6,281,
+GPU states 2,204 and fans 1,464. Events add 47 KB a minute, 0.068 GB a day. Those windows are
+Parquet with zstd at level 3 over one minute, which recording-research.md measured at 0.24 bytes
+a value for all 18 process columns, against 0.19 for five minutes and 0.49 for ten seconds.
+
+The minute files hold the same readings over the same window, so the estimate takes today's bytes
+for them. Counters stored as changes compressed to 0.218 bytes a value in recording-research.md
+against 0.316 without, so the readings may come out smaller, which the measurements settle.
+
+**Uncompressed seconds**, *computed* at 977 processes: a process that changed takes about 49 bytes
+(46 of values and 3 of presence), one that did not takes 2, and coalitions and the whole Mac take
+about 4.5 KB.
+
+| Case | A second | A day |
+|---|---|---|
+| At rest, a quarter of processes changing | 17.9 KB | 1.55 GB |
+| A heavy build, three in five changing | 34.0 KB | 2.94 GB |
+| Every process changing, an upper bound | 52.4 KB | 4.53 GB |
+
+**Sealed files a day**, *computed* at 977 processes:
+
+| Part | At rest | Heavy build | Upper bound |
+|---|---|---|---|
+| Process readings | 0.42 GB | 1.01 GB | 2.76 GB |
+| Other readings and events, as today's windows | 0.36 GB | 0.36 GB | 0.36 GB |
+| Identity tables, about 1,000 processes and 400 programs a file | 0.02 GB | 0.02 GB | 0.02 GB |
+| Ten-second summaries in the minute files | 0.12 GB | 0.12 GB | 0.12 GB |
+| Hour files | 0.14 GB | 0.14 GB | 0.14 GB |
+| Total | 1.06 GB | 1.65 GB | 3.40 GB |
+
+The heavy build scales today's process bytes by the share of processes changing, 0.6 against 0.25.
+The upper bound compresses the uncompressed process rows only 1.5 times. The summaries assume about
+300 Apps and 450 process groups, ten measures each, with about 50 Apps active, an active App's row
+about 14 bytes compressed and an idle one's about 1.
+
+So the 1.5 GB budget holds at rest with about a third to spare, and a day of heavy builds passes
+it. The measurements record an hour of a heavy build to settle it. Inside the format, the lever is a
+longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
+the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
+changes the minute file, so it is the owner's decision if the measurement calls for it.
+
+**Writes a day**, compressing seconds an assumed three times: 0.52 GB of seconds and 1.06 GB of
+sealed files at rest, 1.58 GB; 0.98 and 1.65, 2.63 GB, under a heavy build; 1.51 and 3.40, 4.91 GB,
+at the upper bound, past the 4 GiB budget. These leave out APFS's own metadata writes and the
+directory syncs of each seal, which only a measurement of the disk's writes counts.
+
+**Without compressing seconds**, the open-file writes and the sealed files at rest stay under 4 GiB
+a day only below about 2,400 processes at rest, 1,090 under a heavy build and 670 with every
+process changing. *Measured* on 2026-12-01 over 120 s of this Mac's samples: fixed-width records of
+1,000 processes came to 47 KiB a second, 3.9 GiB a day, so fixed widths alone would also miss it.
+
+## Reading costs
+
+*Estimated*, cold, for measurement, at 0.1 to 0.2 ms a read one at a time:
+- **A day's Overview** reads 24 hour files, up to 59 minute files of the current hour and the
+  newest sixteen minute files, about 100 files and 300 reads. The ten-second App columns dominate:
+  about 0.5 MB a measure an hour, so about 53 MB for four measures over a day, and about 62 MB in
+  all. Reading and decoding that cold takes about 150 to 250 ms, past the 100 ms target.
+- **A 30-day Overview** reads 30 day directories of about 1,464 names each, about 30 ms, and opens
+  720 hour files, about 20 ms. Each hour file takes three reads: its first 64 KiB, its whole-Mac
+  Overview series, and its App table with the four App measures of the minute resolution, about
+  336 KB. That is 2,160 reads and about 315 MB, about a second cold, past the 500 ms target.
+- **The levers.** For 30 days, a day file of hour summaries, about 200 KB a day, takes a 30-day
+  Overview to 30 files and about 6 MB. For a day, the App columns could keep each App's rows in a
+  frame of its own behind a row index, so a page reads only the Apps it draws after ranking them
+  from the minute resolution, about 8 MB a day. The measurements decide whether either is needed.
 
 ## What the recording process allocates
 
 The `collector` binary allocates only at startup (coding-style.md, Memory). Every buffer is sized
-there, and is reused, never freed and allocated again. The bounds come from the system's limits:
-12,000 processes on this Mac (`kern.maxproc`), 16,384 events a tick, a coalition for each process
-and event, and the format's bounds above.
+there, and is reused, never freed and allocated again.
 
 **Keeping touched pages from growing.** A buffer reused every tick stays touched, which the table
-counts. The open file's tables are cleared at each seal, and after each seal and each hour build
-the seal thread marks its buffers `madvise(MADV_FREE_REUSABLE)`, and `MADV_FREE_REUSE` before it
-uses them again, so a spike's pages leave the memory footprint instead of staying as its high-water
-mark. Day seven's footprint then follows the processes running, as day one's does.
+counts. The open file's tables are cleared when a new file opens, and after each seal and each hour
+build the seal thread marks its region `madvise(MADV_FREE_REUSABLE)`, and `MADV_FREE_REUSE` before
+it uses it again, so a spike's pages leave the memory footprint instead of staying as its
+high-water mark. Day seven's footprint then follows the processes running, as day one's does.
 
 | Buffer | Worst case touched |
 |---|---|
 | Two ticks' process readings, for the changes | 8.5 MB |
-| A record's pieces in flight | 0.5 MB |
-| The open file's identity index | 8.4 MB |
+| A piece in flight, before and after compression | 0.5 MB |
+| The open file's process index | 4.2 MB |
+| The open file's coalition index | 2.1 MB |
 | The open file's program table | 4.5 MB |
-| The seal and the hour build, which run one after the other and share one region | 22.4 MB |
-| The seal's read buffer | 1.0 MB |
-| zstd's three static contexts | about 4.5 MB, *estimated* |
-| Total | about 50 MB, 47.5 MiB |
+| The seal and the hour build, which run one after the other and share one region | 26.5 MB |
+| zstd's three static contexts | about 3 MB, *estimated* |
+| Total | about 49 MB, 47 MiB |
 
 Where each figure comes from:
-- the process readings: 2 ticks × 28,384 processes (12,000 live and 16,384 events) × about 150
-  bytes;
-- a record's pieces: 256 KiB going into zstd and 256 KiB coming out;
-- the identity index: 262,144 processes × 32 bytes;
-- the program table: 16,384 entries and 4 MiB of names;
-- the seal's share: the staging of one reading (262,144 × 8 bytes), its per-process offsets
-  (262,144 × 4), one column's varints and its compressed bytes (2.6 MB each), and the sums of one
-  measure's spans (16,384 Apps and 16,384 groups × 40 bytes), 9.7 MB in all;
-- the hour build's share, which sets the region: the union of the hour's keys (65,536 keys, 8 MiB
-  of names and a 1 MiB index), the four ranking values of each key (4 MiB), one minute file's App
-  column decoded and stored (3.9 MB each) and the hour's output column (0.5 MB each), 22.4 MB in
-  all;
-- zstd: a streaming context at level 1, a context at level 3 and a decompression context, sized by
-  zstd's estimates for their largest inputs, not yet measured.
+- the process readings: 2 ticks × 28,384 processes × about 150 bytes;
+- a piece: 256 KiB going into zstd and 257 KiB coming out;
+- the process index: 131,072 processes × 32 bytes, and the coalition index 131,072 × 16;
+- the program table: 16,384 entries of 16 bytes and 4 MiB of names;
+- the seal's share, 26.5 MB: its 1 MiB read buffer and a piece's 256 KiB decompressed and stored;
+  the staging of every process reading (131,072 rows × 18 readings × 8 bytes, 18.9 MB), which the
+  coalition pass reuses; the per-process offsets and App index (131,072 × 4 bytes each); one
+  column's varints and its compressed bytes (1.3 MB each); the sums of one measure's spans (16,384
+  Apps and 16,384 groups × 40 bytes); and the header it builds (1 MiB);
+- the hour build's share, 26.4 MB: the union's index and names (32,768 × 16 bytes and 4 MiB), the
+  four ranking values of each key (2.1 MB), one minute file's header (1 MiB), its App table stored
+  and decoded (4.2 and 4.5 MB) and one of its App columns stored and decoded (3.9 MB each), one
+  minute's merged rows (1 MB) and the hour's output column stored and decoded (0.5 MB each);
+- zstd: a context at level 1 for 256 KiB pieces, a context at level 3 for columns of 1.3 MB, and a
+  decompression context, sized by zstd's estimates and not yet measured.
 
-The hour build never decodes all of an hour at once. It reads one column of one minute file at a
-time and merges it into the hour's rows.
-
-**The 64 MiB cap.** These buffers come to about 47.5 MiB at their worst. The acquisition's own
+**The 64 MiB cap.** These buffers come to about 47 MiB at their worst. The acquisition's own
 buffers come on top: the pid listing, the tracker, the readers and the program dictionary of the
-run, whose arena today is 64 MiB (`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few
-of its pages are touched. *Measured* on 2026-12-01 with `footprint`, today's collector takes 60 MB,
-46 MB of it untagged, which by inference is mostly the shared-memory ring's pages that this format
-removes. So the cap holds only if the acquisition, without the ring, stays under about 16.5 MiB
-at its worst, and that is not measured. The bound that breaks it, if any, is the run's program
+run, whose arena today is 64 MiB (`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few of
+its pages are touched. *Measured* on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46
+MB of it untagged, which by inference is mostly the shared-memory ring's pages that this format
+removes. So the cap holds only if the acquisition, without the ring, stays under about 17 MiB at
+its worst, and that is not measured. The bound that breaks it, if any, is the run's program
 dictionary: its arena is sized for 65,536 programs of the longest path, and a long run that names
-many paths, such as test binaries with hashed names, touches up to its 64 MiB. The measurements
-take the acquisition's footprint first, and where the dictionary breaks the cap, it is cleared with
-each minute, as the open file's program table is.
+many paths, such as test binaries with hashed names, touches up to its 64 MiB. The measurements take
+the acquisition's footprint first, and where the dictionary breaks the cap, it is cleared with each
+file, as the open file's program table is.
 
 **zstd's contexts are static.** A context zstd makes itself frees and allocates its working space
 again when an input needs more, and after 128 calls with three times what they need (zstd 1.5.7,
 `zstd_compress.c` and `zstd_cwksp.h`), so warming it at startup would not stop it allocating. The
-process instead sizes each context at startup with `ZSTD_estimateCStreamSize_usingCParams`,
-`ZSTD_estimateCCtxSize_usingCParams` and `ZSTD_estimateDCtxSize`, for its level and its largest
-input, and makes it over that buffer with `ZSTD_initStaticCStream`, `ZSTD_initStaticCCtx` and
-`ZSTD_initStaticDCtx`. A static context never allocates, and an input it cannot hold fails the call,
-which the seal reports. These calls exist only in `zstd-sys` with its `experimental` feature, so the
-dependency case names `zstd-sys` with that feature. The collector's allocation counter
-(`collector/src/allocator_count.rs`) proves in a test that a tick, a seal and an hour's build
-allocate nothing.
-
-## Reading costs
-
-*Estimated*, cold, for measurement:
-- **A day's chart** reads 24 hour files, up to 59 minute files of the current hour and the newest
-  sixteen minute files: about 100 files, each a 16 KiB first read, a second read for an hour file's
-  longer directory, and one or two column reads, about 250 reads and 6 MB. At about 0.1 to 0.2 ms
-  a cold read one at a time, that is 25 to 50 ms.
-- **A 30-day chart** reads 720 hour files, about 2,000 reads and 40 MB, 200 to 400 ms by the same
-  figure, inside the 500 ms target but near it. Where it passes, a day file of hour summaries
-  takes it to about 30 files.
+process instead sizes each context at startup with `ZSTD_estimateCCtxSize_usingCParams` and
+`ZSTD_estimateDCtxSize`, for its level and its largest input, and makes it over that buffer with
+`ZSTD_initStaticCCtx` and `ZSTD_initStaticDCtx`. A static context never allocates, refuses frames of
+zstd's legacy formats, and fails a call whose input it cannot hold, which the seal reports. These
+calls exist only in `zstd-sys` with its `experimental` feature, so the dependency case names
+`zstd-sys` with `default-features = false` and `features = ["experimental"]`. The collector's
+allocation counter (`collector/src/allocator_count.rs`) proves in a test that a tick, a seal and an
+hour's build allocate nothing.
 
 ## The crate
 
 A new workspace crate, `recording_files`, holds the format: the record and file layouts, the
 encoders the collector calls, the decoders every reader calls, the summary series and their
-functions, the App grouping and the merge, and CRC32C. The collector and the desktop both link it.
+functions, the App grouping and the merge, the directory listing, and CRC32C. The collector and the
+desktop both link it.
 
-- It depends on `model`, for the App rule and `AppKey`, and on `zstd-sys` with its `experimental`
-  feature, once that dependency case is in recording-research.md, Crates from outside the
-  workspace.
+- It depends on `model`, for the App rule and `AppKey`, and on `zstd-sys` as above, once that
+  dependency case is in recording-research.md, Crates from outside the workspace.
 - CRC32C moves into it from `persistence/src/engine/file_crc.rs`, which computes it with the
   aarch64 CRC instructions and needs no crate. The persistence crate goes at the switch.
 - Its encoders keep the collector's allocation rule, since the collector calls them. Its decoders
   may allocate within the bounds above.
-- It does no I/O beyond `open`, `pread`, `write`, `ftruncate`, `rename` and the syncs on paths its
-  caller gives, so the collector decides when to seal and the desktop decides what to read.
+- It does no I/O beyond `open`, `getdirentries`, `pread`, `write`, `ftruncate`, `rename`,
+  `unlink` and the syncs on paths its caller gives, so the collector decides when to seal and the
+  desktop decides what to read.
 
 The name avoids `recording`, which names the collector's module for today's registry and recorder
 control, `collector/src/recording`, until the switch deletes that module.
 
 ## Open questions
 
-1. **Whether each second's record is compressed.** The uncompressed writes reach the 4 GiB budget
-   at 2,163 processes under a heavy build. Recommendation: compress from the start, and drop it
-   only if an hour of a heavy build fits the budget without it at that count.
-2. **The sealed size under a heavy build.** At its computed upper bound it passes 1.5 GB a day.
+1. **Whether each second's record is compressed.** Uncompressed, the writes pass the 4 GiB budget
+   above about 1,090 processes under a heavy build. Recommendation: compress from the start, and
+   drop it only if an hour of a heavy build at this Mac's process count measures well under the
+   budget without it.
+2. **The sealed size under a heavy build.** It comes to about 1.65 GB a day against 1.5.
    Recommendation: measure an hour of a heavy build first, and bring the five-minute span to the
    owner only if that hour is on track past the budget.
 3. **The program dictionary against the 64 MiB cap.** Recommendation: measure the acquisition's
-   footprint without the ring first, and clear the dictionary each minute if it breaks the cap.
-4. **A 30-day chart from a cold disk.** Recommendation: measure it on generated files, and add a
-   day file of hour summaries where it passes 500 ms.
+   footprint without the ring first, and clear the dictionary with each file if it breaks the cap.
+4. **Cold reads.** A day's Overview and a 30-day Overview both pass their targets as estimated.
+   Recommendation: measure both on generated files, and add the day file for 30 days and per-App
+   frames for a day where the measurement confirms it.

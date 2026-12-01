@@ -7,7 +7,8 @@ window's readers can stop doing work without stopping the recording.
 Start with the [glossary](../GLOSSARY.md) for domain terms and the
 [root README](../README.md) for building and running the app.
 [Recording research](recording-research.md) covers the wider design and capabilities
-still to build.
+still to build. [The recording's files](recording-format.md) describes the format that replaces
+the ring, the persister and its windows when the recording moves to plain files.
 
 ## Processes and data flow
 
