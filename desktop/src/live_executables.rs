@@ -150,8 +150,8 @@ impl Executable {
         })
     }
 
-    /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power in
-    /// watts to two, wakeups to one, and a dash for a reading that is missing.
+    /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power as the
+    /// Process power card writes it, wakeups to one, and a dash for a reading that is missing.
     fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
             viewer::apps::energy_watts(viewer::apps::EnergyRate {
@@ -177,7 +177,7 @@ impl Executable {
                 fixed(gibibytes(&self.footprint_bytes), 2, " GiB"),
             ),
             self.disk_rate(),
-            partial(&self.energy_nj, fixed(power, 2, " W")),
+            partial(&self.energy_nj, watts(power)),
             partial(&self.idle_wakeups, fixed(wakeups, 1, "")),
             partial(&self.threads, fixed(threads, 0, "")),
         ]
@@ -453,6 +453,14 @@ fn byte_rate(rate: Option<f64>) -> String {
     fixed(Some(rate / scale), 1, unit)
 }
 
+/// Power as the App's Process power card writes it, so a group under a watt reads in milliwatts.
+fn watts(power: Option<f64>) -> String {
+    match power.and_then(|power| power.to_f32()) {
+        Some(power) if power.is_finite() => crate::live_projection::quantity_text(power, "W"),
+        _ => MISSING.into(),
+    }
+}
+
 fn gibibytes(subtotal: &Subtotal) -> Option<f64> {
     subtotal
         .value()?
@@ -547,6 +555,26 @@ mod tests {
     null_captured_amount!(rejects_null_threads_amount, "threads");
     missing_captured_amount!(rejects_missing_gpu_amount, "gpu_ns");
     null_captured_amount!(rejects_null_gpu_amount, "gpu_ns");
+
+    #[test]
+    fn writes_a_groups_power_in_the_cards_units() {
+        // Goal: a group drawing under a watt reads in milliwatts, as the App's Process power card
+        // does, instead of rounding to 0.00 W. Method: group processes spending 380 µJ, 2.5 J
+        // and nothing over one second, and read each row's power cell.
+        let power_column = COLUMNS
+            .iter()
+            .position(|column| *column == "Power")
+            .unwrap();
+        for (energy_nj, expected) in [(380_000, "0.38 mW"), (2_500_000_000_u64, "2.5 W")] {
+            let mut row = process("61");
+            row["energy_nj"]["known"] = json!(energy_nj);
+            let detail = json!({"processes":[row],"elapsed_ns":1_000_000_000});
+
+            let groups = groups(Some(&detail)).unwrap();
+
+            assert_eq!(groups[0].metrics()[power_column], expected);
+        }
+    }
 
     #[test]
     fn keeps_exact_known_subtotals_beside_unavailable_members() {
