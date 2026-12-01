@@ -2141,7 +2141,9 @@ fn refresh(
     held.unpublished = true;
     let budget = Arc::clone(&held.payload_budget);
     let leaves_out = refresh_leaves_out(held, &budget);
-    if held.resumes_from_newest || leaves_out {
+    // A ring that overran holds seconds past readings the store never took, so the hour is read
+    // again however the store would otherwise go on.
+    if (held.resumes_from_newest || leaves_out) && !ring.reload_required() {
         if let Some(checkpoint) = &held.newest {
             match ring.covers(checkpoint) {
                 Ok(true) => return Ok(true),
@@ -2280,6 +2282,9 @@ fn refresh_load(
     let budget = Arc::clone(&held.payload_budget);
     let since = held.newest;
     let reads_hour = (held.left_out.is_some() && !leaves_out) || ring.reload_required();
+    // A load that goes on from the newest second reads no minute left out before, which it then
+    // still owes, and a load of the whole hour reads every minute again.
+    let reads_on = leaves_out && !reads_hour;
     let mut accepted = true;
     let mut refused = false;
     let mut loaded = false;
@@ -2319,8 +2324,7 @@ fn refresh_load(
         // holds, as it holds the seconds it follows from a ring past its catalog.
         checked_catalog = outcome.checked_catalog.or(outcome.continued_catalog);
     }
-    // A load that went on from the newest second leaves the minute it left out owed.
-    let left_out = if leaves_out {
+    let left_out = if reads_on {
         outcome.left_out.or(held.left_out)
     } else {
         outcome.left_out
@@ -2329,7 +2333,7 @@ fn refresh_load(
         held.left_out = left_out;
         held.unpublished = true;
     }
-    refresh_load_refusals(held, &budget, accepted, refused, leaves_out);
+    refresh_load_refusals(held, &budget, accepted, refused, reads_on);
     if accepted {
         coverage::accept_catalog(held, checked_catalog)?;
         held.resumes_from_newest = resumes_from_newest_leaving_out(left_out);
@@ -2340,14 +2344,14 @@ fn refresh_load(
 
 /// Records what the budget refused of a catch-up's load: its take of a second, `refused`, where
 /// it was not `accepted`, and the minute it left out. A load that went on from the newest second,
-/// `leaves_out`, read no minute left out before, so only a minute it left out itself is refused
+/// `reads_on`, read no minute left out before, so only a minute it left out itself is refused
 /// again.
 fn refresh_load_refusals(
     held: &mut Held,
     budget: &ByteBudget,
     accepted: bool,
     refused: bool,
-    leaves_out: bool,
+    reads_on: bool,
 ) {
     if refused {
         held.refusals.refuse(Attempt::CatchUp, budget);
@@ -2355,7 +2359,7 @@ fn refresh_load_refusals(
         held.refusals.clear(Attempt::CatchUp);
     }
     if held.left_out == Some(Failure::Budget) {
-        if !leaves_out {
+        if !reads_on {
             held.refusals.refuse(Attempt::LeftOut, budget);
         }
     } else {

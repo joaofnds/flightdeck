@@ -18,11 +18,16 @@ struct Sealed {
 
 impl Sealed {
     fn new() -> Self {
+        Self::with_bytes(256 * 1024 * 1024)
+    }
+
+    /// As `new`, with a budget of `bytes`.
+    fn with_bytes(bytes: usize) -> Self {
         let mut fixture = Fixture::new();
         for second in 0..12 {
             fixture.publish_with_usage(100 + second, &usage(second));
         }
-        let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+        let budget = Arc::new(ByteBudget::new(bytes));
         let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
         let mut held = Held::without_recording_with_payload(Arc::clone(&budget));
         held.span = Span::new(1, Buffers::new(2, MachineSecond::default));
@@ -198,4 +203,37 @@ fn a_new_ring_forgets_the_live_read_the_budget_refused_on_the_old() {
 
     assert!(!sealed.held.refusals.refused(Attempt::LiveAdmission));
     drop(lease);
+}
+
+#[test]
+fn a_catch_up_that_reads_the_hour_again_owes_no_minute_it_read() {
+    // Goal: a catch-up that reads the whole hour again, as one does after the ring overran, takes
+    // what it left out from its own load, so a minute owed before and read now is owed no more.
+    // Method: owe a minute whose refusal waits for good, catch up from the newest second, overrun
+    // the ring, read past the overrun, and catch up again, under a budget that holds the hour's
+    // grouped load.
+    let mut sealed = Sealed::with_bytes(1024 * 1024 * 1024);
+    sealed.held.left_out = Some(Failure::Budget);
+    sealed
+        .held
+        .refusals
+        .attempt_now(Attempt::LeftOut, &sealed.budget);
+    assert!(sealed.budget.reserve(sealed.budget.maximum()).is_none());
+    sealed
+        .held
+        .refusals
+        .refuse(Attempt::LeftOut, &sealed.budget);
+    assert!(sealed.catch_up());
+    for second in 0..100 {
+        sealed
+            .fixture
+            .publish_with_usage(200 + second, &usage(second));
+    }
+    assert!(step_take_native(&mut sealed.held, &mut sealed.ring, &sealed.operation).is_ok());
+    assert!(sealed.ring.reload_required());
+
+    let caught_up = sealed.catch_up();
+
+    assert!(caught_up);
+    assert_eq!(sealed.held.left_out, None);
 }
