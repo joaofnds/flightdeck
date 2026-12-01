@@ -16,7 +16,8 @@ struct UnrecordedPage {
 const OVERVIEW: UnrecordedPage = UnrecordedPage {
     route: "overview",
     line: "unrecorded:Not recorded: network traffic by app (Flightdeck does not read it per app \
-        yet), GPU time by app (macOS does not report it per app).",
+        yet), GPU time by app (macOS names each GPU client only by a process ID it reuses, so \
+        Flightdeck cannot tie it to one process).",
     left_out: &["ranking-card:Network", "ranking-card:GPU"],
     drawn: "ranking-card:CPU",
 };
@@ -24,8 +25,8 @@ const OVERVIEW: UnrecordedPage = UnrecordedPage {
 const APPS: UnrecordedPage = UnrecordedPage {
     route: "apps",
     line: "unrecorded:Not recorded: network traffic by app or process (Flightdeck does not read \
-        it per process yet), GPU time by app or process (macOS does not report it per process), \
-        open files and sockets by process (Flightdeck does not read them per process yet).",
+        it per process yet), GPU time by app or process (macOS names each GPU client only by a \
+        process ID it reuses, so Flightdeck cannot tie it to one process), open files and sockets by process (Flightdeck does not read them per process yet).",
     left_out: &["summary-label:Network", "summary-label:GPU time"],
     drawn: "summary-label:CPU",
 };
@@ -33,7 +34,8 @@ const APPS: UnrecordedPage = UnrecordedPage {
 const GPU: UnrecordedPage = UnrecordedPage {
     route: "gpu",
     line: "unrecorded:Not recorded: GPU active frequency (Flightdeck does not read it yet), GPU \
-        time by app (macOS does not report it per app).",
+        time by app (macOS names each GPU client only by a process ID it reuses, so Flightdeck \
+        cannot tie it to one process).",
     left_out: &[
         "chart-card:live-gpu-frequency",
         "summary-label:Active frequency",
@@ -52,8 +54,8 @@ const NETWORK: UnrecordedPage = UnrecordedPage {
 
 const MEMORY: UnrecordedPage = UnrecordedPage {
     route: "memory",
-    line: "unrecorded:Not recorded: pages written out (Flightdeck does not read them in bytes \
-        yet), memory temperature (Flightdeck does not read it yet).",
+    line: "unrecorded:Not recorded: pages written out in bytes (Flightdeck counts them only in \
+        pages), memory temperature (Flightdeck does not read it yet).",
     left_out: &["chart-card:live-memory-temperature", "Memory temperature"],
     drawn: "chart-card:live-swap-flow",
 };

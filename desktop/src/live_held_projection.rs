@@ -581,7 +581,6 @@ fn second_value(reading: &Reading, second: &MachineSecond) -> Result<Option<f32>
         (None, key, None) if let Some(rate) = rate_named::<MemoryRate>(key) => {
             narrow(second.memory_rate(rate))
         }
-        // The collector records neither, so their charts draw no reading wherever they are drawn.
         (None, "network_rx_bps", None) => narrow(network.map(|traffic| traffic.received_bps)),
         (None, "network_tx_bps", None) => narrow(network.map(|traffic| traffic.sent_bps)),
         (None, key, None) if let Some(rate) = rate_named::<NetworkRate>(key) => {

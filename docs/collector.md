@@ -106,7 +106,9 @@ and the clocks taken at its start, so readings of one second join on equality.
 New process and App GPU readings are unavailable. The GPU driver's client counters name
 only a PID, which cannot establish the owning process after PID reuse. The collector
 therefore skips this acquisition. Machine GPU activity, energy and memory, and resource
-coalition readings remain available. Existing recordings retain their recorded values.
+coalition readings remain available. Recordings made before this change still hold their
+process GPU time, but no page draws it, and each page that would names GPU time by app as
+not recorded.
 
 It then writes the tick into the next slot of the ring and wakes any reader waiting on it.
 If a wait runs past additional deadlines, a regular observation takes the tick number of

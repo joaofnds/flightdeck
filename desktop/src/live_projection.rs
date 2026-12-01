@@ -1759,8 +1759,9 @@ fn memory_paging() -> Specification {
     specification
 }
 
-/// Swap traffic, as the prototype's Paging chart draws it. The collector counts pages written
-/// out only in pages, so the prototype's bytes per second of them stay unavailable.
+/// Swap traffic, as the prototype's Paging chart draws it, without the prototype's line of pages
+/// written out, which the collector counts only in pages and the Memory page names as not
+/// recorded.
 fn memory_swap_flow() -> Specification {
     let mut swap_out = reading(
         "swap_out_bytes_per_second",
@@ -1784,8 +1785,7 @@ fn memory_swap_flow() -> Specification {
             swap_out,
         ],
     );
-    specification.help = "Bytes read from and written to swap on disk each second. \
-        The collector does not record pages written out in bytes, so that line is unavailable.";
+    specification.help = "Bytes read from and written to swap on disk each second.";
 
     specification
 }

@@ -116,8 +116,8 @@ discovery and paging APIs. The ordinary saved-recording Session does not yet exp
 objects as a selectable inspection source.
 
 New process and App GPU time remains unavailable because the inspected native client
-counters cannot establish process-creation ownership. Machine GPU measurements and existing
-recorded GPU values remain supported. The [collector guide](collector.md) explains these
+counters cannot establish process-creation ownership. Machine GPU measurements remain
+supported, and the pages draw no GPU time by App, from older recordings either. The [collector guide](collector.md) explains these
 boundaries, recovery, diagnostic delivery and remaining resource limits in detail.
 
 ## Two reading paths inside the desktop

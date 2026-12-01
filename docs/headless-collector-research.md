@@ -165,7 +165,7 @@ additions. Export itself remains unimplemented.
 | Every SMC temperature | TASK-28, To Do on m-1 |
 | Thermal state | Thermal pressure is recorded; thermal-change event capture remains future work |
 | Load average, boot time, open files and their limit | Recorded when readable |
-| Per-process GPU time, which `sysmon-exporter` reads from the GPU's clients | New process/App attribution unavailable because client ownership is unverified; machine readings and historical values remain supported |
+| Per-process GPU time, which `sysmon-exporter` reads from the GPU's clients | Process and App attribution unavailable because client ownership is unverified; machine readings remain supported, and older recorded values are not drawn |
 | Chip and model, which the dashboard's variables filter by | Recorded as machine facts when readable |
 | Claude plan limits, Claude Code telemetry | outside the North Star, no card |
 
