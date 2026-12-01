@@ -17,6 +17,7 @@ use crate::names::Name;
 use crate::period::{LeftOut, Period, PeriodName};
 
 mod append;
+mod child;
 #[cfg(test)]
 mod harness;
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod seal;
 mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
+pub use child::ChildBuild;
 pub use seal::{Failure, Notice, Sealer, SealerRun};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
