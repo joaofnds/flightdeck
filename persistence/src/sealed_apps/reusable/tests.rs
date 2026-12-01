@@ -22,10 +22,11 @@ unsafe extern "C" {
 #[test]
 fn marks_the_whole_pages_of_the_rows_reusable_when_put_away() {
     // Goal: rows put away leave the memory footprint.
-    // Method: fill rows over many pages, put them away, and ask the kernel about a page inside
-    // them before and after.
+    // Method: fill rows over many pages, have the kernel charge a page inside them, put them
+    // away, and ask the kernel about the page before and after.
     let mut rows = written_rows();
     let page = first_whole_page(&rows);
+    charge(page);
     assert!(page_is_charged(page));
 
     rows.put_away();
@@ -130,6 +131,21 @@ pub(in crate::sealed_apps) fn first_whole_page<T>(rows: &Reusable<T>) -> usize {
     let pages = whole_pages(first, rows.rows.capacity() * size_of::<T>(), PAGE_BYTES);
     assert!(!pages.is_empty());
     pages.start
+}
+
+/// Has the kernel charge the page at `address` to the memory footprint. `malloc` can hand out a
+/// block whose pages it marked reusable itself, and a page written while marked so stays marked,
+/// so a page of rows just written may count in no footprint before anything puts it away.
+fn charge(address: usize) {
+    let status = unsafe {
+        super::madvise(
+            std::ptr::without_provenance_mut(address),
+            PAGE_BYTES,
+            super::MADV_FREE_REUSE,
+        )
+    };
+
+    assert_eq!(status, 0);
 }
 
 /// Whether the page at `address` is in RAM and not marked reusable, as the footprint counts it.
