@@ -50,7 +50,9 @@ static NAMES: LazyLock<Vec<String>> =
 fn programs(entry: u32) -> Program<'static> {
     Program {
         executable_name: NAMES[usize::try_from(entry % 16).unwrap()].as_bytes(),
-        app_path: entry.is_multiple_of(3).then_some(b"/Applications/Tool.app".as_slice()),
+        app_path: entry
+            .is_multiple_of(3)
+            .then_some(b"/Applications/Tool.app".as_slice()),
     }
 }
 

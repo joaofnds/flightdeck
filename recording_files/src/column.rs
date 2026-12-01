@@ -51,7 +51,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn encode(&self) -> [u8; DIRECTORY_ENTRY_BYTES] {
+    #[must_use]
+    pub fn encode(&self) -> [u8; DIRECTORY_ENTRY_BYTES] {
         let mut bytes = [0; DIRECTORY_ENTRY_BYTES];
         bytes[0..8].copy_from_slice(&self.id.to_le_bytes());
         bytes[8] = self.stored;

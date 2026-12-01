@@ -933,6 +933,67 @@ the root-owned `/private/var/db/com.apple.xpc.launchd`. The Background Task Mana
 may still hold the trial's two items, which `sfltool dumpbtm` would list, but it needs an
 administrator. Both are inert, since nothing named by them exists.
 
+## The recording's files measured
+
+Measured on 2026-12-01 on a MacBook Pro Mac17,8 (M5 Pro, 48 GB, macOS 27.2.1) with
+`recording_bench` (`recording_files/src/bin/recording_bench.rs`), on generated files of the format
+in [recording-format.md](recording-format.md), not on a recording the collector wrote. The
+installed app's collector ran beside every run, and the load average was 1.8 to 2.3, so every
+figure is an upper bound.
+
+**What was generated.** 1,000 processes of 333 programs, a third of them in one bundle, so 223 Apps
+and 333 process groups. Each second a share of the processes changes: random CPU time, energy,
+instructions, cycles, wakeups, disk bytes and a moving resident size, drawn from splitmix64, which
+compresses worse than real counters do. The shares are 5%, about what `ps -A` and `top -l 2 -s 1`
+showed on this Mac on 2026-12-01 (23 to 54 of about 990 processes changed in a second), 25%, the
+format document's at-rest assumption, and 60%, its heavy build. The whole Mac is 18 CPUs, 42
+interfaces of which 3 carry traffic, 18 cores of 20 frequency states, 10 GPU states, memory,
+power, temperatures, fans and load: 767 series. One hour of 60 distinct minute files was sealed
+through the open file, and its hour file built from them; the other hours are that file under
+their own names, and the current hour has 59 minute files.
+
+**Sizes.** A day is 1,440 minute files and 24 hour files.
+
+| Processes changing | Minute file | Hour file | A day |
+|---|---|---|---|
+| 5% | 323 KB | 10.7 MB | 0.72 GB |
+| 25% | 664 KB | 12.8 MB | 1.26 GB |
+| 60% | 1.09 MB | 12.8 MB | 1.87 GB |
+
+A day of 60% passes the 1.5 GB budget. The hour file is two to three times the format document's
+estimate, mostly its ten-second App and process group columns, which hold every App in every
+span, since an App's gauges are read in every second it runs.
+
+**Reads.** A day's Overview read 23 hour files at ten-second resolution, the current hour's 59
+minute files' summaries, and the newest 16 minute files' process and whole-Mac columns. A 30-day
+Overview read 720 hour files at minute resolution and the same minute files. Each file was read
+the way a reader does, a 64 KiB first read and one `pread` a column, each column checked and
+decompressed and its values decoded. Cold runs opened every file with `F_NOCACHE`, which the
+generator also wrote them with, since `/usr/sbin/purge` belongs to root and was not run: a
+`purge` run by the owner is still owed. 20 runs each.
+
+| Range, 25% changing | p50 | p95 | Target |
+|---|---|---|---|
+| A day, cold | 863 ms | 876 ms | 100 ms |
+| A day, warm | 396 ms | 403 ms | 100 ms |
+| 30 days, cold | 4,548 ms | 4,578 ms | 500 ms |
+| 30 days, warm | 1,947 ms | 1,965 ms | 500 ms |
+
+At 5% changing a day read in 695 ms cold and 364 ms warm. Both targets are missed by four to
+nine times. Of a warm day's 382 ms, the hour files took 337, the current hour's summaries 19 and
+the newest sixteen minutes 26. Leaving out the whole-Mac columns took the hour files to 294 ms,
+and leaving out the App columns to 50 ms, so the hour files' App columns are most of a day's
+read: four measures of 223 Apps over 360 spans in each of 23 files, every one decoded although
+the Overview draws a handful. A 30-day read spends its time in 720 files of about 20 reads each,
+cold, and in decoding the same App columns at minute resolution, warm.
+
+**The levers** recording-format.md, Reading costs, names apply: for a day, an App's rows of a
+column in a frame of their own behind a row index, so a page reads only the Apps it draws after
+ranking them from the minute resolution; for 30 days, a day file of hour summaries, so a 30-day
+chart reads 30 files rather than 720. Reading a file's adjacent columns in one `pread`, which the
+format allows and these readers do not yet do, cuts the cold reads further. Each lever changes the
+format before any recording is written in it.
+
 ## Recommended pipeline
 
 1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
