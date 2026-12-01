@@ -6,24 +6,27 @@
 #[cfg(test)]
 mod tests;
 
-/// A level of the recording: each second, or summaries of ten seconds, a minute or ten minutes.
-/// Minute and open files hold the seconds and their ten-second spans, hour files the ten-second
-/// and minute spans of an ended hour, and day files the ten-minute spans of an ended day.
+/// A level of the recording: each second, or summaries of ten seconds, a minute, ten minutes or
+/// an hour. Minute and open files hold the seconds and their ten-second spans, hour files the
+/// ten-second and minute spans of an ended hour, and day files the ten-minute and hour spans of an
+/// ended day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Second,
     TenSeconds,
     Minute,
     TenMinutes,
+    Hour,
 }
 
 impl Level {
     /// Every level, the finest first.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Second,
         Self::TenSeconds,
         Self::Minute,
         Self::TenMinutes,
+        Self::Hour,
     ];
 
     /// The wall seconds one span of the level covers.
@@ -34,6 +37,7 @@ impl Level {
             Self::TenSeconds => 10,
             Self::Minute => 60,
             Self::TenMinutes => 600,
+            Self::Hour => 3_600,
         }
     }
 }

@@ -298,6 +298,38 @@ fn a_day_merges_its_hours_into_ten_minute_spans() {
 }
 
 #[test]
+fn a_day_merges_its_hours_into_hour_spans() {
+    // Goal: a day's hour summary is the exact merge of the hour's ten-minute spans, so a chart
+    // of a month reads one point a pixel and still keeps each hour's highest and its second.
+    // Method: build hours 0 and 2 of the day from the same minutes and read the day's span of
+    // hour 2, at both levels.
+    let hours: Vec<Vec<u8>> = [0, 2]
+        .iter()
+        .map(|&hour| hour_built(HOUR + hour, &minutes(HOUR + hour)).0)
+        .collect();
+
+    let (bytes, _) = day_built(&hours);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let row = app_row(&mut day, &bytes, b"tool-00000");
+    let tens = day
+        .owner_summaries(bytes.as_slice(), Level::TenMinutes, (0, false))
+        .unwrap();
+    let hours = day
+        .owner_summaries(bytes.as_slice(), Level::Hour, (0, false))
+        .unwrap();
+    let ten = tens[row][2 * 6].unwrap();
+    let hour = hours[row][2].unwrap();
+    let totals = day.header.totals(Period::Day, Level::Hour)[2];
+    assert_eq!(hours[row].len(), 24);
+    assert_eq!(hour.sum, ten.sum);
+    assert_eq!(hour.high, ten.high);
+    assert_eq!(hour.high.unwrap().name.offset, 2 * 3_600 + 4 * 60 + 45);
+    assert_eq!(totals.seconds, 120);
+    assert!(hours[row][1].is_none());
+}
+
+#[test]
 fn a_day_takes_the_later_of_two_files_of_one_hour() {
     // Goal: an hour rebuilt after a recovered minute counts once in its day, as its newer file.
     // Method: build hour 3 twice, the newer with one more minute, and build the day from both.

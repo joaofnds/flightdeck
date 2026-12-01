@@ -653,7 +653,6 @@ fn period_files_survive(period: Period, valid: &[u8], seed: u64) {
 
 /// Reads an hour or day file through the reader of column `id` alone, and its header.
 fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
-    use crate::level::Level;
     use crate::period::ids;
 
     let Ok(mut file) = PeriodFile::read(bytes, period) else {
@@ -663,10 +662,8 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
     match id {
         ids::RUNS | ids::APPS | ids::GROUPS => tables_read(&mut file, bytes),
         _ => {
-            let level = match id >> 56 {
-                0x10 => Level::TenMinutes,
-                0x11 => Level::Minute,
-                _ => Level::TenSeconds,
+            let Some(level) = ids::level_of(id) else {
+                return;
             };
             let section = (id >> 48) & 0xFF;
             if section == 1 {

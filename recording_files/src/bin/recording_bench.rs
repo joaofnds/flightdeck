@@ -508,7 +508,7 @@ fn plan(directory: &Path, range_seconds: u64, level: Level) -> io::Result<Plan> 
         hours: Vec::new(),
         minutes: Vec::new(),
     };
-    let by_days = level == Level::TenMinutes;
+    let by_days = level >= Level::TenMinutes;
     for day in from / 86_400..=today {
         let listing = match fs::read_dir(recording.join(date(day))) {
             Ok(listing) => listing,
@@ -590,11 +590,11 @@ fn read(
         let mut periods = Vec::new();
         for path in &plan.days {
             let file = opened(path, cold)?;
-            let place = (Period::Day, Level::TenMinutes, file_name(path));
+            let place = (Period::Day, level, file_name(path));
             let period = period_ranks(&file, place, &mut gathered);
             periods.push((file, period));
         }
-        let hour_level = if level == Level::TenMinutes {
+        let hour_level = if level >= Level::TenMinutes {
             Level::Minute
         } else {
             level

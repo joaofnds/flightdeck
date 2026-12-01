@@ -1,6 +1,6 @@
-//! Hour and day files (docs/recording-format.md, The hour file, The day file): the summaries of
-//! an ended wall hour, at the minute and ten-second levels, or of an ended wall day, at the
-//! ten-minute level, for the whole Mac, its Apps and its process groups, across every run that
+//! Hour and day files (docs/recording-format.md, Hour and day files): the summaries of an ended
+//! wall hour, at the minute and ten-second levels, or of an ended wall day, at the hour and
+//! ten-minute levels, for the whole Mac, its Apps and its process groups, across every run that
 //! read the period.
 //!
 //! Each level keeps, for each App or process group and each measure, a ranking column of each
@@ -35,8 +35,8 @@ mod union;
 
 pub use build::{DayBuilder, HourBuilder, PeriodBuilder};
 
-pub const HOUR_MAGIC: [u8; 8] = *b"FDHOURF2";
-pub const DAY_MAGIC: [u8; 8] = *b"FDDAYFL1";
+pub const HOUR_MAGIC: [u8; 8] = *b"FDHOURF3";
+pub const DAY_MAGIC: [u8; 8] = *b"FDDAYFL2";
 /// The most runs an hour or a day names.
 pub const RUNS_MAX: usize = 1_024;
 /// How many of the top of each ranked measure a period keeps where it names more Apps, or
@@ -78,7 +78,7 @@ impl Period {
     pub const fn levels(self) -> &'static [Level] {
         match self {
             Self::Hour => &[Level::Minute, Level::TenSeconds],
-            Self::Day => &[Level::TenMinutes],
+            Self::Day => &[Level::Hour, Level::TenMinutes],
         }
     }
 
@@ -201,14 +201,25 @@ pub mod ids {
     pub const APPS: u64 = 2 << 56;
     pub const GROUPS: u64 = (2 << 56) | 1;
 
+    /// The first byte of every id of `level`'s columns, the coarsest level's the smallest, so
+    /// the coarser level's columns lie nearer the header.
     fn block(level: Level) -> u64 {
         let code = match level {
-            Level::Second => 3,
-            Level::TenSeconds => 2,
-            Level::Minute => 1,
-            Level::TenMinutes => 0,
+            Level::Hour => 0,
+            Level::TenMinutes => 1,
+            Level::Minute => 2,
+            Level::TenSeconds => 3,
+            Level::Second => 4,
         };
         0x10_u64.strict_add(code) << 56
+    }
+
+    /// The level whose columns `id` names, none for the tables.
+    #[must_use]
+    pub fn level_of(id: u64) -> Option<Level> {
+        Level::ALL
+            .into_iter()
+            .find(|&level| id & (0xFF << 56) == block(level))
     }
 
     /// The column of chunk `chunk` of whole-Mac reading `code`'s instances at `level`, the

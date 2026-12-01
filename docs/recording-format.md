@@ -267,7 +267,7 @@ under 64 bytes, which is stored raw.
 
 ## Which level a chart reads
 
-The recording keeps four levels. Each reads as the summaries of its spans, under Summaries, but for
+The recording keeps five levels. Each reads as the summaries of its spans, under Summaries, but for
 the second, which reads as the readings themselves.
 
 | Level | Span | Kept in |
@@ -276,28 +276,44 @@ the second, which reads as the readings themselves.
 | Ten seconds | 10 s | minute files, and hour files |
 | Minute | 60 s | hour files |
 | Ten minutes | 600 s | day files |
+| Hour | 3,600 s | day files |
 
 **The rule.** A chart reads the coarsest level whose span is no wider than the time one pixel of its
 plot covers, its range over its width in device pixels, and each second where even a second is wider
-(`recording_files::level::level_for`). It so decodes about as many points as it has pixels, and
-never fewer, whatever its range. A span keeps its first and its highest reading, so a peak stays
-exact at every level, and an App's span keeps integer sums with the counts beneath them, so a
-coarser span is the exact merge of the finer spans within it.
+(`recording_files::level::level_for`). A chart of `R` seconds over `P` pixels so reads `R / s`
+points at a level of span `s`, with `s <= R / P`, so at least `P` points; and since the next level up
+is at most ten times as wide, and was too wide, fewer than `10 P` points, up to the hour level, past
+which nothing coarser is kept. A span keeps its first and
+its highest reading, so a peak stays exact at every level, and an App's span keeps integer sums with
+the counts beneath them, so a coarser span is the exact merge of the finer spans within it.
 
 *Measured* on 2026-12-01 with a test of the app's input harness, run once and not kept: at the
 default window of 1,320 by 900 points the Overview's plots are 254.5 to 284 points wide, 509 to 568
-device pixels on a Retina display. At 568 pixels:
+device pixels on a Retina display. At 568 pixels each level is taken from the range where its span
+reaches one pixel's time, the span times 568:
 
-| Range | Time a pixel covers | Level |
-|---|---|---|
-| 16 minutes | 1.7 s | Second |
-| An hour | 6.3 s | Second |
-| Six hours | 38 s | Ten seconds |
-| A day | 152 s | Minute |
-| A week | 1,065 s | Ten minutes |
-| 30 days | 4,563 s | Ten minutes |
+| Level | Taken from |
+|---|---|
+| Ten seconds | 1.6 hours |
+| Minute | 9.5 hours |
+| Ten minutes | 3.9 days |
+| Hour | 23.7 days |
 
-The same ranges at 284 points pick the same levels.
+so these ranges read:
+
+| Range | Time a pixel covers | Level | Points |
+|---|---|---|---|
+| 16 minutes | 1.7 s | Second | 960 |
+| An hour | 6.3 s | Second | 3,600 |
+| Six hours | 38 s | Ten seconds | 2,160 |
+| A day | 152 s | Minute | 1,440 |
+| A week | 1,065 s | Ten minutes | 1,008 |
+| 30 days | 4,563 s | Hour | 720 |
+| A year | 55,521 s | Hour | 8,760 |
+
+A year is past the widest level, so it draws about fifteen points a pixel. At 284 pixels, a plot
+measured in points rather than device pixels, each boundary is twice as far, so an hour reads ten
+seconds and six hours read minutes, and the other ranges keep their levels.
 
 **Today.** A day file exists only for an ended day, and an hour file only for an ended hour, so a
 range that reaches today reads today's ended hours from their hour files and the current hour from
@@ -311,7 +327,7 @@ changes when the app's reader moves to these files.
 ## Hour and day files
 
 ```
-prefix      64 bytes: magic FDHOURF2 or FDDAYFL1, format version, header length, header CRC32C
+prefix      64 bytes: magic FDHOURF3 or FDDAYFL2, format version, header length, header CRC32C
 header      wall hour or wall day, retained stamp, the counts of inputs, Apps and process groups
             left out, a bit for each minute of the hour or hour of the day an input filled, the
             counts of runs, Apps and process groups, the record count and interval elapsed sum
@@ -320,7 +336,8 @@ columns     as in a minute file, and frames columns
 ```
 
 An hour file holds an ended wall hour's summaries at two levels, its 60 minutes and its 360
-ten-second spans. A day file holds an ended wall day's 144 ten-minute spans. Each covers the whole
+ten-second spans. A day file holds an ended wall day's at two levels too, its 24 hours and its 144
+ten-minute spans. Each covers the whole
 Mac, its Apps and its process groups, across every run that read the period. A kept reading's name
 gives its offset in the period, 0 to 3,599 or 0 to 86,399, and its run's row in the period's run
 table.
@@ -515,7 +532,7 @@ earlier recordings need not be read (owner, 2026-11-02).
 - **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
   files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
   hour files of one hour, a reader takes the one with the larger stamp.
-- **Days.** For a range at the ten-minute level, a day file replaces its day's hour and minute
+- **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and minute
   files, except an hour its header's bits do not name, which the reader reads from its hour file or
   its minute files. Of two day files of one day, a reader takes the one with the larger stamp.
 - The seconds a range at the second level reads come from minute files and open files.
