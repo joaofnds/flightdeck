@@ -66,6 +66,9 @@ mod catch_up_refusal_tests;
 #[cfg(test)]
 mod refused_turn_tests;
 
+#[cfg(test)]
+mod launch_refusal_tests;
+
 use std::io;
 use std::mem;
 use std::ops::ControlFlow;
@@ -1471,7 +1474,8 @@ fn startup_staged_restart(
     shared.catching_up.store(true, Ordering::Release);
     held.reset();
     held.startup = StartupState::Loading;
-    *ring = make_ring(root, &held.payload_budget);
+    let next = make_ring(root, &held.payload_budget);
+    ring_replace(held, ring, next);
     staged.startup = recording::staged::Startup::new();
     staged.blocked = None;
     staged.untouched = true;
@@ -1549,27 +1553,31 @@ fn startup_staged_turn(
     }
     if let Some(previous) = blocked {
         held.release_views();
-        let capacity = startup_capacity(held, input.budget);
-        if !capacity.improved(previous) {
+        if !startup_capacity(held).improved(previous, &held.refusals, input.budget) {
             startup_staged_follow(held, ring);
-            thread::park_timeout(WAIT);
+            startup_staged_refused_wait(held, ring, shared);
             return Ok(false);
         }
     }
+    held.refusals.attempt_now(Attempt::Launch, input.budget);
     let advance = startup.advance(input, held, ring)?;
     // A turn of the launch exchanges with the packing thread, as a step of the store does.
     held.apps.exchange();
     match advance {
-        Advance::Progress => *blocked = None,
+        Advance::Progress => {
+            *blocked = None;
+            held.refusals.clear(Attempt::Launch);
+        }
         Advance::Blocked => {
-            *blocked = Some(startup_capacity(held, input.budget));
-            thread::park_timeout(WAIT);
+            held.refusals.refuse(Attempt::Launch, input.budget);
+            *blocked = Some(startup_capacity(held));
+            startup_staged_refused_wait(held, ring, shared);
         }
         Advance::Primary => {
+            held.refusals.clear(Attempt::Launch);
             let native = startup_staged_native(input, held, ring, shared, Publication::Deferred)?;
             if native == NativeRead::Blocked {
-                *blocked = Some(startup_capacity(held, input.budget));
-                thread::park_timeout(WAIT);
+                startup_staged_refused_wait(held, ring, shared);
                 return Ok(false);
             }
 
@@ -1580,13 +1588,44 @@ fn startup_staged_turn(
                     startup_staged_first_view(held, ring, shared);
                 }
             }
-            if held.failure.is_some() {
+            if run_turn_wait_refused(held) {
+                startup_staged_refused_wait(held, ring, shared);
+            } else if held.failure.is_some() {
                 thread::park_timeout(WAIT);
             }
         }
-        Advance::Complete => return Ok(true),
+        Advance::Complete => {
+            held.refusals.clear(Attempt::Launch);
+            return Ok(true);
+        }
     }
     Ok(false)
+}
+
+/// The wait of a launch turn whose attempt waits for the bytes it asked for. Once the launch
+/// handed over a View it takes in the ring's seconds at each turn, so it waits on the ring, which
+/// a newer second, a request, a show and a stop end. Before, nothing it waits on wakes it, so it
+/// rests until a request, a show or a stop unparks it.
+fn startup_staged_refused_wait(held: &Held, ring: &Ring, shared: &Shared) {
+    if held.startup != StartupState::Primary || !ring.wakes_on_publication() {
+        thread::park_timeout(STEADY_WAIT);
+        return;
+    }
+    if shared.stop.load(Ordering::Acquire) {
+        return;
+    }
+    if !shared
+        .queries
+        .steady_wait_begins(Instant::now(), Duration::ZERO, ring.waker())
+    {
+        return;
+    }
+
+    let waited = ring.wait(STEADY_WAIT);
+    shared.queries.steady_wait_ends();
+    if let Err(failure) = waited {
+        eprintln!("flightdeck store startup wait: {failure:?}");
+    }
 }
 
 /// What a turn of the launch does before it advances, once the launch handed over its first
@@ -1702,7 +1741,7 @@ fn parts_take_rows(held: &mut Held, mut rows: AppsSecond) {
 fn startup_staged_follow(held: &mut Held, ring: &mut Ring) {
     if held.startup == StartupState::Loading {
         if ring.identity().is_some() {
-            let failure = ring.follow().err();
+            let failure = ring_follow(held, ring).err();
             if failure != held.failure {
                 held.failure = failure;
                 held.unpublished = true;
@@ -1736,17 +1775,20 @@ fn startup_staged_native(
     Ok(progress)
 }
 
-/// What a blocked launch waits on to change: the bytes charged and the newest second. No buffer
-/// is among them, since an install never waits for one.
+/// What a launch step the budget refused waits on to change besides the bytes its refused charge
+/// asked for: the newest second, since a span that moves on can let go of a minute the launch
+/// still had to read. No buffer is among them, since an install never waits for one.
 #[derive(PartialEq, Eq)]
 struct StartupCapacity {
-    bytes: usize,
     newest: Option<Published>,
 }
 
 impl StartupCapacity {
-    fn improved(&self, previous: &Self) -> bool {
-        if self.bytes < previous.bytes {
+    /// Whether a refused launch step may run again: the bytes its refusal asked for came free,
+    /// or the newest second changed since `previous`, which bounds those attempts by the seconds
+    /// the launch takes in.
+    fn improved(&self, previous: &Self, refusals: &Refusals, budget: &ByteBudget) -> bool {
+        if !refusals.waits(Attempt::Launch, budget) {
             return true;
         }
 
@@ -1754,9 +1796,8 @@ impl StartupCapacity {
     }
 }
 
-fn startup_capacity(held: &Held, budget: &ByteBudget) -> StartupCapacity {
+fn startup_capacity(held: &Held) -> StartupCapacity {
     StartupCapacity {
-        bytes: budget.used(),
         newest: held.newest_published(),
     }
 }
@@ -2106,6 +2147,27 @@ fn run_catch_up(
     refresh(root, held, ring, shared, operation)
 }
 
+/// Follows the newest run as `Ring::follow` does, unless the budget refused the opening of its ring
+/// at the last look and the bytes it asked for have not come free, which fails as that refusal
+/// again with no look.
+fn ring_follow(held: &mut Held, ring: &mut Ring) -> Result<(), Failure> {
+    if !ring.follow_looks() {
+        return ring.follow();
+    }
+    let budget = Arc::clone(&held.payload_budget);
+    if !held.refusals.attempt(Attempt::Follow, &budget) {
+        return Err(Failure::Budget);
+    }
+
+    let followed = ring.follow();
+    if followed == Err(Failure::Budget) {
+        held.refusals.refuse(Attempt::Follow, &budget);
+    } else {
+        held.refusals.clear(Attempt::Follow);
+    }
+    followed
+}
+
 /// Puts `next` in place of the ring the store follows. The candidate of the old ring the budget
 /// refused goes with it, so its refusal does too.
 fn ring_replace(held: &mut Held, ring: &mut Ring, next: Ring) {
@@ -2276,7 +2338,7 @@ fn step_take(
         }
     };
 
-    if let Err(followed) = ring.follow() {
+    if let Err(followed) = ring_follow(held, ring) {
         failure = Some(followed);
     }
 

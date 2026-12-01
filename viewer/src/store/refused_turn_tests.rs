@@ -88,3 +88,47 @@ fn a_store_whose_read_the_budget_refused_takes_the_second_in_once_the_bytes_come
     });
     assert!(!store.budget_refused());
 }
+
+/// A store whose launch over three sealed minutes the budget refuses before its first View.
+fn refused_launch() -> (Store, Fixture) {
+    let fixture = crate::store::startup_tests::primary_fixture();
+    let store =
+        Store::start_with_budget(&fixture.root, Arc::new(ByteBudget::new(64 * 1024))).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !store.budget_refused() {
+        assert!(Instant::now() < deadline, "the launch was never refused");
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    (store, fixture)
+}
+
+#[test]
+fn a_shown_store_whose_launch_the_budget_refused_turns_no_more_often_than_its_ring_publishes() {
+    let (store, mut fixture) = refused_launch();
+    let turns = store.startup_turns();
+
+    for second in 0..PUBLICATIONS {
+        thread::sleep(PUBLICATION_INTERVAL);
+        fixture.publish_with_system_rows(1_200 + second);
+    }
+
+    let taken = store.startup_turns() - turns;
+    assert!(taken <= PUBLICATIONS, "{taken} turns");
+    assert!(store.budget_refused());
+}
+
+#[test]
+fn a_hidden_store_whose_launch_the_budget_refused_takes_no_turn() {
+    let (store, mut fixture) = refused_launch();
+    store.set_active(false);
+    wait_until_paused(&store);
+    let turns = store.startup_turns();
+
+    for second in 0..PUBLICATIONS {
+        thread::sleep(PUBLICATION_INTERVAL);
+        fixture.publish_with_system_rows(1_200 + second);
+    }
+
+    assert_eq!(store.startup_turns(), turns);
+}

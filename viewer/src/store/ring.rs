@@ -278,6 +278,11 @@ impl Ring {
         self.followed
     }
 
+    /// Whether the next `follow` looks at the registry rather than answer the last look.
+    pub(super) fn follow_looks(&self) -> bool {
+        self.unlooked_steps >= FOLLOW_STEPS
+    }
+
     pub(super) fn caught_up(&mut self) -> Result<bool, Failure> {
         self.caught_up_read(RingReader::publication_newest)
     }

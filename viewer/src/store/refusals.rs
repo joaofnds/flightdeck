@@ -20,7 +20,7 @@ pub(super) enum Attempt {
     LiveTake,
     /// The catch-up's read of what the recording sealed since the newest second held.
     CatchUp,
-    /// A step of the launch, or its check of the minutes it read.
+    /// A step of the launch.
     Launch,
     /// The opening of the newest run's ring.
     Follow,
@@ -85,7 +85,7 @@ pub(super) struct Refusals {
     /// Whether an attempt the pages show is refused, which the pages read through the Store's
     /// query handle.
     shown: Arc<AtomicBool>,
-    #[cfg(test)]
+    /// How many times each attempt ran, which a test reads.
     attempts: [u64; ATTEMPTS],
 }
 
@@ -96,7 +96,6 @@ impl Refusals {
         Self {
             refused: [None; ATTEMPTS],
             shown,
-            #[cfg(test)]
             attempts: [0; ATTEMPTS],
         }
     }
@@ -123,12 +122,16 @@ impl Refusals {
             return false;
         }
 
-        budget.refused_bytes_forget();
-        #[cfg(test)]
-        {
-            self.attempts[attempt.index()] += 1;
-        }
+        self.attempt_now(attempt, budget);
         true
+    }
+
+    /// Counts an attempt of `attempt` that runs whether or not it waits, as a refused launch step
+    /// does once the newest second changed, and forgets the charges refused before it.
+    pub(super) fn attempt_now(&mut self, attempt: Attempt, budget: &ByteBudget) {
+        budget.refused_bytes_forget();
+        let attempts = &mut self.attempts[attempt.index()];
+        *attempts = attempts.saturating_add(1);
     }
 
     /// Records that the budget refused `attempt`, which has ended.

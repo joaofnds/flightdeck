@@ -243,7 +243,7 @@ fn the_primary_barrier_records_native_retention_backpressure_before_retrying() {
     assert_eq!(held.newest.unwrap().publication, 6);
     assert_eq!(held.failure, None);
     assert!(
-        blocked.is_some(),
+        held.refusals.refused(crate::store::Attempt::LiveTake),
         "native retention denial was lost at the Primary barrier"
     );
     drop(lease);
@@ -264,7 +264,7 @@ fn the_primary_barrier_records_native_retention_backpressure_before_retrying() {
         )
         .unwrap()
     );
-    assert!(blocked.is_none());
+    assert!(!held.refusals.refused(crate::store::Attempt::LiveTake));
     assert!(held.startup == crate::store::StartupState::Primary);
     assert_eq!(held.newest.unwrap().publication, 8);
     assert!(ring.caught_up().unwrap());
@@ -311,7 +311,7 @@ fn a_blocked_primary_barrier_rechecks_the_existing_source_without_discarding_its
         &mut blocked,
     );
 
-    assert!(blocked.is_some());
+    assert!(held.refusals.refused(crate::store::Attempt::LiveTake));
     assert_eq!(held.newest.unwrap().publication, 6);
     assert_eq!(ring.identity(), Some(identity));
     assert_eq!(
