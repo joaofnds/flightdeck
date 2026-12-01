@@ -780,7 +780,8 @@ about 4.5 KB.
 
 *Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
 measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings
-and frames for every App and process group, and its day file to 0.72 MB.
+and frames for every App and process group, and its day file, with its hour and ten-minute levels,
+to 1.08 to 1.09 MB.
 
 The heavy build scales today's process bytes by the share of processes changing, 0.6 against 0.25.
 The upper bound compresses the uncompressed process rows only 1.5 times. The summaries assume about
@@ -807,20 +808,23 @@ process changing. *Measured* on 2026-12-01 over 120 s of this Mac's samples: fix
 
 *Measured* on generated files of 1,000 processes on this Mac, cold through `F_NOCACHE` and with a
 true cold run still owed (recording-research.md, The recording's files measured), at the Overview's
-568 pixels:
+568 pixels, with the current minute's open file:
 
 | Range | Level | Files | Cold, p50 | Cold, p95 | Target |
 |---|---|---|---|---|---|
-| A day | Minute | 83 | 85 to 88 ms | 90 to 103 ms | 100 ms |
-| A week | Ten minutes | 79 | 56 to 62 ms | 58 to 69 ms | none set |
-| 30 days | Ten minutes | 102 | 124 to 128 ms | 126 to 132 ms | 500 ms |
+| A day | Minute | 84 | 93 to 97 ms | 97 to 102 ms | 100 ms |
+| A week | Ten minutes | 80 | 59 to 60 ms | 60 to 67 ms | none set |
+| 30 days | Hour | 103 | 84 to 89 ms | 89 to 94 ms | 500 ms |
+| A year | Hour | 438 | 675 ms | 924 ms | none set |
 
-The ranges are over 5%, 25% and 60% of processes changing each second, which barely move a read. A
-day's cold read spends about 39 ms on the current hour's 59 minute files, 32 ms on the hour files'
-rankings and whole-Mac readings, and 17 ms on the drawn Apps' frames. Its p95 passed 100 ms in one
-batch of 20. The levers left: a first read of 128 KiB, which would take a minute file's tables and
-summaries with its header, and a summary of the current hour so far, which would make the current
-hour one file.
+The ranges are over 5%, 25% and 60% of processes changing each second, which barely move a read,
+and a year over 25% alone. A day's cold read spends about 45 ms on the current hour's 59 minute
+files and its open file, 32 ms on the hour files' rankings and whole-Mac readings, and 17 ms on the
+drawn Apps' frames. Its p95 passed 100 ms at 60% changing, by 1.5 ms. A year's spends 271 ms
+listing 366 day directories of 1,465 names each, to find one day file in each. The levers left: a
+first read of 128 KiB, which would take a minute file's tables and summaries with its header, a
+summary of the current hour so far, which would make the current hour one file, and day files kept
+in a directory of their own, which would make a long range one listing.
 
 ## What the recording process allocates
 
@@ -935,7 +939,10 @@ control, `collector/src/recording`, until the switch deletes that module.
    past the budget.
 3. **The program dictionary against the 64 MiB cap.** Recommendation: measure the acquisition's
    footprint without the ring first, and clear the dictionary with each file if it breaks the cap.
-4. **Cold reads.** Settled on generated files, under Reading costs: with reads at the level the
-   plot's width needs, day files, frames behind rankings and merged reads, a day reads in 85 to 88
-   ms and 30 days in 124 to 128 ms, cold through `F_NOCACHE`. Recommendation: confirm both with a
-   true cold run after `purge`, and on a recording the collector wrote.
+4. **Cold reads.** Not settled. On generated files, under Reading costs, with reads at the level
+   the plot's width needs, day files, frames behind rankings, merged reads and the current
+   minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`, well under 500 ms, but
+   a day reads in 93 to 97 ms at p50 and its p95 passed 100 ms at 60% of processes changing, 101.5
+   ms. Recommendation: build the summary of the current hour so far, which removes most of the
+   current hour's 45 ms, and confirm both ranges with a true cold run after `purge`, and on a
+   recording the collector wrote.
