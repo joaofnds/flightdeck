@@ -108,6 +108,13 @@ refused_cases! {
     a_date_in_another_shape_is_refused: "2026-2-01", "12Z-1.hour";
     a_name_of_another_kind_is_refused: "2026-12-01", "12Z-1.hours";
     a_temporary_name_is_refused: "open", ".13-04Z-1.minute.tmp";
+    a_part_with_a_leading_zero_is_refused: "2026-12-01", format!("13-04Z-{RUN}-06-1.minute");
+    a_minute_s_stamp_with_a_leading_zero_is_refused: "2026-12-01",
+        format!("13-04Z-{RUN}-6-01764595440.minute");
+    an_hour_s_stamp_with_a_leading_zero_is_refused: "2026-12-01", "12Z-01764590400.hour";
+    a_day_s_stamp_with_leading_zeros_is_refused: "2026-12-01", "day-001764590400.day";
+    an_open_file_s_part_with_a_leading_zero_is_refused: "open",
+        format!("13-04Z-{RUN}-07.open");
 }
 
 mod when_a_header_is_checked_against_its_name {

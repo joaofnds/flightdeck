@@ -37,8 +37,24 @@ static BUNDLES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// The first program entry of the bundles' executables: entry `BUNDLED + 2 n` is executable
 /// `a` of bundle `n`, and the next its executable `b`.
 const BUNDLED: u32 = 50_000;
+/// The first program entry of the bundles of long paths: entry `LONG_BUNDLED + n` is executable
+/// `a` of long bundle `n`.
+const LONG_BUNDLED: u32 = 60_000;
+/// Bundles whose paths take about 4 KB, so 1,200 of them pass the union's 4 MiB of names.
+static LONG_BUNDLES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..1_200)
+        .map(|bundle| format!("/Applications/{}-{bundle:04}.app", "x".repeat(4_000)))
+        .collect()
+});
 
 fn programs(entry: u32) -> Program<'static> {
+    if entry >= LONG_BUNDLED {
+        let bundle = usize::try_from(entry - LONG_BUNDLED).unwrap();
+        return Program {
+            executable_name: b"a",
+            app_path: Some(LONG_BUNDLES[bundle].as_bytes()),
+        };
+    }
     if entry >= BUNDLED {
         let bundled = usize::try_from(entry - BUNDLED).unwrap();
         let executable: &[u8] = if bundled % 2 == 0 { b"a" } else { b"b" };
@@ -540,4 +556,84 @@ fn a_minute_the_disk_cannot_read_fails_the_build_rather_than_leaving_it_out() {
         built.map_err(|error| error.kind()),
         Err(std::io::ErrorKind::Other)
     );
+}
+
+#[test]
+fn the_process_groups_of_apps_past_the_union_s_names_are_left_out_and_counted() {
+    // Goal: an hour whose Apps' names pass the union's bytes builds, leaves out the Apps past it
+    // and their process groups, counts both, and names an App of the file in every group
+    // (review SP3).
+    // Method: build an hour of two minutes of 600 Apps each, whose bundle paths take about 4 KB,
+    // and read its groups back.
+    let minutes: Vec<Vec<u8>> = (0..2)
+        .map(|minute| {
+            minute_file_of((1, HOUR * 60 + minute), 0..1, |_| {
+                (0..600)
+                    .map(|bundle| tool(LONG_BUNDLED + minute_u32(minute) * 600 + bundle, 1, 1))
+                    .collect()
+            })
+        })
+        .collect();
+
+    let (bytes, left_out) = hour_built(HOUR, &minutes);
+
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let groups = hour.groups(bytes.as_slice()).unwrap();
+    assert!(left_out.apps > 0);
+    assert_eq!(left_out.groups, left_out.apps);
+    assert_eq!(groups.len(), hour.header.apps);
+}
+
+fn minute_u32(minute: u64) -> u32 {
+    u32::try_from(minute).unwrap()
+}
+
+#[test]
+fn a_copy_of_a_minute_file_counts_once() {
+    // Goal: a minute file and a copy of it, under whatever name, add their readings to the hour
+    // once (review SP5).
+    // Method: build an hour from minute 5 twice and compare it with the hour of minute 5 once.
+    let minute = minute_file((1, HOUR, 5), 0..60, 2, 0);
+    let (once, _) = hour_built(HOUR, std::slice::from_ref(&minute));
+
+    let (twice, left_out) = hour_built(HOUR, &[minute.clone(), minute]);
+
+    let mut once = PeriodFile::read(once.as_slice(), Period::Hour).unwrap();
+    let mut twice_file = PeriodFile::read(twice.as_slice(), Period::Hour).unwrap();
+    let cpu = |file: &mut PeriodFile, bytes: &[u8]| {
+        file.owner_summaries(bytes, Level::Minute, (0, false))
+            .unwrap()[0][5]
+            .unwrap()
+            .sum
+    };
+    assert_eq!(left_out.inputs, 1);
+    assert_eq!(
+        twice_file.header.totals(Period::Hour, Level::Minute)[5].seconds,
+        60
+    );
+    let once_bytes = hour_built(HOUR, &[minute_file((1, HOUR, 5), 0..60, 2, 0)]).0;
+    assert_eq!(cpu(&mut twice_file, &twice), cpu(&mut once, &once_bytes));
+}
+
+#[test]
+fn a_day_drops_the_runs_of_an_hour_file_it_replaced() {
+    // Goal: a day built from two files of one hour names only the runs of the newer file it
+    // keeps, so stale runs neither count nor take the run table's room (review SP4).
+    // Method: build hour 3 from run 1 at stamp 100 and again from run 2 at stamp 200, build the
+    // day from both, and read its run table.
+    let hour_of_run = |run: u8, stamp: u64| {
+        let minute = minute_file((run, HOUR + 3, 0), 0..60, 1, 0);
+        let mut bytes = Vec::new();
+        HourBuilder::hour()
+            .build(&[minute.as_slice()], (HOUR + 3, stamp), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    let (older, newer) = (hour_of_run(1, 100), hour_of_run(2, 200));
+
+    let (bytes, left_out) = day_built(&[older, newer]);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    assert_eq!(left_out.inputs, 1);
+    assert_eq!(day.runs(bytes.as_slice()).unwrap(), [[2; 16]]);
 }

@@ -325,3 +325,41 @@ fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
         assert!(start(id) < seconds, "{id:#x}");
     }
 }
+
+#[test]
+fn a_kept_reading_named_in_another_span_is_refused() {
+    // Goal: a summary whose highest names a second outside its own ten-second span is refused,
+    // so a hold of the peak never lands outside the span the chart drew it in (review SP2).
+    // Method: move the highest of CPU 3's span 1 to second 5, in span 0, CRCs made to match.
+    use super::ids;
+    use crate::summary::{series_summary_decode, series_summary_encode};
+    use crate::test_files::{columns_of, columns_written};
+    use crate::varint::{Cursor, Writer};
+    let valid = sealed(&open_minute(60, 3));
+    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
+    let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
+    let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
+    let mut cursor = Cursor::new(&column.bytes);
+    let instance = cursor.unsigned().unwrap();
+    let mut spans: Vec<_> = (0..SPANS)
+        .map(|_| series_summary_decode(&mut cursor).unwrap().0)
+        .collect();
+    let mut high = spans[1].high.unwrap();
+    high.name.offset = 5;
+    spans[1].high = Some(high);
+    let mut raw = vec![0; 4_096];
+    let mut writer = Writer::new(&mut raw);
+    writer.unsigned(instance).unwrap();
+    for span in &spans {
+        series_summary_encode(span, &mut writer).unwrap();
+    }
+    let length = writer.length();
+    raw.truncate(length);
+    column.bytes = raw;
+    let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let summaries = minute.machine_summaries(bytes.as_slice(), CPU_USER.reading);
+
+    assert!(summaries.is_err());
+}
