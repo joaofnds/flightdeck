@@ -122,6 +122,33 @@ fn written(seconds: &[(u64, u64)]) -> Vec<u8> {
     sink
 }
 
+/// A header's fields: run, part, wall minute, boot, retention offset and facts.
+type HeaderFields<'facts> = ([u8; 16], u32, u64, u64, i64, &'facts [u8]);
+
+/// The header fields `file` read back.
+fn header_read(file: &DecodedFile) -> HeaderFields<'_> {
+    (
+        file.run,
+        file.part,
+        file.wall_minute,
+        file.boot,
+        file.retention_offset_ns,
+        &file.facts,
+    )
+}
+
+/// The header fields `header` wrote.
+fn header_written<'facts>(header: &OpenHeader<'facts>) -> HeaderFields<'facts> {
+    (
+        header.run,
+        header.part,
+        header.wall_minute,
+        header.boot,
+        header.retention_offset_ns,
+        header.facts,
+    )
+}
+
 fn read(bytes: &[u8]) -> (DecodedFile, super::Recovered) {
     let mut file = DecodedFile::new();
     let recovered = OpenFileReader::new().read(bytes, &mut file);
@@ -164,25 +191,7 @@ fn a_second_reads_back_as_it_was_written() {
 
     assert!(!recovered.stopped_early);
     assert_eq!(recovered.whole_length, u64::try_from(sink.len()).unwrap());
-    let written = header();
-    assert_eq!(
-        (
-            file.run,
-            file.part,
-            file.wall_minute,
-            file.boot,
-            file.retention_offset_ns,
-            file.facts.as_slice()
-        ),
-        (
-            written.run,
-            written.part,
-            written.wall_minute,
-            written.boot,
-            written.retention_offset_ns,
-            written.facts
-        )
-    );
+    assert_eq!(header_read(&file), header_written(&header()));
     assert_eq!(file.seconds.len(), 2);
     assert_eq!(file.seconds[1].tick, second.tick);
     let rows = &file.process_rows[3..6];
