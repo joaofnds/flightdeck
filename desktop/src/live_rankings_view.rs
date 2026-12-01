@@ -3,6 +3,7 @@ use num_traits::ToPrimitive;
 
 use super::{Entry, Metric, Ranking, Rankings, TopApps};
 use crate::charts::{BLUE, GREEN, GRID, MUTED, ORANGE, PANEL, PURPLE, TEXT, YELLOW};
+use crate::live_app_attribution_history::Metric as Attribution;
 use crate::live_chart_view::{ChartHelp, chart_head_button};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Target;
@@ -19,7 +20,16 @@ enum RankingHeading {
 /// The Overview's top-app cards in the prototype's order, each by its index among the rankings'
 /// metrics. The prototype's Network and GPU cards are left out, since Flightdeck records neither
 /// per app.
-const OVERVIEW_SLOTS: [usize; 4] = [0, 1, 3, 2];
+const OVERVIEW_SLOTS: [usize; 4] = [
+    Attribution::Cpu.ranking_index(),
+    RESIDENT_RANKING_INDEX,
+    Attribution::Disk.ranking_index(),
+    Attribution::Power.ranking_index(),
+];
+
+/// The index of resident memory among the rankings' metrics, which no chart by App of a rate
+/// draws, so `Attribution` has no index for it.
+const RESIDENT_RANKING_INDEX: usize = 1;
 
 /// The measures a ranking card shows, by index, in the order the viewer ranks them.
 const RANKED_METRICS: [Metric; 5] = [
@@ -31,8 +41,10 @@ const RANKED_METRICS: [Metric; 5] = [
 ];
 
 const _: () = {
-    use crate::live_app_attribution_history::Metric as Attribution;
-
+    assert!(matches!(
+        RANKED_METRICS[RESIDENT_RANKING_INDEX],
+        Metric::Resident
+    ));
     assert!(matches!(
         RANKED_METRICS[Attribution::Cpu.ranking_index()],
         Metric::Cpu

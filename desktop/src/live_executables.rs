@@ -57,9 +57,28 @@ const UNAVAILABLE: &str = "unavailable";
 const _: () = {
     assert!(PROCESS_ROWS_MAX <= 4_294_967_295);
     assert!(DISK_COLUMN < COLUMNS.len());
+    assert!(same_text(COLUMNS[DISK_COLUMN], "Disk I/O"));
     assert!(HEX_BYTES_MAX >= PROGRAM_BYTES_MAX);
     assert!(DISPLAY_BYTES_MAX >= PROGRAM_BYTES_MAX);
 };
+
+/// Whether `left` and `right` hold the same text, which a `const` block cannot ask with `==`.
+const fn same_text(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
 
 pub fn groups(detail: Option<&Value>) -> Result<Vec<Executable>, String> {
     let Some(detail) = detail.filter(|detail| !detail.is_null()) else {
