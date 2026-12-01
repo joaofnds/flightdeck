@@ -115,19 +115,9 @@ impl Refusals {
         self.refused[attempt.index()].is_some()
     }
 
-    /// Whether `attempt` may run now, as `waits` says, which it counts where it may. It forgets
-    /// the charges refused before, so a refusal of the attempt reads its own.
-    pub(super) fn attempt(&mut self, attempt: Attempt, budget: &ByteBudget) -> bool {
-        if self.waits(attempt, budget) {
-            return false;
-        }
-
-        self.attempt_now(attempt, budget);
-        true
-    }
-
-    /// Counts an attempt of `attempt` that runs whether or not it waits, as a refused launch step
-    /// does once the newest second changed, and forgets the charges refused before it.
+    /// Counts an attempt of `attempt` that is about to run, and forgets the charges refused before
+    /// it, so a refusal of the attempt reads its own. The caller decides with `waits` whether it
+    /// runs, since other threads charge the budget and a second look may answer otherwise.
     pub(super) fn attempt_now(&mut self, attempt: Attempt, budget: &ByteBudget) {
         budget.refused_bytes_forget();
         let attempts = &mut self.attempts[attempt.index()];

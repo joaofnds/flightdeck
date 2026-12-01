@@ -20,9 +20,18 @@ fn record(
     (Refusals::new(Arc::clone(&shown)), shown, budget, held)
 }
 
+/// Whether `attempt` runs now, as the Store's thread asks it, counting it where it does.
+fn runs(refusals: &mut Refusals, attempt: Attempt, budget: &ByteBudget) -> bool {
+    if refusals.waits(attempt, budget) {
+        return false;
+    }
+    refusals.attempt_now(attempt, budget);
+    true
+}
+
 /// Refuses `attempt` on `budget` with a charge of `bytes`, as an attempt the budget refused does.
 fn refuse(refusals: &mut Refusals, attempt: Attempt, budget: &Arc<ByteBudget>, bytes: usize) {
-    assert!(refusals.attempt(attempt, budget));
+    assert!(runs(refusals, attempt, budget));
     assert!(budget.reserve(bytes).is_none());
     refusals.refuse(attempt, budget);
 }
@@ -45,7 +54,7 @@ fn keeps_showing_while_another_attempt_stays_refused() {
     refuse(&mut refusals, Attempt::CatchUp, &budget, 30);
     drop(held);
 
-    assert!(refusals.attempt(Attempt::LiveAdmission, &budget));
+    assert!(runs(&mut refusals, Attempt::LiveAdmission, &budget));
     refusals.clear(Attempt::LiveAdmission);
 
     assert!(shown.load(Ordering::Acquire));
@@ -57,7 +66,7 @@ fn shows_nothing_once_every_refused_attempt_went_through() {
     refuse(&mut refusals, Attempt::Launch, &budget, 20);
     drop(held);
 
-    assert!(refusals.attempt(Attempt::Launch, &budget));
+    assert!(runs(&mut refusals, Attempt::Launch, &budget));
     refusals.clear(Attempt::Launch);
 
     assert!(!shown.load(Ordering::Acquire));
@@ -83,9 +92,9 @@ fn holds_a_refused_attempt_until_the_bytes_it_asked_for_come_free() {
     let attempts = refusals.attempts(Attempt::LiveAdmission);
 
     held.shrink_to(71);
-    let held_back = refusals.attempt(Attempt::LiveAdmission, &budget);
+    let held_back = runs(&mut refusals, Attempt::LiveAdmission, &budget);
     held.shrink_to(70);
-    let let_through = refusals.attempt(Attempt::LiveAdmission, &budget);
+    let let_through = runs(&mut refusals, Attempt::LiveAdmission, &budget);
 
     assert!(!held_back);
     assert!(let_through);
@@ -102,9 +111,9 @@ fn holds_a_refused_attempt_through_smaller_reservations_taken_and_dropped() {
 
     for _turn in 0..5 {
         let question = budget.reserve(29).unwrap();
-        assert!(!refusals.attempt(Attempt::CatchUp, &budget));
+        assert!(!runs(&mut refusals, Attempt::CatchUp, &budget));
         drop(question);
-        assert!(!refusals.attempt(Attempt::CatchUp, &budget));
+        assert!(!runs(&mut refusals, Attempt::CatchUp, &budget));
     }
 
     assert_eq!(refusals.attempts(Attempt::CatchUp), attempts);

@@ -2123,8 +2123,7 @@ fn refresh(
     }
     if held.left_out == Some(Failure::Budget) {
         if !leaves_out {
-            let attempted = held.refusals.attempt(Attempt::LeftOut, &budget);
-            assert!(attempted);
+            held.refusals.attempt_now(Attempt::LeftOut, &budget);
         }
     }
 
@@ -2159,9 +2158,10 @@ fn run_catch_up(
     operation: &Operation,
 ) -> persistence::Result<bool> {
     let budget = Arc::clone(&held.payload_budget);
-    if !held.refusals.attempt(Attempt::CatchUp, &budget) {
+    if held.refusals.waits(Attempt::CatchUp, &budget) {
         return Ok(false);
     }
+    held.refusals.attempt_now(Attempt::CatchUp, &budget);
 
     refresh(root, held, ring, shared, operation)
 }
@@ -2174,9 +2174,10 @@ fn ring_follow(held: &mut Held, ring: &mut Ring) -> Result<(), Failure> {
         return ring.follow();
     }
     let budget = Arc::clone(&held.payload_budget);
-    if !held.refusals.attempt(Attempt::Follow, &budget) {
+    if held.refusals.waits(Attempt::Follow, &budget) {
         return Err(Failure::Budget);
     }
+    held.refusals.attempt_now(Attempt::Follow, &budget);
 
     let followed = ring.follow();
     if followed == Err(Failure::Budget) {
@@ -2405,8 +2406,7 @@ fn step_take_native(
         return Ok(NativeRead::Blocked);
     }
 
-    let attempted = held.refusals.attempt(Attempt::LiveAdmission, &budget);
-    assert!(attempted);
+    held.refusals.attempt_now(Attempt::LiveAdmission, &budget);
     let read = read_native(held, ring, operation);
     match read {
         Ok(NativeRead::Blocked) => {

@@ -118,12 +118,11 @@ fn a_catch_up_that_reads_on_from_its_newest_second_keeps_the_minute_it_left_out_
     let mut sealed = Sealed::new();
     let newest = sealed.newest_publication();
     sealed.held.left_out = Some(Failure::Budget);
-    assert!(
-        sealed
-            .held
-            .refusals
-            .attempt(Attempt::LeftOut, &sealed.budget)
-    );
+    assert!(!sealed.held.refusals.waits(Attempt::LeftOut, &sealed.budget));
+    sealed
+        .held
+        .refusals
+        .attempt_now(Attempt::LeftOut, &sealed.budget);
     assert!(sealed.budget.reserve(sealed.budget.maximum()).is_none());
     sealed
         .held
@@ -148,12 +147,11 @@ fn a_refused_catch_up_waits_for_the_bytes_it_asked_for() {
     // reservation, then frees it.
     let mut sealed = Sealed::new();
     let newest = sealed.newest_publication();
-    assert!(
-        sealed
-            .held
-            .refusals
-            .attempt(Attempt::CatchUp, &sealed.budget)
-    );
+    assert!(!sealed.held.refusals.waits(Attempt::CatchUp, &sealed.budget));
+    sealed
+        .held
+        .refusals
+        .attempt_now(Attempt::CatchUp, &sealed.budget);
     let room = sealed.budget.maximum() - sealed.budget.used();
     let lease = sealed.budget.reserve(room - 100).unwrap();
     assert!(sealed.budget.reserve(101).is_none());
