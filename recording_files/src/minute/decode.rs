@@ -169,6 +169,40 @@ impl MinuteFile {
     }
 }
 
+impl MinuteFile {
+    /// The file's process groups, each its App's index and its executable's name, in table
+    /// order.
+    pub fn groups(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        apps: usize,
+    ) -> Result<Vec<(u32, Vec<u8>)>, Refusal> {
+        let (entry, bytes) = self.column(source, ids::GROUPS)?;
+        let mut cursor = Cursor::new(bytes);
+        let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();
+        for _group in 0..entry.value_count {
+            let app = u32::try_from(cursor.index(apps)?).map_err(|_| Refusal)?;
+            let length = cursor.index(NAME_BYTES_MAX + 1)?;
+            let name = cursor.take(length)?.to_vec();
+            if groups
+                .last()
+                .is_some_and(|last| (last.0, &last.1) >= (app, &name))
+            {
+                return Err(Refusal);
+            }
+            groups.push((app, name));
+            if groups.len() > PROGRAMS_MAX + 1 {
+                return Err(Refusal);
+            }
+        }
+        if cursor.is_empty() {
+            Ok(groups)
+        } else {
+            Err(Refusal)
+        }
+    }
+}
+
 fn keys_sorted(apps: &[(KeyKind, Vec<u8>)]) -> bool {
     apps.windows(2).all(|pair| pair[0] < pair[1])
 }

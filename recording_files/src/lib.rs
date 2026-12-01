@@ -8,6 +8,7 @@ pub mod bounds;
 pub mod column;
 pub mod compression;
 mod crc;
+pub mod hour;
 mod interner;
 pub mod machine;
 pub mod minute;
