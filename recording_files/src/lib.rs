@@ -20,6 +20,7 @@ pub mod frames;
 mod hostile_tests;
 mod interner;
 pub mod level;
+pub mod lifecycle;
 pub mod machine;
 pub mod minute;
 pub mod names;

@@ -1,0 +1,224 @@
+//! The acquisition thread's part: it appends each second to the open file of its minute, and
+//! opens a new file, with the next part, when the minute changes, when the wall clock goes back
+//! to an earlier second, and when a file's bound is reached (docs/recording-format.md, The open
+//! file and Two ticks in one wall second).
+use std::fs::File;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use model::programs::Program;
+
+use super::{Recording, Shared};
+use crate::bounds::FACTS_BYTES_MAX;
+use crate::directory::Directory;
+use crate::names::open_name;
+use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
+use crate::second::Second;
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+
+/// Who a run is, which every open file's header carries.
+#[derive(Clone, Copy, Debug)]
+pub struct AppenderStart<'facts> {
+    pub run: [u8; 16],
+    /// The boot the run reads in, as the boot's wall time in seconds.
+    pub boot: u64,
+    /// The retention clock less the continuous clock as the run starts.
+    pub retention_offset_ns: i64,
+    pub facts: &'facts [u8],
+}
+
+/// The file the appender appends to.
+struct Current {
+    file: File,
+    wall_minute: u64,
+    part: u32,
+    wall_second_last: u64,
+}
+
+/// What an append did with its second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Written,
+    /// The disk is full, so the second is a gap, and the recording is paused until an append
+    /// a minute later finds room.
+    Paused,
+}
+
+/// Appends a run's seconds to its open files, through a writer taken at start.
+pub struct Appender {
+    open: Directory,
+    run: [u8; 16],
+    boot: u64,
+    retention_offset_ns: i64,
+    facts: Vec<u8>,
+    writer: OpenFileWriter,
+    current: Option<Current>,
+    next_part: u32,
+    shared: Arc<Shared>,
+    /// The wall minute of the second that found the disk full, while the recording is paused.
+    paused_at: Option<u64>,
+    /// The tick number of the run's last second written.
+    tick_last: Option<u64>,
+}
+
+impl Appender {
+    /// An appender for the run `start` names, over `recording`'s `open/`.
+    pub fn new(
+        recording: &Recording,
+        start: &AppenderStart<'_>,
+        shared: Arc<Shared>,
+    ) -> io::Result<Self> {
+        assert!(start.facts.len() <= FACTS_BYTES_MAX);
+        let mut facts = Vec::with_capacity(FACTS_BYTES_MAX);
+        facts.extend_from_slice(start.facts);
+        Ok(Self {
+            open: recording.open_directory().duplicate()?,
+            run: start.run,
+            boot: start.boot,
+            retention_offset_ns: start.retention_offset_ns,
+            facts,
+            writer: OpenFileWriter::new(),
+            current: None,
+            next_part: 0,
+            shared,
+            paused_at: None,
+            tick_last: None,
+        })
+    }
+
+    /// Whether the recording is paused for a full disk.
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused_at.is_some()
+    }
+
+    /// Appends `second`, whose processes name their programs by the run's dictionary entries,
+    /// which `programs` gives. A failed write leaves the file at its last whole second.
+    pub fn append<'names>(
+        &mut self,
+        second: &Second,
+        programs: impl Fn(u32) -> Program<'names>,
+    ) -> io::Result<Outcome> {
+        // A run numbers its ticks in order, and a reader refuses a file whose tick numbers do
+        // not increase, so a second out of order would cost every second after it.
+        if let Some(last) = self.tick_last {
+            assert!(second.tick.tick > last);
+        }
+        let wall_second = second.tick.wall_ns / NANOSECONDS_PER_SECOND;
+        let wall_minute = wall_second / 60;
+        if let Some(paused_at) = self.paused_at {
+            // A paused recording tries again once a minute.
+            if wall_minute == paused_at {
+                return Ok(Outcome::Paused);
+            }
+        }
+        let new_file = match &self.current {
+            None => true,
+            Some(current) => {
+                current.wall_minute != wall_minute || wall_second < current.wall_second_last
+            }
+        };
+        if new_file {
+            self.close();
+            if let Err(error) = self.open_new(wall_minute) {
+                return self.failed(error, wall_minute);
+            }
+        }
+        let appended = self.append_written(second, &programs);
+        let appended = match appended {
+            Ok(Appended::NewPartNeeded) => {
+                self.close();
+                if let Err(error) = self.open_new(wall_minute) {
+                    return self.failed(error, wall_minute);
+                }
+                self.append_written(second, &programs)
+            }
+            other => other,
+        };
+        match appended {
+            Ok(Appended::Written) => {
+                if let Some(current) = &mut self.current {
+                    current.wall_second_last = wall_second;
+                }
+                self.tick_last = Some(second.tick.tick);
+                self.paused_at = None;
+                Ok(Outcome::Written)
+            }
+            Ok(Appended::NewPartNeeded) => unreachable!("a new file takes any second"),
+            Err(error) => {
+                // The writer is as it was before the second, and the file goes back to it.
+                if let Some(current) = &self.current {
+                    current.file.set_len(self.writer.whole_length())?;
+                }
+                self.failed(error, wall_minute)
+            }
+        }
+    }
+
+    /// Closes the current file, so the sealer may seal it, ending the run's appending.
+    pub fn close(&mut self) {
+        if let Some(current) = self.current.take() {
+            drop(current.file);
+            self.shared
+                .closed_below
+                .store(current.part.strict_add(1), Ordering::Release);
+            self.shared
+                .current_minute
+                .store(u64::MAX, Ordering::Release);
+        }
+    }
+
+    fn append_written<'names>(
+        &mut self,
+        second: &Second,
+        programs: &impl Fn(u32) -> Program<'names>,
+    ) -> io::Result<Appended> {
+        let Some(current) = &mut self.current else {
+            unreachable!("a file is open before an append");
+        };
+        self.writer.append(second, programs, &mut current.file)
+    }
+
+    fn open_new(&mut self, wall_minute: u64) -> io::Result<()> {
+        assert!(self.current.is_none());
+        let part = self.next_part;
+        self.next_part = part.strict_add(1);
+        let name = open_name(wall_minute, self.run, part);
+        let mut file = self.open.create_file(&name)?;
+        let header = OpenHeader {
+            run: self.run,
+            part,
+            wall_minute,
+            boot: self.boot,
+            retention_offset_ns: self.retention_offset_ns,
+            facts: &self.facts,
+        };
+        if let Err(error) = self.writer.begin(&header, &mut file) {
+            drop(file);
+            self.open.remove(&name)?;
+            return Err(error);
+        }
+        self.shared
+            .current_minute
+            .store(wall_minute, Ordering::Release);
+        self.current = Some(Current {
+            file,
+            wall_minute,
+            part,
+            wall_second_last: 0,
+        });
+        Ok(())
+    }
+
+    /// Pauses the recording where `error` is a full disk, and gives any other error back.
+    fn failed(&mut self, error: io::Error, wall_minute: u64) -> io::Result<Outcome> {
+        if error.kind() == io::ErrorKind::StorageFull {
+            self.paused_at = Some(wall_minute);
+            Ok(Outcome::Paused)
+        } else {
+            Err(error)
+        }
+    }
+}

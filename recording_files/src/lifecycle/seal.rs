@@ -1,0 +1,1031 @@
+//! The seal thread's part (docs/recording-format.md, Sealing, Recovery, Which hours get a file,
+//! Which days get a file and Retention): once a minute it seals at most four open files the
+//! appender has left, oldest first, has the builder write at most one pending hour file and one
+//! pending day file, deletes what the retention period no longer keeps, and saves the clock. A
+//! start first recovers what a crash or a quit left.
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::{
+    Build, BuildRequest, Crash, DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, DELETIONS_PER_PASS_MAX,
+    OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, SEALS_PER_PASS_MAX, Shared,
+    Step, Steps, TRIES_MAX,
+};
+use crate::convert::usize_from_u64;
+use crate::directory::{Directory, Listed, Listing, Synced, file_sync};
+use crate::minute::MinuteEncoder;
+use crate::names::{
+    FileName, Name, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
+    minute_name, minute_temp_name, name_parse,
+};
+use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::period::{Period, PeriodName};
+use crate::retention::{Clock, ClockReading, RetentionPeriod, stamp_of};
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+/// The most notices a sealer keeps until its caller reads them.
+const NOTICES_MAX: usize = 64;
+/// The bytes of the reserve the process deletes when a delete fails for want of space.
+const RESERVE_BYTES: usize = 1024 * 1024;
+static RESERVE_ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
+const RESERVE_CHUNKS: usize = RESERVE_BYTES / RESERVE_ZEROS.len();
+
+/// What a pass met that its caller reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// A seal of the open file of `part` of this run, or of another run's at a start, failed,
+    /// and is tried again at the next two passes.
+    SealFailed { part: u32, error: io::ErrorKind },
+    /// A seal failed three times, so the open file is left until the next start.
+    SealDropped { part: u32 },
+    /// An open file's header names another file than its name does, so it is left alone.
+    OpenFileMisnamed,
+    BuildFailed {
+        period: Period,
+        start: u64,
+        error: io::ErrorKind,
+    },
+    /// A build failed three times, so its period is read from the files it would have read.
+    BuildDropped { period: Period, start: u64 },
+    /// The retention period did not read, so the pass deleted nothing.
+    PeriodUnread(io::ErrorKind),
+    /// A directory took `fsync` where it refused `F_FULLFSYNC`.
+    PlainSync,
+    /// A listing passed its bound, and the pass worked on the entries it read.
+    ListingPastBound,
+    /// A delete or another step of a pass failed.
+    Failed(io::ErrorKind),
+    /// More notices came than a sealer keeps until they are read.
+    NoticesDropped,
+}
+
+/// An open file in `open/`.
+#[derive(Clone, Copy)]
+struct OpenListed {
+    name: Name,
+    run: [u8; 16],
+    part: u32,
+    minute_of_day: u64,
+}
+
+/// An ended hour or day waiting for its file, and the builds it has failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pending {
+    start: u64,
+    tries: u8,
+}
+
+/// A step that did not finish: a failure of the system, or a test's crash, which ends the pass.
+#[derive(Debug)]
+pub enum Failure {
+    Io(io::Error),
+    Crash,
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<Crash> for Failure {
+    fn from(_: Crash) -> Self {
+        Self::Crash
+    }
+}
+
+/// Seals a recording's open files and keeps its hour and day files and retention, through
+/// buffers and lists taken at its start.
+pub struct Sealer<B: Build> {
+    root: Directory,
+    open: Directory,
+    path: PathBuf,
+    run: [u8; 16],
+    boot: u64,
+    shared: Arc<Shared>,
+    clock: Clock,
+    builder: B,
+    listing: Listing,
+    reader: OpenFileReader,
+    decoded: DecodedFile,
+    encoder: MinuteEncoder,
+    opens: Vec<OpenListed>,
+    days: Vec<u64>,
+    inputs: Vec<Name>,
+    deletions: Vec<Name>,
+    pending_hours: Vec<Pending>,
+    pending_days: Vec<Pending>,
+    seal_tries: Vec<(u32, u8)>,
+    notices: Vec<Notice>,
+    /// The wall hour of the last pass or the start, so a pass in a later hour keeps that hour
+    /// waiting for its file once it has ended.
+    hour_last: u64,
+}
+
+impl<B: Build> Sealer<B> {
+    /// Takes a recording after a start of the process at `now` in boot `boot`: deletes each
+    /// temporary file in `open/`, seals or deletes each open file a crash or a quit left, keeps
+    /// the newer of two hour or day files of one period, and finds the ended hours and days that
+    /// have no file yet.
+    pub fn start(
+        recording: &Recording,
+        run: SealerRun,
+        builder: B,
+        now: &ClockReading,
+        steps: Steps<'_>,
+    ) -> Result<Self, Failure> {
+        let mut sealer = Self::new(recording, run, builder, now)?;
+        sealer.recover(now, steps)?;
+        Ok(sealer)
+    }
+
+    fn new(
+        recording: &Recording,
+        run: SealerRun,
+        builder: B,
+        now: &ClockReading,
+    ) -> io::Result<Self> {
+        let SealerRun { run, boot, shared } = run;
+        let root = recording.root().duplicate()?;
+        let mut sealer = Self {
+            run,
+            open: recording.open_directory().duplicate()?,
+            path: recording.path().to_path_buf(),
+            boot,
+            shared,
+            clock: Clock::started_at(now),
+            builder,
+            listing: Listing::new(),
+            reader: OpenFileReader::new(),
+            decoded: DecodedFile::new(),
+            encoder: MinuteEncoder::new(),
+            opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
+            days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
+            inputs: Vec::with_capacity(Period::Hour.inputs_max()),
+            deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
+            pending_hours: Vec::with_capacity(PENDING_HOURS_MAX),
+            pending_days: Vec::with_capacity(PENDING_DAYS_MAX),
+            seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
+            notices: Vec::with_capacity(NOTICES_MAX),
+            hour_last: now.wall_ns / NANOSECONDS_PER_SECOND / 3_600,
+            root,
+        };
+        let newest_stamp = sealer.newest_stamp();
+        sealer.clock = match Clock::read(&sealer.root, now, newest_stamp) {
+            Ok(clock) => clock,
+            Err(error) => {
+                sealer.notice(Notice::Failed(error.kind()));
+                Clock::started_at(now)
+            }
+        };
+        Ok(sealer)
+    }
+
+    /// The retention clock as the last pass left it.
+    #[must_use]
+    pub fn clock(&self) -> Clock {
+        self.clock
+    }
+
+    /// Hands `report` each notice since the last call.
+    pub fn notices(&mut self, mut report: impl FnMut(Notice)) {
+        for notice in self.notices.drain(..) {
+            report(notice);
+        }
+    }
+
+    /// One pass of the seal thread at `now`.
+    pub fn pass(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        self.clock = self.clock.advanced_to(now);
+        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
+        if self.hour_last < now_hour {
+            // The hour of the last pass has ended, though no minute of it may be sealed after.
+            pending_add(&mut self.pending_hours, self.hour_last, false);
+            pending_add(&mut self.pending_days, self.hour_last / 24, false);
+        }
+        self.hour_last = now_hour;
+        self.opens_list();
+        self.seal_closed(steps)?;
+        self.opens_list();
+        self.build_pending_hour(now, steps)?;
+        self.build_pending_day(now, steps)?;
+        self.retention(steps)?;
+        self.reserve_keep();
+        if let Err(error) = self.clock.write(&self.root) {
+            self.notice(Notice::Failed(error.kind()));
+        }
+        Ok(())
+    }
+
+    fn recover(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Failure> {
+        self.temporaries_delete();
+        self.opens_list();
+        let opens_count = self.opens.len();
+        for index in 0..opens_count {
+            let listed = self.opens[index];
+            match self.seal(&listed.name, steps) {
+                Ok(()) => {}
+                Err(Failure::Crash) => return Err(Failure::Crash),
+                Err(Failure::Io(error)) => self.notice(Notice::SealFailed {
+                    part: listed.part,
+                    error: error.kind(),
+                }),
+            }
+        }
+        self.opens_list();
+        self.discover(now);
+        self.reserve_keep();
+        Ok(())
+    }
+
+    /// Deletes each temporary file in `open/`, since no seal or build finished it.
+    fn temporaries_delete(&mut self) {
+        self.deletions.clear();
+        let deletions = &mut self.deletions;
+        let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
+            if name.starts_with('.') && deletions.len() < deletions.capacity() {
+                deletions.push(Name::text(name));
+            }
+        });
+        self.listed(listed);
+        for index in 0..self.deletions.len() {
+            let name = self.deletions[index];
+            remove_noted(&self.root, &self.open, &name, &mut self.notices);
+        }
+    }
+
+    /// Lists the open files in `open/`, in the order of their runs and parts.
+    fn opens_list(&mut self) {
+        self.opens.clear();
+        let opens = &mut self.opens;
+        let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
+            if let Ok(FileName::Open {
+                minute_of_day,
+                run,
+                part,
+            }) = name_parse("open", name)
+            {
+                if opens.len() < opens.capacity() {
+                    opens.push(OpenListed {
+                        name: Name::text(name),
+                        run,
+                        part,
+                        minute_of_day,
+                    });
+                }
+            }
+        });
+        self.listed(listed);
+        self.opens
+            .sort_unstable_by_key(|open| (open.run, open.part));
+    }
+
+    /// Seals at most four of the open files the appender has closed, oldest first.
+    fn seal_closed(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
+        let closed_below = self.shared.closed_below();
+        let mut sealed = 0_usize;
+        for index in 0..self.opens.len() {
+            if sealed == SEALS_PER_PASS_MAX {
+                break;
+            }
+            let listed = self.opens[index];
+            let current = listed.run == self.run && listed.part >= closed_below;
+            if listed.run != self.run || current || self.tries_spent(listed.part) {
+                continue;
+            }
+            sealed = sealed.strict_add(1);
+            match self.seal(&listed.name, steps) {
+                Ok(()) => self.seal_tries.retain(|&(part, _)| part != listed.part),
+                Err(Failure::Crash) => return Err(Crash),
+                Err(Failure::Io(error)) => self.seal_failed(listed.part, &error),
+            }
+        }
+        Ok(())
+    }
+
+    fn tries_spent(&self, part: u32) -> bool {
+        self.seal_tries
+            .iter()
+            .any(|&(tried, tries)| tried == part && tries >= TRIES_MAX)
+    }
+
+    fn seal_failed(&mut self, part: u32, error: &io::Error) {
+        self.notice(Notice::SealFailed {
+            part,
+            error: error.kind(),
+        });
+        let tries = if let Some((_, tries)) =
+            self.seal_tries.iter_mut().find(|(tried, _)| *tried == part)
+        {
+            *tries = tries.saturating_add(1);
+            *tries
+        } else {
+            if self.seal_tries.len() < self.seal_tries.capacity() {
+                self.seal_tries.push((part, 1));
+            }
+            1
+        };
+        if tries >= TRIES_MAX {
+            self.notice(Notice::SealDropped { part });
+        }
+    }
+
+    /// Seals the open file `name` of `open/` into a minute file, or deletes it where its minute
+    /// file is already in its day's directory or it holds no whole second.
+    fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
+        let file = self.open.open_file(name)?;
+        let recovered = self.reader.read(&file, &mut self.decoded);
+        drop(file);
+        if let Some(kind) = recovered.unreadable {
+            return Err(Failure::Io(kind.into()));
+        }
+        let Some(newest) = self.decoded.seconds.last() else {
+            // An open file with no whole second, or no whole header, holds nothing to save.
+            self.open.remove(name)?;
+            return Ok(());
+        };
+        let named = name_parse("open", name.as_str()).and_then(|parsed| {
+            parsed.open_check(&self.decoded)?;
+            Ok(parsed)
+        });
+        if named.is_err() {
+            self.notice(Notice::OpenFileMisnamed);
+            return Ok(());
+        }
+        let stamp = if self.decoded.boot == self.boot {
+            stamp_of(self.decoded.retention_offset_ns, newest.tick.continuous_ns)
+        } else {
+            // A recovery in another boot can only count the newest second as taken now.
+            self.clock.stamp()
+        };
+        let (wall_minute, run, part) = (
+            self.decoded.wall_minute,
+            self.decoded.run,
+            self.decoded.part,
+        );
+        let day = self.day_directory(wall_minute / 1_440)?;
+        if self.minute_present(&day, wall_minute, run, part)? {
+            // A crash after the rename left the open file, so this start finishes the seal.
+            self.minute_sealed(&day, wall_minute / 60)?;
+            self.open.remove(name)?;
+            sync_noted(&self.open, &mut self.notices)?;
+            return Ok(());
+        }
+        let temporary = minute_temp_name(wall_minute, run, part, stamp);
+        self.remove_quietly(&temporary)?;
+        let written = self.minute_write(&temporary, stamp, steps);
+        if let Err(failure) = written {
+            if let Failure::Io(_) = failure {
+                self.remove_quietly(&temporary)?;
+            }
+            return Err(failure);
+        }
+        self.open.rename(
+            &temporary,
+            &day,
+            &minute_name(wall_minute, run, part, stamp),
+        )?;
+        steps(Step::MinuteRenamed)?;
+        sync_noted(&day, &mut self.notices)?;
+        steps(Step::MinuteDirectorySynced)?;
+        // The hour's file goes before the open file, so a crash between them leaves the open
+        // file for the next start to finish the seal with.
+        self.minute_sealed(&day, wall_minute / 60)?;
+        self.open.remove(name)?;
+        sync_noted(&self.open, &mut self.notices)?;
+        steps(Step::OpenDeleted)?;
+        Ok(())
+    }
+
+    /// Writes the minute file of the decoded open file under `temporary` in `open/`, synced.
+    fn minute_write(
+        &mut self,
+        temporary: &Name,
+        stamp: u64,
+        steps: Steps<'_>,
+    ) -> Result<(), Failure> {
+        let mut out = self.open.create_file(temporary)?;
+        self.encoder.encode(&self.decoded, stamp, &mut out)?;
+        steps(Step::MinuteWritten)?;
+        if file_sync(&out)? == Synced::Plain {
+            self.notice(Notice::PlainSync);
+        }
+        Ok(())
+    }
+
+    /// Whether `day` holds the minute file of `wall_minute`, `run` and `part`.
+    fn minute_present(
+        &mut self,
+        day: &Directory,
+        wall_minute: u64,
+        run: [u8; 16],
+        part: u32,
+    ) -> io::Result<bool> {
+        let date = date_name(wall_minute / 1_440);
+        let mut present = false;
+        let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
+            if let Ok(FileName::Minute {
+                wall_minute: minute,
+                run: file_run,
+                part: file_part,
+                ..
+            }) = name_parse(date.as_str(), name)
+            {
+                present |= minute == wall_minute && file_run == run && file_part == part;
+            }
+        })?;
+        self.listed(Ok(listed));
+        Ok(present)
+    }
+
+    /// After a minute of `hour` is sealed: deletes the hour's file and its day's, since they no
+    /// longer hold every minute, and keeps the hour waiting for its file, so an ended hour is
+    /// written again in this pass and the current one once it ends.
+    fn minute_sealed(&mut self, day: &Directory, hour: u64) -> io::Result<()> {
+        let mut stamps = [0_u64; 8];
+        let count = self.period_stamps(day, Period::Hour, hour, &mut stamps)?;
+        if count > 0 {
+            let mut days = [0_u64; 8];
+            let days_count = self.period_stamps(day, Period::Day, hour / 24, &mut days)?;
+            for &stamp in &days[..days_count] {
+                day.remove(&day_name(stamp))?;
+            }
+            for &stamp in &stamps[..count] {
+                day.remove(&hour_name(hour, stamp))?;
+            }
+            sync_noted(day, &mut self.notices)?;
+        }
+        pending_add(&mut self.pending_hours, hour, count > 0);
+        Ok(())
+    }
+
+    /// The stamps of the files of `period` starting at `start` in `day`, at most `stamps.len()`.
+    fn period_stamps(
+        &mut self,
+        day: &Directory,
+        period: Period,
+        start: u64,
+        stamps: &mut [u64],
+    ) -> io::Result<usize> {
+        let date = date_name(match period {
+            Period::Hour => start / 24,
+            Period::Day => start,
+        });
+        let mut count = 0_usize;
+        let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
+            let stamp = match (name_parse(date.as_str(), name), period) {
+                (Ok(FileName::Hour { wall_hour, stamp }), Period::Hour) if wall_hour == start => {
+                    stamp
+                }
+                (Ok(FileName::Day { stamp, .. }), Period::Day) => stamp,
+                _ => return,
+            };
+            if count < stamps.len() {
+                stamps[count] = stamp;
+                count = count.strict_add(1);
+            }
+        })?;
+        self.listed(Ok(listed));
+        Ok(count)
+    }
+
+    /// Writes the file of the first pending hour that has ended.
+    fn build_pending_hour(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
+        let Some(index) = (0..self.pending_hours.len())
+            .find(|&index| self.hour_ended(self.pending_hours[index].start, now_hour))
+        else {
+            return Ok(());
+        };
+        let hour = self.pending_hours[index].start;
+        match self.build(Period::Hour, hour, steps) {
+            Ok(()) => {
+                self.pending_hours.remove(index);
+                pending_add(&mut self.pending_days, hour / 24, false);
+            }
+            Err(Failure::Crash) => return Err(Crash),
+            Err(Failure::Io(error)) => {
+                let dropped = pending_failed(&mut self.pending_hours, index);
+                self.notice(Notice::BuildFailed {
+                    period: Period::Hour,
+                    start: hour,
+                    error: error.kind(),
+                });
+                if dropped {
+                    self.notice(Notice::BuildDropped {
+                        period: Period::Hour,
+                        start: hour,
+                    });
+                    pending_add(&mut self.pending_days, hour / 24, false);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the file of the first pending day that has ended and has no pending hour.
+    fn build_pending_day(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        let now_day = now.wall_ns / NANOSECONDS_PER_SECOND / 86_400;
+        let Some(index) = (0..self.pending_days.len())
+            .find(|&index| self.day_ended(self.pending_days[index].start, now_day))
+        else {
+            return Ok(());
+        };
+        let day = self.pending_days[index].start;
+        match self.build(Period::Day, day, steps) {
+            Ok(()) => {
+                self.pending_days.remove(index);
+            }
+            Err(Failure::Crash) => return Err(Crash),
+            Err(Failure::Io(error)) => {
+                let dropped = pending_failed(&mut self.pending_days, index);
+                self.notice(Notice::BuildFailed {
+                    period: Period::Day,
+                    start: day,
+                    error: error.kind(),
+                });
+                if dropped {
+                    self.notice(Notice::BuildDropped {
+                        period: Period::Day,
+                        start: day,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `hour` has ended: it is before the current hour, and no open file of the run
+    /// may be of it. An open file's name gives only its minute of the day, so a file of the
+    /// same hour of any day counts.
+    fn hour_ended(&self, hour: u64, now_hour: u64) -> bool {
+        let current = self
+            .shared
+            .current_minute()
+            .is_some_and(|minute| minute / 60 == hour);
+        let closed_below = self.shared.closed_below();
+        let held = self.opens.iter().any(|open| {
+            open.run == self.run && open.part < closed_below && open.minute_of_day / 60 == hour % 24
+        });
+        hour < now_hour && !current && !held
+    }
+
+    /// Whether `day` has ended with every hour of it built or dropped.
+    fn day_ended(&self, day: u64, now_day: u64) -> bool {
+        let current = self
+            .shared
+            .current_minute()
+            .is_some_and(|minute| minute / 1_440 == day);
+        let hour_pending = self
+            .pending_hours
+            .iter()
+            .any(|pending| pending.start / 24 == day);
+        let closed_below = self.shared.closed_below();
+        let held = self
+            .opens
+            .iter()
+            .any(|open| open.run == self.run && open.part < closed_below);
+        day < now_day && !current && !hour_pending && !held
+    }
+
+    /// Builds the file of `period` starting at `start` from the files of its day's directory,
+    /// renames it in, and deletes the files it replaces.
+    fn build(&mut self, period: Period, start: u64, steps: Steps<'_>) -> Result<(), Failure> {
+        let day_number = match period {
+            Period::Hour => start / 24,
+            Period::Day => start,
+        };
+        let date = date_name(day_number);
+        let day = match self.root.open_dir(&date) {
+            Ok(day) => day,
+            // A day with no directory has no input left, so there is nothing to build.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(Failure::Io(error)),
+        };
+        let stamp = self.inputs_list(&day, period, start)?;
+        if self.inputs.is_empty() {
+            return Ok(());
+        }
+        let mut replaced = [0_u64; 8];
+        let replaced_count = self.period_stamps(&day, period, start, &mut replaced)?;
+        let temporary = match period {
+            Period::Hour => hour_temp_name(start, stamp),
+            Period::Day => day_temp_name(start, stamp),
+        };
+        self.remove_quietly(&temporary)?;
+        let request = BuildRequest {
+            period,
+            name: PeriodName { start, stamp },
+            date: &date,
+            inputs: &self.inputs,
+            output: &temporary,
+        };
+        let built = self.builder.build(&self.path, &request);
+        if let Err(error) = built {
+            self.remove_quietly(&temporary)?;
+            return Err(Failure::Io(error));
+        }
+        steps(Step::PeriodWritten(period))?;
+        if period == Period::Hour {
+            // An hour file written for a day that has a day file deletes it first, so the day
+            // is written again from every hour, and a crash after the rename leaves no day file
+            // that lacks this hour.
+            let mut days = [0_u64; 8];
+            let count = self.period_stamps(&day, Period::Day, day_number, &mut days)?;
+            for &old in &days[..count] {
+                day.remove(&day_name(old))?;
+            }
+        }
+        let final_name = match period {
+            Period::Hour => hour_name(start, stamp),
+            Period::Day => day_name(stamp),
+        };
+        self.open.rename(&temporary, &day, &final_name)?;
+        steps(Step::PeriodRenamed(period))?;
+        sync_noted(&day, &mut self.notices)?;
+        for &old in &replaced[..replaced_count] {
+            if old != stamp {
+                let old_name = match period {
+                    Period::Hour => hour_name(start, old),
+                    Period::Day => day_name(old),
+                };
+                day.remove(&old_name)?;
+            }
+        }
+        steps(Step::PeriodReplacedDeleted(period))?;
+        Ok(())
+    }
+
+    /// Lists the inputs of the file of `period` starting at `start` in `day` into `inputs`, at
+    /// most the build's bound, and gives the largest of their stamps.
+    fn inputs_list(&mut self, day: &Directory, period: Period, start: u64) -> io::Result<u64> {
+        let date = date_name(match period {
+            Period::Hour => start / 24,
+            Period::Day => start,
+        });
+        self.inputs.clear();
+        let inputs = &mut self.inputs;
+        let mut stamp_max = 0;
+        let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
+            let stamp = match (name_parse(date.as_str(), name), period) {
+                (
+                    Ok(FileName::Minute {
+                        wall_minute, stamp, ..
+                    }),
+                    Period::Hour,
+                ) if wall_minute / 60 == start => stamp,
+                (Ok(FileName::Hour { stamp, .. }), Period::Day) => stamp,
+                _ => return,
+            };
+            if inputs.len() < inputs.capacity() {
+                inputs.push(Name::text(name));
+                stamp_max = stamp_max.max(stamp);
+            }
+        })?;
+        self.listed(Ok(listed));
+        self.inputs
+            .sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
+        Ok(stamp_max)
+    }
+
+    /// Deletes each minute, hour and day file whose stamp the retention period no longer keeps,
+    /// oldest day first, and each day directory left empty, stopping at the first day that keeps
+    /// a file or after 4,096 deletions.
+    fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
+        let period = match RetentionPeriod::read(&self.root) {
+            Ok(period) => period,
+            Err(error) => {
+                self.notice(Notice::PeriodUnread(error.kind()));
+                return Ok(());
+            }
+        };
+        self.days_list();
+        self.days.sort_unstable();
+        let mut deleted = 0_usize;
+        for index in 0..self.days.len() {
+            let day_number = self.days[index];
+            let date = date_name(day_number);
+            let Ok(day) = self.root.open_dir(&date) else {
+                return Ok(());
+            };
+            self.deletions.clear();
+            let deletions = &mut self.deletions;
+            let clock = self.clock;
+            let mut kept = false;
+            let room = DELETIONS_PER_PASS_MAX.saturating_sub(deleted);
+            let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
+                let stamp = match name_parse(date.as_str(), name) {
+                    Ok(
+                        FileName::Minute { stamp, .. }
+                        | FileName::Hour { stamp, .. }
+                        | FileName::Day { stamp, .. },
+                    ) => stamp,
+                    Ok(FileName::Open { .. }) | Err(_) => {
+                        kept = true;
+                        return;
+                    }
+                };
+                if clock.expired(stamp, period) && deletions.len() < room {
+                    deletions.push(Name::text(name));
+                } else {
+                    kept = true;
+                }
+            });
+            self.listed(listed);
+            for deletion in 0..self.deletions.len() {
+                let name = self.deletions[deletion];
+                remove_noted(&self.root, &day, &name, &mut self.notices);
+                deleted = deleted.strict_add(1);
+                steps(Step::RetentionDeleted)?;
+            }
+            if kept || deleted >= DELETIONS_PER_PASS_MAX {
+                return Ok(());
+            }
+            match self.root.remove_dir(&date) {
+                Ok(()) => {}
+                // A file came in after the listing, so the day keeps it.
+                Err(error) if error.raw_os_error() == Some(66) => return Ok(()),
+                Err(error) => {
+                    self.notice(Notice::Failed(error.kind()));
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lists the day directories of the recording into `days`.
+    fn days_list(&mut self) {
+        self.days.clear();
+        let days = &mut self.days;
+        let listed = self.listing.list(&self.root, DAY_DIRECTORIES_MAX, |name| {
+            if let Ok(day) = day_of_date(name) {
+                if days.len() < days.capacity() {
+                    days.push(day);
+                }
+            }
+        });
+        self.listed(listed);
+    }
+
+    /// The largest stamp in the newest day directory's names, zero where there is none.
+    fn newest_stamp(&mut self) -> u64 {
+        self.days_list();
+        let Some(&newest) = self.days.iter().max() else {
+            return 0;
+        };
+        let date = date_name(newest);
+        let Ok(day) = self.root.open_dir(&date) else {
+            return 0;
+        };
+        let mut largest = 0;
+        let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
+            if let Ok(
+                FileName::Minute { stamp, .. }
+                | FileName::Hour { stamp, .. }
+                | FileName::Day { stamp, .. },
+            ) = name_parse(date.as_str(), name)
+            {
+                largest = largest.max(stamp);
+            }
+        });
+        self.listed(listed);
+        largest
+    }
+
+    /// Finds, newest day first, the ended hours with minute files and no hour file and the
+    /// ended days with hour files and no day file, within the retention period, and keeps the
+    /// newer of two files of one hour or day. It stops at the first day whose every hour with
+    /// minute files has its hour file and that, once ended, has its day file.
+    fn discover(&mut self, now: &ClockReading) {
+        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
+        let now_day = now_hour / 24;
+        let period = RetentionPeriod::read(&self.root).unwrap_or(RetentionPeriod::DEFAULT);
+        self.days_list();
+        self.days.sort_unstable_by(|left, right| right.cmp(left));
+        for index in 0..self.days.len() {
+            let day_number = self.days[index];
+            let Ok(found) = self.day_found(day_number) else {
+                continue;
+            };
+            let mut complete = true;
+            for hour_of_day in 0..24_u64 {
+                let hour = day_number.strict_mul(24).strict_add(hour_of_day);
+                let minutes = found.minute_stamps[usize_from_u64(hour_of_day)];
+                let has_file = found.hour_files[usize_from_u64(hour_of_day)];
+                if minutes == 0 || has_file {
+                    continue;
+                }
+                complete = false;
+                let ended = hour < now_hour;
+                if ended && !self.clock.expired(minutes, period) {
+                    pending_add(&mut self.pending_hours, hour, false);
+                }
+            }
+            let day_ended = day_number < now_day;
+            if day_ended && !found.day_file && found.hour_files.iter().any(|&file| file) {
+                complete = false;
+                pending_add(&mut self.pending_days, day_number, false);
+            }
+            if complete {
+                break;
+            }
+        }
+        // The newest pending hours come first, so the oldest are dropped where the list is
+        // full, and builds start with the newest.
+        self.pending_hours
+            .sort_unstable_by_key(|pending| std::cmp::Reverse(pending.start));
+    }
+
+    /// What `day`'s directory holds: each hour's newest minute stamp, zero where the hour has
+    /// no minute file, whether each hour and the day has its file, the older of two such files
+    /// deleted.
+    fn day_found(&mut self, day_number: u64) -> io::Result<DayFound> {
+        let date = date_name(day_number);
+        let day = self.root.open_dir(&date)?;
+        let mut found = DayFound {
+            minute_stamps: [0; 24],
+            hour_files: [false; 24],
+            day_file: false,
+        };
+        let mut hour_stamps = [0_u64; 24];
+        let mut day_stamp = None;
+        self.deletions.clear();
+        let deletions = &mut self.deletions;
+        let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
+            match name_parse(date.as_str(), name) {
+                Ok(FileName::Minute {
+                    wall_minute, stamp, ..
+                }) => {
+                    let hour = usize_from_u64((wall_minute / 60) % 24);
+                    found.minute_stamps[hour] = found.minute_stamps[hour].max(stamp.max(1));
+                }
+                Ok(FileName::Hour { wall_hour, stamp }) => {
+                    let hour = usize_from_u64(wall_hour % 24);
+                    if found.hour_files[hour] && deletions.len() < deletions.capacity() {
+                        let older = hour_stamps[hour].min(stamp);
+                        deletions.push(hour_name(wall_hour, older));
+                    }
+                    found.hour_files[hour] = true;
+                    hour_stamps[hour] = hour_stamps[hour].max(stamp);
+                }
+                Ok(FileName::Day { stamp, .. }) => {
+                    if let Some(other) = day_stamp
+                        && deletions.len() < deletions.capacity()
+                    {
+                        deletions.push(day_name(stamp.min(other)));
+                    }
+                    found.day_file = true;
+                    day_stamp = Some(day_stamp.map_or(stamp, |other: u64| other.max(stamp)));
+                }
+                Ok(FileName::Open { .. }) | Err(_) => {}
+            }
+        })?;
+        self.listed(Ok(listed));
+        for index in 0..self.deletions.len() {
+            let name = self.deletions[index];
+            remove_noted(&self.root, &day, &name, &mut self.notices);
+        }
+        Ok(found)
+    }
+
+    /// The directory of `day`, made, and the recording's directory synced, where it is new.
+    fn day_directory(&mut self, day: u64) -> io::Result<Directory> {
+        let date = date_name(day);
+        match self.root.make_dir(&date) {
+            Ok(()) => sync_noted(&self.root, &mut self.notices)?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        self.root.open_dir(&date)
+    }
+
+    /// Deletes `name` from `open/` where it is there.
+    fn remove_quietly(&self, name: &Name) -> io::Result<()> {
+        match self.open.remove(name) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Makes the reserve where it is gone and there is room for it.
+    fn reserve_keep(&mut self) {
+        use std::io::Write;
+        let name = Name::text("reserve");
+        let mut file = match self.root.create_file(&name) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return,
+            Err(error) => {
+                self.notice(Notice::Failed(error.kind()));
+                return;
+            }
+        };
+        let written = (0..RESERVE_CHUNKS).try_for_each(|_| file.write_all(&RESERVE_ZEROS));
+        if written.is_err() {
+            drop(file);
+            // A reserve that did not fit is made again at a later pass.
+            remove_noted(&self.root, &self.root, &name, &mut self.notices);
+        }
+    }
+
+    fn listed(&mut self, listed: io::Result<Listed>) {
+        match listed {
+            Ok(Listed::Whole) => {}
+            Ok(Listed::PastBound) => self.notice(Notice::ListingPastBound),
+            Err(error) => self.notice(Notice::Failed(error.kind())),
+        }
+    }
+
+    fn notice(&mut self, notice: Notice) {
+        notice_push(&mut self.notices, notice);
+    }
+}
+
+fn notice_push(notices: &mut Vec<Notice>, notice: Notice) {
+    if notices.len() < NOTICES_MAX.strict_sub(1) {
+        notices.push(notice);
+    } else if notices.last() != Some(&Notice::NoticesDropped) {
+        notices.push(Notice::NoticesDropped);
+    }
+}
+
+fn sync_noted(directory: &Directory, notices: &mut Vec<Notice>) -> io::Result<()> {
+    if directory.sync()? == Synced::Plain {
+        notice_push(notices, Notice::PlainSync);
+    }
+    Ok(())
+}
+
+/// Deletes `name` from `directory`, and where the disk is too full to, deletes the reserve of
+/// `root` and tries once more. A failure is reported.
+fn remove_noted(root: &Directory, directory: &Directory, name: &Name, notices: &mut Vec<Notice>) {
+    let removed = match directory.remove(name) {
+        Err(error) if error.kind() == io::ErrorKind::StorageFull => {
+            match root.remove(&Name::text("reserve")) {
+                Ok(()) => directory.remove(name),
+                Err(_) => Err(error),
+            }
+        }
+        other => other,
+    };
+    match removed {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => notice_push(notices, Notice::Failed(error.kind())),
+    }
+}
+
+/// What a day's directory holds, for the search of a start.
+struct DayFound {
+    minute_stamps: [u64; 24],
+    hour_files: [bool; 24],
+    day_file: bool,
+}
+
+/// Adds `start` to `pending` where it is not there, first where it is to be built in this
+/// pass, and otherwise last, dropping the oldest where the list is full.
+fn pending_add(pending: &mut Vec<Pending>, start: u64, first: bool) {
+    if let Some(index) = pending.iter().position(|entry| entry.start == start) {
+        if first {
+            let entry = pending.remove(index);
+            pending.insert(0, entry);
+        }
+        return;
+    }
+    if pending.len() == pending.capacity() {
+        let oldest = pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, entry)| entry.start)
+            .map_or(0, |(index, _)| index);
+        pending.remove(oldest);
+    }
+    let entry = Pending { start, tries: 0 };
+    if first {
+        pending.insert(0, entry);
+    } else {
+        pending.push(entry);
+    }
+}
+
+/// Counts a failed build of `pending[index]`, and drops it after its third, giving whether it
+/// was dropped.
+fn pending_failed(pending: &mut Vec<Pending>, index: usize) -> bool {
+    pending[index].tries = pending[index].tries.saturating_add(1);
+    if pending[index].tries >= TRIES_MAX {
+        pending.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+/// The run a sealer seals the files of, and what its appender tells it.
+pub struct SealerRun {
+    pub run: [u8; 16],
+    /// The boot the run reads in, as the boot's wall time in seconds.
+    pub boot: u64,
+    pub shared: Arc<Shared>,
+}

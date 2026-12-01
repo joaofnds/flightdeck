@@ -5,6 +5,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::column::open_checked;
@@ -13,6 +14,8 @@ use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodName};
 /// `F_FULLFSYNC` of macOS's `sys/fcntl.h`: the drive writes its cache out before the call
 /// returns, which `fsync` alone does not ask of it.
 const F_FULLFSYNC: i32 = 51;
+/// `O_NOFOLLOW` of `sys/fcntl.h`.
+const O_NOFOLLOW: i32 = 0x0100;
 
 unsafe extern "C" {
     fn fcntl(descriptor: i32, command: i32, ...) -> i32;
@@ -35,9 +38,13 @@ pub fn build_file(
         .map(|path| open_checked(path))
         .collect::<io::Result<_>>()?;
     let sources: Vec<&File> = files.iter().collect();
+    // Mode 600, refusing a link, as every file of the recording (docs/recording-format.md,
+    // Modes).
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
         .open(output)?;
 
     let built = build_file_written(period, &sources, name, &mut out);

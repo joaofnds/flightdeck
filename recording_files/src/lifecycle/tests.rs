@@ -1,0 +1,359 @@
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use super::harness::{
+    Mac, Process, extension, files, names, period_set, read_seconds, recording_path, second_at,
+};
+use super::{Crash, Recording, StartRefusal, Step, no_steps};
+use crate::directory::tests::Scratch;
+use crate::names::{FileName, day_of_date, name_parse};
+use crate::period::{Period, PeriodFile};
+use crate::second::Second;
+
+/// 2026-12-01 at 10:00 UTC.
+const MORNING: u64 = 1_796_119_200;
+
+fn run(byte: u8) -> [u8; 16] {
+    [byte; 16]
+}
+
+/// Appends `count` seconds, `spacing` seconds apart, from tick `first`, to `process`.
+fn seconds(process: &mut Process, mac: &mut Mac, first: u64, count: u64, spacing: u64) {
+    let mut second = Second::new();
+    for tick in first..first + count {
+        second_at(&mut second, mac, tick, 3);
+        process.append(&second);
+        mac.wait(spacing);
+    }
+}
+
+#[test]
+fn refuses_a_recording_directory_others_may_enter_and_changes_nothing_in_it() {
+    // Goal: the process stops with its reason rather than write where others read
+    // (docs/recording-format.md, Modes).
+    // Method: open a recording directory of mode 755.
+    let scratch = Scratch::new("refused");
+    let path = recording_path(&scratch.0);
+    std::fs::create_dir(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let opened = Recording::open(&path);
+
+    assert!(matches!(opened, Err(StartRefusal::DirectoryRefused)));
+    assert!(names(&path).is_empty());
+}
+
+#[test]
+fn a_second_process_on_the_recording_finds_the_lock_held() {
+    // Goal: two recording processes never write one recording.
+    // Method: open a recording twice in one process, which `flock` treats as two holders.
+    let scratch = Scratch::new("lock");
+    let path = recording_path(&scratch.0);
+    let first = Recording::open(&path).unwrap();
+
+    let second = Recording::open(&path);
+
+    assert!(matches!(second, Err(StartRefusal::LockHeld)));
+    drop(first);
+}
+
+#[test]
+fn a_new_recording_is_mode_700_and_its_files_mode_600() {
+    // Goal: no other user reads the recording.
+    // Method: record two minutes into a new recording, seal, and look at every mode.
+    let scratch = Scratch::new("modes");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 8, 20);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+    assert_eq!(mode(&path), 0o700);
+    assert_eq!(mode(&path.join("open")), 0o700);
+    assert_eq!(mode(&path.join("2026-12-01")), 0o700);
+    for (date, name) in files(&path) {
+        assert_eq!(mode(&path.join(date).join(name)), 0o600);
+    }
+    for name in names(&path.join("open")) {
+        assert_eq!(mode(&path.join("open").join(name)), 0o600);
+    }
+    for name in ["lock", "clock", "reserve"] {
+        assert_eq!(mode(&path.join(name)), 0o600);
+    }
+}
+
+#[test]
+fn a_pass_seals_each_ended_minute_and_leaves_the_current_open() {
+    // Goal: a minute's seconds move into its minute file once the minute ends, each once.
+    // Method: append seconds over three minutes, pass, and read the recording as a reader.
+    let scratch = Scratch::new("seal");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 9, 20);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let read = read_seconds(&path, &|_| false, &mut || {});
+    let minute_files = files(&path)
+        .iter()
+        .filter(|(_, name)| extension(name) == "minute")
+        .count();
+    assert_eq!(minute_files, 2);
+    assert_eq!(names(&path.join("open")).len(), 1);
+    assert_eq!(read.len(), 9);
+    assert!(read.values().all(|&count| count == 1));
+}
+
+#[test]
+fn a_start_after_a_crash_mid_record_seals_the_minute_up_to_its_last_whole_second() {
+    // Goal: a crash costs at most the second it was writing (AC #1).
+    // Method: append 5 seconds, tear a record onto the open file as a crash mid-write would,
+    // start again, and read the recording.
+    let scratch = Scratch::new("torn");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 5, 1);
+    let open = path.join("open").join(&names(&path.join("open"))[0]);
+    let whole = std::fs::metadata(&open).unwrap().len();
+    let mut torn = std::fs::read(&open).unwrap();
+    torn.extend_from_slice(&[0x40, 0, 0, 0, 1, 2, 3]);
+    drop(process);
+    std::fs::write(&open, &torn).unwrap();
+
+    let started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+
+    let read = read_seconds(&path, &|_| false, &mut || {});
+    assert_eq!(read.len(), 5);
+    assert!(read.keys().all(|&(file_run, _, _)| file_run == run(1)));
+    assert!(names(&path.join("open")).is_empty());
+    assert!(whole < u64::try_from(torn.len()).unwrap());
+    drop(started);
+}
+
+#[test]
+fn retention_deletes_files_by_their_stamp_whatever_the_wall_clock_did() {
+    // Goal: a step of the wall clock never deletes a reading the period still keeps, nor keeps
+    // one it does not (docs/recording-format.md, Retention).
+    // Method: with a period of ten minutes, record two minutes, step the wall clock a day ahead
+    // and pass, then let eleven minutes pass and pass again.
+    let scratch = Scratch::new("retention");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 600);
+    seconds(&mut process, &mut mac, 0, 8, 20);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let sealed = files(&path);
+
+    mac.step_wall(86_400);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let after_step = files(&path);
+    mac.wait(11 * 60);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let minutes = |files: &[(String, String)]| {
+        files
+            .iter()
+            .filter(|(_, name)| extension(name) == "minute")
+            .count()
+    };
+    assert_eq!(minutes(&sealed), 2);
+    assert_eq!(minutes(&after_step), 2);
+    assert_eq!(minutes(&files(&path)), 0);
+}
+
+#[test]
+fn an_ended_hour_gets_its_file_and_a_minute_recovered_after_it_rebuilds_it() {
+    // Goal: an hour file holds every minute of its hour, a minute recovered after a crash
+    // included (docs/recording-format.md, Which hours get a file).
+    // Method: record 10:00 to 10:02 with one run, crash leaving 10:03 open, let another process
+    // record past 11:00 and build the hour, then start a third, which recovers 10:03's minute
+    // late, and pass.
+    let (hour_before, hour_after) = hour_with_late_minute(None);
+
+    assert_eq!(hour_before, Some(0b111));
+    assert_eq!(hour_after, Some(0b1111));
+}
+
+#[test]
+fn a_crash_at_any_step_of_a_late_minute_s_seal_still_rebuilds_its_hour() {
+    // Goal: no crash between the steps of a late minute's seal leaves an hour file without it.
+    // Method: as above, with the third process crashing after each step of its recovery's seal,
+    // and a fourth process starting after it.
+    for step in [
+        Step::MinuteRenamed,
+        Step::MinuteDirectorySynced,
+        Step::OpenDeleted,
+    ] {
+        let (_, hour_after) = hour_with_late_minute(Some(step));
+
+        assert_eq!(hour_after, Some(0b1111), "{step:?}");
+    }
+}
+
+/// The minutes the hour file of 10:00 holds before and after a minute of it is recovered late,
+/// with the recovering process crashing after `crash_after`, where it is a step.
+fn hour_with_late_minute(crash_after: Option<Step>) -> (Option<u64>, Option<u64>) {
+    let scratch = Scratch::new("hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    mac.wall_ns = MORNING * super::harness::SECOND_NS;
+    let mut first = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut first, &mut mac, 0, 13, 15);
+    first.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    // The first run's 10:03 file stays open, as a crash leaves it; the second run cannot hold
+    // the lock until the first lets go.
+    let leftover: Vec<String> = names(&path.join("open"));
+    let leftover_bytes = std::fs::read(path.join("open").join(&leftover[0])).unwrap();
+    drop(first);
+    std::fs::remove_file(path.join("open").join(&leftover[0])).unwrap();
+    let mut second = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+    mac.wait(3_600);
+    seconds(&mut second, &mut mac, 0, 2, 70);
+    second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let hour_before = hour_places(&path);
+    drop(second);
+    std::fs::write(path.join("open").join(&leftover[0]), &leftover_bytes).unwrap();
+
+    let mut crashing = |step: Step| {
+        if Some(step) == crash_after {
+            Err(Crash)
+        } else {
+            Ok(())
+        }
+    };
+    let mut process = match Process::start(&path, &mac, run(3), &mut crashing) {
+        Ok(process) => process,
+        Err(_) => Process::start(&path, &mac, run(4), &mut no_steps).unwrap(),
+    };
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    (hour_before, hour_places(&path))
+}
+
+/// The minutes the newest hour file of 10:00 on 2026-12-01 holds, as its header's bits.
+fn hour_places(path: &std::path::Path) -> Option<u64> {
+    let hour = day_of_date("2026-12-01").unwrap() * 24 + 10;
+    let newest = files(path)
+        .into_iter()
+        .filter_map(|(date, name)| match name_parse(&date, &name) {
+            Ok(FileName::Hour { wall_hour, stamp }) if wall_hour == hour => Some((stamp, name)),
+            _ => None,
+        })
+        .max()?;
+    let file = std::fs::File::open(path.join("2026-12-01").join(newest.1)).unwrap();
+    Some(
+        PeriodFile::read(&file, Period::Hour)
+            .unwrap()
+            .header()
+            .places,
+    )
+}
+
+#[test]
+fn an_ended_day_gets_its_day_file_from_its_hours() {
+    // Goal: a range of days reads one file a day (docs/recording-format.md, Which days get a
+    // file).
+    // Method: record a minute in each of two hours of a day, let the day end, and pass enough
+    // times for both hours and the day.
+    let scratch = Scratch::new("day");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    mac.wait(3_600);
+    seconds(&mut process, &mut mac, 2, 2, 30);
+    mac.wait(86_400);
+    seconds(&mut process, &mut mac, 4, 2, 30);
+
+    for _pass in 0..4 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    let day_files: Vec<_> = files(&path)
+        .into_iter()
+        .filter(|(date, name)| date == "2026-12-01" && extension(name) == "day")
+        .collect();
+    assert_eq!(day_files.len(), 1);
+    let file = std::fs::File::open(path.join(&day_files[0].0).join(&day_files[0].1)).unwrap();
+    assert_eq!(
+        PeriodFile::read(&file, Period::Day)
+            .unwrap()
+            .header()
+            .places,
+        (1 << 10) | (1 << 11)
+    );
+    for (date, name) in files(&path) {
+        let mode = std::fs::metadata(path.join(date).join(&name))
+            .unwrap()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
+
+#[test]
+fn a_crash_after_an_hour_of_a_built_day_is_renamed_in_still_rebuilds_the_day() {
+    // Goal: a day file never lacks an hour that has its file, whatever step a crash stops at
+    // (docs/recording-format.md, Which days get a file).
+    // Method: build a day of hours 10 and 11, set the wall clock back into its 14:00 and record
+    // a minute there, set it forward again, crash right after the hour file of 14:00 is renamed
+    // in, start again and pass.
+    let scratch = Scratch::new("day-crash");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    mac.wait(3_600);
+    seconds(&mut process, &mut mac, 2, 2, 30);
+    mac.wait(86_400);
+    seconds(&mut process, &mut mac, 4, 2, 30);
+    for _pass in 0..4 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    let built = day_places(&path);
+    mac.step_wall(-(86_400 - 3 * 3_600));
+    seconds(&mut process, &mut mac, 6, 2, 30);
+    mac.step_wall(86_400 - 3 * 3_600);
+    seconds(&mut process, &mut mac, 8, 1, 30);
+    let mut crashing = |step: Step| {
+        if step == Step::PeriodRenamed(Period::Hour) {
+            Err(Crash)
+        } else {
+            Ok(())
+        }
+    };
+    let crashed = process.sealer.pass(&mac.reading(), &mut crashing);
+    drop(process);
+
+    let mut started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+    for _pass in 0..4 {
+        started.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    assert_eq!(built, Some((1 << 10) | (1 << 11)));
+    assert_eq!(crashed, Err(Crash));
+    assert_eq!(day_places(&path), Some((1 << 10) | (1 << 11) | (1 << 14)));
+}
+
+/// The hours the newest day file of 2026-12-01 holds, as its header's bits.
+fn day_places(path: &std::path::Path) -> Option<u64> {
+    let newest = files(path)
+        .into_iter()
+        .filter_map(|(date, name)| match name_parse(&date, &name) {
+            Ok(FileName::Day { stamp, .. }) if date == "2026-12-01" => Some((stamp, name)),
+            _ => None,
+        })
+        .max()?;
+    let file = std::fs::File::open(path.join("2026-12-01").join(newest.1)).unwrap();
+    Some(
+        PeriodFile::read(&file, Period::Day)
+            .unwrap()
+            .header()
+            .places,
+    )
+}
