@@ -90,6 +90,98 @@ fn search_matches_lowercase_text_in_a_name_with_capitals() {
     assert_eq!(names(&apps, &positions), ["Brave"]);
 }
 
+/// Three Apps that each hold "mon" in a different place, where the busiest holds it last.
+fn apps_holding_mon() -> [Value; 3] {
+    [
+        json!({"display_name": "Harmony", "cpu_percent_one_core": 50.0}),
+        json!({"display_name": "Activity Monitor", "cpu_percent_one_core": 10.0}),
+        json!({"display_name": "Monday", "cpu_percent_one_core": 1.0}),
+    ]
+}
+
+#[test]
+fn search_lists_a_name_that_starts_with_the_text_then_a_word_then_the_rest() {
+    // Goal: the App a search names comes first even when a busier App only contains the text.
+    // Method: search for "mon" over a name that starts with it, a name with a word that starts
+    // with it and a name that holds it inside a word, busiest last.
+    let apps = apps_holding_mon();
+
+    let positions = app_order(&apps.each_ref(), AppOrder::default(), "mon");
+
+    assert_eq!(
+        names(&apps, &positions),
+        ["Monday", "Activity Monitor", "Harmony"]
+    );
+}
+
+#[test]
+fn search_orders_the_names_that_match_alike_by_the_column() {
+    // Goal: names that hold the text in the same place keep the column's order.
+    // Method: search for "mo" over two names that start with it, the second busier.
+    let apps = [
+        json!({"display_name": "Monday", "cpu_percent_one_core": 1.0}),
+        json!({"display_name": "Mongo", "cpu_percent_one_core": 5.0}),
+    ];
+
+    let positions = app_order(&apps.each_ref(), AppOrder::default(), "mo");
+
+    assert_eq!(names(&apps, &positions), ["Mongo", "Monday"]);
+}
+
+#[test]
+fn search_counts_a_word_after_a_dot_a_dash_or_an_underscore() {
+    // Goal: a word starts after any separator a process name uses, not only after a space.
+    // Method: search for "kit" over names that hold it after a dot, a dash, an underscore and
+    // inside a word, the last busiest.
+    let apps = [
+        json!({"display_name": "Toolkit", "cpu_percent_one_core": 50.0}),
+        json!({"display_name": "com.apple.kitd", "cpu_percent_one_core": 4.0}),
+        json!({"display_name": "ui-kit", "cpu_percent_one_core": 3.0}),
+        json!({"display_name": "test_kit", "cpu_percent_one_core": 2.0}),
+    ];
+
+    let positions = app_order(&apps.each_ref(), AppOrder::default(), "kit");
+
+    assert_eq!(
+        names(&apps, &positions),
+        ["com.apple.kitd", "ui-kit", "test_kit", "Toolkit"]
+    );
+}
+
+#[test]
+fn search_counts_a_word_that_starts_with_the_text_after_the_text_inside_a_word() {
+    // Goal: a name that holds the text inside a word and again at the start of a later word
+    // counts as a word match.
+    // Method: search for "mon" over a name that holds it inside its first word and at the start
+    // of its second, and a busier name that holds it only inside a word.
+    let apps = [
+        json!({"display_name": "Harmony", "cpu_percent_one_core": 50.0}),
+        json!({"display_name": "Harmony Monitor", "cpu_percent_one_core": 1.0}),
+    ];
+
+    let positions = app_order(&apps.each_ref(), AppOrder::default(), "mon");
+
+    assert_eq!(names(&apps, &positions), ["Harmony Monitor", "Harmony"]);
+}
+
+#[test]
+fn search_counts_a_word_after_a_parenthesis() {
+    // Goal: a word starts after any character that is not a letter or a digit.
+    // Method: search for "gpu" over a helper named with it in parentheses and a busier name
+    // that holds it inside a word.
+    let apps = [
+        json!({"display_name": "libgpu", "cpu_percent_one_core": 50.0}),
+        json!({"display_name": "Brave Browser Helper (GPU)", "cpu_percent_one_core": 1.0}),
+    ];
+
+    let positions = app_order(&apps.each_ref(), AppOrder::default(), "gpu");
+
+    assert_eq!(
+        names(&apps, &positions),
+        ["Brave Browser Helper (GPU)", "libgpu"]
+    );
+}
+
 /// Three Apps whose bundle names end in ".app", which the list leaves out of the names it shows.
 fn apps_in_bundles() -> [Value; 3] {
     [

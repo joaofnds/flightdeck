@@ -86,6 +86,7 @@ impl LiveDashboard {
                             .debug_selector(|| "app-select".to_owned())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.picker = toggle(this.picker, Picker::App);
+                                this.app_list.shown = None;
                                 // A person opens the picker to find an App, so its search
                                 // starts empty, over the first ten, and takes their keystrokes
                                 // at once.
@@ -200,38 +201,130 @@ impl LiveDashboard {
         parts.join(" ")
     }
 
+    /// Where the open picker's Apps stand among the shown second's, in the order the picker
+    /// lists them, leaving out an App the second does not hold, as when the rows were last
+    /// listed for a second a hover showed.
     pub fn app_choice_indices(&self) -> Vec<usize> {
-        let Some(snapshot) = self.reading_snapshot() else {
+        let Some(shown) = &self.app_list.shown else {
+            return Vec::new();
+        };
+        let Some(candidates) = self.app_candidates() else {
             return Vec::new();
         };
 
-        let apps = snapshot
-            .apps
-            .as_ref()
-            .and_then(|page| page["apps"].as_array());
-        let mut choices: Vec<&Value> = Vec::with_capacity(PAGE_APPS_MAX + 1);
-        if let Some(apps) = apps {
-            choices.extend(apps.iter().take(PAGE_APPS_MAX));
-        }
-        let listed_count = choices.len();
+        shown
+            .keys
+            .iter()
+            .filter_map(|key| app_candidates_index(&candidates, key))
+            .collect()
+    }
+
+    /// The Apps the picker searches, each with the index `app_at` reads it at: the shown
+    /// second's Apps, then the open App where they leave it out. None before the second's Apps
+    /// arrive.
+    fn app_candidates(&self) -> Option<Vec<(usize, &Value)>> {
+        let apps = self.reading_snapshot()?.apps.as_ref()?["apps"].as_array()?;
+
+        let mut candidates: Vec<(usize, &Value)> = Vec::with_capacity(PAGE_APPS_MAX + 1);
+        candidates.extend(apps.iter().take(PAGE_APPS_MAX).enumerate());
         if let Some(app) = self.current_app() {
-            if !choices.iter().any(|choice| choice["key"] == app["key"]) {
-                choices.push(app);
+            if !candidates
+                .iter()
+                .any(|(_, choice)| choice["key"] == app["key"])
+            {
+                candidates.push((SELECTED_APP_INDEX, app));
             }
         }
-        assert!(choices.len() <= PAGE_APPS_MAX + 1);
+        assert!(candidates.len() <= PAGE_APPS_MAX + 1);
+        Some(candidates)
+    }
 
-        app_order(&choices, self.app_list.order, &self.app_list.search_text)
-            .into_iter()
-            .take(APP_CHOICES_MAX)
-            .map(|position| {
-                if position < listed_count {
-                    position
-                } else {
-                    SELECTED_APP_INDEX
+    /// The Apps the open picker lists over the shown second, or None while the picker is closed
+    /// and before the second's Apps arrive, when the list stays as it was.
+    pub(crate) fn app_list_next(&self) -> Option<AppChoices> {
+        if self.picker != Some(Picker::App) {
+            return None;
+        }
+        let candidates = self.app_candidates()?;
+
+        let apps: Vec<&Value> = candidates.iter().map(|&(_, app)| app).collect();
+        let positions = app_order(&apps, self.app_list.order, &self.app_list.search_text);
+        let matches = AppMatches {
+            search: &self.app_list.search_text,
+            order: self.app_list.order,
+            app_count: apps.len(),
+            keys: positions
+                .into_iter()
+                .map(|position| &apps[position]["key"])
+                .collect(),
+        };
+        Some(AppChoices::listed(self.app_list.shown.as_ref(), &matches))
+    }
+
+    /// Opens the App the picker highlights, as a click on its row would.
+    fn app_list_open_highlighted(&mut self) {
+        let Some(key) = self
+            .app_list
+            .shown
+            .as_ref()
+            .and_then(AppChoices::highlighted_key)
+        else {
+            return;
+        };
+        let Some(app) = self
+            .app_candidates()
+            .and_then(|candidates| app_candidates_index(&candidates, key))
+            .and_then(|index| self.app_at(index))
+        else {
+            return;
+        };
+        // The App's row shows why its key cannot be read, so Return leaves the picker open on
+        // it, as a click on that row does nothing either.
+        let Ok(key) = app_key(app) else {
+            return;
+        };
+
+        self.app_open(key);
+    }
+
+    fn app_open(&mut self, key: AppKey) {
+        self.request.app = Some(key);
+        self.request.executable = None;
+        self.request.members_offset = 0;
+        self.picker = None;
+        self.expanded = None;
+        self.submit();
+        self.rebuild();
+    }
+
+    /// Moves the open picker's highlight with Down and Up and closes the picker with Escape,
+    /// wherever the page's focus is, and says whether it took the key. Return reaches only the
+    /// search field, which `app_search_changed` hears of. A key held with a modifier other than
+    /// the one macOS sets on the arrows is left to the rest of the page.
+    pub(crate) fn app_list_keyboard(&mut self, event: &gpui::KeyDownEvent) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
+            return false;
+        }
+
+        match event.keystroke.key.as_str() {
+            "down" => {
+                if let Some(shown) = &mut self.app_list.shown {
+                    shown.highlight_next();
                 }
-            })
-            .collect()
+            }
+            "up" => {
+                if let Some(shown) = &mut self.app_list.shown {
+                    shown.highlight_previous();
+                }
+            }
+            "escape" => {
+                self.picker = None;
+                self.rebuild();
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// The picker's row of the App at `index`, which closes the table's panel when `last`.
@@ -244,6 +337,12 @@ impl LiveDashboard {
             Err(error) => return unavailable(&error),
         };
         let selected = self.request.app.as_ref() == Some(&key);
+        let highlighted = self
+            .app_list
+            .shown
+            .as_ref()
+            .and_then(AppChoices::highlighted_key)
+            == Some(&app["key"]);
         let texts = AppColumn::ALL.map(|column| column.cell(app));
         let disk_selector = format!(
             "app-disk:{}:{}:{}",
@@ -262,14 +361,21 @@ impl LiveDashboard {
                 value_rate(&app["cpu_percent_one_core"], "%")
             ))
             .aria_selected(selected)
+            .when(highlighted, |row| {
+                // The tint lies over the panel's fill, and the edge, at 5.7:1 against the panel,
+                // marks the row where the tint alone would not.
+                row.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(crate::charts::alpha(BLUE, 0.15))
+                        .border_l(px(3.0))
+                        .border_color(rgb(BLUE))
+                        .debug_selector(|| "app-highlight".into()),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.request.app = Some(key.clone());
-                this.request.executable = None;
-                this.request.members_offset = 0;
-                this.picker = None;
-                this.expanded = None;
-                this.submit();
-                this.rebuild();
+                this.app_open(key.clone());
                 cx.notify();
             }))
             .child(crate::live_panel_table::cells(
@@ -299,6 +405,9 @@ impl LiveDashboard {
             row = row.child(self.app_list_columns_button(cell, column, cx));
         }
 
+        let count_line = self.app_list.shown.as_ref().map(AppChoices::count_line);
+        let matched = self.app_list.shown.as_ref().is_none_or(AppChoices::matched);
+
         div()
             .flex()
             .flex_col()
@@ -306,23 +415,49 @@ impl LiveDashboard {
                 div()
                     .flex()
                     .items_center()
+                    .gap(px(12.0))
                     .h(px(44.0))
                     .text_size(px(11.0))
-                    .children(self.app_list.search.clone()),
+                    .children(self.app_list.search.clone())
+                    .children(count_line.map(|line| {
+                        let selector = format!("app-search-count:{line}");
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(move || selector.clone())
+                            .text_color(rgb(MUTED))
+                            .child(line)
+                    })),
             )
-            .child(
-                crate::live_panel_table::header("app-columns-apps", last, &self.app_list.scroll)
+            .when(matched, |list| {
+                list.child(
+                    crate::live_panel_table::header(
+                        "app-columns-apps",
+                        last,
+                        &self.app_list.scroll,
+                    )
                     .child(row),
-            )
+                )
+            })
     }
 
-    /// Lists only the Apps the search field's new text names, once the text has changed, since
-    /// the field also tells of a moved cursor or selection.
+    /// Opens the highlighted App on Return, and otherwise lists only the Apps the search field's
+    /// new text names, once the text has changed, since the field also tells of a moved cursor
+    /// or selection.
     pub(crate) fn app_search_changed(
         &mut self,
         search: &gpui::Entity<crate::native_input::TextInput>,
         cx: &mut Context<Self>,
     ) {
+        if search
+            .update(cx, |search, _| search.submission.take())
+            .is_some()
+        {
+            self.app_list_open_highlighted();
+            cx.notify();
+            return;
+        }
+
         let text = &search.read(cx).text.content;
         if *text == self.app_list.search_text {
             return;
@@ -644,7 +779,8 @@ pub const APP_SEARCH_FIELD: crate::native_input::Field = crate::native_input::Fi
     width: 240.0,
 };
 
-/// The App picker's order and search, which its headings and search field set.
+/// The App picker's order and search, which its headings and search field set, and the Apps it
+/// lists.
 #[derive(Default)]
 pub struct AppList {
     /// The order a click on a heading sets.
@@ -657,6 +793,139 @@ pub struct AppList {
     /// How far the list's heading and rows are scrolled sideways. The process groups' table
     /// keeps its own, since a narrower table sharing it would hold the wider one back.
     pub scroll: gpui::ScrollHandle,
+    /// The Apps the open picker lists, or None until the shown second's Apps arrive after it
+    /// opened.
+    pub shown: Option<AppChoices>,
+}
+
+/// The Apps the open picker lists and the one Return opens. Each listed App keeps its row while
+/// the search still names it, so the row under the pointer stays the App it showed, until the
+/// picker opens again or a person changes its search or order.
+pub struct AppChoices {
+    /// The search and order the Apps were listed for, since a new one lists them afresh.
+    search: String,
+    order: AppOrder,
+    /// How many Apps the picker searched, and how many of them the search names.
+    app_count: usize,
+    match_count: usize,
+    keys: Vec<Value>,
+    /// The position in `keys` of the App Return opens, which Down and Up move.
+    highlight_index: usize,
+}
+
+/// The keys of the Apps of the shown second that `search` names, in the list's `order`, of the
+/// `app_count` Apps searched.
+struct AppMatches<'a> {
+    search: &'a str,
+    order: AppOrder,
+    app_count: usize,
+    keys: Vec<&'a Value>,
+}
+
+impl AppChoices {
+    /// The Apps to list for `matches`: those `previous` listed for the same search and order that
+    /// are still matched, in their order, then the rest of `matches` in order while room is
+    /// left. The highlight stays on its App, or on its row when that App left the list.
+    fn listed(previous: Option<&AppChoices>, matches: &AppMatches<'_>) -> Self {
+        assert!(matches.keys.len() <= matches.app_count);
+        let previous = previous.filter(|previous| {
+            previous.search == matches.search && previous.order == matches.order
+        });
+
+        let mut keys: Vec<Value> = Vec::with_capacity(APP_CHOICES_MAX);
+        if let Some(previous) = previous {
+            keys.extend(
+                previous
+                    .keys
+                    .iter()
+                    .filter(|key| matches.keys.contains(key))
+                    .cloned(),
+            );
+        }
+        for &key in &matches.keys {
+            if keys.len() == APP_CHOICES_MAX {
+                break;
+            }
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        let highlight_index = previous.map_or(0, |previous| {
+            let highlighted = previous.highlighted_key();
+            let kept = keys.iter().position(|key| Some(key) == highlighted);
+            kept.unwrap_or(previous.highlight_index.min(keys.len().saturating_sub(1)))
+        });
+
+        let listed = Self {
+            search: matches.search.to_owned(),
+            order: matches.order,
+            app_count: matches.app_count,
+            match_count: matches.keys.len(),
+            keys,
+            highlight_index,
+        };
+        assert!(listed.keys.len() <= APP_CHOICES_MAX);
+        assert!(listed.keys.len() <= listed.match_count);
+        if !listed.keys.is_empty() {
+            assert!(listed.highlight_index < listed.keys.len());
+        }
+        listed
+    }
+
+    /// The key of the App Return opens, or None where the picker lists no App.
+    fn highlighted_key(&self) -> Option<&Value> {
+        self.keys.get(self.highlight_index)
+    }
+
+    /// Whether the search names any App, so the picker draws the table's headings.
+    fn matched(&self) -> bool {
+        self.match_count > 0
+    }
+
+    /// What the line beside the search says of how many Apps match and how many are listed.
+    fn count_line(&self) -> String {
+        let listed_count = self.keys.len();
+        if self.search.is_empty() {
+            return count_line_of(self.app_count, "", listed_count);
+        }
+        if self.match_count == 0 {
+            return format!("No App's name contains \u{201c}{}\u{201d}", self.search);
+        }
+        let verb = if self.match_count == 1 {
+            " matches"
+        } else {
+            " match"
+        };
+        count_line_of(self.match_count, verb, listed_count)
+    }
+
+    fn highlight_next(&mut self) {
+        if self.highlight_index + 1 < self.keys.len() {
+            self.highlight_index += 1;
+        }
+    }
+
+    fn highlight_previous(&mut self) {
+        self.highlight_index = self.highlight_index.saturating_sub(1);
+    }
+}
+
+/// `count` Apps with `verb` after them, and how many are listed where that is fewer.
+fn count_line_of(count: usize, verb: &str, listed_count: usize) -> String {
+    let apps = if count == 1 { "App" } else { "Apps" };
+    if listed_count < count {
+        format!("{count} {apps}{verb}, {listed_count} listed")
+    } else {
+        format!("{count} {apps}{verb}")
+    }
+}
+
+/// The index `app_at` reads the App with `key` at, among `candidates`.
+fn app_candidates_index(candidates: &[(usize, &Value)], key: &Value) -> Option<usize> {
+    candidates
+        .iter()
+        .find(|(_, app)| app["key"] == *key)
+        .map(|&(index, _)| index)
 }
 
 /// The order the Apps list shows its Apps in: by a column, the least or the most first.
@@ -695,8 +964,10 @@ impl AppOrder {
 }
 
 /// The positions in `apps` of the Apps whose name, as the list shows it without ".app",
-/// contains `search`, in `order`. Names compare in lowercase. An App with no reading in the
-/// column sorts last either way, and Apps that tie sort by name, then by position.
+/// contains `search`: those whose name starts with it first, then those with a word that starts
+/// with it, then the rest, each group in `order`. Names compare in lowercase. An App with no
+/// reading in the column sorts last in its group either way, and Apps that tie sort by name,
+/// then by position.
 pub fn app_order(apps: &[&Value], order: AppOrder, search: &str) -> Vec<usize> {
     assert!(apps.len() <= PAGE_APPS_MAX + 1);
 
@@ -704,8 +975,9 @@ pub fn app_order(apps: &[&Value], order: AppOrder, search: &str) -> Vec<usize> {
     let mut keys = Vec::with_capacity(apps.len());
     for (position, app) in apps.iter().enumerate() {
         let name = app_name(app).to_lowercase();
-        if name.contains(&search) {
+        if let Some(place) = app_order_place(&name, &search) {
             keys.push(AppOrderKey {
+                place,
                 reading: order.column.reading(app),
                 name,
                 position,
@@ -718,9 +990,37 @@ pub fn app_order(apps: &[&Value], order: AppOrder, search: &str) -> Vec<usize> {
 }
 
 struct AppOrderKey {
+    place: AppMatchPlace,
     reading: Option<f64>,
     name: String,
     position: usize,
+}
+
+/// Where a name holds the search, best first, so the App a search names lists before a busier
+/// App that only contains the text. A word starts after any character that is not a letter or a
+/// digit. Every name starts with an empty search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AppMatchPlace {
+    Start,
+    Word,
+    Inside,
+}
+
+/// Where `name` holds `search`, both lowercase, or None where it does not hold it.
+fn app_order_place(name: &str, search: &str) -> Option<AppMatchPlace> {
+    if name.starts_with(search) {
+        return Some(AppMatchPlace::Start);
+    }
+
+    let mut place = None;
+    for (index, _) in name.match_indices(search) {
+        let before = name[..index].chars().next_back();
+        if before.is_some_and(|character| !character.is_alphanumeric()) {
+            return Some(AppMatchPlace::Word);
+        }
+        place = Some(AppMatchPlace::Inside);
+    }
+    place
 }
 
 /// A measured sum's known value, or None where no member was measured, the sum overflowed or
@@ -745,7 +1045,10 @@ fn app_order_compare(first: &AppOrderKey, second: &AppOrderKey, order: AppOrder)
         first.name.cmp(&second.name)
     };
 
-    by_reading
+    first
+        .place
+        .cmp(&second.place)
+        .then(by_reading)
         .then(by_name)
         .then(first.position.cmp(&second.position))
 }

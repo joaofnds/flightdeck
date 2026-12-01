@@ -353,6 +353,9 @@ impl LiveDashboard {
     /// Rebuilds the rows in place, keeping the row the user reads at the top of the viewport, or
     /// with a `layout`, keeping the chart it measured where it was on screen.
     pub(crate) fn rebuild_anchored(&mut self, layout: Option<Layout>) {
+        if let Some(shown) = self.app_list_next() {
+            self.app_list.shown = Some(shown);
+        }
         let mut rows = self.reading_rows();
         let anchor = layout.and_then(|layout| self.reading_layout_offset(&layout, &mut rows));
         let top = self.replace_rows(rows);

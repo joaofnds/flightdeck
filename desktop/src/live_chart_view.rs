@@ -609,6 +609,13 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.picker == Some(crate::live_dashboard::Picker::App) && self.app_list_keyboard(event)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
         if self
             .inspection_focus
             .as_ref()

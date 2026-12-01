@@ -11,6 +11,13 @@ const APPS: [(&str, &str, Option<f64>); 3] = [
     ("Charlie", "53", Some(30.0)),
 ];
 
+/// `APPS` a second later, whose CPU readings order them the other way.
+const REORDERED_APPS: [(&str, &str, Option<f64>); 3] = [
+    ("Alpha", "51", Some(50.0)),
+    ("Bravo", "52", Some(40.0)),
+    ("Charlie", "53", Some(1.0)),
+];
+
 #[gpui::test]
 fn opening_the_app_picker_lists_the_busiest_apps_first(cx: &mut gpui::TestAppContext) {
     // Goal: opening the picker lists Apps by CPU, busiest first, with missing readings last.
@@ -22,6 +29,260 @@ fn opening_the_app_picker_lists_the_busiest_apps_first(cx: &mut gpui::TestAppCon
     harness.driver.click_app_select();
 
     assert_eq!(harness.driver.listed(), ["Charlie", "Alpha", "Bravo"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_new_second_leaves_the_open_app_pickers_rows_where_they_were(cx: &mut gpui::TestAppContext) {
+    // Goal: a new second whose readings order the Apps otherwise leaves the open picker's rows
+    // where they were, so the row under the pointer is still the App it showed.
+    // Method: open the picker over three Apps listed by CPU, deliver readings that reverse their
+    // CPU order, then read the order of the names.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.click_app_select();
+    harness.driver.click_app_select();
+
+    harness.driver.seed_apps(&REORDERED_APPS);
+
+    assert_eq!(harness.driver.listed(), ["Charlie", "Alpha", "Bravo"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_new_second_shows_its_readings_in_the_open_app_pickers_rows(cx: &mut gpui::TestAppContext) {
+    // Goal: the rows the open picker keeps in place show the newest second's readings.
+    // Method: open the picker over three Apps, deliver readings where Alpha's CPU is 50%, and
+    // look for that reading on the screen.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.click_app_select();
+    harness.driver.click_app_select();
+
+    harness.driver.seed_apps(&REORDERED_APPS);
+
+    assert!(harness.driver.context.debug_bounds("50%").is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn reopening_the_app_picker_lists_the_apps_by_the_newest_readings(cx: &mut gpui::TestAppContext) {
+    // Goal: the picker fixes its rows again each time it opens, so a reopened picker lists the
+    // Apps by the readings of the second it opened at.
+    // Method: open and close the picker over three Apps, deliver readings that reverse their CPU
+    // order, open it again, and read the order of the names.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.click_app_select();
+    harness.driver.click_app_select();
+    harness.driver.click_app_select();
+    harness.driver.seed_apps(&REORDERED_APPS);
+
+    harness.driver.click_app_select();
+
+    assert_eq!(harness.driver.listed(), ["Alpha", "Bravo", "Charlie"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn apps_that_arrive_after_the_picker_opened_list_below_the_ones_it_showed(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: Apps of a second that arrives after the picker opened join the list below the rows
+    // it already showed, even an App busier than those, so a picker opened before the Apps
+    // arrived still lists them without moving a row.
+    // Method: with the picker the harness opens, deliver Alpha alone, then all three Apps, of
+    // which Charlie is busier than Alpha, and read the names the picker lists.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS[..1]);
+
+    harness.driver.seed_apps(&APPS);
+
+    assert_eq!(harness.driver.listed(), ["Alpha", "Charlie", "Bravo"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn an_app_that_leaves_gives_its_row_to_the_next_app_the_search_names(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: when a listed App leaves, the Apps below it move up one row and the next App the
+    // search names takes the last row, so the picker still lists ten.
+    // Method: list twelve Apps by name, open the picker, deliver a second without the first, and
+    // look for the eleventh name and the count line.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_numbered_apps(12);
+    harness.driver.click_heading("App");
+
+    harness.driver.seed_numbered_apps_from(1, 11);
+
+    let context = &mut harness.driver.context;
+    assert!(context.debug_bounds("Echo 000").is_none());
+    assert!(context.debug_bounds("Echo 010").is_some());
+    assert!(
+        context
+            .debug_bounds("app-search-count:12 Apps, 10 listed")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_highlight_stays_on_its_row_when_its_app_leaves(cx: &mut gpui::TestAppContext) {
+    // Goal: when the highlighted App leaves, the highlight stays on its row, now the next App's,
+    // so Return still opens an App.
+    // Method: search for a letter two of three names contain, which lists Charlie then Alpha,
+    // press Down to Alpha, deliver a second without Alpha, then press Return.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+    harness.driver.press("down");
+    harness.driver.seed_apps(&[APPS[1], APPS[2]]);
+
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.asked_app(), "53");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_new_search_lists_the_apps_by_the_readings_it_was_typed_at(cx: &mut gpui::TestAppContext) {
+    // Goal: a search typed after a new second lists the Apps it names in that second's order,
+    // since the picker fixes its order again whenever a person changes the search.
+    // Method: open the picker over three Apps, deliver readings that reverse their CPU order,
+    // type a letter two of the names contain, and read the order of the names.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.click_app_select();
+    harness.driver.click_app_select();
+    harness.driver.seed_apps(&REORDERED_APPS);
+
+    harness.driver.type_text("r");
+
+    assert_eq!(harness.driver.listed(), ["Bravo", "Charlie"]);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn return_opens_the_first_app_the_picker_lists(cx: &mut gpui::TestAppContext) {
+    // Goal: Return in the App picker opens the App it lists first and closes the picker, so a
+    // person can type part of a name and press Return without reaching for the pointer.
+    // Method: search for a letter two of three names contain, which lists Charlie then Alpha,
+    // press Return, and read the App the page then asks the reader for and whether the picker
+    // still lists Apps.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.asked_app(), "53");
+    assert!(harness.driver.listed().is_empty());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn down_then_return_opens_the_second_app_the_picker_lists(cx: &mut gpui::TestAppContext) {
+    // Goal: Down moves the App picker's highlight to the next App, and Return opens that App.
+    // Method: search for a letter two of three names contain, which lists them by CPU, press Down
+    // and Return, and read the App the page asks for.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("down");
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.asked_app(), "51");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn up_from_the_first_app_stays_on_the_first(cx: &mut gpui::TestAppContext) {
+    // Goal: Up on the first App leaves the highlight on it rather than moving it off the list.
+    // Method: search for a letter two of three names contain, which lists them by CPU, press
+    // Down, Up twice and Return, and read the App the page asks for.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("down");
+    harness.driver.press("up");
+    harness.driver.press("up");
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.asked_app(), "53");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn down_from_the_last_app_stays_on_the_last(cx: &mut gpui::TestAppContext) {
+    // Goal: Down on the last App leaves the highlight on it rather than moving it off the list.
+    // Method: search for a letter two of three names contain, which lists them by CPU, press
+    // Down twice and Return, and read the App the page asks for.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("down");
+    harness.driver.press("down");
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.asked_app(), "51");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn down_moves_the_blue_edge_to_the_next_apps_row(cx: &mut gpui::TestAppContext) {
+    // Goal: the row of the App Return opens carries the blue edge, which Down moves.
+    // Method: search for a letter two of three names contain, which lists Charlie then Alpha,
+    // press Down, and look for the edge level with Alpha's name.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("down");
+
+    let context = &mut harness.driver.context;
+    let edge = context.debug_bounds("app-highlight").expect("the edge");
+    let alpha = context.debug_bounds("Alpha").expect("Alpha");
+    let charlie = context.debug_bounds("Charlie").expect("Charlie");
+    assert!(edge.top() <= alpha.center().y);
+    assert!(alpha.center().y <= edge.bottom());
+    assert!(charlie.center().y < edge.top());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn escape_closes_the_app_picker(cx: &mut gpui::TestAppContext) {
+    // Goal: Escape closes the App picker without opening another App.
+    // Method: search for a letter two of three names contain, press Escape, and see the picker
+    // list none of them and the page ask the reader for no App.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.search_apps("h");
+
+    harness.driver.press("escape");
+
+    assert!(harness.driver.listed().is_empty());
+    let asked = harness.driver.reader_asked().expect("a request");
+    assert!(asked.app.is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn escape_closes_the_app_picker_after_a_click_on_a_heading(cx: &mut gpui::TestAppContext) {
+    // Goal: the picker's keys work wherever the page's focus is, so a click on a heading, which
+    // takes the focus from the search field, leaves Escape closing the picker.
+    // Method: open the picker over three Apps, click the CPU heading, press Escape, and see the
+    // picker list none of them.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+    harness.driver.click_heading("CPU %");
+
+    harness.driver.press("escape");
+
+    assert!(harness.driver.listed().is_empty());
     harness.teardown();
 }
 
@@ -252,23 +513,79 @@ fn the_last_app_the_picker_lists_closes_its_panel(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-fn a_search_no_app_name_contains_closes_the_picker_panel_under_its_heading(
-    cx: &mut gpui::TestAppContext,
-) {
-    // Goal: when no App's name contains the search, the App picker's panel closes under its
-    // heading, the only row left in it.
+fn a_search_no_app_name_contains_says_so_in_place_of_the_table(cx: &mut gpui::TestAppContext) {
+    // Goal: when no App's name contains the search, the picker says so and draws no empty
+    // table.
     // Method: list three Apps, search for letters none of the names contains, and look for the
-    // panel's bottom edge on the heading.
+    // message and for the table's App heading.
     let mut harness = AppHoverHarness::setup(cx);
     harness.driver.seed_apps(&APPS);
 
     harness.driver.search_apps("zzz");
 
+    let context = &mut harness.driver.context;
+    assert!(
+        context
+            .debug_bounds("app-search-count:No App's name contains \u{201c}zzz\u{201d}")
+            .is_some()
+    );
+    assert!(context.debug_bounds("app-column:apps:App").is_none());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_app_picker_says_how_many_apps_it_lists_of_all(cx: &mut gpui::TestAppContext) {
+    // Goal: beside the search, the open picker says it lists ten of the second's Apps.
+    // Method: with the picker the harness opens, list 600 Apps, which with the open App makes
+    // 601, and read the line.
+    let mut harness = AppHoverHarness::setup(cx);
+
+    harness.driver.seed_numbered_apps(600);
+
     assert!(
         harness
             .driver
             .context
-            .debug_bounds("panel-bottom:app-columns-apps")
+            .debug_bounds("app-search-count:601 Apps, 10 listed")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_search_says_how_many_apps_match_and_how_many_it_lists(cx: &mut gpui::TestAppContext) {
+    // Goal: beside the search, the picker says how many Apps match and that it lists ten.
+    // Method: list 600 Apps and search for text the first hundred names contain.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_numbered_apps(600);
+
+    harness.driver.search_apps("Echo 0");
+
+    assert!(
+        harness
+            .driver
+            .context
+            .debug_bounds("app-search-count:100 Apps match, 10 listed")
+            .is_some()
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_search_one_app_matches_says_it_matches(cx: &mut gpui::TestAppContext) {
+    // Goal: a search that lists every App it matches gives the count alone, in the singular for
+    // one.
+    // Method: list three Apps and search for letters only Bravo's name contains.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_apps(&APPS);
+
+    harness.driver.search_apps("brav");
+
+    assert!(
+        harness
+            .driver
+            .context
+            .debug_bounds("app-search-count:1 App matches")
             .is_some()
     );
     harness.teardown();
@@ -374,8 +691,15 @@ impl AppHoverDriver {
 
     /// Lists `count` Apps named Echo 000, Echo 001 and on, none with a CPU reading.
     fn seed_numbered_apps(&mut self, count: usize) {
-        let names: Vec<String> = (0..count).map(|index| format!("Echo {index:03}")).collect();
-        let keys: Vec<String> = (0..count)
+        self.seed_numbered_apps_from(0, count);
+    }
+
+    /// Lists `count` of the Apps `seed_numbered_apps` names, from the one numbered `first`.
+    fn seed_numbered_apps_from(&mut self, first: usize, count: usize) {
+        let names: Vec<String> = (first..first + count)
+            .map(|index| format!("Echo {index:03}"))
+            .collect();
+        let keys: Vec<String> = (first..first + count)
             .map(|index| format!("{:04x}", 0x1000 + index))
             .collect();
         let apps: Vec<_> = names
@@ -436,6 +760,18 @@ impl AppHoverDriver {
         self.context
             .simulate_click(bounds.center(), Modifiers::none());
         self.type_text(text);
+    }
+
+    /// Presses the keys `keys` names, as GPUI writes a keystroke, on whatever has the focus.
+    fn press(&mut self, keys: &str) {
+        self.context.simulate_keystrokes(keys);
+        self.context.run_until_parked();
+    }
+
+    /// The key of the App the page last asked the reader for.
+    fn asked_app(&self) -> String {
+        let request = self.reader_asked().expect("a request");
+        request.app.expect("an App").bytes_hex
     }
 
     /// Types `text` into whatever has the keyboard's focus.
