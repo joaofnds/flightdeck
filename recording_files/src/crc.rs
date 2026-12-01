@@ -1,5 +1,6 @@
-//! The CRC32C every record, header and column of the recording carries, and the CRC32C a seal
-//! of today's recording records for each of its files.
+//! The CRC32C every record, header and column of the recording carries. Today's recording keeps
+//! its own copy in persistence until the switch deletes it, so a change here never reaches the
+//! recording the app writes now.
 
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,7 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
 /// The CRC32C of the bytes `crc` covers followed by `bytes`, so a file read in pieces gives the
 /// CRC32C of its whole. The instructions' register starts and ends inverted.
 #[must_use]
-pub fn crc32c_append(crc: u32, bytes: &[u8]) -> u32 {
+fn crc32c_append(crc: u32, bytes: &[u8]) -> u32 {
     let (words, rest) = bytes.as_chunks::<8>();
     let mut register = !crc;
     for word in words {

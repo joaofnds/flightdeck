@@ -882,8 +882,10 @@ desktop both link it.
 
 - It depends on `model`, for the App rule and `AppKey`, and on `zstd-sys` as above, once that
   dependency case is in recording-research.md, Crates from outside the workspace.
-- CRC32C moves into it from `persistence/src/engine/file_crc.rs`, which computes it with the
-  aarch64 CRC instructions and needs no crate. The persistence crate goes at the switch.
+- It computes CRC32C with the aarch64 CRC instructions, as `persistence/src/engine/file_crc.rs`
+  does, and needs no crate for it. Persistence keeps its own copy until the switch deletes it, so
+  the crate, which changes with every slice, never reaches the seal of the recording the app
+  writes today. Each copy keeps RFC 3720's known answers.
 - Its encoders keep the collector's allocation rule, since the collector calls them. Its decoders
   may allocate within the bounds above.
 - Its modules: `open_file`, `minute`, `period` for hour and day files and their builder,

@@ -1531,7 +1531,6 @@ dependencies = [
  "polars-buffer",
  "polars-parquet",
  "polars-parquet-format",
- "recording_files",
 ]
 
 [[package]]

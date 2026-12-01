@@ -32,7 +32,7 @@ pub mod summary;
 mod test_files;
 pub mod varint;
 
-pub use crc::{crc32c, crc32c_append};
+pub use crc::crc32c;
 pub use read_at::ReadAt;
 
 /// What every decoder returns for bytes it will not use: a value past a bound, past the end of
