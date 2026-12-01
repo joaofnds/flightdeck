@@ -635,7 +635,17 @@ fn an_hour_naming_more_keys_than_the_union_holds_keeps_what_fits_and_counts_the_
     // file, and counts every App it left out, past the union or past the cut.
     // Method: build an hour of three minute files of 12,000 tools each, 36,000 in all, every
     // tool alike, so each measure's top is its first 1,024.
-    let minutes: Vec<Vec<u8>> = (0..3_u32)
+    let (bytes, left_out) = hour_built(HOUR, &minutes_past_the_union());
+
+    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    assert_eq!(hour.header.apps, OWNERS_TOP);
+    assert_eq!(left_out.apps, 36_000 - u64::try_from(OWNERS_TOP).unwrap());
+}
+
+/// Three minute files of `HOUR` of 12,000 tools each, 36,000 in all, every tool alike, which pass
+/// the bound of an hour's union and of its file.
+fn minutes_past_the_union() -> Vec<Vec<u8>> {
+    (0..3_u32)
         .map(|minute| {
             minute_file_of((1, HOUR * 60 + u64::from(minute)), 0..1, |_| {
                 (0..12_000)
@@ -643,13 +653,56 @@ fn an_hour_naming_more_keys_than_the_union_holds_keeps_what_fits_and_counts_the_
                     .collect()
             })
         })
+        .collect()
+}
+
+#[test]
+fn building_an_hour_past_the_union_s_bound_allocates_nothing() {
+    // Goal: a build that passes its bounds allocates nothing either, so no room sized below its
+    // bound grows on a crowded hour (coding-style.md, Memory; review T4).
+    // Method: make the builder and an output with room for the file, then count the allocator's
+    // calls over a build of minute files of 36,000 tools, which pass the union and the cut.
+    let minutes = minutes_past_the_union();
+    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let mut builder = HourBuilder::hour();
+    let mut bytes = Vec::with_capacity(64 << 20);
+
+    let calls = allocator_calls_in(|| {
+        builder.build(&sources, (HOUR, 99), &mut bytes).unwrap();
+    });
+
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn building_a_day_past_its_file_s_bound_allocates_nothing() {
+    // Goal: a day that names more Apps than its file keeps allocates nothing either, so no room
+    // sized below its bound grows on a crowded day (coding-style.md, Memory; review T4).
+    // Method: make the builder and an output with room for the file, then count the allocator's
+    // calls over a build of two hours of OWNERS_MAX tools of their own each.
+    let owners = u32::try_from(OWNERS_MAX).unwrap();
+    let hours: Vec<Vec<u8>> = (0..2_u32)
+        .map(|hour| {
+            let start = HOUR + u64::from(hour);
+            let minute = minute_file_of((1, start * 60), 0..1, |_| {
+                (0..owners)
+                    .map(|program| tool(hour * owners + program, 1, 1))
+                    .collect()
+            });
+            hour_built(start, &[minute]).0
+        })
         .collect();
+    let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
+    let mut builder = DayBuilder::day();
+    let mut bytes = Vec::with_capacity(64 << 20);
 
-    let (bytes, left_out) = hour_built(HOUR, &minutes);
+    let calls = allocator_calls_in(|| {
+        builder.build(&sources, (DAY, 199), &mut bytes).unwrap();
+    });
 
-    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    assert_eq!(hour.header.apps, OWNERS_TOP);
-    assert_eq!(left_out.apps, 36_000 - u64::try_from(OWNERS_TOP).unwrap());
+    let day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    assert_eq!(calls, 0);
+    assert_eq!(day.header.apps, OWNERS_TOP);
 }
 
 #[test]
