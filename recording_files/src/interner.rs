@@ -25,19 +25,21 @@ impl Key for (u64, i32) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Slot<K> {
-    key: K,
-    /// The key's number plus one, zero where the slot is empty.
-    number: u32,
-}
-
+/// The table's room is taken at startup and touched only as keys fill it: the slots are zeroed
+/// memory, which macOS gives untouched, and the keys and the slots they fill are lists with room
+/// for every key, so a file of a thousand processes touches the pages of a thousand keys and not
+/// of the most a file holds.
 pub struct Interner<K: Key> {
-    slots: Vec<Slot<K>>,
-    count: usize,
+    /// Each slot's key's number plus one, zero where the slot is empty.
+    slots: Vec<u32>,
+    /// Each key, by its number.
+    keys: Vec<K>,
+    /// The slot each key fills, by its number.
+    filled: Vec<u32>,
     count_max: usize,
-    /// The slots filled since the last `mark`, in the order they were filled.
-    since_mark: Vec<usize>,
+    /// The keys numbered at the last mark, and the most numbered between two marks.
+    count_at_mark: usize,
+    marked_max: usize,
 }
 
 /// What `intern` found.
@@ -53,29 +55,25 @@ pub enum Interned {
 
 impl<K: Key> Interner<K> {
     /// A table for at most `count_max` keys, of which at most `marked_max` come between two
-    /// marks. `empty` fills the slots and is never looked at.
+    /// marks.
     #[must_use]
-    pub fn new(count_max: usize, marked_max: usize, empty: K) -> Self {
+    pub fn new(count_max: usize, marked_max: usize) -> Self {
         assert!(count_max > 0);
         assert!(count_max < usize_from_u32(u32::MAX));
         let slot_count = count_max.strict_mul(2).next_power_of_two();
         Self {
-            slots: vec![
-                Slot {
-                    key: empty,
-                    number: 0
-                };
-                slot_count
-            ],
-            count: 0,
+            slots: vec![0; slot_count],
+            keys: Vec::with_capacity(count_max),
+            filled: Vec::with_capacity(count_max),
             count_max,
-            since_mark: Vec::with_capacity(marked_max),
+            count_at_mark: 0,
+            marked_max,
         }
     }
 
     #[must_use]
     pub fn count(&self) -> usize {
-        self.count
+        self.keys.len()
     }
 
     /// Gives `key` its number, a new one where the table has not met it.
@@ -85,23 +83,20 @@ impl<K: Key> Interner<K> {
         for probe in 0..self.slots.len() {
             let position = start.strict_add(probe) & mask;
             let slot = self.slots[position];
-            if slot.number == 0 {
-                if self.count == self.count_max
-                    || self.since_mark.len() == self.since_mark.capacity()
-                {
+            if slot == 0 {
+                let marked = self.keys.len().strict_sub(self.count_at_mark);
+                if self.keys.len() == self.count_max || marked == self.marked_max {
                     return Interned::Full;
                 }
-                let number = u32_from_usize(self.count);
-                self.slots[position] = Slot {
-                    key,
-                    number: number.strict_add(1),
-                };
-                self.count = self.count.strict_add(1);
-                self.since_mark.push(position);
+                let number = u32_from_usize(self.keys.len());
+                self.slots[position] = number.strict_add(1);
+                self.keys.push(key);
+                self.filled.push(u32_from_usize(position));
                 return Interned::New(number);
             }
-            if slot.key == key {
-                return Interned::Known(slot.number.strict_sub(1));
+            let number = slot.strict_sub(1);
+            if self.keys[usize_from_u32(number)] == key {
+                return Interned::Known(number);
             }
         }
         unreachable!("a table at most half full always has an empty slot")
@@ -109,26 +104,32 @@ impl<K: Key> Interner<K> {
 
     /// Starts a second: the keys numbered after this can be undone.
     pub fn mark(&mut self) {
-        self.since_mark.clear();
+        self.count_at_mark = self.keys.len();
     }
 
     /// Forgets the keys numbered since the last mark. With linear probing, emptying the slots in
     /// the reverse of the order they were filled leaves every slot as it was at the mark, since
     /// each was empty when filled.
     pub fn undo(&mut self) {
-        while let Some(position) = self.since_mark.pop() {
-            assert!(self.slots[position].number > 0);
-            self.slots[position].number = 0;
-            self.count = self.count.strict_sub(1);
-        }
+        self.forget_after(self.count_at_mark);
     }
 
-    /// Forgets every key, for a new file.
+    /// Forgets every key, for a new file, touching only the slots keys filled.
     pub fn clear(&mut self) {
-        for slot in &mut self.slots {
-            slot.number = 0;
+        self.forget_after(0);
+        self.count_at_mark = 0;
+    }
+
+    /// Forgets the keys numbered from `count` on, the newest first.
+    fn forget_after(&mut self, count: usize) {
+        assert!(count <= self.keys.len());
+        assert_eq!(self.filled.len(), self.keys.len());
+        for number in (count..self.keys.len()).rev() {
+            let position = usize_from_u32(self.filled[number]);
+            assert!(self.slots[position] > 0);
+            self.slots[position] = 0;
         }
-        self.count = 0;
-        self.since_mark.clear();
+        self.keys.truncate(count);
+        self.filled.truncate(count);
     }
 }

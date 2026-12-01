@@ -4,7 +4,7 @@ use super::{Interned, Interner};
 fn numbers_keys_in_the_order_it_meets_them() {
     // Goal: a file's table numbers each process once, in the order the file first names it.
     // Method: intern three keys, one twice.
-    let mut interner = Interner::new(8, 8, 0_u64);
+    let mut interner = Interner::<u64>::new(8, 8);
 
     let numbers = [7, 9, 7, 3].map(|key| interner.intern(key));
 
@@ -23,7 +23,7 @@ fn numbers_keys_in_the_order_it_meets_them() {
 fn refuses_a_key_past_its_bound() {
     // Goal: a table never holds more keys than its bound, so the writer opens a new part.
     // Method: intern one key past a bound of two.
-    let mut interner = Interner::new(2, 8, 0_u64);
+    let mut interner = Interner::<u64>::new(2, 8);
     interner.intern(1);
     interner.intern(2);
 
@@ -36,7 +36,7 @@ fn refuses_a_key_past_a_second_s_bound() {
     // Goal: a second that names more new keys than a second may refuses the next, rather than
     // grow the list undo keeps, which would allocate in the collector (review T5).
     // Method: mark a table of room for eight keys, two a second, and intern three new keys.
-    let mut interner = Interner::new(8, 2, 0_u64);
+    let mut interner = Interner::<u64>::new(8, 2);
     interner.mark();
     interner.intern(1);
     interner.intern(2);
@@ -52,7 +52,7 @@ fn undo_forgets_the_keys_since_the_mark_and_keeps_the_rest() {
     // the next second's numbers follow the file's.
     // Method: intern keys that collide in a small table, mark, intern more, undo, and compare
     // every lookup and the next number with a table that never saw the undone keys.
-    let mut interner = Interner::new(4, 4, (0_u64, 0_i32));
+    let mut interner = Interner::<(u64, i32)>::new(4, 4);
     for key in [(1, 0), (9, 0)] {
         interner.intern(key);
     }
@@ -66,4 +66,20 @@ fn undo_forgets_the_keys_since_the_mark_and_keeps_the_rest() {
     assert_eq!(interner.intern((9, 0)), Interned::Known(1));
     assert_eq!(interner.intern((25, 0)), Interned::New(2));
     assert_eq!(interner.intern((17, 0)), Interned::New(3));
+}
+
+#[test]
+fn clear_forgets_every_key_and_numbers_from_zero() {
+    // Goal: a new file's table numbers its processes from zero, whatever the last file named.
+    // Method: intern keys that collide, clear, and intern one of them and a new one.
+    let mut interner = Interner::<u64>::new(4, 4);
+    for key in [1, 9, 17] {
+        interner.intern(key);
+    }
+
+    interner.clear();
+
+    assert_eq!(interner.count(), 0);
+    assert_eq!(interner.intern(17), Interned::New(0));
+    assert_eq!(interner.intern(1), Interned::New(1));
 }

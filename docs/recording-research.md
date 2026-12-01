@@ -976,6 +976,17 @@ file from 2.79 MB to 0.72 MB with no value changed.
 files 1.08 to 1.09 s, each once. Most of it is reading each input's header again for each column
 it merges, which keeps the build's room bounded.
 
+**Memory.** Peak footprint, as `/usr/bin/time -l` reports it, of release builds:
+- `recording_bench seal`, which writes and seals three minutes through one open file writer, reader
+  and encoder made at its start, as the recording process holds them: 18.8 MB at 1,000 processes a
+  second and 48.1 MB at 28,384, the most a tick reads. Before the open file's indexes and gauges
+  were made zeroed memory touched only as keys fill them, the same runs took 37.5 MB and 65.0 MB.
+- `recording_build`, the builder process: at 1,000 processes, an hour from its 59 minute files took
+  26.6 MB and 1.5 s and a day from 24 hour files 13.6 MB and 3.1 s. At 18,500 processes, about
+  4,100 Apps and 6,200 process groups, which pass the 4,096 a file keeps, the hour took 35.2 MB and
+  6.8 s and the day 21.4 MB and 64 s, nearly all of it CPU. Those were measured at a load average of
+  4 to 13 while a full check ran, which moves the times and not the footprints.
+
 **Reads.** Each read is what an Overview needs at the app's default window, whose plots are 284
 points, 568 device pixels, wide, at the level the format's rule picks for it: a day at the minute
 level, a week and 30 days at the ten-minute level.

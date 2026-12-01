@@ -104,6 +104,37 @@ struct Gauges {
     known: u8,
 }
 
+/// Each process's gauges, by its number in the file, in zeroed memory, which macOS gives
+/// untouched, so a file of a thousand processes touches the pages of a thousand and not of the
+/// most a file holds.
+struct GaugeTable {
+    values: Vec<[i64; PROCESS_GAUGES]>,
+    known: Vec<u8>,
+}
+
+impl GaugeTable {
+    fn new(rows: usize) -> Self {
+        Self {
+            values: vec![[0; PROCESS_GAUGES]; rows],
+            known: vec![0; rows],
+        }
+    }
+
+    fn get(&self, process: u32) -> Gauges {
+        let row = usize_from_u32(process);
+        Gauges {
+            values: self.values[row],
+            known: self.known[row],
+        }
+    }
+
+    fn set(&mut self, process: u32, gauges: Gauges) {
+        let row = usize_from_u32(process);
+        self.values[row] = gauges.values;
+        self.known[row] = gauges.known;
+    }
+}
+
 /// Appends seconds to an open file through buffers and tables taken when it is made, so an
 /// append allocates nothing (coding-style.md, Memory).
 pub struct OpenFileWriter {
@@ -120,7 +151,7 @@ pub struct OpenFileWriter {
     /// file has not named it, and `PROGRAM_LEFT_OUT` where its name did not fit.
     programs: Vec<u32>,
     programs_since_mark: Vec<u32>,
-    gauges: Vec<Gauges>,
+    gauges: GaugeTable,
     gauges_since_mark: Vec<(u32, Gauges)>,
     counts: Counts,
     counts_at_mark: Counts,
@@ -141,13 +172,13 @@ impl OpenFileWriter {
             piece_length: 0,
             piece_number: 0,
             record: vec![0; RECORD_HEAD_BYTES + RECORD_FIELDS_BYTES + PIECE_FRAME_BYTES_MAX],
-            processes: Interner::new(PROCESS_ROWS_MAX, per_second, (0, 0)),
-            coalitions: Interner::new(COALITION_ROWS_MAX, SECOND_COALITIONS_MAX, 0),
-            series: Interner::new(MACHINE_SERIES_MAX, MACHINE_SERIES_MAX, 0),
-            labels: Interner::new(LABELS_MAX, LABELS_MAX, 0),
+            processes: Interner::new(PROCESS_ROWS_MAX, per_second),
+            coalitions: Interner::new(COALITION_ROWS_MAX, SECOND_COALITIONS_MAX),
+            series: Interner::new(MACHINE_SERIES_MAX, MACHINE_SERIES_MAX),
+            labels: Interner::new(LABELS_MAX, LABELS_MAX),
             programs: vec![0; RUN_PROGRAMS_MAX],
             programs_since_mark: Vec::with_capacity(per_second),
-            gauges: vec![Gauges::default(); PROCESS_ROWS_MAX],
+            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
             // Each row and each new identity of a second saves the gauges it replaces.
             gauges_since_mark: Vec::with_capacity(
                 SECOND_PROCESSES_MAX
@@ -307,7 +338,7 @@ impl OpenFileWriter {
             self.programs[entry_index(entry)] = 0;
         }
         while let Some((process, gauges)) = self.gauges_since_mark.pop() {
-            self.gauges[usize_from_u32(process)] = gauges;
+            self.gauges.set(process, gauges);
         }
         self.counts = self.counts_at_mark;
     }
@@ -400,8 +431,8 @@ impl OpenFileWriter {
             ),
             Interned::New(number) => {
                 self.gauges_since_mark
-                    .push((number, self.gauges[usize_from_u32(number)]));
-                self.gauges[usize_from_u32(number)] = Gauges::default();
+                    .push((number, self.gauges.get(number)));
+                self.gauges.set(number, Gauges::default());
                 (
                     number,
                     NewIdentity {
@@ -488,10 +519,10 @@ impl OpenFileWriter {
         let (number, identity) = self.process_number(process.identity, process.program, programs);
         let mut written = self.identity_items(identity, sink)?;
 
-        let prior = self.gauges[usize_from_u32(number)];
+        let prior = self.gauges.get(number);
         let (stored, next) = gauges_stored(&process.usage, prior);
         self.gauges_since_mark.push((number, prior));
-        self.gauges[usize_from_u32(number)] = next;
+        self.gauges.set(number, next);
         let attribution = process.attribution.code();
         written = written.strict_add(self.item(sink, |writer| {
             writer.byte(ITEM_PROCESS_ROW)?;

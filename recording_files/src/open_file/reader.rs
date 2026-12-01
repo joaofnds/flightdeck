@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::{
-    FORMAT_VERSION, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_LABEL,
+    FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_LABEL,
     ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, PIECE_LAST,
     RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
 };
@@ -100,7 +100,7 @@ pub struct DecodedFile {
     pub process_rows: Vec<DecodedProcess>,
     pub coalition_rows: Vec<DecodedCoalition>,
     pub events: Vec<DecodedEvent>,
-    gauges: Vec<Gauges>,
+    gauges: GaugeTable,
     gauges_since_mark: Vec<(u32, Gauges)>,
 }
 
@@ -139,7 +139,7 @@ impl DecodedFile {
             process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
             events: Vec::with_capacity(EVENTS_MAX),
-            gauges: vec![Gauges::default(); PROCESS_ROWS_MAX],
+            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
             gauges_since_mark: Vec::with_capacity(GAUGE_UNDO_MAX),
         }
     }
@@ -195,7 +195,7 @@ impl DecodedFile {
         self.coalition_rows.truncate(lengths.coalition_rows);
         self.events.truncate(lengths.events);
         while let Some((process, gauges)) = self.gauges_since_mark.pop() {
-            self.gauges[usize_from_u32(process)] = gauges;
+            self.gauges.set(process, gauges);
         }
     }
 }
@@ -558,13 +558,13 @@ fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result
                 FileProcess { identity, program },
                 PROCESS_ROWS_MAX,
             )?;
-            let prior = file.gauges[usize_from_u32(process)];
+            let prior = file.gauges.get(process);
             push(
                 &mut file.gauges_since_mark,
                 (process, prior),
                 GAUGE_UNDO_MAX,
             )?;
-            file.gauges[usize_from_u32(process)] = Gauges::default();
+            file.gauges.set(process, Gauges::default());
             Ok(())
         }
         ITEM_COALITION => {
@@ -631,7 +631,7 @@ fn program_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), R
 fn process_row_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
     let process = u32_from_usize(cursor.index(file.processes.len())?);
     let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
-    let prior = file.gauges[usize_from_u32(process)];
+    let prior = file.gauges.get(process);
     let mut next = prior;
     for gauge in 0..PROCESS_GAUGES {
         let reading = PROCESS_GAUGE_FIRST.strict_add(gauge);
@@ -649,7 +649,7 @@ fn process_row_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(
         (process, prior),
         GAUGE_UNDO_MAX,
     )?;
-    file.gauges[usize_from_u32(process)] = next;
+    file.gauges.set(process, next);
     let row = DecodedProcess {
         process,
         usage,

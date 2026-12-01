@@ -423,7 +423,8 @@ the list: a failed build is retried at the next two seals, then reported, droppe
 and left to the files it would have read.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
-when it is made and allocates nothing after (coding-style.md, Memory). It reads one input at a time
+when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
+(What the recording process allocates). It reads one input at a time
 through one reader:
 1. it reads each input's header, merges the inputs' runs into the run table, and adds their spans'
    totals;
@@ -437,9 +438,9 @@ Each input decoder checks a whole column before it hands over a value, so a colu
 fails its checks adds nothing to the period, while its spans' totals stay counted.
 
 *Measured* on generated files, 1,000 processes (recording-research.md, The recording's files
-measured): an hour build took about 0.58 s and a day build about 1.1 s, most of it reading each
-input's header again for each column. That is about 0.02% of a core, against an estimate of 50 ms
-that left out the headers.
+measured): the builder process took about 1.5 s for an hour and 3.1 s for a day, which now also
+merges its hours, most of it reading each input's header again for each column. That is about
+0.05% of a core, against an estimate of 50 ms that left out the headers.
 
 ### The tables' rows are capped
 
@@ -666,8 +667,9 @@ more as a recovery.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
-first, then writes at most one pending hour file, then at most one pending day file, then runs
-retention. The acquisition thread only appends.
+first, then starts the builder process for at most one pending hour file, then for at most one
+pending day file, waiting for each to exit, then runs retention. The acquisition thread only
+appends.
 
 **How a seal transposes.** The seal reads the open file back through a 1 MiB buffer, decompressing
 one piece at a time, in three passes: one counts each process's and coalition's seconds and fills
@@ -685,7 +687,8 @@ uncompressed seconds a pass.
   about 30 passes, would take about 0.9 s a minute, 1.5% of a core, beside acquisition's 3 to 4.7%
   under the 5% gate, which is why the seal stages every reading in one pass.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
-  0.58 s and a day build about 1.1 s on generated files (*measured*, under Building one).
+  1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
+  (*measured*, under What the recording process allocates).
 
 ## Recovery
 
@@ -821,62 +824,63 @@ hour one file.
 
 ## What the recording process allocates
 
-The `collector` binary allocates only at startup (coding-style.md, Memory). Every buffer is sized
-there, and is reused, never freed and allocated again.
+The recording process keeps only the open file's writer, the seal and the listing. Hour and day
+builds run in a process of their own, `recording_build` (`recording_files::build_process`), which
+the recording process starts for one build and which exits after it. A builder takes room for the
+format's bounds, about 230 MB of address space, and its touched pages grow with the Apps a period
+names, so beside the writer and the seal it would pass the cap at a crowded hour. In its own process
+its pages go back to macOS when it exits, and a build that crashes on a damaged input costs that
+build alone, which the seal tries again (Which hours get a file).
 
-**Keeping touched pages from growing.** A buffer reused every tick stays touched, which the table
-counts. The open file's tables are cleared when a new file opens, and after each seal and each hour
-or day build the seal thread marks its region `madvise(MADV_FREE_REUSABLE)`, and `MADV_FREE_REUSE`
-before it uses it again, so a spike's pages leave the memory footprint instead of staying as its
-high-water mark. Day seven's footprint then follows the processes running, as day one's does.
+**The recording process.** The `collector` binary allocates only at startup (coding-style.md,
+Memory). Every buffer is sized there, and is reused, never freed and allocated again. The tables
+sized for a file's bounds, the open file's process, coalition, series and label indexes and each
+process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
+so a file of a thousand processes touches the pages of a thousand. The seal's buffers are touched as
+far as the largest file they have sealed.
 
-| Buffer | Worst case touched |
+*Measured* on 2026-12-01 on generated minutes (recording-research.md, The recording's files
+measured), the peak footprint of `recording_bench seal`, which writes and seals three minutes
+through one writer, reader and encoder made at its start, with zstd's contexts:
+
+| Processes a second | Peak footprint |
 |---|---|
-| Two ticks' process readings, for the changes | 8.5 MB |
-| A piece in flight, before and after compression | 0.5 MB |
-| The open file's process index | 4.2 MB |
-| The open file's coalition index | 2.1 MB |
-| The open file's program table | 4.5 MB |
-| The seal | 26.5 MB |
-| The hour and day builds, which run one after the other and take one builder each | see below |
-| zstd's three static contexts | about 3 MB, *estimated* |
-| Total without the builds | about 49 MB, 47 MiB |
+| 1,000, about this Mac's load | 18.8 MB |
+| 28,384, the most a tick reads | 48.1 MB |
 
-Where each figure comes from:
-- the process readings: 2 ticks × 28,384 processes × about 150 bytes;
-- a piece: 256 KiB going into zstd and 257 KiB coming out;
-- the process index: 131,072 processes × 32 bytes, and the coalition index 131,072 × 16;
-- the program table: 16,384 entries of 16 bytes and 4 MiB of names;
-- the seal's share, 26.5 MB: its 1 MiB read buffer and a piece's 256 KiB decompressed and stored;
-  the staging of every process reading (131,072 rows × 18 readings × 8 bytes, 18.9 MB), which the
-  coalition pass reuses; the per-process offsets and App index (131,072 × 4 bytes each); one
-  column's varints and its compressed bytes (1.3 MB each); the sums of one measure's spans (16,384
-  Apps and 16,384 groups × 40 bytes); and the header it builds (1 MiB);
-- a builder's room, *computed* from the types' sizes, about 230 MB of address space for the
-  hour builder: the unions' keys and names (2 × 32,768 × 20 bytes, 4 and 8 MiB), each input's rows
-  onto the period's (2 × 120 × 16,385 × 4 bytes, 15.7 MB, and for a day 2 × 48 × 4,096 × 4), the
-  scores of a cut (32,768 × 32 bytes), a chunk of merged Apps (512 × 360 spans × 80 bytes, 14.7 MB)
-  and of whole-Mac instances (256 × 360 × 96 bytes, 8.8 MB), one input's App keys (4 MiB), the
-  input reader's header and directory (about 3 MB), and, sized to a column's 32 MiB bound, the
-  input reader's stored and decompressed column, the writer's column before and after compression
-  and the frames writer's rows. A build touches what its inputs and its file fill: at 1,000
-  processes its largest column is about 1 MB. Its touched pages at the bound, a column of 32 MiB in
-  each of those five buffers, would pass the 64 MiB cap, so the measurements take the builds'
-  footprint, and the buffers are sized to the largest column a valid input can hold if it passes;
-- zstd: a context at level 1 for 256 KiB pieces, a context at level 3 for columns of 1.3 MB, and a
-  decompression context, sized by zstd's estimates and not yet measured.
+Before the indexes and gauges were left untouched the same runs took 37.5 MB and 65.0 MB.
 
-**The 64 MiB cap.** These buffers come to about 47 MiB at their worst. The acquisition's own
-buffers come on top: the pid listing, the tracker, the readers and the program dictionary of the
-run, whose arena today is 64 MiB (`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few of
-its pages are touched. *Measured* on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46
-MB of it untagged, which by inference is mostly the shared-memory ring's pages that this format
-removes. So the cap holds only if the acquisition, without the ring, stays under about 17 MiB at
-its worst, and that is not measured. The bound that breaks it, if any, is the run's program
-dictionary: its arena is sized for 65,536 programs of the longest path, and a long run that names
-many paths, such as test binaries with hashed names, touches up to its 64 MiB. The measurements take
-the acquisition's footprint first, and where the dictionary breaks the cap, it is cleared with each
-file, as the open file's program table is.
+**The builder process.** *Measured* the same day, the peak footprint of `recording_build` over the
+current hour's 59 minute files, and over a day's 24 hour files:
+
+| Processes a second | Apps and groups | Hour build | Day build |
+|---|---|---|---|
+| 1,000 | about 220 Apps, 330 groups | 26.6 MB, 1.5 s | 13.6 MB, 3.1 s |
+| 18,500 | about 4,100 Apps, 6,200 groups | 35.2 MB, 6.8 s | 21.4 MB, 64 s |
+
+At 18,500 processes the hour names more groups than a file keeps, and the cut left out 1,820 App
+counts and 3,623 group counts. A day build at that load spends a minute of a core once a day, most
+of it reading each hour file's header again for each column. The builder's touched pages at the
+format's own bounds, columns of 32 MiB in each of its five column buffers, are not measured, and
+would pass the cap, which binds the recording process and not the builder.
+
+**Pages a spike touched.** A buffer reused every tick stays touched as far as the largest second or
+file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_FREE_REUSABLE)` after
+each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
+instead of staying as its high-water mark. That is not built yet.
+
+**The 64 MiB cap.** The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the
+most a tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the
+readers and the program dictionary of the run, whose arena today is 64 MiB
+(`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few of its pages are touched. *Measured*
+on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46 MB of it untagged, which by
+inference is mostly the shared-memory ring's pages that this format removes. So the cap holds at
+the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB, and that
+is not measured. The bound that breaks it, if any, is the run's program dictionary: its arena is
+sized for 65,536 programs of the longest path, and a long run that names many paths, such as test
+binaries with hashed names, touches up to its 64 MiB. The measurements take the acquisition's
+footprint first, and where the dictionary breaks the cap, it is cleared with each file, as the open
+file's program table is.
 
 **zstd's contexts are static.** A context zstd makes itself frees and allocates its working space
 again when an input needs more, and after 128 calls with three times what they need (zstd 1.5.7,
@@ -890,8 +894,8 @@ level, the content size flag and the checksum flag itself, or frames would carry
 and every decoder would refuse them. These
 calls exist only in `zstd-sys` with its `experimental` feature, so the dependency case names
 `zstd-sys` with `default-features = false` and `features = ["experimental"]`. The collector's
-allocation counter (`collector/src/allocator_count.rs`) proves in a test that a tick, a seal and an
-hour's build allocate nothing.
+allocation counter (`collector/src/allocator_count.rs`) proves in a test that a tick and a seal
+allocate nothing, and the crate's tests prove the same of an hour's and a day's build.
 
 ## The crate
 
