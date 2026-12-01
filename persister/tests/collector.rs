@@ -499,7 +499,8 @@ mod tests {
         // Goal: an invocation directory cannot substitute a different persistence executable.
         // Method: place a failing sibling beside a collector symlink and inspect the seal.
         let ring = TestRing::new("symlink");
-        let launch = ring.recording.with_extension("launch");
+        // Inside the fixture's directory, so the fixture's cleanup removes it.
+        let launch = ring.directory.join("launch");
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
