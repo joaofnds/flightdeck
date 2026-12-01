@@ -164,9 +164,24 @@ fn a_second_reads_back_as_it_was_written() {
 
     assert!(!recovered.stopped_early);
     assert_eq!(recovered.whole_length, u64::try_from(sink.len()).unwrap());
+    let written = header();
     assert_eq!(
-        (file.run, file.part, file.facts.as_slice()),
-        ([7; 16], 3, &b"Mac17,8"[..])
+        (
+            file.run,
+            file.part,
+            file.wall_minute,
+            file.boot,
+            file.retention_offset_ns,
+            file.facts.as_slice()
+        ),
+        (
+            written.run,
+            written.part,
+            written.wall_minute,
+            written.boot,
+            written.retention_offset_ns,
+            written.facts
+        )
     );
     assert_eq!(file.seconds.len(), 2);
     assert_eq!(file.seconds[1].tick, second.tick);
@@ -179,9 +194,19 @@ fn a_second_reads_back_as_it_was_written() {
     assert_eq!(file.coalition_rows[0].usage, second.coalitions[0].usage);
     assert_eq!(file.coalitions, [41]);
     let event = file.events[0];
+    let written_event = second.events[0];
+    assert_eq!(
+        (event.number, event.kind, event.coalition, event.noticed),
+        (
+            written_event.number,
+            written_event.kind,
+            written_event.coalition,
+            written_event.noticed
+        )
+    );
     assert_eq!(
         file.processes[crate::convert::usize_from_u32(event.process)].identity,
-        identity(77)
+        written_event.identity
     );
     assert_eq!(file.processes.len(), 4);
     assert_eq!(file.labels.len(), 1);

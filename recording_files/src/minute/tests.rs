@@ -152,9 +152,18 @@ fn a_sealed_minute_reads_back_as_its_open_file_held_it() {
     assert_eq!(read.programs, open.programs);
     assert_eq!(read.program_text, open.program_text);
     assert_eq!(read.labels, open.labels);
+    assert_eq!(read.label_text, open.label_text);
+    assert_eq!(read.coalitions, open.coalitions);
     assert_eq!(
-        (read.run, read.part, read.facts),
-        (open.run, open.part, open.facts)
+        (
+            read.run,
+            read.part,
+            read.wall_minute,
+            read.boot,
+            read.retention_offset_ns,
+            read.facts.as_slice()
+        ),
+        ([9; 16], 4, MINUTE, 77, 12, &b"facts"[..])
     );
     assert_eq!(minute.header.stamp, 1_234);
 }
