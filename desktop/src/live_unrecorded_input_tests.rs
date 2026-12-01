@@ -26,7 +26,8 @@ const APPS: UnrecordedPage = UnrecordedPage {
     route: "apps",
     line: "unrecorded:Not recorded: network traffic by app or process (Flightdeck does not read \
         it per process yet), GPU time by app or process (macOS names each GPU client only by a \
-        process ID it reuses, so Flightdeck cannot tie it to one process), open files and sockets by process (Flightdeck does not read them per process yet).",
+        process ID it reuses, so Flightdeck cannot tie it to one process), open files and \
+        sockets by process (Flightdeck does not read them per process yet).",
     left_out: &["summary-label:Network", "summary-label:GPU time"],
     drawn: "summary-label:CPU",
 };
