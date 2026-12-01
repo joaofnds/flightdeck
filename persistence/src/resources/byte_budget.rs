@@ -11,6 +11,9 @@ pub struct ByteBudget {
     maximum: usize,
     used: AtomicUsize,
     used_peak: AtomicUsize,
+    /// The largest charge refused since a caller last took it, so a refused caller can wait for
+    /// those bytes to come free before it asks again.
+    refused_bytes: AtomicUsize,
 }
 
 /// Move this owner with the allocation, including into a published immutable buffer.
@@ -28,6 +31,7 @@ impl ByteBudget {
             maximum,
             used: AtomicUsize::new(0),
             used_peak: AtomicUsize::new(0),
+            refused_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -52,6 +56,7 @@ impl ByteBudget {
                     .filter(|total| *total <= self.maximum)
             });
         let Ok(before) = charged else {
+            self.refused_bytes.fetch_max(bytes, Ordering::AcqRel);
             return false;
         };
 
@@ -70,6 +75,13 @@ impl ByteBudget {
     #[must_use]
     pub fn used_peak(&self) -> usize {
         self.used_peak.load(Ordering::Relaxed)
+    }
+
+    /// The largest charge refused since the last take, or zero where none was, which it clears.
+    /// Every holder of the budget charges it, so the charge may be another holder's.
+    #[must_use]
+    pub fn refused_bytes_take(&self) -> usize {
+        self.refused_bytes.swap(0, Ordering::AcqRel)
     }
 
     #[must_use]

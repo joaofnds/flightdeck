@@ -150,3 +150,18 @@ fn records_overlapping_reservations_from_shared_callers() {
     assert_eq!(budget.used(), 0);
     assert_eq!(budget.used_peak(), 64);
 }
+
+#[test]
+fn records_the_largest_charge_it_refused_until_taken() {
+    // Goal: a caller refused by the budget can learn how many bytes the refused charge asked for.
+    // Method: refuse two charges of different sizes and a grow, take the record, then take again.
+    let budget = Arc::new(ByteBudget::new(100));
+    let mut held = budget.reserve(90).unwrap();
+
+    assert!(budget.reserve(20).is_none());
+    assert!(budget.reserve(40).is_none());
+    assert!(!held.grow(30));
+
+    assert_eq!(budget.refused_bytes_take(), 40);
+    assert_eq!(budget.refused_bytes_take(), 0);
+}
