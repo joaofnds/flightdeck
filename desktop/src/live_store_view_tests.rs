@@ -4535,8 +4535,6 @@ fn newer_store_view(cx: &mut gpui::TestAppContext, version: u64) -> Arc<View> {
 }
 
 mod when_the_store_or_the_worker_wakes_the_page {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use gpui::{AppContext, TestAppContext, VisualTestContext, WindowOptions};
 
     use super::*;
@@ -4809,8 +4807,6 @@ mod when_the_store_or_the_worker_wakes_the_page {
         recording: LiveRecording,
         page: gpui::Entity<LiveDashboard>,
         window: VisualTestContext,
-        /// Whether the worker has woken the page since the test last looked.
-        worker_woke: Arc<AtomicBool>,
         /// The hold on the worker at the start of a step, which `worker_reads` lets go of, and
         /// dropping the page does where no test did.
         held_worker: Option<Hold>,
@@ -4825,9 +4821,6 @@ mod when_the_store_or_the_worker_wakes_the_page {
             recording.publish();
             let (store, handle) = crate::live_source::store_start(&recording.root).unwrap();
             let worker = Worker::start_from_store(recording.root.clone(), handle).unwrap();
-            let worker_woke = Arc::new(AtomicBool::new(false));
-            let signal = Arc::clone(&worker_woke);
-            worker.wake_page_with(Box::new(move || signal.store(true, Ordering::Release)));
             cx.update(|cx| super::super::install_store(store, cx));
             let window = cx.update(|cx| {
                 cx.open_window(WindowOptions::default(), |_, cx| {
@@ -4849,7 +4842,6 @@ mod when_the_store_or_the_worker_wakes_the_page {
                 recording,
                 page,
                 window,
-                worker_woke,
                 held_worker: None,
             }
         }
@@ -4915,7 +4907,6 @@ mod when_the_store_or_the_worker_wakes_the_page {
         /// Publishes a second, waits until the store has left its View of it, and answers that
         /// second's publication.
         fn publish(&mut self) -> u64 {
-            self.worker_woke.store(false, Ordering::Release);
             self.recording.publish();
             for _attempt in 0..2_000 {
                 if self.store_pending() {
@@ -4926,19 +4917,28 @@ mod when_the_store_or_the_worker_wakes_the_page {
             panic!("the store left no View");
         }
 
-        /// Lets the held worker read the second, and waits until it has woken the page.
+        /// Lets the held worker read the second, and waits until it has left the page its
+        /// reading. It waits for the reading rather than for the worker's wake, since the worker
+        /// also wakes the page with no reading where a step ends its keyed question without one,
+        /// as the step does that replaces a question waited on too long with a plain one.
         fn worker_reads(&mut self) {
             let Some(hold) = self.held_worker.take() else {
                 panic!("the worker is not held");
             };
             hold.release();
             for _attempt in 0..2_000 {
-                if self.worker_woke.swap(false, Ordering::AcqRel) {
+                if self.reading_left() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(5));
             }
-            panic!("the worker did not wake the page");
+            panic!("the worker left the page no reading");
+        }
+
+        fn reading_left(&self) -> bool {
+            self.page
+                .read_with(&self.window, |page, _| page.worker.output_read(|_| ()))
+                .is_some()
         }
 
         /// Holds the newest second the page shows, as a pick on a chart does.
