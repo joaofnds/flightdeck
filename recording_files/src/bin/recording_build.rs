@@ -8,18 +8,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use recording_files::build_process::build_file;
-use recording_files::period::Period;
+use recording_files::period::{Period, PeriodName};
 
 fn main() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let build = parsed(&arguments)?;
 
-    let left_out = build_file(
-        build.period,
-        &build.inputs,
-        build.start_and_stamp,
-        &build.output,
-    )?;
+    let left_out = build_file(build.period, &build.inputs, build.name, &build.output)?;
 
     writeln!(
         io::stdout(),
@@ -35,7 +30,7 @@ fn main() -> io::Result<()> {
 struct Build {
     period: Period,
     inputs: Vec<PathBuf>,
-    start_and_stamp: (u64, u64),
+    name: PeriodName,
     output: PathBuf,
 }
 
@@ -73,7 +68,10 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
     Ok(Build {
         period,
         inputs,
-        start_and_stamp: (number("--start")?, number("--stamp")?),
+        name: PeriodName {
+            start: number("--start")?,
+            stamp: number("--stamp")?,
+        },
         output: PathBuf::from(once("--output")?),
     })
 }

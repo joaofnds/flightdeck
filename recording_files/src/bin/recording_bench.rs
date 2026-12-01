@@ -30,7 +30,9 @@ use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use recording_files::period::{DayBuilder, HourBuilder, Part, Period, PeriodFile, Rank, ids};
+use recording_files::period::{
+    DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
+};
 use recording_files::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS,
     ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series, THREADS, Tick,
@@ -224,7 +226,14 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     let mut hour_template = Vec::new();
     let mut hour_builder = HourBuilder::hour();
     let hour_started = Instant::now();
-    hour_builder.build(&sources, (NEWEST_HOUR, stamp), &mut hour_template)?;
+    hour_builder.build(
+        &sources,
+        PeriodName {
+            start: NEWEST_HOUR,
+            stamp,
+        },
+        &mut hour_template,
+    )?;
     let hour_ms = hour_started.elapsed().as_secs_f64() * 1_000.0;
     let today = NEWEST_HOUR / 24;
     let day_hours: Vec<Vec<u8>> = (0..24)
@@ -235,7 +244,10 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     let day_started = Instant::now();
     DayBuilder::day().build(
         &day_sources,
-        (today - 1, (today - 1) * 86_400),
+        PeriodName {
+            start: today - 1,
+            stamp: (today - 1) * 86_400,
+        },
         &mut day_template,
     )?;
     let day_ms = day_started.elapsed().as_secs_f64() * 1_000.0;

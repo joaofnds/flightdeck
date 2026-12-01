@@ -28,8 +28,16 @@ pub(crate) struct KeyUnion {
     pub left_out: u64,
 }
 
+/// A union's room: the most keys it holds, and the most bytes of their text.
+#[derive(Clone, Copy, Debug)]
+pub struct UnionRoom {
+    pub keys_max: usize,
+    pub text_max: usize,
+}
+
 impl KeyUnion {
-    pub fn new(keys_max: usize, text_max: usize) -> Self {
+    pub fn new(room: UnionRoom) -> Self {
+        let UnionRoom { keys_max, text_max } = room;
         Self {
             keys: Vec::with_capacity(keys_max),
             text: Vec::with_capacity(text_max),

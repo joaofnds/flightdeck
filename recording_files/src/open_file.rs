@@ -14,7 +14,7 @@ use crate::bounds::{
 use crate::compression::Compressor;
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
-use crate::interner::{Interned, Interner};
+use crate::interner::{Interned, Interner, InternerRoom};
 use crate::second::{
     COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity,
     Second, SecondCoalition, SecondProcess, Series, Usage,
@@ -172,10 +172,22 @@ impl OpenFileWriter {
             piece_length: 0,
             piece_number: 0,
             record: vec![0; RECORD_HEAD_BYTES + RECORD_FIELDS_BYTES + PIECE_FRAME_BYTES_MAX],
-            processes: Interner::new(PROCESS_ROWS_MAX, per_second),
-            coalitions: Interner::new(COALITION_ROWS_MAX, SECOND_COALITIONS_MAX),
-            series: Interner::new(MACHINE_SERIES_MAX, MACHINE_SERIES_MAX),
-            labels: Interner::new(LABELS_MAX, LABELS_MAX),
+            processes: Interner::new(InternerRoom {
+                count_max: PROCESS_ROWS_MAX,
+                marked_max: per_second,
+            }),
+            coalitions: Interner::new(InternerRoom {
+                count_max: COALITION_ROWS_MAX,
+                marked_max: SECOND_COALITIONS_MAX,
+            }),
+            series: Interner::new(InternerRoom {
+                count_max: MACHINE_SERIES_MAX,
+                marked_max: MACHINE_SERIES_MAX,
+            }),
+            labels: Interner::new(InternerRoom {
+                count_max: LABELS_MAX,
+                marked_max: LABELS_MAX,
+            }),
             programs: vec![0; RUN_PROGRAMS_MAX],
             programs_since_mark: Vec::with_capacity(per_second),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),

@@ -9,7 +9,7 @@ use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, ids};
+use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, PeriodName, ids};
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
@@ -168,7 +168,14 @@ fn hour_built(hour: u64, minutes: &[Vec<u8>]) -> (Vec<u8>, LeftOut) {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut bytes = Vec::new();
     let left_out = HourBuilder::hour()
-        .build(&sources, (hour, 99), &mut bytes)
+        .build(
+            &sources,
+            PeriodName {
+                start: hour,
+                stamp: 99,
+            },
+            &mut bytes,
+        )
         .unwrap();
     (bytes, left_out)
 }
@@ -177,7 +184,14 @@ fn day_built(hours: &[Vec<u8>]) -> (Vec<u8>, LeftOut) {
     let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
     let mut bytes = Vec::new();
     let left_out = DayBuilder::day()
-        .build(&sources, (DAY, 199), &mut bytes)
+        .build(
+            &sources,
+            PeriodName {
+                start: DAY,
+                stamp: 199,
+            },
+            &mut bytes,
+        )
         .unwrap();
     (bytes, left_out)
 }
@@ -425,7 +439,14 @@ fn a_day_takes_the_later_of_two_files_of_one_hour() {
     let sources: Vec<&[u8]> = later.iter().map(Vec::as_slice).collect();
     let mut newer = Vec::new();
     HourBuilder::hour()
-        .build(&sources, (HOUR + 3, 150), &mut newer)
+        .build(
+            &sources,
+            PeriodName {
+                start: HOUR + 3,
+                stamp: 150,
+            },
+            &mut newer,
+        )
         .unwrap();
 
     let (bytes, left_out) = day_built(&[newer, older]);
@@ -450,7 +471,16 @@ fn building_an_hour_allocates_nothing() {
     let calls = allocator_calls_in(|| {
         for _build in 0..2 {
             bytes.clear();
-            builder.build(&sources, (HOUR, 99), &mut bytes).unwrap();
+            builder
+                .build(
+                    &sources,
+                    PeriodName {
+                        start: HOUR,
+                        stamp: 99,
+                    },
+                    &mut bytes,
+                )
+                .unwrap();
         }
     });
 
@@ -474,7 +504,16 @@ fn building_a_day_allocates_nothing() {
     let calls = allocator_calls_in(|| {
         for _build in 0..2 {
             bytes.clear();
-            builder.build(&sources, (DAY, 99), &mut bytes).unwrap();
+            builder
+                .build(
+                    &sources,
+                    PeriodName {
+                        start: DAY,
+                        stamp: 99,
+                    },
+                    &mut bytes,
+                )
+                .unwrap();
         }
     });
 
@@ -510,7 +549,14 @@ fn a_day_reads_each_hour_s_frames_once_to_check_them_and_once_for_each_level_it_
     let mut bytes = Vec::new();
 
     DayBuilder::day()
-        .build(&sources, (DAY, 199), &mut bytes)
+        .build(
+            &sources,
+            PeriodName {
+                start: DAY,
+                stamp: 199,
+            },
+            &mut bytes,
+        )
         .unwrap();
 
     let reads = 1 + u64::try_from(Period::Day.levels().len()).unwrap();
@@ -668,7 +714,16 @@ fn building_an_hour_past_the_union_s_bound_allocates_nothing() {
     let mut bytes = Vec::with_capacity(64 << 20);
 
     let calls = allocator_calls_in(|| {
-        builder.build(&sources, (HOUR, 99), &mut bytes).unwrap();
+        builder
+            .build(
+                &sources,
+                PeriodName {
+                    start: HOUR,
+                    stamp: 99,
+                },
+                &mut bytes,
+            )
+            .unwrap();
     });
 
     assert_eq!(calls, 0);
@@ -697,7 +752,16 @@ fn building_a_day_past_its_file_s_bound_allocates_nothing() {
     let mut bytes = Vec::with_capacity(64 << 20);
 
     let calls = allocator_calls_in(|| {
-        builder.build(&sources, (DAY, 199), &mut bytes).unwrap();
+        builder
+            .build(
+                &sources,
+                PeriodName {
+                    start: DAY,
+                    stamp: 199,
+                },
+                &mut bytes,
+            )
+            .unwrap();
     });
 
     let day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
@@ -819,7 +883,14 @@ fn a_minute_the_disk_cannot_read_fails_the_build_rather_than_leaving_it_out() {
     let sources: Vec<&FailingSource<'_>> = sources.iter().collect();
     let mut bytes = Vec::new();
 
-    let built = HourBuilder::hour().build(&sources, (HOUR, 99), &mut bytes);
+    let built = HourBuilder::hour().build(
+        &sources,
+        PeriodName {
+            start: HOUR,
+            stamp: 99,
+        },
+        &mut bytes,
+    );
 
     assert_eq!(
         built.map_err(|error| error.kind()),
@@ -894,7 +965,14 @@ fn a_day_drops_the_runs_of_an_hour_file_it_replaced() {
         let minute = minute_file((run, HOUR + 3, 0), 0..60, 1, 0);
         let mut bytes = Vec::new();
         HourBuilder::hour()
-            .build(&[minute.as_slice()], (HOUR + 3, stamp), &mut bytes)
+            .build(
+                &[minute.as_slice()],
+                PeriodName {
+                    start: HOUR + 3,
+                    stamp,
+                },
+                &mut bytes,
+            )
             .unwrap();
         bytes
     };
@@ -917,7 +995,14 @@ fn a_day_keeps_the_older_file_of_an_hour_whose_newer_file_s_runs_do_not_read() {
         let minute = minute_file((run, HOUR + 3, 0), 0..60, 1, 0);
         let mut bytes = Vec::new();
         HourBuilder::hour()
-            .build(&[minute.as_slice()], (HOUR + 3, stamp), &mut bytes)
+            .build(
+                &[minute.as_slice()],
+                PeriodName {
+                    start: HOUR + 3,
+                    stamp,
+                },
+                &mut bytes,
+            )
             .unwrap();
         bytes
     };

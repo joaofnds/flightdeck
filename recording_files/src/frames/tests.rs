@@ -4,7 +4,7 @@ use std::io;
 use super::{FrameIndex, FramesWriter};
 use crate::ReadError;
 use crate::allocator_count::allocator_calls_in;
-use crate::column::{ColumnFile, ColumnFileWriter, FORM_UNSIGNED};
+use crate::column::{ColumnFile, ColumnFileWriter, FORM_UNSIGNED, FramesIds};
 use crate::compression::Decompressor;
 use crate::read_at::ReadAt;
 use crate::test_files::{columns_of, columns_written};
@@ -64,7 +64,11 @@ fn file(rows: u64) -> Vec<u8> {
             Ok(1)
         })
         .unwrap();
-    writer.frames(&mut bytes, INDEX, FRAMES, &frames).unwrap();
+    let ids = FramesIds {
+        index: INDEX,
+        frames: FRAMES,
+    };
+    writer.frames(&mut bytes, ids, &frames).unwrap();
     writer.finish(&mut bytes, MAGIC).unwrap();
     bytes
 }

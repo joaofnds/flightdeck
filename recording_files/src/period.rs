@@ -49,6 +49,14 @@ pub const OWNERS_TOP: usize = 1_024;
 pub const UNION_KEYS_MAX: usize = 32_768;
 pub const UNION_TEXT_BYTES_MAX: usize = 4 * 1024 * 1024;
 
+/// What names an hour or day file a build writes: the period's start, its wall hour or wall
+/// day, and the stamp the recording retains it at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeriodName {
+    pub start: u64,
+    pub stamp: u64,
+}
+
 /// An hour or a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Period {

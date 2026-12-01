@@ -174,6 +174,20 @@ impl Default for ColumnFile {
     }
 }
 
+/// The ids of a frames index column and of the frames column it indexes.
+#[derive(Clone, Copy, Debug)]
+pub struct FramesIds {
+    pub index: u64,
+    pub frames: u64,
+}
+
+/// What a frames column holds: its values, and its rows' bytes decompressed.
+#[derive(Clone, Copy, Debug)]
+pub struct FramesCounts {
+    pub values: usize,
+    pub decompressed_bytes: usize,
+}
+
 impl ColumnFileWriter {
     /// A writer that compresses its columns at `level`.
     #[must_use]
@@ -279,17 +293,16 @@ impl ColumnFileWriter {
         }
     }
 
-    /// Writes a frames index column `index_id` and the frames column `frames_id` of the rows
-    /// `frames` holds, one after the other.
+    /// Writes the frames index column and the frames column `ids` names of the rows `frames`
+    /// holds, one after the other.
     pub fn frames(
         &mut self,
         file: &mut impl WriteAt,
-        index_id: u64,
-        frames_id: u64,
+        ids: FramesIds,
         frames: &FramesWriter,
     ) -> io::Result<()> {
         let rows = frames.rows();
-        self.column(file, index_id, FORM_UNSIGNED, |values| {
+        self.column(file, ids.index, FORM_UNSIGNED, |values| {
             for row in rows {
                 values.unsigned(u64::from(row.stored))?;
                 values.unsigned(u64::from(row.stored_bytes))?;
@@ -299,8 +312,11 @@ impl ColumnFileWriter {
             }
             Ok(rows.len().strict_mul(INDEX_VALUES_PER_ROW))
         })?;
-        let counts = (frames.value_count(), frames.decompressed_bytes());
-        self.frames_stored(file, frames_id, counts, frames.stored())
+        let counts = FramesCounts {
+            values: frames.value_count(),
+            decompressed_bytes: frames.decompressed_bytes(),
+        };
+        self.frames_stored(file, ids.frames, counts, frames.stored())
     }
 
     /// Writes frames column `id` from its rows' stored bytes, as they are, with `value_count`
@@ -310,9 +326,13 @@ impl ColumnFileWriter {
         &mut self,
         file: &mut impl WriteAt,
         id: u64,
-        (value_count, decompressed_bytes): (usize, usize),
+        counts: FramesCounts,
         stored: &[u8],
     ) -> io::Result<()> {
+        let FramesCounts {
+            values: value_count,
+            decompressed_bytes,
+        } = counts;
         assert!(self.entries.len() < self.column_count);
         if let Some(last) = self.entries.last() {
             assert!(

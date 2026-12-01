@@ -8,7 +8,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use crate::column::open_checked;
-use crate::period::{DayBuilder, HourBuilder, LeftOut, Period};
+use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodName};
 
 /// `F_FULLFSYNC` of macOS's `sys/fcntl.h`: the drive writes its cache out before the call
 /// returns, which `fsync` alone does not ask of it.
@@ -27,7 +27,7 @@ mod tests;
 pub fn build_file(
     period: Period,
     inputs: &[PathBuf],
-    start_and_stamp: (u64, u64),
+    name: PeriodName,
     output: &Path,
 ) -> io::Result<LeftOut> {
     let files: Vec<File> = inputs
@@ -40,7 +40,7 @@ pub fn build_file(
         .create_new(true)
         .open(output)?;
 
-    let built = build_file_written(period, &sources, start_and_stamp, &mut out);
+    let built = build_file_written(period, &sources, name, &mut out);
 
     match built {
         Ok(left_out) => Ok(left_out),
@@ -56,12 +56,12 @@ pub fn build_file(
 fn build_file_written(
     period: Period,
     sources: &[&File],
-    start_and_stamp: (u64, u64),
+    name: PeriodName,
     out: &mut File,
 ) -> io::Result<LeftOut> {
     let left_out = match period {
-        Period::Hour => HourBuilder::hour().build(sources, start_and_stamp, out)?,
-        Period::Day => DayBuilder::day().build(sources, start_and_stamp, out)?,
+        Period::Hour => HourBuilder::hour().build(sources, name, out)?,
+        Period::Day => DayBuilder::day().build(sources, name, out)?,
     };
     // SAFETY: `fcntl` with `F_FULLFSYNC` takes no argument and touches no memory of ours.
     if unsafe { fcntl(out.as_raw_fd(), F_FULLFSYNC) } == -1 {

@@ -6,7 +6,7 @@ use model::programs::Program;
 use crate::level::Level;
 use crate::minute::{MinuteEncoder, MinuteFile, SPANS, SpanTotals, ids};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{DayBuilder, HourBuilder, Period};
+use crate::period::{DayBuilder, HourBuilder, Period, PeriodName};
 use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second, SecondProcess,
     Series, Tick, USER_NS, Usage,
@@ -205,7 +205,10 @@ fn an_hour_leaves_out_a_minute_whose_totals_would_overflow_it() {
     let left_out = HourBuilder::hour()
         .build(
             &[crafted.as_slice(), valid.as_slice()],
-            (HOUR, 9),
+            PeriodName {
+                start: HOUR,
+                stamp: 9,
+            },
             &mut bytes,
         )
         .unwrap();
@@ -230,7 +233,14 @@ fn hour_file(hour: u64) -> Vec<u8> {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut bytes = Vec::new();
     HourBuilder::hour()
-        .build(&sources, (HOUR + hour, 5), &mut bytes)
+        .build(
+            &sources,
+            PeriodName {
+                start: HOUR + hour,
+                stamp: 5,
+            },
+            &mut bytes,
+        )
         .unwrap();
     bytes
 }
@@ -269,7 +279,10 @@ fn a_day_leaves_out_an_hour_whose_totals_would_overflow_it() {
     let left_out = DayBuilder::day()
         .build(
             &[crafted.as_slice(), valid.as_slice()],
-            (DAY, 9),
+            PeriodName {
+                start: DAY,
+                stamp: 9,
+            },
             &mut bytes,
         )
         .unwrap();

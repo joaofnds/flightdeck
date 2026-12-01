@@ -1,6 +1,6 @@
 //! Takes a minute, hour or day file apart into its columns and writes it again, every CRC made to
 //! match, so a test can change one column's decompressed bytes and reach that column's decoder.
-use crate::column::{ColumnFile, ColumnFileWriter, STORED_FRAMES};
+use crate::column::{ColumnFile, ColumnFileWriter, FramesCounts, STORED_FRAMES};
 use crate::compression::Decompressor;
 use crate::varint::Writer;
 
@@ -57,7 +57,15 @@ pub(crate) fn columns_written((columns, fields): &Columns, magic: [u8; 8]) -> Op
         if let Some(decompressed) = column.frames {
             let decompressed = usize::try_from(decompressed).unwrap();
             writer
-                .frames_stored(&mut bytes, column.id, (count, decompressed), &column.bytes)
+                .frames_stored(
+                    &mut bytes,
+                    column.id,
+                    FramesCounts {
+                        values: count,
+                        decompressed_bytes: decompressed,
+                    },
+                    &column.bytes,
+                )
                 .ok()?;
         } else {
             writer

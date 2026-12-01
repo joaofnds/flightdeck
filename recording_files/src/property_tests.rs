@@ -16,7 +16,7 @@ use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, Rank};
+use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
@@ -164,7 +164,14 @@ fn hour_file() -> Vec<u8> {
 fn hour_file_of(minute: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     HourBuilder::hour()
-        .build(&[minute], (MINUTE / 60, 5), &mut bytes)
+        .build(
+            &[minute],
+            PeriodName {
+                start: MINUTE / 60,
+                stamp: 5,
+            },
+            &mut bytes,
+        )
         .unwrap();
     bytes
 }
@@ -173,7 +180,14 @@ fn day_file() -> Vec<u8> {
     let hour = hour_file();
     let mut bytes = Vec::new();
     DayBuilder::day()
-        .build(&[hour.as_slice()], (MINUTE / 60 / 24, 6), &mut bytes)
+        .build(
+            &[hour.as_slice()],
+            PeriodName {
+                start: MINUTE / 60 / 24,
+                stamp: 6,
+            },
+            &mut bytes,
+        )
         .unwrap();
     bytes
 }
@@ -887,7 +901,14 @@ fn the_hour_build_survives_any_minute_files() {
 
         survives(case, &bytes, |bytes| {
             hour.clear();
-            let built = builder.build(&[valid.as_slice(), bytes], (MINUTE / 60, 5), &mut hour);
+            let built = builder.build(
+                &[valid.as_slice(), bytes],
+                PeriodName {
+                    start: MINUTE / 60,
+                    stamp: 5,
+                },
+                &mut hour,
+            );
             if built.is_ok() {
                 assert!(PeriodFile::read(hour.as_slice(), Period::Hour).is_ok());
             }
@@ -917,7 +938,14 @@ fn the_day_build_survives_any_hour_files() {
 
         survives(case, &bytes, |bytes| {
             day.clear();
-            let built = builder.build(&[valid.as_slice(), bytes], (MINUTE / 60 / 24, 6), &mut day);
+            let built = builder.build(
+                &[valid.as_slice(), bytes],
+                PeriodName {
+                    start: MINUTE / 60 / 24,
+                    stamp: 6,
+                },
+                &mut day,
+            );
             if built.is_ok() {
                 assert!(PeriodFile::read(day.as_slice(), Period::Day).is_ok());
             }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use super::build_file;
-use crate::period::{HourBuilder, Period};
+use crate::period::{HourBuilder, Period, PeriodName};
 use crate::second::{
     Attribution, PROCESS_READINGS, ProcessIdentity, SecondProcess, USER_NS, Usage,
 };
@@ -78,10 +78,26 @@ fn builds_the_file_the_builder_builds_in_memory() {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut expected = Vec::new();
     HourBuilder::hour()
-        .build(&sources, (HOUR, STAMP), &mut expected)
+        .build(
+            &sources,
+            PeriodName {
+                start: HOUR,
+                stamp: STAMP,
+            },
+            &mut expected,
+        )
         .unwrap();
 
-    let left_out = build_file(Period::Hour, &inputs, (HOUR, STAMP), &output).unwrap();
+    let left_out = build_file(
+        Period::Hour,
+        &inputs,
+        PeriodName {
+            start: HOUR,
+            stamp: STAMP,
+        },
+        &output,
+    )
+    .unwrap();
 
     assert_eq!(left_out.inputs, 0);
     assert_eq!(std::fs::read(&output).unwrap(), expected);
@@ -98,7 +114,10 @@ fn an_input_it_cannot_open_fails_the_build() {
     let built = build_file(
         Period::Hour,
         &[scratch.0.join("gone.minute")],
-        (HOUR, STAMP),
+        PeriodName {
+            start: HOUR,
+            stamp: STAMP,
+        },
         &output,
     );
 
@@ -116,7 +135,15 @@ fn never_writes_over_a_file_already_there() {
     let output = scratch.0.join("hour.tmp");
     std::fs::write(&output, b"another build's").unwrap();
 
-    let built = build_file(Period::Hour, &[input], (HOUR, STAMP), &output);
+    let built = build_file(
+        Period::Hour,
+        &[input],
+        PeriodName {
+            start: HOUR,
+            stamp: STAMP,
+        },
+        &output,
+    );
 
     assert_eq!(built.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
     assert_eq!(std::fs::read(&output).unwrap(), b"another build's");

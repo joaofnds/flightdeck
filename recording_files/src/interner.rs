@@ -53,11 +53,22 @@ pub enum Interned {
     Full,
 }
 
+/// An interner's room: the most keys it holds, and the most of them between two marks.
+#[derive(Clone, Copy, Debug)]
+pub struct InternerRoom {
+    pub count_max: usize,
+    pub marked_max: usize,
+}
+
 impl<K: Key> Interner<K> {
-    /// A table for at most `count_max` keys, of which at most `marked_max` come between two
-    /// marks.
+    /// A table for at most `room.count_max` keys, of which at most `room.marked_max` come
+    /// between two marks.
     #[must_use]
-    pub fn new(count_max: usize, marked_max: usize) -> Self {
+    pub fn new(room: InternerRoom) -> Self {
+        let InternerRoom {
+            count_max,
+            marked_max,
+        } = room;
         assert!(count_max > 0);
         assert!(count_max < usize_from_u32(u32::MAX));
         let slot_count = count_max.strict_mul(2).next_power_of_two();

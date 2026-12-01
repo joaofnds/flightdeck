@@ -1,6 +1,6 @@
 use model::programs::Program;
 
-use super::{HourBuilder, Part, Period, PeriodFile, Rank, ids};
+use super::{HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids};
 use crate::ReadError;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
@@ -24,6 +24,12 @@ fn programs(entry: u32) -> Program<'static> {
     }
 }
 
+/// The name of the hour the tests build, stamped 5.
+const HOUR_NAME: PeriodName = PeriodName {
+    start: HOUR,
+    stamp: 5,
+};
+
 /// An hour of minutes 7 and 8, each of three tools, tool `n` spending `n + 1` ms of CPU a
 /// second, and spiking at second 8:30.
 fn hour_file() -> Vec<u8> {
@@ -31,7 +37,7 @@ fn hour_file() -> Vec<u8> {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut bytes = Vec::new();
     HourBuilder::hour()
-        .build(&sources, (HOUR, 5), &mut bytes)
+        .build(&sources, HOUR_NAME, &mut bytes)
         .unwrap();
     bytes
 }
@@ -284,7 +290,7 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut bytes = Vec::new();
     HourBuilder::hour()
-        .build(&sources, (HOUR, 5), &mut bytes)
+        .build(&sources, HOUR_NAME, &mut bytes)
         .unwrap();
 
     let details = minute_cpu_details(&bytes, 0).unwrap();

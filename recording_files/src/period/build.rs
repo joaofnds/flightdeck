@@ -12,15 +12,15 @@ use std::cmp::Reverse;
 use std::io;
 use std::ops::Range;
 
-use super::union::KeyUnion;
+use super::union::{KeyUnion, UnionRoom};
 use super::{
     Detail, HeaderParts, LeftOut, MACHINE_CHUNK_INSTANCES, OWNER_GROUPS, OWNERS_TOP, Part, Period,
-    PeriodFile, RUNS_MAX, TABLE_IDS, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, details_encode,
-    header_encode, ids, table_name_encode,
+    PeriodFile, PeriodName, RUNS_MAX, TABLE_IDS, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX,
+    details_encode, header_encode, ids, table_name_encode,
 };
 use crate::apps::KeyKind;
 use crate::bounds::{MACHINE_SERIES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
-use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, WriteAt};
+use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, FramesIds, WriteAt};
 use crate::convert::{
     u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
 };
@@ -507,8 +507,14 @@ impl<I: Input> PeriodBuilder<I> {
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
             app_map: Vec::with_capacity(maps),
             group_map: Vec::with_capacity(maps),
-            apps: KeyUnion::new(UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX),
-            groups: KeyUnion::new(UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX.strict_mul(2)),
+            apps: KeyUnion::new(UnionRoom {
+                keys_max: UNION_KEYS_MAX,
+                text_max: UNION_TEXT_BYTES_MAX,
+            }),
+            groups: KeyUnion::new(UnionRoom {
+                keys_max: UNION_KEYS_MAX,
+                text_max: UNION_TEXT_BYTES_MAX.strict_mul(2),
+            }),
             input_apps: Vec::with_capacity(I::OWNERS_MAX),
             input_text: Vec::with_capacity(INPUT_TEXT_BYTES_MAX),
             scores: Vec::with_capacity(UNION_KEYS_MAX),
@@ -531,16 +537,16 @@ impl<I: Input> PeriodBuilder<I> {
         }
     }
 
-    /// Builds the file of the period that starts at `start`, its wall hour or wall day, retained
-    /// at `stamp`, from `sources`, and writes it to `out`. It returns what it left out: each
-    /// source that fails its checks, is of another period or passes the bound, and the Apps and
-    /// process groups past the file's bounds.
+    /// Builds the file of the period `name` names, from `sources`, and writes it to `out`. It
+    /// returns what it left out: each source that fails its checks, is of another period or
+    /// passes the bound, and the Apps and process groups past the file's bounds.
     pub fn build<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
-        (start, stamp): (u64, u64),
+        name: PeriodName,
         out: &mut impl WriteAt,
     ) -> io::Result<LeftOut> {
+        let PeriodName { start, stamp } = name;
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         self.input.unreadable = None;
         let mut left_out = LeftOut::default();
@@ -1202,7 +1208,11 @@ impl<I: Input> PeriodBuilder<I> {
         self.columns_failed = self.columns_failed.strict_add(failed);
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames_id = ids::owner(level, groups, measure, Part::Frames);
-        self.writer.frames(out, index, frames_id, &self.frames)
+        let ids = FramesIds {
+            index,
+            frames: frames_id,
+        };
+        self.writer.frames(out, ids, &self.frames)
     }
 }
 
