@@ -990,6 +990,23 @@ each column it merges, which keeps the build's room bounded.
   4,100 Apps and 6,200 process groups, which pass the 4,096 a file keeps, the hour took 35.2 MB and
   6.8 s and the day 21.4 MB and 64 s, nearly all of it CPU. Those were measured at a load average of
   4 to 13 while a full check ran, which moves the times and not the footprints.
+- The 64 s was the merge of the App and process group columns. Sampled, nearly all of it was
+  decompressing and decoding the input hours' rankings and frames: for each chunk of 512 of the
+  day's owners, every input's column was read whole twice, once to check it and once to hand over
+  the chunk's rows, so a day of four chunks decompressed each input's frames 16 times. Each input's
+  owner columns are now checked once before any merge, and a chunk reads only its rows of each
+  input, its frames in one read and the ranking up to them; a level of fewer spans merges as many
+  more owners a chunk as fill the same room. A day from two hours of 2,048 tools reads 3 times the
+  frames of the hours' minute level where it read 16 times. At 18,500 processes the builder process
+  then took the day in 12.5 s and the hour in 2.8 s, with the same peak footprints, 21.4 MB and
+  35.2 MB, and every file the same byte for byte, at a load average of 4 to 6.
+- At 28,384 processes, the most a tick reads, every one changing, the builder process took 38.5 MB
+  and 5.2 s for an hour, which left out 3,110 Apps and 6,009 groups past the file's bound, and
+  24.2 MB and 19.0 s for a day, at a load average of 5 to 7. A day built from those hours with one
+  hour's App table replaced by an incompressible column of 32 MiB, the column bound, left that hour
+  out and peaked at 24.1 MB, since the reader refused the column from its entry before reading it.
+  Its other buffers reach their bounds only through columns as large as the format allows, which
+  no generated input reached.
 
 **Reads.** Each read is what an Overview needs at the app's default window, whose plots are 284
 points, 568 device pixels, wide, at the level the format's rule picks for it: a day at the minute
@@ -1041,8 +1058,28 @@ the level the plot's width needs, day files with hour spans, frames behind ranki
 merge adjacent columns. The hour level took 30 days from 124 ms to 86 ms against the earlier run of
 this bench, which read the day files' ten-minute spans.
 
-**What the remaining time would take.** The day read's p95 passed 100 ms at 60% changing, by
-1.5 ms, and the open file added about 7 ms to the current hour. The current hour costs most of a
+**Reading a range's files on threads.** A range's files are independent, so a reader can take
+them a share at a time on several threads. The bench's `--threads` does that in each phase. Days
+at 1,000 processes, cold through `F_NOCACHE` on files written fresh, at a load average of 3.0 to
+3.5:
+
+| Processes changing | 1 thread p50 | 1 thread p95 | 8 threads p50 | 8 threads p95 |
+|---|---|---|---|---|
+| 5% | 90.6 ms | 96.7 ms | 17.5 ms | 18.8 ms |
+| 25% | 92.7 ms | 94.0 ms | 18.9 ms | 19.7 ms |
+| 60% | 95.6 ms | 99.8 ms | 20.7 ms | 21.4 ms |
+
+Warm, a day took 49 to 53 ms on one thread and 10 to 11 ms on eight. At 60%, a cold day on one
+thread spent 31.7 ms on the hour files' rankings in 48 reads of 12.5 MB, 45.8 ms on the current
+hour's 59 minute files and open file in 180 reads of 12.8 MB, and 17.9 ms on the drawn Apps' frames
+in 120 reads of 15.1 MB; on eight threads 5.1, 10.7 and 4.1 ms. About half of a cold day on one
+thread is waiting for the disk, one read at a time, and the rest is decoding, so eight threads cut
+both. `F_NOCACHE` reads a page another read already cached, so a cold run needs files no warm run
+has read since they were written.
+
+**What the remaining time would take.** On one thread, the day read's p95 came within 1 ms of
+100 ms at 60% changing, and passed it by 1.5 ms in an earlier run, and the open file added about
+7 ms to the current hour. On eight threads it took 21.4 ms. The current hour costs most of a
 cold day: 59 minute files of two reads each. A first read of 128 KiB rather than 64 would take each
 minute file's tables and summaries with its header, one read a file, and a summary of the current
 hour so far, rewritten at each seal, would make it one file. The long ranges' listing lists 1,465
