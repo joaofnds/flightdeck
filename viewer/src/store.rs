@@ -1298,6 +1298,7 @@ fn startup_staged(
         if startup_staged_next(root, held, ring, shared, operation, &mut staged)? {
             return Ok(());
         }
+        held.refusals.assert_shown();
     }
     unreachable!("startup finishes or the Store is cancelled");
 }
@@ -1397,7 +1398,6 @@ fn startup_staged_next(
     if restart {
         startup_staged_next_restart(root, held, ring, shared, staged);
     }
-    held.refusals.assert_shown();
     Ok(false)
 }
 
@@ -1535,7 +1535,7 @@ fn startup_staged_turn(
     startup: &mut recording::staged::Startup,
     blocked: &mut Option<StartupCapacity>,
 ) -> Result<bool, recording::staged::Failure> {
-    use recording::staged::{Advance, Failure as StartupFailure};
+    use recording::staged::Advance;
     if !shared.active.load(Ordering::Acquire) {
         // A Store paused while it starts answers each query before it parks, as a started Store
         // does when it pauses, or a page that asks before the window shows again waits out its
@@ -1575,24 +1575,7 @@ fn startup_staged_turn(
         }
         Advance::Primary => {
             held.refusals.clear(Attempt::Launch);
-            let native = startup_staged_native(input, held, ring, shared, Publication::Deferred)?;
-            if native == NativeRead::Blocked {
-                startup_staged_refused_wait(held, ring, shared);
-                return Ok(false);
-            }
-
-            *blocked = None;
-            if ring.caught_up().map_err(StartupFailure::Catalog)? {
-                if held.failure.is_none() {
-                    startup.primary(held)?;
-                    startup_staged_first_view(held, ring, shared);
-                }
-            }
-            if run_turn_wait_refused(held) {
-                startup_staged_refused_wait(held, ring, shared);
-            } else if held.failure.is_some() {
-                thread::park_timeout(WAIT);
-            }
+            startup_staged_barrier(input, held, ring, shared, startup, blocked)?;
         }
         Advance::Complete => {
             held.refusals.clear(Attempt::Launch);
@@ -1600,6 +1583,38 @@ fn startup_staged_turn(
         }
     }
     Ok(false)
+}
+
+/// The launch's turn at the barrier before its first View: it reads what the ring published and
+/// hands over its first View once it caught up with the ring.
+fn startup_staged_barrier(
+    input: &recording::staged::Input<'_>,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    startup: &mut recording::staged::Startup,
+    blocked: &mut Option<StartupCapacity>,
+) -> Result<(), recording::staged::Failure> {
+    use recording::staged::Failure as StartupFailure;
+    let native = startup_staged_native(input, held, ring, shared, Publication::Deferred)?;
+    if native == NativeRead::Blocked {
+        startup_staged_refused_wait(held, ring, shared);
+        return Ok(());
+    }
+
+    *blocked = None;
+    if ring.caught_up().map_err(StartupFailure::Catalog)? {
+        if held.failure.is_none() {
+            startup.primary(held)?;
+            startup_staged_first_view(held, ring, shared);
+        }
+    }
+    if run_turn_wait_refused(held) {
+        startup_staged_refused_wait(held, ring, shared);
+    } else if held.failure.is_some() {
+        thread::park_timeout(WAIT);
+    }
+    Ok(())
 }
 
 /// The wait of a launch turn whose attempt waits for the bytes it asked for. Once the launch
@@ -1809,6 +1824,7 @@ fn run(root: &Path, held: &mut Held, ring: &mut Ring, shared: &Shared, operation
         if run_turn(root, held, ring, shared, operation, &mut waited).is_break() {
             return;
         }
+        held.refusals.assert_shown();
     }
     unreachable!("the store thread steps until the store is dropped");
 }
@@ -1845,17 +1861,7 @@ fn run_turn(
                 *waited = Ok(());
             }
             Ok(false) => {
-                shared.catch_up.store(true, Ordering::Release);
-                run_answers(held, ring, shared);
-                // A refused catch-up waits for the bytes it asked for, which nothing wakes the
-                // thread for, so it rests as a steady store does until a request, a show or a
-                // stop unparks it. A hide during the load parks at the next turn.
-                if held.refusals.refused(Attempt::CatchUp) {
-                    thread::park_timeout(STEADY_WAIT);
-                } else {
-                    thread::park_timeout(WAIT);
-                }
-                held.refusals.assert_shown();
+                run_turn_behind(held, ring, shared);
                 return ControlFlow::Continue(());
             }
             Err(error) => {
@@ -1882,9 +1888,22 @@ fn run_turn(
     }
     run_ready(held, ring, shared, run_answers);
     *waited = run_turn_wait(held, ring, shared);
-    held.refusals.assert_shown();
 
     ControlFlow::Continue(())
+}
+
+/// What a turn does where its catch-up did not catch up: it asks for the catch-up again, answers
+/// the queries and waits. A refused catch-up waits for the bytes it asked for, which nothing wakes
+/// the thread for, so it rests as a steady store does until a request, a show or a stop unparks
+/// it. A hide during the load parks at the next turn.
+fn run_turn_behind(held: &mut Held, ring: &mut Ring, shared: &Shared) {
+    shared.catch_up.store(true, Ordering::Release);
+    run_answers(held, ring, shared);
+    if held.refusals.refused(Attempt::CatchUp) {
+        thread::park_timeout(STEADY_WAIT);
+    } else {
+        thread::park_timeout(WAIT);
+    }
 }
 
 /// The wait that ends a turn: a sleep of `WAIT` after a failure, the long wait of a steady store
@@ -2252,8 +2271,9 @@ fn refresh_load(
 }
 
 /// Records what the budget refused of a catch-up's load: its take of a second, `refused`, where
-/// it was not `accepted`, and the minute it left out. A load that went on from the newest second, `leaves_out`, read no minute
-/// left out before, so only a minute it left out itself is refused again.
+/// it was not `accepted`, and the minute it left out. A load that went on from the newest second,
+/// `leaves_out`, read no minute left out before, so only a minute it left out itself is refused
+/// again.
 fn refresh_load_refusals(
     held: &mut Held,
     budget: &ByteBudget,
