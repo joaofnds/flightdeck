@@ -235,3 +235,39 @@ fn a_page_reads_live_again_once_the_refused_bytes_come_free() {
     assert_eq!(page.status_at(at(1_001)), "Live");
     assert_eq!(dot(&page), crate::charts::GREEN);
 }
+
+#[test]
+fn a_window_shown_again_names_the_budget_its_store_still_refuses() {
+    // Goal: a Store whose read the budget refused while the window was hidden still names the
+    // budget on the page by the first look after the show, where the page read its kept
+    // snapshot's "Waiting".
+    // Method: lease a started Store's whole budget before its next second, hide and show it.
+    let mut recording = LiveRecording::new();
+    recording.publish();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let store = Store::start_with_budget(&recording.root, Arc::clone(&budget)).unwrap();
+    until(|| store.take().is_some(), "the Store handed over no View");
+    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
+    recording.publish();
+    until(
+        || store.budget_refused(),
+        "the Store's read was never refused",
+    );
+    let mut page = LiveDashboard::new(
+        Worker::start_from_store(recording.root.clone(), store.query_handle()).unwrap(),
+        "overview".into(),
+        None,
+    );
+    page.snapshot = Some(snapshot(&page, 1_000));
+    store.set_active(false);
+    until(|| store.is_paused(), "the Store never parked");
+
+    store.set_active(true);
+    until(|| !store.is_paused(), "the Store never woke");
+
+    // The show's catch-up cannot end while the refused second waits, so no View reaches the page.
+    assert!(store.pending());
+    assert!(store.budget_refused());
+    assert_eq!(page.status_at(at(1_010)), BUDGET_REFUSED);
+    drop(lease);
+}
