@@ -268,96 +268,7 @@ impl MinuteEncoder {
         }
         readings
     }
-}
 
-impl Default for MinuteEncoder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Orders the rows of a file by their owner, a process or a coalition, and within an owner by
-/// second, by counting: `order` lists row indices, `starts` each owner's first place in it,
-/// and `second` each row's second.
-fn rows_by_owner(
-    owners: impl Iterator<Item = u32> + Clone,
-    owner_count: usize,
-    seconds: &[crate::open_file::DecodedSecond],
-    rows_of: impl Fn(&crate::open_file::DecodedSecond) -> std::ops::Range<u32>,
-    (order, starts, second_of): (&mut Vec<u32>, &mut Vec<u32>, &mut Vec<u32>),
-) {
-    starts.clear();
-    starts.resize(owner_count.strict_add(1), 0);
-    for owner in owners.clone() {
-        let next = usize_from_u32(owner).strict_add(1);
-        starts[next] = starts[next].strict_add(1);
-    }
-    for index in 0..owner_count {
-        starts[index.strict_add(1)] = starts[index.strict_add(1)].strict_add(starts[index]);
-    }
-    let row_count = usize_from_u32(starts[owner_count]);
-    second_of.clear();
-    second_of.resize(row_count, 0);
-    for (index, second) in seconds.iter().enumerate() {
-        for row in rows_of(second) {
-            second_of[usize_from_u32(row)] = u32_from_usize(index);
-        }
-    }
-    order.clear();
-    order.resize(row_count, 0);
-    for (row, owner) in owners.enumerate() {
-        let start = &mut starts[usize_from_u32(owner)];
-        order[usize_from_u32(*start)] = u32_from_usize(row);
-        *start = start.strict_add(1);
-    }
-    // Each owner's start has moved to its end, which is the next owner's start.
-    for index in (1..=owner_count).rev() {
-        starts[index] = starts[index.strict_sub(1)];
-    }
-    starts[0] = 0;
-}
-
-/// The second count and elapsed sum of each ten-second span and of the minute. Refuses a file
-/// whose elapsed times pass a minute file's sum bound, which only a hand or a fault makes.
-fn span_totals(file: &DecodedFile) -> Result<[SpanTotals; SPANS + 1], Refusal> {
-    let mut spans = [SpanTotals::default(); SPANS + 1];
-    for second in &file.seconds {
-        let span = usize_from_u32(minute_offset(second.tick.wall_ns) / 10);
-        let elapsed_ns = second.tick.elapsed_ns.unwrap_or(0);
-        for index in [span, SPANS] {
-            spans[index].seconds = spans[index].seconds.strict_add(1);
-            let elapsed_sum = spans[index].elapsed_ns.checked_add(elapsed_ns);
-            spans[index].elapsed_ns = elapsed_sum
-                .filter(|&sum| sum <= MINUTE_SUM_MAX)
-                .ok_or(Refusal)?;
-        }
-    }
-    Ok(spans)
-}
-
-fn header_encode(
-    file: &DecodedFile,
-    stamp: u64,
-    spans: &[SpanTotals; SPANS + 1],
-    fields: &mut Writer<'_>,
-) -> Result<(), Refusal> {
-    fields.bytes(&file.run)?;
-    fields.unsigned(u64::from(file.part))?;
-    fields.unsigned(file.wall_minute)?;
-    fields.unsigned(file.boot)?;
-    fields.signed(file.retention_offset_ns)?;
-    fields.unsigned(stamp)?;
-    fields.unsigned(u64_from_usize(file.facts.len()))?;
-    fields.bytes(&file.facts)?;
-    fields.unsigned(u64_from_usize(file.seconds.len()))?;
-    for span in spans {
-        fields.unsigned(span.seconds)?;
-        fields.unsigned(span.elapsed_ns)?;
-    }
-    Ok(())
-}
-
-impl MinuteEncoder {
     fn columns_seconds_and_tables(
         &mut self,
         file: &DecodedFile,
@@ -474,25 +385,7 @@ impl MinuteEncoder {
         }
         Ok(())
     }
-}
 
-fn name_encode(name: &[u8], values: &mut Writer<'_>) -> Result<(), Refusal> {
-    values.unsigned(u64_from_usize(name.len()))?;
-    values.bytes(name)
-}
-
-/// A bitmap of at most 128 seconds, as two words.
-fn bitmap_encode(bitmap: u128, values: &mut Writer<'_>) -> Result<(), Refusal> {
-    let [low, high] =
-        [bitmap, bitmap >> 64].map(|word| match u64::try_from(word & u128::from(u64::MAX)) {
-            Ok(low) => low,
-            Err(error) => unreachable!("the low 64 bits fit a u64: {error}"),
-        });
-    values.unsigned(low)?;
-    values.unsigned(high)
-}
-
-impl MinuteEncoder {
     /// The process columns: each process's bitmap of seconds, then a column a reading of the
     /// values present, sorted by process and second, gauges as their change from the process's
     /// value before, then a column a reading of the absent values' places and reasons, then the
@@ -584,79 +477,7 @@ impl MinuteEncoder {
                 Ok(file.events.len().strict_mul(6))
             })
     }
-}
 
-/// Each owner's bitmap of the file's seconds it has a row in.
-fn owner_bitmaps(
-    starts: &[u32],
-    order: &[u32],
-    second_of: &[u32],
-    values: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
-    let owners = starts.len().strict_sub(1);
-    for owner in 0..owners {
-        let mut bitmap = 0_u128;
-        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
-        for &row in &order[rows] {
-            bitmap |= 1_u128.strict_shl(second_of[usize_from_u32(row)]);
-        }
-        bitmap_encode(bitmap, values)?;
-    }
-    Ok(owners.strict_mul(2))
-}
-
-/// The present values of one reading, by owner and second, a gauge as its change from the
-/// owner's value before it in the column.
-fn usage_values<const READINGS: usize>(
-    starts: &[u32],
-    order: &[u32],
-    usage_of: impl Fn(usize) -> Usage<READINGS>,
-    reading: usize,
-    gauge: bool,
-    values: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
-    let mut written = 0_usize;
-    for owner in 0..starts.len().strict_sub(1) {
-        let mut before = 0_i64;
-        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
-        for &row in &order[rows] {
-            let usage = usage_of(usize_from_u32(row));
-            if usage.has(reading) {
-                let value = usage.values[reading];
-                if gauge {
-                    values.signed(value.wrapping_sub(before))?;
-                    before = value;
-                } else {
-                    values.unsigned(value.cast_unsigned())?;
-                }
-                written = written.strict_add(1);
-            }
-        }
-    }
-    Ok(written)
-}
-
-/// The place in the owner order and the reason of each absent value of one reading.
-fn usage_absences<const READINGS: usize>(
-    order: &[u32],
-    usage_of: impl Fn(usize) -> Usage<READINGS>,
-    reading: usize,
-    values: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
-    let mut written = 0_usize;
-    for (place, &row) in order.iter().enumerate() {
-        let usage = usage_of(usize_from_u32(row));
-        if !usage.has(reading) {
-            values.unsigned(u64_from_usize(place))?;
-            let absence = usage.absences[reading];
-            values.unsigned(u64::from(absence.map_or(0, crate::second::Absence::code)))?;
-            written = written.strict_add(2);
-        }
-    }
-    Ok(written)
-}
-
-impl MinuteEncoder {
     /// One column a whole-Mac reading of its summaries: for each of its instances, the
     /// instance and its six spans.
     fn columns_machine_summaries(
@@ -793,6 +614,179 @@ impl MinuteEncoder {
             Ok(written)
         })
     }
+}
+
+impl Default for MinuteEncoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Orders the rows of a file by their owner, a process or a coalition, and within an owner by
+/// second, by counting: `order` lists row indices, `starts` each owner's first place in it,
+/// and `second` each row's second.
+fn rows_by_owner(
+    owners: impl Iterator<Item = u32> + Clone,
+    owner_count: usize,
+    seconds: &[crate::open_file::DecodedSecond],
+    rows_of: impl Fn(&crate::open_file::DecodedSecond) -> std::ops::Range<u32>,
+    (order, starts, second_of): (&mut Vec<u32>, &mut Vec<u32>, &mut Vec<u32>),
+) {
+    starts.clear();
+    starts.resize(owner_count.strict_add(1), 0);
+    for owner in owners.clone() {
+        let next = usize_from_u32(owner).strict_add(1);
+        starts[next] = starts[next].strict_add(1);
+    }
+    for index in 0..owner_count {
+        starts[index.strict_add(1)] = starts[index.strict_add(1)].strict_add(starts[index]);
+    }
+    let row_count = usize_from_u32(starts[owner_count]);
+    second_of.clear();
+    second_of.resize(row_count, 0);
+    for (index, second) in seconds.iter().enumerate() {
+        for row in rows_of(second) {
+            second_of[usize_from_u32(row)] = u32_from_usize(index);
+        }
+    }
+    order.clear();
+    order.resize(row_count, 0);
+    for (row, owner) in owners.enumerate() {
+        let start = &mut starts[usize_from_u32(owner)];
+        order[usize_from_u32(*start)] = u32_from_usize(row);
+        *start = start.strict_add(1);
+    }
+    // Each owner's start has moved to its end, which is the next owner's start.
+    for index in (1..=owner_count).rev() {
+        starts[index] = starts[index.strict_sub(1)];
+    }
+    starts[0] = 0;
+}
+
+/// The second count and elapsed sum of each ten-second span and of the minute. Refuses a file
+/// whose elapsed times pass a minute file's sum bound, which only a hand or a fault makes.
+fn span_totals(file: &DecodedFile) -> Result<[SpanTotals; SPANS + 1], Refusal> {
+    let mut spans = [SpanTotals::default(); SPANS + 1];
+    for second in &file.seconds {
+        let span = usize_from_u32(minute_offset(second.tick.wall_ns) / 10);
+        let elapsed_ns = second.tick.elapsed_ns.unwrap_or(0);
+        for index in [span, SPANS] {
+            spans[index].seconds = spans[index].seconds.strict_add(1);
+            let elapsed_sum = spans[index].elapsed_ns.checked_add(elapsed_ns);
+            spans[index].elapsed_ns = elapsed_sum
+                .filter(|&sum| sum <= MINUTE_SUM_MAX)
+                .ok_or(Refusal)?;
+        }
+    }
+    Ok(spans)
+}
+
+fn header_encode(
+    file: &DecodedFile,
+    stamp: u64,
+    spans: &[SpanTotals; SPANS + 1],
+    fields: &mut Writer<'_>,
+) -> Result<(), Refusal> {
+    fields.bytes(&file.run)?;
+    fields.unsigned(u64::from(file.part))?;
+    fields.unsigned(file.wall_minute)?;
+    fields.unsigned(file.boot)?;
+    fields.signed(file.retention_offset_ns)?;
+    fields.unsigned(stamp)?;
+    fields.unsigned(u64_from_usize(file.facts.len()))?;
+    fields.bytes(&file.facts)?;
+    fields.unsigned(u64_from_usize(file.seconds.len()))?;
+    for span in spans {
+        fields.unsigned(span.seconds)?;
+        fields.unsigned(span.elapsed_ns)?;
+    }
+    Ok(())
+}
+
+fn name_encode(name: &[u8], values: &mut Writer<'_>) -> Result<(), Refusal> {
+    values.unsigned(u64_from_usize(name.len()))?;
+    values.bytes(name)
+}
+
+/// A bitmap of at most 128 seconds, as two words.
+fn bitmap_encode(bitmap: u128, values: &mut Writer<'_>) -> Result<(), Refusal> {
+    let [low, high] =
+        [bitmap, bitmap >> 64].map(|word| match u64::try_from(word & u128::from(u64::MAX)) {
+            Ok(low) => low,
+            Err(error) => unreachable!("the low 64 bits fit a u64: {error}"),
+        });
+    values.unsigned(low)?;
+    values.unsigned(high)
+}
+
+/// Each owner's bitmap of the file's seconds it has a row in.
+fn owner_bitmaps(
+    starts: &[u32],
+    order: &[u32],
+    second_of: &[u32],
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let owners = starts.len().strict_sub(1);
+    for owner in 0..owners {
+        let mut bitmap = 0_u128;
+        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
+        for &row in &order[rows] {
+            bitmap |= 1_u128.strict_shl(second_of[usize_from_u32(row)]);
+        }
+        bitmap_encode(bitmap, values)?;
+    }
+    Ok(owners.strict_mul(2))
+}
+
+/// The present values of one reading, by owner and second, a gauge as its change from the
+/// owner's value before it in the column.
+fn usage_values<const READINGS: usize>(
+    starts: &[u32],
+    order: &[u32],
+    usage_of: impl Fn(usize) -> Usage<READINGS>,
+    reading: usize,
+    gauge: bool,
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut written = 0_usize;
+    for owner in 0..starts.len().strict_sub(1) {
+        let mut before = 0_i64;
+        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
+        for &row in &order[rows] {
+            let usage = usage_of(usize_from_u32(row));
+            if usage.has(reading) {
+                let value = usage.values[reading];
+                if gauge {
+                    values.signed(value.wrapping_sub(before))?;
+                    before = value;
+                } else {
+                    values.unsigned(value.cast_unsigned())?;
+                }
+                written = written.strict_add(1);
+            }
+        }
+    }
+    Ok(written)
+}
+
+/// The place in the owner order and the reason of each absent value of one reading.
+fn usage_absences<const READINGS: usize>(
+    order: &[u32],
+    usage_of: impl Fn(usize) -> Usage<READINGS>,
+    reading: usize,
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut written = 0_usize;
+    for (place, &row) in order.iter().enumerate() {
+        let usage = usage_of(usize_from_u32(row));
+        if !usage.has(reading) {
+            values.unsigned(u64_from_usize(place))?;
+            let absence = usage.absences[reading];
+            values.unsigned(u64::from(absence.map_or(0, crate::second::Absence::code)))?;
+            written = written.strict_add(2);
+        }
+    }
+    Ok(written)
 }
 
 /// Writes the summaries of one whole-Mac reading's instances `series` over their six spans:

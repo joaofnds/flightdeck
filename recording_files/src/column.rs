@@ -168,12 +168,6 @@ pub struct ColumnFileWriter {
     next_offset: u64,
 }
 
-impl Default for ColumnFile {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The ids of a frames index column and of the frames column it indexes.
 #[derive(Clone, Copy, Debug)]
 pub struct FramesIds {
@@ -708,6 +702,12 @@ impl ColumnFile {
             STORED_ZSTD => decompressor.decompress(stored, output),
             _ => Err(Refusal),
         }
+    }
+}
+
+impl Default for ColumnFile {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

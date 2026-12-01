@@ -162,6 +162,14 @@ pub struct OpenFileWriter {
 /// A program that did not fit the file's table, whose processes count as ungrouped.
 const PROGRAM_LEFT_OUT: u32 = u32::MAX;
 
+/// The identity items a row needs ahead of it, where the file names its program or its process
+/// for the first time.
+#[derive(Clone, Copy)]
+struct NewIdentity<'names> {
+    program: Option<Program<'names>>,
+    process: Option<(ProcessIdentity, u32)>,
+}
+
 impl OpenFileWriter {
     #[must_use]
     pub fn new() -> Self {
@@ -269,27 +277,7 @@ impl OpenFileWriter {
             }
         }
     }
-}
 
-impl Default for OpenFileWriter {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn header_encode(header: &OpenHeader<'_>, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
-    writer.bytes(&OPEN_MAGIC)?;
-    writer.unsigned(FORMAT_VERSION)?;
-    writer.bytes(&header.run)?;
-    writer.unsigned(u64::from(header.part))?;
-    writer.unsigned(header.wall_minute)?;
-    writer.unsigned(header.boot)?;
-    writer.signed(header.retention_offset_ns)?;
-    writer.unsigned(u64_from_usize(header.facts.len()))?;
-    writer.bytes(header.facts)
-}
-
-impl OpenFileWriter {
     /// Whether `second` fits the file's bounds. A file with no second yet takes any second,
     /// since each of a second's bounds is within a file's, and programs past its table are left
     /// out.
@@ -418,17 +406,7 @@ impl OpenFileWriter {
         self.counts.events = self.counts.events.strict_add(second.events.len());
         Ok(written.strict_add(self.flush_piece(PIECE_LAST, sink)?))
     }
-}
 
-/// The identity items a row needs ahead of it, where the file names its program or its process
-/// for the first time.
-#[derive(Clone, Copy)]
-struct NewIdentity<'names> {
-    program: Option<Program<'names>>,
-    process: Option<(ProcessIdentity, u32)>,
-}
-
-impl OpenFileWriter {
     /// The file's number of the process `identity` runs, and the identity items it needs.
     fn process_number<'names>(
         &mut self,
@@ -526,9 +504,7 @@ impl OpenFileWriter {
         }
         Ok(written)
     }
-}
 
-impl OpenFileWriter {
     fn process_row<'names>(
         &mut self,
         process: &SecondProcess,
@@ -631,6 +607,24 @@ impl OpenFileWriter {
         self.record[4..8].copy_from_slice(&crc.to_le_bytes());
         Ok(end)
     }
+}
+
+impl Default for OpenFileWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn header_encode(header: &OpenHeader<'_>, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
+    writer.bytes(&OPEN_MAGIC)?;
+    writer.unsigned(FORMAT_VERSION)?;
+    writer.bytes(&header.run)?;
+    writer.unsigned(u64::from(header.part))?;
+    writer.unsigned(header.wall_minute)?;
+    writer.unsigned(header.boot)?;
+    writer.signed(header.retention_offset_ns)?;
+    writer.unsigned(u64_from_usize(header.facts.len()))?;
+    writer.bytes(header.facts)
 }
 
 /// A process's readings as the file stores them, gauges as their change since the file last

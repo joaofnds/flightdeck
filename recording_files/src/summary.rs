@@ -6,6 +6,10 @@ use std::cmp::Ordering;
 
 use crate::Refusal;
 use crate::machine::Kind;
+use crate::second::{
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
+    RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
+};
 use crate::varint::{Cursor, Writer};
 
 #[cfg(test)]
@@ -198,11 +202,6 @@ pub struct Measure {
     pub kind: Kind,
     pub readings: &'static [usize],
 }
-
-use crate::second::{
-    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
-    RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
-};
 
 /// The measures, the Overview's four first (CPU, memory, disk, power), so a page that draws them
 /// reads their columns in one read.

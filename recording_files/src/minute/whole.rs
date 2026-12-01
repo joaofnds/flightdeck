@@ -471,9 +471,9 @@ fn rows_into_seconds(
     processes.sort_by_key(|row| (row.second, row.owner));
     coalitions.sort_by_key(|row| (row.second, row.owner));
     for (second, decoded) in &mut file.seconds.iter_mut().enumerate() {
-        decoded.processes = u32_from_usize(file.process_rows.len())..0;
-        decoded.coalitions = u32_from_usize(file.coalition_rows.len())..0;
-        decoded.events = u32_from_usize(file.events.len())..0;
+        let processes_start = u32_from_usize(file.process_rows.len());
+        let coalitions_start = u32_from_usize(file.coalition_rows.len());
+        let events_start = u32_from_usize(file.events.len());
         let second = u32::try_from(second).map_err(|_| Refusal)?;
         for row in processes.iter().filter(|row| row.second == second) {
             file.process_rows.push(DecodedProcess {
@@ -494,9 +494,9 @@ fn rows_into_seconds(
         {
             file.events.push(*event);
         }
-        decoded.processes.end = u32_from_usize(file.process_rows.len());
-        decoded.coalitions.end = u32_from_usize(file.coalition_rows.len());
-        decoded.events.end = u32_from_usize(file.events.len());
+        decoded.processes = processes_start..u32_from_usize(file.process_rows.len());
+        decoded.coalitions = coalitions_start..u32_from_usize(file.coalition_rows.len());
+        decoded.events = events_start..u32_from_usize(file.events.len());
     }
     Ok(())
 }

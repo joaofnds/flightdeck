@@ -2,6 +2,8 @@
 //! instance, such as CPU 7's user ticks. A new reading takes a new code, and a file without it
 //! reads as a gap (docs/recording-format.md, Versions).
 
+use Kind::{Counter, Float, Gauge};
+
 /// How a reading is summarized and drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -52,8 +54,6 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
         instances,
     }
 }
-
-use Kind::{Counter, Float, Gauge};
 
 /// Every whole-Mac reading, in the order of its code, from today's catalog (model/src/catalog.rs).
 /// A CPU's ticks take its CPU as their instance, an interface's counters its interface, a
