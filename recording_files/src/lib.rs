@@ -13,6 +13,8 @@ mod interner;
 pub mod machine;
 pub mod minute;
 pub mod open_file;
+#[cfg(test)]
+mod property_tests;
 mod read_at;
 pub mod second;
 pub mod summary;
