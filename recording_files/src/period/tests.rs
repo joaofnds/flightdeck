@@ -192,3 +192,61 @@ fn a_span_without_a_member_that_ranks_is_refused() {
 
     assert_eq!(read.err(), Some(Refusal));
 }
+
+#[test]
+fn a_row_whose_highests_move_back_reads_back_as_written() {
+    // Goal: a frames row keeps each highest exactly, though a later span's highest comes from
+    // another run whose tick, elapsed time or part is lower than the span's before it.
+    // Method: write a row of four spans, one without a member and one without a highest, whose
+    // highests' ticks, elapsed times and parts fall and rise, and decode it.
+    use super::{Detail, detail_row_decode, details_encode};
+    use crate::summary::{Name, Named, Reading};
+    let high = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
+        Some(Named {
+            reading: Reading { value, elapsed },
+            name: Name {
+                offset,
+                run,
+                part,
+                tick,
+            },
+        })
+    };
+    let written = [
+        Detail {
+            present: true,
+            partial: 2,
+            high: high(-5, 1_000_000_001, (12, 1, 9, u64::MAX - 3)),
+        },
+        Detail::default(),
+        Detail {
+            present: true,
+            partial: 0,
+            high: None,
+        },
+        Detail {
+            present: true,
+            partial: 7,
+            high: high(i64::MIN, 1, (3_599, 0, 0, 4)),
+        },
+    ];
+    let mut raw = vec![0_u8; 4_096];
+    let mut writer = Writer::new(&mut raw);
+    let count = details_encode(&written, &mut writer).unwrap();
+    let length = writer.length();
+
+    let mut read = Vec::new();
+    let mut details = Vec::new();
+    let shape = (Period::Hour, written.len(), 2);
+    detail_row_decode(
+        &raw[..length],
+        (count, shape),
+        &mut details,
+        &mut |_, detail| {
+            read.push(*detail);
+        },
+    )
+    .unwrap();
+
+    assert_eq!(read, written);
+}

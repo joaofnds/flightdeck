@@ -15,7 +15,7 @@ use std::ops::Range;
 use super::union::KeyUnion;
 use super::{
     Detail, HeaderParts, LeftOut, OWNERS_TOP, Part, Period, PeriodFile, RUNS_MAX, UNION_KEYS_MAX,
-    UNION_TEXT_BYTES_MAX, detail_encode, header_encode, ids, table_name_encode,
+    UNION_TEXT_BYTES_MAX, details_encode, header_encode, ids, table_name_encode,
 };
 use crate::Refusal;
 use crate::apps::KeyKind;
@@ -297,6 +297,7 @@ pub struct PeriodBuilder<I: Input> {
     instances: Vec<u32>,
     series: Vec<SeriesSummary>,
     owners: Vec<OwnerSpan>,
+    details: Vec<Detail>,
 }
 
 /// Builds hour files from minute files.
@@ -363,6 +364,7 @@ impl<I: Input> PeriodBuilder<I> {
             instances: Vec::with_capacity(MACHINE_SERIES_MAX),
             series: Vec::with_capacity(CHUNK_INSTANCES * spans),
             owners: Vec::with_capacity(CHUNK_OWNERS * spans),
+            details: Vec::with_capacity(spans),
         }
     }
 
@@ -865,6 +867,7 @@ impl<I: Input> PeriodBuilder<I> {
             app_map,
             group_map,
             owners: merged,
+            details,
             ..
         } = self;
         frames.clear();
@@ -897,7 +900,7 @@ impl<I: Input> PeriodBuilder<I> {
                         into,
                     )?;
                 }
-                owners_emit(merged, spans, values, frames)?;
+                owners_emit((merged, spans), values, (frames, details))?;
             }
             Ok(owners * spans * 2)
         })?;
@@ -952,28 +955,24 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
 /// Writes a chunk of merged owners: each span's ranking values into the ranking column, and
 /// each owner's details as a row of the frames.
 fn owners_emit(
-    merged: &[OwnerSpan],
-    spans: usize,
+    (merged, spans): (&[OwnerSpan], usize),
     values: &mut Writer<'_>,
-    frames: &mut FramesWriter,
+    (frames, details): (&mut FramesWriter, &mut Vec<Detail>),
 ) -> Result<(), Refusal> {
     for owner in merged.chunks(spans) {
         for span in owner {
             values.signed(span.summary.sum)?;
+        }
+        for span in owner {
             values.unsigned(span.summary.withheld)?;
         }
-        frames.frame(|row| {
-            let mut written = 0;
-            for span in owner {
-                let detail = Detail {
-                    present: span.present,
-                    partial: span.summary.partial,
-                    high: span.summary.high,
-                };
-                written += detail_encode(&detail, row)?;
-            }
-            Ok(written)
-        })?;
+        details.clear();
+        details.extend(owner.iter().map(|span| Detail {
+            present: span.present,
+            partial: span.summary.partial,
+            high: span.summary.high,
+        }));
+        frames.frame(|row| details_encode(details, row))?;
     }
     Ok(())
 }

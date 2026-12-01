@@ -18,8 +18,7 @@ use crate::machine::machine_reading;
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
 use crate::summary::{
-    AppSummary, Name, Named, SeriesSummary, named_decode, named_encode, series_summary_check,
-    series_summary_decode,
+    AppSummary, Name, Named, SeriesSummary, series_summary_check, series_summary_decode,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -381,43 +380,75 @@ fn totals_nested(period: Period, totals: &[Vec<SpanTotals>]) -> Result<(), Refus
 /// The values a span takes in a frames row: a flag, then where it had a member its partial
 /// count, a flag for its highest and the highest's value, elapsed time and name.
 pub const DETAIL_VALUES_MAX: usize = 1 + 1 + 1 + 6;
+/// The most spans a level of a period has, ten-second spans of an hour.
+const ROW_SPANS_MAX: usize = 360;
 
-const _: () = assert!(DETAIL_VALUES_MAX * 360 * 10 <= FRAME_RAW_BYTES_MAX);
+const _: () = assert!(DETAIL_VALUES_MAX * ROW_SPANS_MAX * 10 <= FRAME_RAW_BYTES_MAX);
 
-pub(crate) fn detail_encode(detail: &Detail, values: &mut Writer<'_>) -> Result<usize, Refusal> {
-    if !detail.present {
-        values.unsigned(0)?;
-        return Ok(1);
+/// A highest before the first of a row, which its first highest is written against.
+const NAMED_ZERO: Named = Named {
+    reading: crate::summary::Reading {
+        value: 0,
+        elapsed: 0,
+    },
+    name: Name {
+        offset: 0,
+        run: 0,
+        part: 0,
+        tick: 0,
+    },
+};
+
+/// Writes one frames row, an App's or a process group's details over each span, a field at a
+/// time so like values lie together: each span's flag, then each present span's partial count,
+/// then each present span's flag for its highest, then each highest's value, elapsed time,
+/// offset, run, part and tick, the elapsed time, offset and tick as their change from the
+/// highest before it, which a highest of the next span lies close to.
+pub(crate) fn details_encode(
+    details: &[Detail],
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut written = 0;
+    for detail in details {
+        values.unsigned(u64::from(detail.present))?;
+        written += 1;
     }
-    values.unsigned(1)?;
-    values.unsigned(detail.partial)?;
-    if let Some(high) = detail.high {
-        values.unsigned(1)?;
-        named_encode(high, values)?;
-        Ok(DETAIL_VALUES_MAX)
-    } else {
-        values.unsigned(0)?;
-        Ok(3)
+    for detail in details.iter().filter(|detail| detail.present) {
+        values.unsigned(detail.partial)?;
+        written += 1;
     }
+    for detail in details.iter().filter(|detail| detail.present) {
+        values.unsigned(u64::from(detail.high.is_some()))?;
+        written += 1;
+    }
+    let mut previous = NAMED_ZERO;
+    let highs = details
+        .iter()
+        .filter(|detail| detail.present)
+        .filter_map(|detail| detail.high);
+    for high in highs {
+        values.signed(high.reading.value)?;
+        let elapsed = high.reading.elapsed.wrapping_sub(previous.reading.elapsed);
+        values.signed(elapsed.cast_signed())?;
+        values.signed(i64::from(high.name.offset) - i64::from(previous.name.offset))?;
+        values.unsigned(u64::from(high.name.run))?;
+        values.unsigned(u64::from(high.name.part))?;
+        values.signed(
+            high.name
+                .tick
+                .wrapping_sub(previous.name.tick)
+                .cast_signed(),
+        )?;
+        previous = high;
+        written += 6;
+    }
+    Ok(written)
 }
 
-fn detail_decode(cursor: &mut Cursor<'_>) -> Result<(Detail, usize), Refusal> {
-    match cursor.unsigned()? {
-        0 => Ok((Detail::default(), 1)),
-        1 => {
-            let partial = cursor.unsigned()?;
-            let (high, count) = match cursor.unsigned()? {
-                0 => (None, 3),
-                1 => (Some(named_decode(cursor)?), DETAIL_VALUES_MAX),
-                _ => return Err(Refusal),
-            };
-            let detail = Detail {
-                present: true,
-                partial,
-                high,
-            };
-            Ok((detail, count))
-        }
+fn flag(value: u64) -> Result<bool, Refusal> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
         _ => Err(Refusal),
     }
 }
@@ -434,6 +465,7 @@ pub struct PeriodFile {
     frame_index: FrameIndex,
     frame_output: Vec<u8>,
     ranks: Vec<Rank>,
+    details: Vec<Detail>,
 }
 
 impl PeriodFile {
@@ -449,6 +481,7 @@ impl PeriodFile {
             frame_index: FrameIndex::new(),
             frame_output: Vec::new(),
             ranks: Vec::new(),
+            details: Vec::new(),
         };
         file.reread(source)?;
         Ok(file)
@@ -480,6 +513,7 @@ impl PeriodFile {
             frame_index: FrameIndex::with_room(),
             frame_output: Vec::with_capacity(FRAME_RAW_BYTES_MAX),
             ranks: Vec::with_capacity(OWNERS_MAX * spans_max),
+            details: Vec::with_capacity(ROW_SPANS_MAX),
         }
     }
 
@@ -669,7 +703,7 @@ impl PeriodFile {
             &mut self.stored,
             &mut self.output,
         )?;
-        ranks_decode(&self.output, &entry, owners * spans, &mut self.ranks)?;
+        ranks_decode(&self.output, &entry, (owners, spans), &mut self.ranks)?;
         Ok(&self.ranks)
     }
 
@@ -743,11 +777,14 @@ impl PeriodFile {
         let count = self
             .frame_index
             .frame_read(&self.columns, source, row, buffers)?;
-        let mut details = Vec::with_capacity(period.spans(level));
         let shape = (period, period.spans(level), runs);
-        detail_row_decode(&self.frame_output, count, shape, &mut |_, detail| {
-            details.push(*detail);
-        })?;
+        let mut details = Vec::with_capacity(period.spans(level));
+        detail_row_decode(
+            &self.frame_output,
+            (count, shape),
+            &mut details,
+            &mut |_, _| {},
+        )?;
         Ok(details)
     }
 
@@ -822,20 +859,26 @@ impl PeriodFile {
                 .ok_or(Refusal)?;
             let shape = (period, spans, runs);
             let mut absent_ranked = false;
-            detail_row_decode(&self.frame_output, count, shape, &mut |span, detail| {
-                let rank = ranks[span];
-                if detail.present {
-                    let summary = AppSummary {
-                        sum: rank.sum,
-                        withheld: rank.withheld,
-                        partial: detail.partial,
-                        high: detail.high,
-                    };
-                    each(owner, span, &summary);
-                } else if rank != Rank::default() {
-                    absent_ranked = true;
-                }
-            })?;
+            let row = (count, shape);
+            detail_row_decode(
+                &self.frame_output,
+                row,
+                &mut self.details,
+                &mut |span, detail| {
+                    let rank = ranks[span];
+                    if detail.present {
+                        let summary = AppSummary {
+                            sum: rank.sum,
+                            withheld: rank.withheld,
+                            partial: detail.partial,
+                            high: detail.high,
+                        };
+                        each(owner, span, &summary);
+                    } else if rank != Rank::default() {
+                        absent_ranked = true;
+                    }
+                },
+            )?;
             if absent_ranked {
                 return Err(Refusal);
             }
@@ -950,53 +993,99 @@ fn machine_decode(
     counted(read, entry)
 }
 
-/// Decodes a ranking column of `values` rankings into `ranks`, which it clears first.
+/// Decodes a ranking column of `owners` owners of `spans` spans into `ranks`, which it clears
+/// first: for each owner its spans' sums and then their withheld times, so the zeros of an idle
+/// App lie together.
 fn ranks_decode(
     bytes: &[u8],
     entry: &Entry,
-    values: usize,
+    (owners, spans): (usize, usize),
     ranks: &mut Vec<Rank>,
 ) -> Result<(), Refusal> {
     ranks.clear();
     if entry.form != FORM_SIGNED {
         return Err(Refusal);
     }
+    ranks.resize(owners * spans, Rank::default());
     let mut cursor = Cursor::new(bytes);
-    for _rank in 0..values {
-        ranks.push(Rank {
-            sum: cursor.signed()?,
-            withheld: cursor.unsigned()?,
-        });
+    for owner in ranks.chunks_mut(spans.max(1)) {
+        for rank in owner.iter_mut() {
+            rank.sum = cursor.signed()?;
+        }
+        for rank in owner.iter_mut() {
+            rank.withheld = cursor.unsigned()?;
+        }
     }
     if !cursor.is_empty() {
         ranks.clear();
         return Err(Refusal);
     }
-    counted(values * 2, entry)
+    counted(owners * spans * 2, entry)
 }
 
-/// Decodes one frames row of `count` values: each span's detail, its highest's name checked.
+/// Decodes one frames row of `count` values, as `details_encode` writes it, and hands `each`
+/// each span's detail once the whole row has passed its checks, each highest's name among them.
 fn detail_row_decode(
     bytes: &[u8],
-    count: usize,
-    shape: Shape,
+    (count, shape): (usize, Shape),
+    details: &mut Vec<Detail>,
     each: &mut impl FnMut(usize, &Detail),
 ) -> Result<(), Refusal> {
+    let spans = shape.1;
+    if spans > ROW_SPANS_MAX {
+        return Err(Refusal);
+    }
+    details.clear();
+    details.resize(spans, Detail::default());
     let mut cursor = Cursor::new(bytes);
     let mut read = 0;
-    for span in 0..shape.1 {
-        let (detail, values) = detail_decode(&mut cursor)?;
-        if let Some(high) = detail.high {
-            name_check(high.name, shape)?;
-        }
-        each(span, &detail);
-        read += values;
+    for detail in details.iter_mut() {
+        detail.present = flag(cursor.unsigned()?)?;
+        read += 1;
     }
-    if cursor.is_empty() && read == count {
-        Ok(())
-    } else {
-        Err(Refusal)
+    for detail in details.iter_mut().filter(|detail| detail.present) {
+        detail.partial = cursor.unsigned()?;
+        read += 1;
     }
+    for detail in details.iter_mut().filter(|detail| detail.present) {
+        // A highest to come, which the loop below reads.
+        detail.high = flag(cursor.unsigned()?)?.then_some(NAMED_ZERO);
+        read += 1;
+    }
+    let mut previous = NAMED_ZERO;
+    for detail in details.iter_mut().filter(|detail| detail.high.is_some()) {
+        let value = cursor.signed()?;
+        let elapsed = previous
+            .reading
+            .elapsed
+            .wrapping_add(cursor.signed()?.cast_unsigned());
+        let offset = i64::from(previous.name.offset)
+            .checked_add(cursor.signed()?)
+            .ok_or(Refusal)?;
+        let high = Named {
+            reading: crate::summary::Reading { value, elapsed },
+            name: Name {
+                offset: u32::try_from(offset).map_err(|_| Refusal)?,
+                run: cursor.unsigned_u32()?,
+                part: cursor.unsigned_u32()?,
+                tick: previous
+                    .name
+                    .tick
+                    .wrapping_add(cursor.signed()?.cast_unsigned()),
+            },
+        };
+        name_check(high.name, shape)?;
+        detail.high = Some(high);
+        previous = high;
+        read += 6;
+    }
+    if !cursor.is_empty() || read != count {
+        return Err(Refusal);
+    }
+    for (span, detail) in details.iter().enumerate() {
+        each(span, detail);
+    }
+    Ok(())
 }
 
 fn counted(read: usize, entry: &Entry) -> Result<(), Refusal> {
