@@ -244,6 +244,9 @@ collector from writing the same ring.
 
 ## The persister and the recording
 
+The files that replace the persister, the ring and these windows when the recording moves to
+plain files are described in [recording-format.md](recording-format.md).
+
 While waiting for a window to become ready, the persister reads sequence-protected timing
 and status fields instead of decoding full process, event and machine payloads. It allocates
 the shape-sized Tick buffer and stages readings only when a window is ready to seal. Each
