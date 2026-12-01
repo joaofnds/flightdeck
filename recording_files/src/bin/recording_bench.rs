@@ -140,8 +140,8 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     let day_bytes = minute_bytes_mean * 1_440 + template.len() * 24;
     writeln!(
         io::stdout(),
-        "processes {processes} changing {changing}% minute file {minute_bytes_mean} B, hour file {} B, \
-         a day {day_bytes} B ({:.2} GB), generated in {:.1} s",
+        "processes {processes} changing {changing}% minute file {minute_bytes_mean} B, \
+         hour file {} B, a day {day_bytes} B ({:.2} GB), generated in {:.1} s",
         template.len(),
         f64::from(u32::try_from(day_bytes / 1_000_000).unwrap_or(u32::MAX)) / 1_000.0,
         started.elapsed().as_secs_f64()
@@ -455,7 +455,8 @@ fn read(directory: &Path, month: bool, runs: u64, cold: bool) -> io::Result<()> 
     let runs_count = f64::from(u32::try_from(runs).unwrap_or(1));
     writeln!(
         io::stdout(),
-        "mean ms: listing {:.1}, hour files {:.1}, current hour's summaries {:.1}, newest sixteen minutes {:.1}",
+        "mean ms: listing {:.1}, hour files {:.1}, current hour's summaries {:.1}, \
+         newest sixteen minutes {:.1}",
         phases[0] / runs_count,
         phases[1] / runs_count,
         phases[2] / runs_count,
