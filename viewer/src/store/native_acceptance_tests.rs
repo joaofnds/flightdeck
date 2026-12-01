@@ -228,6 +228,8 @@ fn the_primary_barrier_records_native_retention_backpressure_before_retrying() {
         budget: &budget,
         operation: &operation,
     };
+    // A refused turn rests until the thread is unparked.
+    std::thread::current().unpark();
 
     let complete = crate::store::startup_staged_turn(
         &input,
