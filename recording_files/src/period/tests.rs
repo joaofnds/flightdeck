@@ -185,17 +185,8 @@ fn a_page_refuses_an_app_whose_ranking_gives_a_value_to_a_span_without_a_member(
     // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum, and read
     // tool 0 as a page does, from its ranking and its frame.
     let changed = with_absent_span_ranked();
-    let mut hour = PeriodFile::read(changed.as_slice(), Period::Hour).unwrap();
-    let spans = Period::Hour.spans(Level::Minute);
-    let ranks = hour
-        .ranks(changed.as_slice(), Level::Minute, (0, false))
-        .unwrap()[..spans]
-        .to_vec();
-    let frames = hour
-        .frames_index(changed.as_slice(), Level::Minute, (0, false))
-        .unwrap();
 
-    let read = hour.details(changed.as_slice(), frames, 0, &ranks);
+    let read = minute_cpu_details(&changed, 0);
 
     assert_eq!(read.err(), Some(ReadError::Refused));
 }
@@ -217,6 +208,18 @@ fn details_through_the_index_of_another_measure_stop() {
 
     hour.details(bytes.as_slice(), cpu, 0, &vec![Rank::default(); spans])
         .unwrap();
+}
+
+/// The details of row `row`'s CPU over the minutes of `bytes`, an hour file, read as a page
+/// reads them, from its ranking and its frame.
+fn minute_cpu_details(bytes: &[u8], row: usize) -> Result<Vec<super::Detail>, ReadError> {
+    let mut hour = PeriodFile::read(bytes, Period::Hour).unwrap();
+    let spans = Period::Hour.spans(Level::Minute);
+    let ranks = hour.ranks(bytes, Level::Minute, (0, false)).unwrap()
+        [row * spans..(row + 1) * spans]
+        .to_vec();
+    let frames = hour.frames_index(bytes, Level::Minute, (0, false)).unwrap();
+    hour.details(bytes, frames, row, &ranks)
 }
 
 /// The hour file, with tool 0's CPU over minute 12, which no minute file holds, given a sum in
@@ -283,17 +286,8 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
     HourBuilder::hour()
         .build(&sources, (HOUR, 5), &mut bytes)
         .unwrap();
-    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    let spans = Period::Hour.spans(Level::Minute);
-    let ranks = hour
-        .ranks(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap()[..spans]
-        .to_vec();
-    let frames = hour
-        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
-        .unwrap();
 
-    let details = hour.details(bytes.as_slice(), frames, 0, &ranks).unwrap();
+    let details = minute_cpu_details(&bytes, 0).unwrap();
 
     let named = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
         Some(Named {
