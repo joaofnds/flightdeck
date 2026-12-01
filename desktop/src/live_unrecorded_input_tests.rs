@@ -164,6 +164,46 @@ fn the_paging_chart_draws_no_paged_out_line(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn the_process_group_table_heads_only_the_columns_flightdeck_records(cx: &mut TestAppContext) {
+    // Goal: the process group table has no column that would read a dash on every row, so
+    // network, GPU time, open files and sockets, which the Apps page's line names as never
+    // recorded per process, head no column.
+    // Method: open the Apps page on an accepted second and look for each column's heading.
+    let mut harness = open_page(cx, &APPS);
+
+    let mut headed = Vec::new();
+    for selector in [
+        "app-column:executables:CPU",
+        "app-column:executables:Resident",
+        "app-column:executables:Footprint",
+        "app-column:executables:Network",
+        "app-column:executables:Disk I/O",
+        "app-column:executables:GPU time",
+        "app-column:executables:Power",
+        "app-column:executables:Wakeups/s",
+        "app-column:executables:Threads",
+        "app-column:executables:Open files",
+        "app-column:executables:Sockets",
+    ] {
+        if harness.driver.reading_is_visible(selector) {
+            headed.push(selector.trim_start_matches("app-column:executables:"));
+        }
+    }
+
+    let recorded = [
+        "CPU",
+        "Resident",
+        "Footprint",
+        "Disk I/O",
+        "Power",
+        "Wakeups/s",
+        "Threads",
+    ];
+    assert_eq!(headed, recorded);
+    harness.teardown();
+}
+
 /// Opens `page` on an accepted second, tall enough that every row of the page is drawn.
 fn open_page(cx: &mut TestAppContext, page: &UnrecordedPage) -> InputHarness {
     let harness = InputHarness::setup_route(cx, page.route);

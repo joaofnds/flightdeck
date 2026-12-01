@@ -34,24 +34,22 @@ pub struct Subtotal {
     pub overflowed: bool,
 }
 
-/// The process group table's metric columns, as the prototype orders them.
-pub const COLUMNS: [&str; 11] = [
+/// The process group table's metric columns, as the prototype orders them, without the
+/// prototype's network, GPU time, open files and sockets, which Flightdeck does not record per
+/// process and the Apps page names as not recorded.
+pub const COLUMNS: [&str; 7] = [
     "CPU",
     "Resident",
     "Footprint",
-    "Network",
     "Disk I/O",
-    "GPU time",
     "Power",
     "Wakeups/s",
     "Threads",
-    "Open files",
-    "Sockets",
 ];
-/// The reading of a column no source records per process, which the prototype marks so.
-const NOT_CAPTURED: &str = "—";
+/// The reading of a cell whose reading is missing, which the prototype marks so.
+const MISSING: &str = "—";
 /// The index of Disk I/O in `COLUMNS`.
-const DISK_COLUMN: usize = 4;
+const DISK_COLUMN: usize = 3;
 const PROCESS_ROWS_MAX: usize = 512;
 const PROGRAM_BYTES_MAX: usize = 4095;
 const HEX_BYTES_MAX: usize = PROGRAM_BYTES_MAX * 2;
@@ -153,8 +151,7 @@ impl Executable {
     }
 
     /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power in
-    /// watts to two, wakeups to one, and a dash for a reading that is missing or not recorded
-    /// per process.
+    /// watts to two, wakeups to one, and a dash for a reading that is missing.
     fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
             viewer::apps::energy_watts(viewer::apps::EnergyRate {
@@ -169,12 +166,6 @@ impl Executable {
             })
         });
         let threads = self.threads.value().and_then(|value| value.to_f64());
-        let gpu = self.gpu_ns.value().and_then(|gpu_ns| {
-            viewer::apps::gpu_percent(viewer::apps::GpuRate {
-                gpu_ns,
-                elapsed_ns: self.elapsed_ns?,
-            })
-        });
         [
             partial(&self.cpu_ns, fixed(self.cpu_percent(), 1, "%")),
             partial(
@@ -185,14 +176,10 @@ impl Executable {
                 &self.footprint_bytes,
                 fixed(gibibytes(&self.footprint_bytes), 2, " GiB"),
             ),
-            NOT_CAPTURED.into(),
             self.disk_rate(),
-            partial(&self.gpu_ns, fixed(gpu, 1, "%")),
             partial(&self.energy_nj, fixed(power, 2, " W")),
             partial(&self.idle_wakeups, fixed(wakeups, 1, "")),
             partial(&self.threads, fixed(threads, 0, "")),
-            NOT_CAPTURED.into(),
-            NOT_CAPTURED.into(),
         ]
     }
 
@@ -227,14 +214,10 @@ const TABLE_WIDTHS: [f32; COLUMNS.len() + 2] = [
     57.8,
     77.4,
     77.4,
-    74.4,
     82.0,
-    78.3,
     69.2,
     86.0,
     71.8,
-    82.3,
-    70.8,
 ];
 
 /// The heading of the process group table, the top of the prototype's bordered panel, which it
@@ -281,19 +264,7 @@ impl LiveDashboard {
             } else {
                 "Select captured group history and matching instances"
             };
-        let [
-            cpu,
-            resident,
-            footprint,
-            network,
-            disk,
-            gpu,
-            power,
-            wakeups,
-            threads,
-            files,
-            sockets,
-        ] = metrics;
+        let [cpu, resident, footprint, disk, power, wakeups, threads] = metrics;
 
         crate::live_panel_table::row(format!("executable-{index}"), last, &self.app_table_scroll)
             .accessibility_id(format!("flightdeck.executable.{}", group.key))
@@ -315,14 +286,10 @@ impl LiveDashboard {
                     cpu,
                     resident,
                     footprint,
-                    network,
                     disk,
-                    gpu,
                     power,
                     wakeups,
                     threads,
-                    files,
-                    sockets,
                 ],
                 &TABLE_WIDTHS,
                 crate::live_app_views::reading_selector(DISK_COLUMN, &disk_selector),
@@ -444,7 +411,7 @@ fn partial(subtotal: &Subtotal, reading: String) -> String {
 /// missing reading.
 fn fixed(value: Option<f64>, decimals: usize, unit: &str) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
-        return NOT_CAPTURED.into();
+        return MISSING.into();
     };
     let text = format!("{value:.decimals$}");
     let (sign, digits) = match text.strip_prefix('-') {
@@ -470,7 +437,7 @@ fn fixed(value: Option<f64>, decimals: usize, unit: &str) -> String {
 /// reading at or above one, to one decimal.
 fn byte_rate(rate: Option<f64>) -> String {
     let Some(rate) = rate.filter(|rate| rate.is_finite()) else {
-        return NOT_CAPTURED.into();
+        return MISSING.into();
     };
     let magnitude = rate.abs();
     let (scale, unit) = if magnitude >= 1e9 {
@@ -542,56 +509,6 @@ mod tests {
             "pageins":{"known":4,"unavailable":null},
             "threads":{"known":8,"unavailable":null},
             "gpu_ns":{"known":null,"unavailable":"unknown"}})
-    }
-
-    /// The GPU time cell of the first group.
-    fn gpu_cell(groups: &[Executable]) -> String {
-        let column = COLUMNS
-            .iter()
-            .position(|column| *column == "GPU time")
-            .unwrap();
-
-        groups[0].metrics()[column].clone()
-    }
-
-    #[test]
-    fn shows_the_gpu_time_its_processes_used_and_marks_the_ones_without() {
-        // Goal: the recording's GPU time of each process reaches its group, and a process the
-        // driver lists no GPU client for leaves the group's GPU time partial. Method: group a
-        // process that used a quarter second of GPU time in one second beside one without.
-        let mut client = process("61");
-        client["gpu_ns"] = json!({"known":250_000_000,"unavailable":null});
-        let detail = json!({"processes":[client,process("61")],"elapsed_ns":1_000_000_000});
-
-        let groups = groups(Some(&detail)).unwrap();
-
-        assert_eq!(gpu_cell(&groups), "25.0% *");
-    }
-
-    #[test]
-    fn shows_no_gpu_time_for_a_group_without_a_gpu_client() {
-        // Goal: a group none of whose processes has a GPU time reads as missing, never as 0%.
-        // Method: group two processes the driver lists no GPU client for.
-        let detail = json!({"processes":[process("61"),process("61")],"elapsed_ns":1_000_000_000});
-
-        let groups = groups(Some(&detail)).unwrap();
-
-        assert_eq!(gpu_cell(&groups), "— *");
-    }
-
-    #[test]
-    fn excludes_gpu_time_crossing_an_exec_boundary() {
-        // Goal: an exec boundary cannot give the whole interval's GPU time to its final
-        // executable. Method: group one GPU client and one exec-crossing GPU client.
-        let mut ordinary = process("61");
-        ordinary["gpu_ns"] = json!({"known":250_000_000,"unavailable":null});
-        let mut crossing = ordinary.clone();
-        crossing["app_attribution"] = json!("exec");
-        let detail = json!({"processes":[ordinary,crossing],"elapsed_ns":1_000_000_000});
-
-        let groups = groups(Some(&detail)).unwrap();
-
-        assert_eq!(gpu_cell(&groups), "25.0% *");
     }
 
     macro_rules! missing_captured_amount {

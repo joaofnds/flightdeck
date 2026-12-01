@@ -195,19 +195,17 @@ fn the_app_picker_counts_one_process_group_in_the_singular(cx: &mut TestAppConte
 
 #[gpui::test]
 fn the_process_group_table_reads_in_the_prototypes_columns(cx: &mut TestAppContext) {
-    // Goal: the table inside the App has the prototype's title, note and columns, and each
-    // reading sits under its column.
+    // Goal: the table inside the App has the prototype's title, note and the columns of its
+    // readings Flightdeck records, and each reading sits under its column.
     // Method: accept the fixture App, find the title, note and headings, and align Disk I/O.
     let mut harness = AppHoverHarness::setup(cx);
     for text in [
         "Inside Example App",
         "Grouped by process name, not PID",
         "app-column:executables:Process group",
-        "app-column:executables:Network",
-        "app-column:executables:GPU time",
+        "app-column:executables:Power",
         "app-column:executables:Wakeups/s",
-        "app-column:executables:Open files",
-        "app-column:executables:Sockets",
+        "app-column:executables:Threads",
         "About process grouping and snapshot coverage",
     ] {
         assert!(harness.driver.text_is_visible(text), "{text}");
