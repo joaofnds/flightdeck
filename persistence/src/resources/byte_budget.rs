@@ -78,8 +78,8 @@ impl ByteBudget {
     }
 
     /// The largest charge refused since the last take, or zero where none was, which it clears.
-    /// Every holder of the budget charges it, so the charge may be another holder's.
-    #[must_use]
+    /// Every holder of the budget charges it, so the charge may be another holder's. A holder
+    /// about to charge takes it to forget the refusals before its own.
     pub fn refused_bytes_take(&self) -> usize {
         self.refused_bytes.swap(0, Ordering::AcqRel)
     }

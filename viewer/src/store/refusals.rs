@@ -1,0 +1,177 @@
+//! The attempts of the Store's thread that its byte budget refused, each of which waits until as
+//! many bytes as its refused charge asked for come free, so no refused attempt repeats a refusal
+//! already known. The pages read one flag, up while any of them but a left-out minute is refused.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::ByteBudget;
+
+#[cfg(test)]
+#[path = "refusals_tests.rs"]
+mod tests;
+
+/// An attempt of the Store's thread the budget can refuse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Attempt {
+    /// The admission of the ring's next tick.
+    LiveAdmission,
+    /// The take of the ring's next tick once admitted, which charges the sample of the second
+    /// the live span lets go of.
+    LiveTake,
+    /// The catch-up's read of what the recording sealed since the newest second held.
+    CatchUp,
+    /// A step of the launch, or its check of the minutes it read.
+    Launch,
+    /// The opening of the newest run's ring.
+    Follow,
+    /// The read of a minute a load left out for the budget, which costs only that minute's
+    /// seconds.
+    LeftOut,
+}
+
+const ATTEMPTS: usize = 6;
+
+impl Attempt {
+    const fn index(self) -> usize {
+        match self {
+            Self::LiveAdmission => 0,
+            Self::LiveTake => 1,
+            Self::CatchUp => 2,
+            Self::Launch => 3,
+            Self::Follow => 4,
+            Self::LeftOut => 5,
+        }
+    }
+
+    /// Whether the pages show this attempt refused.
+    fn shown(self) -> bool {
+        self != Self::LeftOut
+    }
+}
+
+const ALL: [Attempt; ATTEMPTS] = [
+    Attempt::LiveAdmission,
+    Attempt::LiveTake,
+    Attempt::CatchUp,
+    Attempt::Launch,
+    Attempt::Follow,
+    Attempt::LeftOut,
+];
+
+const _: () = {
+    let mut index = 0;
+    while index < ATTEMPTS {
+        assert!(ALL[index].index() == index);
+        index += 1;
+    }
+};
+
+/// A refused attempt: the bytes its refused charge asked for, and the bytes the budget held once
+/// the attempt ended, so it runs again once the budget holds that many fewer.
+#[derive(Clone, Copy, Debug)]
+struct Refused {
+    bytes: usize,
+    used: usize,
+}
+
+impl Refused {
+    fn waits(self, budget: &ByteBudget) -> bool {
+        budget.used().saturating_add(self.bytes) > self.used
+    }
+}
+
+pub(super) struct Refusals {
+    refused: [Option<Refused>; ATTEMPTS],
+    /// Whether an attempt the pages show is refused, which the pages read through the Store's
+    /// query handle.
+    shown: Arc<AtomicBool>,
+    #[cfg(test)]
+    attempts: [u64; ATTEMPTS],
+}
+
+impl Refusals {
+    pub(super) fn new(shown: Arc<AtomicBool>) -> Self {
+        shown.store(false, Ordering::Release);
+
+        Self {
+            refused: [None; ATTEMPTS],
+            shown,
+            #[cfg(test)]
+            attempts: [0; ATTEMPTS],
+        }
+    }
+
+    /// The flag the pages read.
+    pub(super) fn shown(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shown)
+    }
+
+    /// Whether `attempt` was refused and the bytes its refusal asked for have not come free.
+    pub(super) fn waits(&self, attempt: Attempt, budget: &ByteBudget) -> bool {
+        self.refused[attempt.index()].is_some_and(|refused| refused.waits(budget))
+    }
+
+    /// Whether `attempt` was refused, freed or not.
+    pub(super) fn refused(&self, attempt: Attempt) -> bool {
+        self.refused[attempt.index()].is_some()
+    }
+
+    /// Whether `attempt` may run now, as `waits` says, which it counts where it may. It forgets
+    /// the charges refused before, so a refusal of the attempt reads its own.
+    pub(super) fn attempt(&mut self, attempt: Attempt, budget: &ByteBudget) -> bool {
+        if self.waits(attempt, budget) {
+            return false;
+        }
+
+        budget.refused_bytes_take();
+        #[cfg(test)]
+        {
+            self.attempts[attempt.index()] += 1;
+        }
+        true
+    }
+
+    /// Records that the budget refused `attempt`, which has ended.
+    pub(super) fn refuse(&mut self, attempt: Attempt, budget: &ByteBudget) {
+        // A refusal whose charge another holder's refusal hid waits for no fewer bytes than one,
+        // so it runs again only once something came free.
+        let bytes = budget.refused_bytes_take().max(1);
+        self.refused[attempt.index()] = Some(Refused {
+            bytes,
+            used: budget.used(),
+        });
+        self.show();
+    }
+
+    /// Records that `attempt` went through, or that what it was an attempt at is gone.
+    pub(super) fn clear(&mut self, attempt: Attempt) {
+        if self.refused[attempt.index()].take().is_some() {
+            self.show();
+        }
+    }
+
+    /// Asserts that the pages' flag says what the record holds.
+    pub(super) fn assert_shown(&self) {
+        assert_eq!(self.shown.load(Ordering::Acquire), self.any_shown());
+    }
+
+    /// The bytes `attempt`'s refused charge asked for, where the budget refused it.
+    #[cfg(test)]
+    pub(super) fn refused_bytes(&self, attempt: Attempt) -> Option<usize> {
+        self.refused[attempt.index()].map(|refused| refused.bytes)
+    }
+
+    #[cfg(test)]
+    pub(super) fn attempts(&self, attempt: Attempt) -> u64 {
+        self.attempts[attempt.index()]
+    }
+
+    fn any_shown(&self) -> bool {
+        ALL.iter()
+            .any(|attempt| attempt.shown() && self.refused(*attempt))
+    }
+
+    fn show(&self) {
+        self.shown.store(self.any_shown(), Ordering::Release);
+    }
+}

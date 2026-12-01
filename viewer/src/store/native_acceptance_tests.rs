@@ -726,3 +726,178 @@ fn the_complete_store_retains_native_facets_from_one_ingestion() {
     assert_eq!(budget.used(), 0);
     drop(scope);
 }
+
+#[test]
+fn a_live_take_the_budget_refuses_raises_the_flag_the_pages_read() {
+    // Goal: a live second whose take the budget refuses shows the pages the budget failure (R2).
+    // Method: fill a one-second span, have the budget refuse the next second's take once through
+    // the ring, which keeps the admitted candidate, then step with every byte leased.
+    let mut fixture = Fixture::new();
+    fixture.publish_with_usage(100, &usage(0));
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = one_second_span(&budget);
+    let mut ring = make_ring(&fixture.root, &budget);
+    ring.follow().unwrap();
+    read_native(&mut held, &mut ring, &operation).unwrap();
+    fixture.publish_with_usage(101, &usage(1));
+    let lease = deny_take(&mut held, &mut ring, &budget, &operation);
+    let shown = held.refusals.shown();
+
+    let read = step_once(&mut held, &mut ring, &operation);
+
+    assert_eq!(read, NativeRead::Blocked);
+    assert!(shown.load(std::sync::atomic::Ordering::Acquire));
+    drop(lease);
+}
+
+/// A store whose live span holds one second, so each second it takes lets the one before go.
+fn one_second_span(budget: &Arc<ByteBudget>) -> Held {
+    let mut held = Held::without_recording_with_payload(Arc::clone(budget));
+    held.span = crate::store::Span::new(
+        1,
+        crate::store::Buffers::new(2, crate::store::MachineSecond::default),
+    );
+    held.apps = crate::store::block::BlockSpan::with_fewest_buffers(1);
+
+    held
+}
+
+/// Has the budget refuse the take of the ring's next tick once its admission went through, and
+/// returns the lease of every byte left that refused it.
+fn deny_take(
+    held: &mut Held,
+    ring: &mut Ring,
+    budget: &Arc<ByteBudget>,
+    operation: &Operation,
+) -> crate::store::ByteReservation {
+    let mut lease = None;
+    let previous = held.apps.newest_held().map(Arc::clone);
+    let result = ring
+        .read_prepared(budget, operation, previous.as_deref(), |run, prepared| {
+            lease = Some(budget.reserve(budget.maximum() - budget.used()).unwrap());
+            assert!(!take(held, run, prepared));
+            false
+        })
+        .unwrap();
+    assert_eq!(result, NativeRead::Blocked);
+    lease.unwrap()
+}
+
+#[test]
+fn a_refused_live_admission_waits_for_the_bytes_it_asked_for() {
+    // Goal: a live admission the budget refused (R1) is not tried again while a page takes and
+    // drops less than it asked for, and goes through once that much came free.
+    // Method: lease every byte before the next tick's admission, step, then hold all but one byte
+    // short of the refused charge and step five times around a smaller reservation.
+    let (mut held, mut ring, budget, operation, _fixture) = one_second_span_after_a_tick();
+    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
+    assert!(step_take_read(&mut held, &mut ring, &operation).is_err());
+
+    let attempts = holds_while_less_comes_free(
+        &mut held,
+        &mut ring,
+        &budget,
+        &operation,
+        lease,
+        crate::store::Attempt::LiveAdmission,
+        Err(Failure::Budget),
+    );
+
+    assert_eq!(attempts, 1);
+    assert!(
+        !held
+            .refusals
+            .shown()
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+}
+
+#[test]
+fn a_refused_live_take_waits_for_the_bytes_it_asked_for() {
+    // Goal: a live take the budget refused (R2) is not tried again while a page takes and drops
+    // less than it asked for, and goes through once that much came free.
+    let (mut held, mut ring, budget, operation, _fixture) = one_second_span_after_a_tick();
+    let lease = deny_take(&mut held, &mut ring, &budget, &operation);
+    assert_eq!(
+        step_take_read(&mut held, &mut ring, &operation),
+        Ok(NativeRead::Blocked)
+    );
+
+    let attempts = holds_while_less_comes_free(
+        &mut held,
+        &mut ring,
+        &budget,
+        &operation,
+        lease,
+        crate::store::Attempt::LiveTake,
+        Ok(NativeRead::Blocked),
+    );
+
+    assert_eq!(attempts, 1);
+    assert!(
+        !held
+            .refusals
+            .shown()
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+}
+
+/// A one-second span that took the fixture's first tick, with the second published.
+fn one_second_span_after_a_tick() -> (Held, Ring, Arc<ByteBudget>, Operation, Fixture) {
+    let mut fixture = Fixture::new();
+    fixture.publish_with_usage(100, &usage(0));
+    let operation = Arc::new(Cancellation::default()).operation(0).unwrap();
+    let budget = Arc::new(ByteBudget::new(256 * 1024 * 1024));
+    let mut held = one_second_span(&budget);
+    let mut ring = make_ring(&fixture.root, &budget);
+    ring.follow().unwrap();
+    read_native(&mut held, &mut ring, &operation).unwrap();
+    fixture.publish_with_usage(101, &usage(1));
+
+    (held, ring, budget, operation, fixture)
+}
+
+/// The live read of one step, as the step takes it.
+fn step_take_read(
+    held: &mut Held,
+    ring: &mut Ring,
+    operation: &Operation,
+) -> Result<NativeRead, Failure> {
+    crate::store::step_take_native(held, ring, operation)
+}
+
+/// Frees all but one byte short of what `refused`'s charge asked for from `lease`, steps five
+/// times taking and dropping a reservation of those bytes around each step, each of which reads
+/// as `refusal`, then frees the rest and steps once, which takes the tick in. Returns how many
+/// live reads the steps attempted.
+fn holds_while_less_comes_free(
+    held: &mut Held,
+    ring: &mut Ring,
+    budget: &Arc<ByteBudget>,
+    operation: &Operation,
+    mut lease: crate::store::ByteReservation,
+    refused: crate::store::Attempt,
+    refusal: Result<NativeRead, Failure>,
+) -> u64 {
+    let bytes = held.refusals.refused_bytes(refused).unwrap();
+    lease.shrink_to(lease.bytes() - (bytes - 1));
+    let before = held.refusals.attempts(crate::store::Attempt::LiveAdmission);
+    for _turn in 0..5 {
+        let question = budget.reserve(bytes - 1).unwrap();
+        assert_eq!(step_take_read(held, ring, operation), refusal);
+        drop(question);
+        assert_eq!(step_take_read(held, ring, operation), refusal);
+    }
+    assert_eq!(
+        held.refusals.attempts(crate::store::Attempt::LiveAdmission),
+        before
+    );
+
+    drop(lease);
+    assert_eq!(
+        step_take_read(held, ring, operation),
+        Ok(NativeRead::Accepted)
+    );
+    held.refusals.attempts(crate::store::Attempt::LiveAdmission) - before
+}

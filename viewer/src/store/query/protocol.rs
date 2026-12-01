@@ -77,6 +77,9 @@ struct Shared {
     sequence: AtomicU64,
     closed: AtomicBool,
     contexts: Arc<AtomicUsize>,
+    /// Whether the Store's byte budget refused what it must read next, which its record of
+    /// refused attempts writes.
+    budget_refused: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -130,6 +133,11 @@ fn wake(ring_waker: Option<Arc<RingWaker>>) {
 }
 
 impl Queries {
+    /// Whether the Store's byte budget refused what it must read next.
+    pub(crate) fn budget_refused(&self) -> bool {
+        self.shared.budget_refused.load(Ordering::Acquire)
+    }
+
     /// Ends the Store's steady wait where it is in one, for a stop or a show, which the Store's
     /// thread hears by an unpark that does not end that wait.
     pub(crate) fn wake_steady_store(&self) {
@@ -205,13 +213,20 @@ impl Queries {
             .is_some()
     }
 
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn new() -> Self {
+        Self::reading_refusals(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Queries whose askers read `budget_refused`, the flag of the Store's refused attempts.
+    pub(crate) fn reading_refusals(budget_refused: Arc<AtomicBool>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 sequence: AtomicU64::new(0),
                 closed: AtomicBool::new(false),
                 contexts: Arc::new(AtomicUsize::new(0)),
+                budget_refused,
             }),
         }
     }
@@ -374,6 +389,13 @@ fn announce_reply(state: MutexGuard<'_, State>) {
 }
 
 impl QueryHandle {
+    /// Whether the Store's byte budget refused what the Store must read next, so it shows no
+    /// newer readings until the bytes it asked for come free.
+    #[must_use]
+    pub fn budget_refused(&self) -> bool {
+        self.shared.budget_refused.load(Ordering::Acquire)
+    }
+
     /// Replaces work not yet started and drops any answer the consumer did not take.
     pub fn submit(&self, request: QueryRequest) -> Result<QueryToken, QuerySubmitError> {
         let mut state = self

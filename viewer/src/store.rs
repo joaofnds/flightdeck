@@ -18,6 +18,7 @@ mod packing;
 mod payload;
 mod query;
 mod recording;
+mod refusals;
 mod response;
 mod ring;
 mod sampled;
@@ -110,6 +111,7 @@ use collector::ring::{Identity, RunIdentity};
 use native::NativeRead;
 use native_acceptance::{make_ring, read_native};
 use persistence::retention::Reader;
+use refusals::{Attempt, Refusals};
 use ring::Ring;
 use stretch::Stretches;
 
@@ -345,10 +347,17 @@ struct Shared {
 
 impl Shared {
     /// The state every Store starts in, active and catching up.
+    #[cfg(test)]
     fn starting() -> Self {
+        Self::starting_reading(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// As `starting`, with queries whose askers read `budget_refused`, the flag of the Store's
+    /// refused attempts.
+    fn starting_reading(budget_refused: Arc<AtomicBool>) -> Self {
         Self {
             mailbox: Mailbox::new(),
-            queries: query::Queries::new(),
+            queries: query::Queries::reading_refusals(budget_refused),
             stop: AtomicBool::new(false),
             active: AtomicBool::new(true),
             catch_up: AtomicBool::new(false),
@@ -418,11 +427,11 @@ impl Store {
 
     /// Shares reservations with the caller's loader inputs, decoded work and retained results.
     pub fn start_with_budget(root: &Path, budget: Arc<ByteBudget>) -> io::Result<Self> {
-        let shared = Arc::new(Shared::starting());
         let root = root.to_owned();
         let (store_end, packing_end) =
             packing::pair(Arc::clone(&budget), payload::packed::APP_ROWS_PACKED_SHARE);
         let mut held = Held::new(root.clone(), budget, store_end);
+        let shared = Arc::new(Shared::starting_reading(held.refusals.shown()));
         let operation = Arc::clone(&shared.cancellation)
             .operation(0)
             .map_err(io::Error::other)?;
@@ -510,6 +519,12 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn run_turns(&self) -> u64 {
         self.shared.run_turns.load(Ordering::Acquire)
+    }
+
+    /// Whether the store's byte budget refused what it must read next.
+    #[must_use]
+    pub fn budget_refused(&self) -> bool {
+        self.shared.queries.budget_refused()
     }
 
     /// Whether the store has finished its in-flight read and parked without polling.
@@ -618,6 +633,9 @@ struct Held {
     version: u64,
     failure: Option<Failure>,
     left_out: Option<Failure>,
+    /// The attempts the budget refused, which `reset` keeps, since an attempt it refused before a
+    /// reset asks for the same bytes after it.
+    refusals: Refusals,
     /// Whether the store holds what no View it handed over shows.
     unpublished: bool,
 }
@@ -772,6 +790,7 @@ impl Held {
             version: 0,
             failure: None,
             left_out: None,
+            refusals: Refusals::new(Arc::new(AtomicBool::new(false))),
             unpublished: true,
         }
     }
@@ -1369,6 +1388,7 @@ fn startup_staged_next(
     if restart {
         startup_staged_next_restart(root, held, ring, shared, staged);
     }
+    held.refusals.assert_shown();
     Ok(false)
 }
 
@@ -1807,6 +1827,7 @@ fn run_turn(
     }
     run_ready(held, ring, shared, run_answers);
     *waited = run_turn_wait(held, ring, shared);
+    held.refusals.assert_shown();
 
     ControlFlow::Continue(())
 }
@@ -2136,7 +2157,7 @@ fn step_take(
     operation.check()?;
     let mut failure = waited.err();
 
-    let progress = match read_native(held, ring, operation) {
+    let progress = match step_take_native(held, ring, operation) {
         Ok(progress) => progress,
         Err(read) => {
             failure = Some(read);
@@ -2173,6 +2194,42 @@ fn step_take(
         held.publish(mailbox);
     }
     Ok(progress)
+}
+
+/// Reads what the ring published, unless the budget refused the last read and the bytes its
+/// refused charge asked for have not come free, which reads as that refusal again with no
+/// attempt, since the candidate the ring keeps would ask for those bytes again.
+fn step_take_native(
+    held: &mut Held,
+    ring: &mut Ring,
+    operation: &Operation,
+) -> Result<NativeRead, Failure> {
+    let budget = Arc::clone(&held.payload_budget);
+    if held.refusals.waits(Attempt::LiveAdmission, &budget) {
+        return Err(Failure::Budget);
+    }
+    if held.refusals.waits(Attempt::LiveTake, &budget) {
+        return Ok(NativeRead::Blocked);
+    }
+
+    let attempted = held.refusals.attempt(Attempt::LiveAdmission, &budget);
+    assert!(attempted);
+    let read = read_native(held, ring, operation);
+    match read {
+        Ok(NativeRead::Blocked) => {
+            held.refusals.clear(Attempt::LiveAdmission);
+            held.refusals.refuse(Attempt::LiveTake, &budget);
+        }
+        Err(Failure::Budget) => {
+            held.refusals.clear(Attempt::LiveTake);
+            held.refusals.refuse(Attempt::LiveAdmission, &budget);
+        }
+        Ok(_) | Err(_) => {
+            held.refusals.clear(Attempt::LiveAdmission);
+            held.refusals.clear(Attempt::LiveTake);
+        }
+    }
+    read
 }
 
 fn step_complete(held: &mut Held, ring: &mut Ring) -> bool {
