@@ -1337,7 +1337,6 @@ fn a_followed_network_page_builds_and_keeps_nothing_of_the_views_apps() {
     assert!(drawn.histories.power.is_none());
     assert!(drawn.histories.disk.is_none());
     assert!(drawn.histories.resident.is_none());
-    assert!(drawn.histories.gpu.is_none());
     assert!(drawn.rankings.is_none());
     assert!(drawn.apps.is_empty());
     assert!(!drawn.panels.is_empty());
@@ -2143,33 +2142,6 @@ mod when_the_page_has_a_chart_by_app {
             Metric::Power.panel_id()
         ];
         the_network_page_keeps_no_history_by_app, "network", [];
-    }
-
-    macro_rules! page_without_a_gpu_chart_cases {
-        ($($name:ident, $route:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: a page that shows no GPU chart by App keeps no history of the GPU time
-                // of the View it takes, so it builds none over the loaded hour only to drop it.
-                // Method: the page with the worker's readings takes a View that holds an App in
-                // each second.
-                let trends = [reading_at(9_999, 0), reading_at(10_000, 0)];
-                let mut dashboard = dashboard_on($route, &trends);
-
-                assert!(dashboard.take_view(Arc::new(charted_view())));
-
-                assert!(dashboard.store_panels.histories.gpu.is_none());
-            }
-        )*};
-    }
-
-    page_without_a_gpu_chart_cases! {
-        the_cpu_page_keeps_no_gpu_history_of_the_view, "cpu";
-        the_energy_page_keeps_no_gpu_history_of_the_view, "energy";
-        the_overview_page_keeps_no_gpu_history_of_the_view, "overview";
-        the_memory_page_keeps_no_gpu_history_of_the_view, "memory";
-        the_storage_page_keeps_no_gpu_history_of_the_view, "storage";
-        the_gpu_page_keeps_no_gpu_history_of_the_view, "gpu";
     }
 
     #[test]

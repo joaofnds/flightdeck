@@ -42,8 +42,9 @@ const STORE_VIEW_LOGICAL_CPUS: &str = "the logical CPUs from the store's View";
 
 /// What the page reports it could not draw where it could not draw a View at all.
 const STORE_VIEW_WHOLE: &str = "the store's View";
-/// The charts by App of a rate the pages draw from the store's View.
-const APP_METRICS: [Metric; 4] = [Metric::Cpu, Metric::Power, Metric::Disk, Metric::Gpu];
+/// The charts by App of a rate the pages draw from the store's View. Flightdeck records no GPU
+/// time per App, so no page draws a GPU chart by App.
+const APP_METRICS: [Metric; 3] = [Metric::Cpu, Metric::Power, Metric::Disk];
 
 /// The live buffers kept across window hides; ingestion parks until the window shows again.
 struct LiveStore(Store);
@@ -205,7 +206,6 @@ struct AppHistories {
     cpu: Option<Arc<AppAttributionHistory>>,
     power: Option<Arc<AppAttributionHistory>>,
     disk: Option<Arc<AppAttributionHistory>>,
-    gpu: Option<Arc<AppAttributionHistory>>,
     resident: Option<Arc<ResidentHistory>>,
 }
 
@@ -216,7 +216,7 @@ impl AppHistories {
             Metric::Cpu => self.cpu.as_ref(),
             Metric::Power => self.power.as_ref(),
             Metric::Disk => self.disk.as_ref(),
-            Metric::Gpu => self.gpu.as_ref(),
+            Metric::Gpu => None,
         }
     }
 }
@@ -242,7 +242,6 @@ struct AppCharts {
     cpu: ChartShown,
     power: ChartShown,
     disk: ChartShown,
-    gpu: ChartShown,
     resident_memory: ChartShown,
 }
 
@@ -255,7 +254,6 @@ impl AppCharts {
             cpu: chart(Metric::Cpu.panel_id()),
             power: chart(Metric::Power.panel_id()),
             disk: chart(Metric::Disk.panel_id()),
-            gpu: chart(Metric::Gpu.panel_id()),
             resident_memory: chart(crate::live_resident_history::PANEL_ID),
         }
     }
@@ -266,7 +264,7 @@ impl AppCharts {
             Metric::Cpu => self.cpu,
             Metric::Power => self.power,
             Metric::Disk => self.disk,
-            Metric::Gpu => self.gpu,
+            Metric::Gpu => ChartShown::Hidden,
         };
 
         chart == ChartShown::Shown
@@ -1547,8 +1545,8 @@ fn draw_store_view_splice_apps(route: &str, panels: &mut Vec<Rc<Panel>>, apps: &
 }
 
 /// Whether the page `route` draws its chart `id` by App from the store's View: Overview its
-/// charts by App of resident memory and of `APP_METRICS` but GPU time, and the Memory, CPU,
-/// Energy, Storage and GPU pages the one of them each shows.
+/// charts by App of resident memory and of `APP_METRICS`, and the Memory, CPU, Energy and
+/// Storage pages the one of them each shows.
 fn store_view_draws_app_chart(route: &str, id: &str) -> bool {
     if id == crate::live_resident_history::PANEL_ID {
         return matches!(route, "overview" | "memory");
@@ -1560,8 +1558,7 @@ fn store_view_draws_app_chart(route: &str, id: &str) -> bool {
         return false;
     }
     if route == "overview" {
-        // Flightdeck records no GPU time per App, so Overview draws no GPU chart by App.
-        return metric != Metric::Gpu;
+        return true;
     }
 
     Metric::from_route(route) == Some(metric)
@@ -1599,7 +1596,6 @@ fn draw_store_view_panels_apps(
         cpu: attribution(Metric::Cpu, older.cpu),
         power: attribution(Metric::Power, older.power),
         disk: attribution(Metric::Disk, older.disk),
-        gpu: attribution(Metric::Gpu, older.gpu),
         resident,
     };
     let attributions = APP_METRICS
