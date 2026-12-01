@@ -791,6 +791,146 @@ removes files older than three days under those two, where a collector running l
 would lose the lock file its single writer and its readers rely on, is inferred from those
 two readings, and no run has watched it.
 
+## Running as a launch agent
+
+The app is to be a launch agent, so launchd starts it at login and again after a crash but
+not after Quit, and the app keeps the recording process. A trial on 2026-12-01 tried both
+ways to register it on this Mac, macOS 27.2.1 (26B131), with a scratch bundle signed the way
+the cask's is. The bundle held a small Swift program, with its own identifier
+`dev.flightdeck.trial` and label `dev.flightdeck.trial.agent`, that logged its pid and its
+launch to a file and stayed running. Its agent plist set `RunAtLoad`, `KeepAlive` with
+`SuccessfulExit` false, `LimitLoadToSessionType` Aqua and `ProcessType` Interactive.
+
+The release ships the app as the linker left it. `codesign -dv /Applications/Flightdeck.app`
+on 0.3.46 prints `flags=0x20002(adhoc,linker-signed)`, `Info.plist=not bound` and
+`Sealed Resources=none`, and `swiftc` gave the scratch binary the same.
+
+### `SMAppService` with the plist in the bundle
+
+`SMAppService.agent(plistName:)` with the plist in `Contents/Library/LaunchAgents` refuses
+the bundle as the release ships it:
+
+```text
+status=notFound
+register: error Error Domain=SMAppServiceErrorDomain Code=3 "Codesigning failure loading
+plist: dev.flightdeck.trial.agent.plist code: -67056"
+$ security error -67056
+code has no resources but signature indicates they must be present
+```
+
+After `codesign --force --sign - Trial.app`, which seals the bundle's resources and binds its
+`Info.plist` at no cost, `register()` returns at once with `status=enabled`. It needs no approval
+in System Settings, and launchd starts the agent:
+
+```text
+register: ok, status=enabled
+	state = running
+	program identifier = Contents/MacOS/trial (mode: 2)
+	spawn type = interactive (4)
+```
+
+`backgroundtaskmanagementd` logged "Bundle identifiers from launchd plist ignored because the
+executable doesn't have a Team ID" and recorded the executable's SHA-256 with the item. Eleven
+seconds later macOS posted an advisory notification, "“Trial” can run in the background. You
+can manage background…", which asks for nothing.
+
+The registration pins the build. After the bundle was replaced with a rebuilt binary, as an
+upgrade replaces it, launchd refused to start it:
+
+```text
+AMFI: Launch Constraint Violation (enforcing), error info: c[5]p[1]m[1]e[0],
+(Constraint not matched) launching proc ... /Trial.app/Contents/MacOS/trial
+xpcproxy exited due to OS_REASON_CODESIGNING | Launch Constraint Violation
+	last exit code = 78: EX_CONFIG
+	job state = spawn failed
+```
+
+A second `register()` from the new bundle changed nothing. Only `unregister()` followed by
+`register()` started it again. macOS posted the advisory again for the new binary, once.
+
+### A plist the app writes to `~/Library/LaunchAgents`
+
+The same plist, with `ProgramArguments` naming the bundle's executable by its absolute path,
+written to `~/Library/LaunchAgents` and loaded with `launchctl bootstrap gui/$UID`, starts the
+bundle exactly as the release ships it, with no bundle signature:
+
+```text
+bootstrap exit=0
+	path = /Users/joaofnds/Library/LaunchAgents/dev.flightdeck.trial.agent.plist
+	state = running
+```
+
+`backgroundtaskmanagementd` recorded it as a legacy agent, with no checksum. No notification
+was posted in the 2.5 minutes the trial watched. Replacing the bundle with a rebuilt binary
+needed nothing: `launchctl kickstart` started the new build, and after a `kill -9` launchd
+started it again once its 10-second throttle passed.
+
+### What both routes share
+
+Each was checked with `launchctl print gui/$UID/dev.flightdeck.trial.agent` and the log:
+
+- After `kill -9`, launchd started the agent again: `last terminating signal = Killed: 9`, a new
+  pid. A run shorter than 10 s waits out launchd's throttle first.
+- After a clean `exit(0)`, launchd left it stopped: `state = not running`,
+  `last exit code = 0`. So the cask's `uninstall quit:`, a clean Quit, is not undone by launchd.
+- `launchctl kickstart gui/$UID/<label>` started it again.
+- `RunAtLoad` and the registration are what start an agent at login. No login or restart was
+  observed in the trial.
+
+Opening the bundle with `open`, as Finder does, behaves the same under both routes. A process
+launchd starts from the bundle is registered with Launch Services under the bundle's
+identifier (`lsappinfo` lists it with the bundle's path). So while the agent runs, `open`
+starts no second process and the agent receives a reopen event, where the app can show its
+window. When the agent is not running, `open` starts the bundle's executable, which found no
+running instance through `NSRunningApplication`, ran `launchctl kickstart`, which exited 0, and
+exited itself. launchd then ran the agent.
+
+### What the cask can do
+
+Homebrew 7.0.4's `uninstall launchctl:` (`cask/artifact/abstract_uninstall.rb`) runs, for each
+label, `launchctl print` and `launchctl remove` once as the user and once through
+`sudo -u root -E --`. It also deletes `~/Library/LaunchAgents/<label>.plist` and the
+`/Library` ones. Homebrew runs every uninstall directive but `signal` on `brew upgrade`
+as well. So that directive would ask for the user's password at every upgrade and uninstall,
+and on upgrade it removes the agent the new build must have.
+
+Homebrew runs `postflight_steps` in its sandbox, which denies the network and reading and
+writing the home folder (`Sandbox#add_install_hook_rules`). A profile with those rules, run
+through `sandbox-exec`, let `launchctl kickstart gui/$UID/<label>` exit 0 and start the agent.
+`touch` into `~/Library/Caches` was refused. `open -g` of a bundle exited 0, and the bundle's
+process, whose parent is launchd and so outside the sandbox, wrote into `~/Library/Caches` and
+listed `~/Library/LaunchAgents`. Homebrew's own profile was not run, only this approximation of
+its rules.
+
+### Recommendation
+
+Write the plist to `~/Library/LaunchAgents` from the app, and load it with
+`launchctl bootstrap`. It works with the bundle as the release ships it. It survives an
+upgrade with no step at all, since launchd starts whatever executable the path names. It
+posted no notification. `SMAppService` needs a release that ad hoc signs the bundle, posts a
+notification at install and at every upgrade, and stops starting the agent after every
+upgrade until the new build unregisters and registers again. A cask step can do that, but a
+user who replaces the app by hand meets an agent that never starts.
+
+For the cask, the trial supports these steps:
+
+- a `postflight_steps` `open -g` of the installed app with an argument that makes it write
+  the plist, bootstrap or kickstart the agent and exit, since a step can reach launchd but not
+  the home folder;
+- `uninstall quit:` as today, whose clean exit launchd leaves alone;
+- the plist in `zap trash:`.
+
+It argues against `uninstall launchctl:`, which asks for a password and removes the agent at
+every upgrade. Removing the agent on `brew uninstall` without it is left to the build of
+this step. One way is an `uninstall_preflight` that runs the app with an argument that boots
+out its agent and deletes its plist. None of these cask steps has been run through `brew`.
+
+The trial left one entry it could not remove without root. `launchctl print gui/$UID` still
+lists `"dev.flightdeck.trial.agent" => enabled` among the user's launchd overrides, kept in
+the root-owned `/private/var/db/com.apple.xpc.launchd`. The Background Task Management store
+may still hold the trial's two items, which `sfltool dumpbtm` would list, but it needs an
+administrator. Both are inert, since nothing named by them exists.
+
 ## Recommended pipeline
 
 1. A Rust collector runs as the user's launch agent, registered with `SMAppService`, so
