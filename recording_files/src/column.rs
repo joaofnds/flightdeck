@@ -11,7 +11,8 @@ use std::path::Path;
 use crate::Refusal;
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, COLUMNS_MAX, DIRECTORY_ENTRY_BYTES,
-    FILE_BYTES_MAX, FIRST_READ_BYTES, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
+    FILE_BYTES_MAX, FIRST_READ_BYTES, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
+    FRAMES_VALUES_MAX, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
 };
 use crate::compression::{Compressor, Decompressor};
 use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize};
@@ -343,9 +344,10 @@ impl ColumnFileWriter {
         bytes: &[u8],
         (entries, next_offset): (&mut Vec<Entry>, &mut u64),
     ) -> io::Result<()> {
-        if stored.value_count > COLUMN_VALUES_MAX
-            || stored.decompressed_bytes > COLUMN_BYTES_MAX
-            || bytes.len() > COLUMN_BYTES_MAX
+        let bounds = Bounds::of(stored.kind);
+        if stored.value_count > bounds.values
+            || stored.decompressed_bytes > bounds.decompressed_bytes
+            || bytes.len() > bounds.stored_bytes
             || next_offset.strict_add(u64_from_usize(bytes.len())) > u64_from_usize(FILE_BYTES_MAX)
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -664,6 +666,32 @@ impl ColumnFile {
     }
 }
 
+/// The bounds of a column: a frames column's follow from its rows', since a reader decompresses
+/// one row at a time, and every other column's are the bounds of one buffer.
+struct Bounds {
+    values: usize,
+    stored_bytes: usize,
+    decompressed_bytes: usize,
+}
+
+impl Bounds {
+    fn of(stored: u8) -> Self {
+        if stored == STORED_FRAMES {
+            Self {
+                values: FRAMES_VALUES_MAX,
+                stored_bytes: FRAMES_STORED_BYTES_MAX,
+                decompressed_bytes: FRAMES_DECOMPRESSED_BYTES_MAX,
+            }
+        } else {
+            Self {
+                values: COLUMN_VALUES_MAX,
+                stored_bytes: COLUMN_BYTES_MAX,
+                decompressed_bytes: COLUMN_BYTES_MAX,
+            }
+        }
+    }
+}
+
 /// Checks one entry against the bounds, against the end of the column before it, and against
 /// the file's length.
 fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refusal> {
@@ -676,10 +704,11 @@ fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refu
         STORED_FRAMES => true,
         _ => false,
     };
+    let bounds = Bounds::of(entry.stored);
     if !fits
-        || usize::try_from(entry.value_count).map_err(|_| Refusal)? > COLUMN_VALUES_MAX
-        || stored > COLUMN_BYTES_MAX
-        || decompressed > COLUMN_BYTES_MAX
+        || usize::try_from(entry.value_count).map_err(|_| Refusal)? > bounds.values
+        || stored > bounds.stored_bytes
+        || decompressed > bounds.decompressed_bytes
         || decompressed > widest
         || u64::from(entry.offset) < previous_end
         || u64::from(entry.offset).strict_add(u64::from(entry.stored_bytes)) > length

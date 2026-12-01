@@ -670,7 +670,7 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
             };
             let section = (id >> 48) & 0xFF;
             if section == 1 {
-                let code = u16::try_from(id & 0xFFFF).unwrap();
+                let (code, _) = ids::machine_of(level, id).unwrap();
                 if let Ok(summaries) = file.machine_summaries(bytes, level, code) {
                     for summary in summaries.iter().flat_map(|(_, spans)| spans) {
                         for named in [summary.first, summary.high].into_iter().flatten() {

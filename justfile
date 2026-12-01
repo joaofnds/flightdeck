@@ -118,6 +118,7 @@ clippy: sweep
     cargo clippy --locked -p persistence --all-targets --features kill-every-pair,long-recording -- --deny warnings
     cargo clippy --locked -p viewer --all-targets --features read-benchmark -- --deny warnings
     cargo clippy --locked -p persister --features event-capacity --test event_stream -- --deny warnings
+    cargo clippy --locked -p recording_files --all-targets --features capacity -- --deny warnings
 
 # Test the root workspace.
 test: sweep
@@ -128,6 +129,10 @@ test: sweep
 test-event-capacity: sweep
     cargo build --release --locked -p collector -p persister --bin collector --bin recorder --bin persister
     cargo test --release --locked -p persister --features event-capacity --test event_stream -- --include-ignored --no-capture --test-threads=1
+
+# Opt-in builds of the recording's hour and day files at the format's bounds, optimized.
+test-recording-capacity: sweep
+    cargo test --release --locked -p recording_files --features capacity --lib -- capacity
 
 # Each test runs in a process of its own, since several read the lifetime peak of their
 # process's footprint. A change to how the live store holds its seconds runs the recipe before

@@ -5,7 +5,9 @@
 //! Apps it draws.
 use crate::Refusal;
 use crate::bounds::{
-    COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, FRAME_RAW_BYTES_MAX, FRAME_ROWS_MAX,
+    COLUMN_RAW_BELOW, FRAME_RAW_BYTES_MAX, FRAME_ROW_VALUES_MAX, FRAME_ROWS_MAX,
+    FRAME_STORED_BYTES_MAX, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
+    FRAMES_VALUES_MAX,
 };
 use crate::column::{ColumnFile, FORM_UNSIGNED, STORED_FRAMES, STORED_RAW, STORED_ZSTD};
 use crate::compression::{Compressor, Decompressor};
@@ -48,7 +50,9 @@ impl FramesWriter {
         Self {
             compressor: Compressor::new(3, FRAME_RAW_BYTES_MAX),
             raw: vec![0; FRAME_RAW_BYTES_MAX],
-            stored: Vec::with_capacity(COLUMN_BYTES_MAX),
+            // Room for the most rows at their largest, which a build touches only as far as its
+            // rows fill it.
+            stored: Vec::with_capacity(FRAMES_STORED_BYTES_MAX),
             rows: Vec::with_capacity(FRAME_ROWS_MAX),
             value_count: 0,
             decompressed_bytes: 0,
@@ -62,8 +66,8 @@ impl FramesWriter {
         self.decompressed_bytes = 0;
     }
 
-    /// Adds the next row, whose values `values` writes and counts. It refuses a row past the
-    /// rows' bound or the column's.
+    /// Adds the next row, whose values `values` writes and counts. It refuses a row past a row's
+    /// bounds, and the rows' bound, which hold the column's.
     pub fn frame(
         &mut self,
         values: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
@@ -74,18 +78,16 @@ impl FramesWriter {
         let mut writer = Writer::new(&mut self.raw);
         let value_count = values(&mut writer)?;
         let raw_length = writer.length();
+        if value_count > FRAME_ROW_VALUES_MAX {
+            return Err(Refusal);
+        }
         let at = self.stored.len();
         let kind = if raw_length < COLUMN_RAW_BELOW {
-            if at.strict_add(raw_length) > COLUMN_BYTES_MAX {
-                return Err(Refusal);
-            }
             self.stored.extend_from_slice(&self.raw[..raw_length]);
             STORED_RAW
         } else {
             let bound = Compressor::output_bound(raw_length);
-            if at.strict_add(bound) > COLUMN_BYTES_MAX {
-                return Err(Refusal);
-            }
+            assert!(bound <= FRAME_STORED_BYTES_MAX);
             self.stored.resize(at.strict_add(bound), 0);
             let compressed = self
                 .compressor
@@ -97,12 +99,12 @@ impl FramesWriter {
             self.stored.truncate(at.strict_add(length));
             STORED_ZSTD
         };
+        // At most `FRAME_ROWS_MAX` rows of a row's bounds each hold the column's.
         let value_total = self.value_count.strict_add(value_count);
         let decompressed_total = self.decompressed_bytes.strict_add(raw_length);
-        if value_total > COLUMN_VALUES_MAX || decompressed_total > COLUMN_BYTES_MAX {
-            self.stored.truncate(at);
-            return Err(Refusal);
-        }
+        assert!(value_total <= FRAMES_VALUES_MAX);
+        assert!(decompressed_total <= FRAMES_DECOMPRESSED_BYTES_MAX);
+        assert!(self.stored.len() <= FRAMES_STORED_BYTES_MAX);
         self.rows.push(FrameRow {
             stored: kind,
             stored_bytes: u32_from_usize(self.stored.len().strict_sub(at)),
@@ -321,7 +323,8 @@ fn row_decode(cursor: &mut Cursor<'_>) -> Result<FrameRow, Refusal> {
     };
     if !fits
         || decompressed > FRAME_RAW_BYTES_MAX
-        || stored_bytes > COLUMN_BYTES_MAX
+        || stored_bytes > FRAME_STORED_BYTES_MAX
+        || values > FRAME_ROW_VALUES_MAX
         || decompressed > values.saturating_mul(VARINT_BYTES_MAX)
     {
         return Err(Refusal);

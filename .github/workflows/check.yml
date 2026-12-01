@@ -155,6 +155,9 @@ jobs:
       # The same optimized worker seals minutes of the most processes an M5 Pro lists, across a
       # restart, in the memory the recorder gives it.
       - run: just test-process-capacity
+      # The recording's files built at the format's bounds, such as an hour of the most Apps a
+      # period keeps, each in every span.
+      - run: just test-recording-capacity
       - *refuse-ring-locks
   desktop:
     # Build the GPUI desktop client with its separate UI dependency lockfile.

@@ -33,11 +33,11 @@ impl ReadAt for Counted<'_> {
     }
 }
 
-/// Row `row`'s values: its number, then `row` times 3,000 values that compress poorly, so row
-/// 0 is stored raw and the later rows lie far apart.
+/// Row `row`'s values: its number, then `row` times 800 values that compress poorly, so row
+/// 0 is stored raw and the later rows lie far apart, each within a row's bound of values.
 fn row_values(row: u64) -> Vec<u64> {
     let mut values = vec![row];
-    values.extend((0..row * 3_000).map(|value| (value * 2_654_435_761 + row) % 1_000_003));
+    values.extend((0..row * 800).map(|value| (value * 2_654_435_761 + row) % 1_000_003));
     values
 }
 

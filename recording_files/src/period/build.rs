@@ -14,8 +14,9 @@ use std::ops::Range;
 
 use super::union::KeyUnion;
 use super::{
-    Detail, HeaderParts, LeftOut, OWNERS_TOP, Part, Period, PeriodFile, RUNS_MAX, UNION_KEYS_MAX,
-    UNION_TEXT_BYTES_MAX, details_encode, header_encode, ids, table_name_encode,
+    Detail, HeaderParts, LeftOut, MACHINE_CHUNK_INSTANCES, OWNERS_TOP, Part, Period, PeriodFile,
+    RUNS_MAX, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, details_encode, header_encode, ids,
+    table_name_encode,
 };
 use crate::Refusal;
 use crate::apps::KeyKind;
@@ -35,10 +36,9 @@ use crate::varint::Writer;
 #[cfg(test)]
 mod tests;
 
-/// The Apps or process groups, and the whole-Mac instances, a build merges at once, which bound
-/// its room for a level's spans.
+/// The Apps or process groups a build merges at once, which bound its room for a level's spans.
+/// It merges the whole-Mac instances of one column at once.
 const CHUNK_OWNERS: usize = 512;
-const CHUNK_INSTANCES: usize = 256;
 /// The row of an input's App or process group that the period does not keep.
 const NONE: u32 = u32::MAX;
 /// The most bytes of one input's App keys the build holds while it maps its process groups: a
@@ -309,8 +309,10 @@ pub struct PeriodBuilder<I: Input> {
     keep: Vec<bool>,
     totals: Vec<Vec<SpanTotals>>,
     codes: Vec<u16>,
+    /// Each whole-Mac reading's instances, sorted, one range of `instances` a reading of
+    /// `codes`, and for each reading which kept inputs' columns of it passed their checks.
     instances: Vec<u32>,
-    /// Which kept inputs' column of the reading being written passed its checks.
+    code_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
     series: Vec<SeriesSummary>,
     owners: Vec<OwnerSpan>,
@@ -381,8 +383,9 @@ impl<I: Input> PeriodBuilder<I> {
                 .collect(),
             codes: Vec::with_capacity(MACHINE_READINGS.len()),
             instances: Vec::with_capacity(MACHINE_SERIES_MAX),
-            instances_read: Vec::with_capacity(inputs),
-            series: Vec::with_capacity(CHUNK_INSTANCES.strict_mul(spans)),
+            code_instances: Vec::with_capacity(MACHINE_READINGS.len()),
+            instances_read: Vec::with_capacity(MACHINE_READINGS.len().strict_mul(inputs)),
+            series: Vec::with_capacity(MACHINE_CHUNK_INSTANCES.strict_mul(spans)),
             owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
             details: Vec::with_capacity(spans),
             columns_failed: 0,
@@ -409,11 +412,11 @@ impl<I: Input> PeriodBuilder<I> {
         left_out.apps = self.apps.left_out;
         left_out.groups = self.groups.left_out;
         self.keys_cut(sources, &mut left_out);
+        self.columns_failed = self.machine_gather(sources);
         let levels = self.period.levels().len();
         let column_count = levels
             .strict_mul(
-                self.codes
-                    .len()
+                self.machine_columns()
                     .strict_add(MEASURES.len().strict_mul(2 * 3)),
             )
             .strict_add(3);
@@ -431,11 +434,9 @@ impl<I: Input> PeriodBuilder<I> {
             .begin(column_count, |writer| header_encode(&fields, writer))
             .map_err(refused)?;
         self.tables_write(out)?;
-        self.columns_failed = 0;
         for &level in self.period.levels() {
             for index in 0..self.codes.len() {
-                let code = self.codes[index];
-                self.machine_write(sources, (level, code), out)?;
+                self.machine_write(sources, (level, index), out)?;
             }
             for groups in [false, true] {
                 for measure in 0..MEASURES.len() {
@@ -836,62 +837,106 @@ impl<I: Input> PeriodBuilder<I> {
         })
     }
 
+    /// Gathers, for each whole-Mac reading the kept inputs summarize, its instances, sorted,
+    /// within the bound of a file's series over all readings, and which kept inputs' columns of
+    /// it passed their checks. Returns how many failed.
+    fn machine_gather<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
+        let Self {
+            input,
+            kept,
+            codes,
+            instances,
+            code_instances,
+            instances_read,
+            ..
+        } = self;
+        instances.clear();
+        code_instances.clear();
+        instances_read.clear();
+        let mut failed = 0_u64;
+        for &code in codes.iter() {
+            let start = instances.len();
+            for kept in kept.iter() {
+                let source = sources[kept.source];
+                let gathered = kept.live
+                    && input.reread(source).is_ok()
+                    && input
+                        .machine_each(source, code, |instance, _, _| {
+                            let ours = &instances[start..];
+                            if let Err(at) = ours.binary_search(&instance) {
+                                if instances.len() < MACHINE_SERIES_MAX {
+                                    instances.insert(start.strict_add(at), instance);
+                                }
+                            }
+                        })
+                        .is_ok();
+                instances_read.push(gathered);
+                failed = failed.strict_add(u64::from(kept.live && !gathered));
+            }
+            code_instances.push(start..instances.len());
+        }
+        failed
+    }
+
+    /// The whole-Mac columns of one level: a chunk of each reading's instances each.
+    fn machine_columns(&self) -> usize {
+        self.code_instances
+            .iter()
+            .map(|range| range.len().div_ceil(MACHINE_CHUNK_INSTANCES))
+            .sum()
+    }
+
     /// Writes the column of whole-Mac reading `code` at `level`: its instances' summaries over
     /// the level's spans, merged from every kept input a chunk of instances at a time.
     fn machine_write<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
-        (level, code): (Level, u16),
+        (level, code_index): (Level, usize),
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
-        let period = self.period;
-        let spans = period.spans(level);
+        let spans = self.period.spans(level);
+        let code = self.codes[code_index];
         let Some(reading) = machine_reading(code) else {
             unreachable!("a build gathers only the readings this build knows");
         };
-        let kind = reading.kind;
         let Self {
             input,
             writer,
             kept,
             run_map,
             instances,
+            code_instances,
             instances_read,
             series,
             ..
         } = self;
-        let mut failed =
-            machine_write_instances(input, sources, (kept, code), (instances, instances_read));
-        writer.column(out, ids::machine(level, code), FORM_SIGNED, |values| {
-            let mut written = 0_usize;
-            for chunk_start in (0..instances.len()).step_by(CHUNK_INSTANCES) {
-                let chunk_end = instances.len().min(chunk_start.strict_add(CHUNK_INSTANCES));
-                let chunk = &instances[chunk_start..chunk_end];
-                series.clear();
-                series.resize(chunk.len().strict_mul(spans), SeriesSummary::default());
-                let gathered = kept.iter().zip(instances_read.iter());
-                for kept in gathered.filter(|&(_, &read)| read).map(|(kept, _)| kept) {
-                    let runs = &run_map[kept.runs.clone()];
-                    let merged = machine_write_merge(
-                        input,
-                        sources[kept.source],
-                        (kept, runs),
-                        (level, code, kind),
-                        (chunk, series),
-                    );
-                    failed = failed.strict_add(u64::from(merged.is_err()));
-                }
-                for (row, &instance) in chunk.iter().enumerate() {
-                    values.unsigned(u64::from(instance))?;
-                    written = written.strict_add(1);
-                    let row_spans = row.strict_mul(spans)..row.strict_add(1).strict_mul(spans);
-                    for summary in &series[row_spans] {
-                        written = written.strict_add(series_summary_encode(summary, values)?);
-                    }
-                }
+        let code_instances = &instances[code_instances[code_index].clone()];
+        let read = &instances_read[code_index.strict_mul(kept.len())..][..kept.len()];
+        let mut failed = 0_u64;
+        for (chunk_number, chunk) in code_instances.chunks(MACHINE_CHUNK_INSTANCES).enumerate() {
+            series.clear();
+            series.resize(chunk.len().strict_mul(spans), SeriesSummary::default());
+            let gathered = kept.iter().zip(read.iter());
+            for kept in gathered.filter(|&(_, &read)| read).map(|(kept, _)| kept) {
+                let runs = &run_map[kept.runs.clone()];
+                let merged = machine_write_merge(
+                    input,
+                    sources[kept.source],
+                    (kept, runs),
+                    (level, code, reading.kind),
+                    (chunk, series),
+                );
+                failed = failed.strict_add(u64::from(merged.is_err()));
             }
-            Ok(written)
-        })?;
+            let chunk_number = match u16::try_from(chunk_number) {
+                Ok(number) => number,
+                Err(error) => unreachable!("a reading's chunks number under 64: {error}"),
+            };
+            let id = ids::machine(level, code, chunk_number);
+            writer.column(out, id, FORM_SIGNED, |values| {
+                machine_write_encode(chunk, (series, spans), values)
+            })?;
+        }
         self.columns_failed = self.columns_failed.strict_add(failed);
         Ok(())
     }
@@ -966,35 +1011,23 @@ impl<I: Input> PeriodBuilder<I> {
     }
 }
 
-/// Gathers into `instances`, sorted, every instance of whole-Mac reading `code` that a kept input
-/// summarizes, up to the bound of a file's series, marks in `read` which kept inputs' columns
-/// passed their checks, and returns how many failed.
-fn machine_write_instances<I: Input, S: ReadAt + ?Sized>(
-    input: &mut I,
-    sources: &[&S],
-    (kept, code): (&[Kept], u16),
-    (instances, read): (&mut Vec<u32>, &mut Vec<bool>),
-) -> u64 {
-    instances.clear();
-    read.clear();
-    let mut failed = 0_u64;
-    for kept in kept {
-        let source = sources[kept.source];
-        let gathered = kept.live
-            && input.reread(source).is_ok()
-            && input
-                .machine_each(source, code, |instance, _, _| {
-                    if let Err(at) = instances.binary_search(&instance) {
-                        if instances.len() < MACHINE_SERIES_MAX {
-                            instances.insert(at, instance);
-                        }
-                    }
-                })
-                .is_ok();
-        read.push(gathered);
-        failed = failed.strict_add(u64::from(kept.live && !gathered));
+/// Writes a chunk of whole-Mac instances `chunk` and their summaries over `spans` spans, each
+/// instance and then its spans.
+fn machine_write_encode(
+    chunk: &[u32],
+    (series, spans): (&[SeriesSummary], usize),
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut written = 0_usize;
+    for (row, &instance) in chunk.iter().enumerate() {
+        values.unsigned(u64::from(instance))?;
+        written = written.strict_add(1);
+        let row_spans = row.strict_mul(spans)..row.strict_add(1).strict_mul(spans);
+        for summary in &series[row_spans] {
+            written = written.strict_add(series_summary_encode(summary, values)?);
+        }
     }
-    failed
+    Ok(written)
 }
 
 /// Merges whole-Mac reading `code` of one kept input, for the instances `chunk` names, into

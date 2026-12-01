@@ -119,3 +119,18 @@ mod when_a_frame_is_damaged {
         assert_eq!(refused, Err(Refusal));
     }
 }
+
+#[test]
+fn the_format_s_compression_bound_is_zstd_s() {
+    // Goal: the bound the format's constants take at build time is the one zstd gives, so a row
+    // never takes more room than its bound holds.
+    // Method: compare both at sizes around zstd's 128 KiB step.
+    let sizes = [0, 1, 4_095, 65_536, 128 * 1024 - 1, 128 * 1024, 256 * 1024];
+
+    let differing: Vec<usize> = sizes
+        .into_iter()
+        .filter(|&size| crate::bounds::compress_bound(size) != Compressor::output_bound(size))
+        .collect();
+
+    assert_eq!(differing, Vec::<usize>::new());
+}

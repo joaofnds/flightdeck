@@ -8,5 +8,10 @@ publish = false
 model = { path = "../model" }
 zstd-sys = { version = "=2.1.2", default-features = false, features = ["experimental"] }
 
+[features]
+# Builds at the format's bounds, which take minutes in a debug build and so run optimized,
+# in CI's capacity job.
+capacity = []
+
 [lints]
 workspace = true

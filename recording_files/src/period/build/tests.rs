@@ -75,7 +75,7 @@ fn tool(program: u32, cpu_ms: i64, resident_mb: i64) -> SecondProcess {
 /// processes made by `processes` from its offset.
 fn minute_file_of(
     (run, wall_minute): (u8, u64),
-    seconds: std::ops::Range<u64>,
+    seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
 ) -> Vec<u8> {
     let header = OpenHeader {
@@ -449,4 +449,67 @@ fn an_hour_naming_more_keys_than_the_union_holds_keeps_what_fits_and_counts_the_
     let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
     assert_eq!(hour.header.apps, OWNERS_TOP);
     assert_eq!(left_out.apps, 36_000 - u64::try_from(OWNERS_TOP).unwrap());
+}
+
+#[test]
+fn an_hour_keeps_as_many_apps_as_a_period_holds() {
+    // Goal: an hour of as many Apps as a period keeps builds and reads back whole, so its
+    // ranking, two values a ten-second span for each App, stays within a column's bound
+    // (review A1).
+    // Method: seal a minute of one second of OWNERS_MAX tools of their own, build the hour, and
+    // read every App's CPU at ten seconds.
+    let owners = u32::try_from(OWNERS_MAX).unwrap();
+    let minute = minute_file_of((1, HOUR * 60), 0..1, |_| {
+        (0..owners).map(|program| tool(program, 1, 1)).collect()
+    });
+
+    let (bytes, left_out) = hour_built(HOUR, &[minute]);
+
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let ranks = hour
+        .ranks(bytes.as_slice(), Level::TenSeconds, (0, false))
+        .unwrap();
+    assert_eq!(left_out, LeftOut::default());
+    assert_eq!(
+        ranks.len(),
+        OWNERS_MAX * Period::Hour.spans(Level::TenSeconds)
+    );
+}
+
+/// Builds at the format's bounds, which run optimized in CI's capacity job.
+#[cfg(feature = "capacity")]
+mod capacity {
+    use super::*;
+
+    #[test]
+    fn an_hour_keeps_as_many_apps_as_a_period_holds_in_every_span() {
+        // Goal: an hour of as many Apps as a period keeps, each with a member in every
+        // ten-second span, builds and reads back whole, so neither its ranking nor its frames,
+        // each row at its largest, passes a bound (review A1).
+        // Method: seal 60 minutes of one second in each ten-second span, each second of
+        // OWNERS_MAX tools of their own, build the hour, and read every App's CPU at ten
+        // seconds.
+        let owners = u32::try_from(OWNERS_MAX).unwrap();
+        let minutes: Vec<Vec<u8>> = (0..60)
+            .map(|minute| {
+                minute_file_of((1, HOUR * 60 + minute), (0..60).step_by(10), |_| {
+                    (0..owners).map(|program| tool(program, 1, 1)).collect()
+                })
+            })
+            .collect();
+
+        let (bytes, left_out) = hour_built(HOUR, &minutes);
+
+        let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+        let summaries = hour
+            .owner_summaries(bytes.as_slice(), Level::TenSeconds, (0, false))
+            .unwrap();
+        assert_eq!(left_out, LeftOut::default());
+        assert_eq!(summaries.len(), OWNERS_MAX);
+        assert!(
+            summaries
+                .iter()
+                .all(|spans| spans.iter().all(Option::is_some))
+        );
+    }
 }

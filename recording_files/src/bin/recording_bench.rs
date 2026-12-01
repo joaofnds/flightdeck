@@ -629,7 +629,12 @@ fn period_ranks(
     name?.period_check(period, &period_file.header).ok()?;
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
-    wanted.extend(OVERVIEW_READINGS.map(|code| ids::machine(level, code)));
+    // A reading of up to 1,024 instances takes up to four chunk columns; a load skips the rest.
+    wanted.extend(
+        OVERVIEW_READINGS
+            .into_iter()
+            .flat_map(|code| (0..4).map(move |chunk| ids::machine(level, code, chunk))),
+    );
     period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
     let spans = period.spans(level);
