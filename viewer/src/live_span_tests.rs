@@ -65,14 +65,16 @@ fn a_listing_that_reads_again_clears_the_failure_it_reported() {
 fn a_refresh_that_lists_the_same_windows_reports_the_recording_as_a_new_session_does() {
     // Goal: the recording's oldest second and its count of readings with no clock come from the
     // catalog, so they stay current when the windows a session lists do not change.
-    // Method: save seconds of a minute and a minute far later, open, let the retention period
-    // drop the first seconds and save a minute with no clock, which no clock range lists, then
-    // list again and compare with a session opened afterwards.
+    // Method: save the first eight seconds of a minute, so the retention period can drop five of
+    // them and keep the rest, and a minute far later, open, drop those five seconds and save a
+    // minute with no clock, which no clock range lists, then list again and compare with a
+    // session opened afterwards.
+    const SAVED_SECONDS: u64 = 8;
     let mut fixture = Fixture::registered();
-    for offset in 0..8 {
+    for offset in 0..SAVED_SECONDS {
         fixture.publish_with_system_rows(SECOND_FIRST + offset);
     }
-    fixture.skip_run_ticks(52);
+    fixture.skip_run_ticks(60 - SAVED_SECONDS);
     fixture.publish_with_system_rows(SECOND_FAR);
     fixture.seal();
     let mut live = LiveSession::open(&fixture.root).unwrap();
