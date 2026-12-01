@@ -9,12 +9,16 @@
 //! every App from the ranking column and then decodes the rows of only the Apps it draws.
 use crate::Refusal;
 use crate::apps::KeyKind;
-use crate::bounds::{COLUMN_BYTES_MAX, FRAME_RAW_BYTES_MAX, NAME_BYTES_MAX, OWNERS_MAX};
+use crate::bounds::{
+    COLUMN_BYTES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, FRAME_RAW_BYTES_MAX, HOUR_INPUTS_MAX,
+    HOUR_SUM_MAX, NAME_BYTES_MAX, OWNERS_MAX,
+};
 use crate::column::{ColumnFile, Entry, FORM_SIGNED};
 use crate::compression::Decompressor;
+use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::frames::FrameIndex;
 use crate::level::Level;
-use crate::machine::machine_reading;
+use crate::machine::{instances_max, machine_reading};
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
 use crate::summary::{
@@ -79,18 +83,27 @@ impl Period {
     /// The spans of `level` in the period.
     #[must_use]
     pub fn spans(self, level: Level) -> usize {
-        let spans = self.seconds() / level.span_seconds();
+        let spans = self.seconds().strict_div(level.span_seconds());
         assert!(spans <= 86_400);
-        wide(spans)
+        usize_from_u64(spans)
     }
 
     /// The files a period is built from, the minute files of an hour or the hour files of a
     /// day, and how many of them the build reads at most.
     #[must_use]
-    pub const fn inputs_max(self) -> usize {
+    pub fn inputs_max(self) -> usize {
+        usize_from_u64(match self {
+            Self::Hour => HOUR_INPUTS_MAX,
+            Self::Day => DAY_INPUTS_MAX,
+        })
+    }
+
+    /// The largest a sum a file of the period keeps may be, in either sign.
+    #[must_use]
+    pub const fn sum_max(self) -> u64 {
         match self {
-            Self::Hour => 120,
-            Self::Day => 48,
+            Self::Hour => HOUR_SUM_MAX,
+            Self::Day => DAY_SUM_MAX,
         }
     }
 
@@ -106,7 +119,7 @@ impl Period {
     /// The wall seconds of one input.
     #[must_use]
     pub const fn input_seconds(self) -> u64 {
-        self.seconds() / self.places()
+        self.seconds().strict_div(self.places())
     }
 
     /// The level a build reads from its inputs: a minute file's ten-second spans, or an hour
@@ -122,21 +135,22 @@ impl Period {
     /// The spans of the input level in one input.
     #[must_use]
     pub fn input_spans(self) -> usize {
-        wide(self.input_seconds() / self.input_level().span_seconds())
+        usize_from_u64(
+            self.input_seconds()
+                .strict_div(self.input_level().span_seconds()),
+        )
     }
 
     /// The span of `level` that the input at `place`'s span `input_span` falls in.
     #[must_use]
     pub fn span_of(self, level: Level, place: usize, input_span: usize) -> usize {
-        let input_span_seconds = wide(self.input_level().span_seconds());
-        (place * self.input_spans() + input_span) * input_span_seconds / wide(level.span_seconds())
+        let input_span_seconds = usize_from_u64(self.input_level().span_seconds());
+        place
+            .strict_mul(self.input_spans())
+            .strict_add(input_span)
+            .strict_mul(input_span_seconds)
+            .strict_div(usize_from_u64(level.span_seconds()))
     }
-}
-
-/// A count of spans or seconds of a period, which a `usize` holds on every target the app runs
-/// on.
-fn wide(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 const _: () = {
@@ -192,7 +206,7 @@ pub mod ids {
             Level::Minute => 1,
             Level::TenMinutes => 0,
         };
-        (0x10 + code) << 56
+        0x10_u64.strict_add(code) << 56
     }
 
     #[must_use]
@@ -214,11 +228,13 @@ pub mod ids {
 }
 
 /// What a build left out, which the file records so a page can say so: inputs that failed
-/// their checks, were of another period or past the bound, and Apps and process groups past
-/// the union's or the file's bound.
+/// their checks, were of another period, copies or past the bound; columns of the inputs it
+/// kept that failed their checks; and Apps and process groups past the union's or the file's
+/// bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     pub inputs: u64,
+    pub columns: u64,
     pub apps: u64,
     pub groups: u64,
 }
@@ -302,9 +318,11 @@ pub(crate) fn header_encode(
     let count = |value: usize| u64::try_from(value).map_err(|_| Refusal);
     fields.unsigned(header.start)?;
     fields.unsigned(header.stamp)?;
-    fields.unsigned(header.left_out.inputs)?;
-    fields.unsigned(header.left_out.apps)?;
-    fields.unsigned(header.left_out.groups)?;
+    // Fixed width, so a build rewrites them once its columns have counted what they left out.
+    fields.fixed_u64(header.left_out.inputs)?;
+    fields.fixed_u64(header.left_out.columns)?;
+    fields.fixed_u64(header.left_out.apps)?;
+    fields.fixed_u64(header.left_out.groups)?;
     fields.unsigned(header.places)?;
     fields.unsigned(count(header.runs)?)?;
     fields.unsigned(count(header.apps)?)?;
@@ -326,9 +344,10 @@ fn header_decode(period: Period, fields: &[u8], header: &mut PeriodHeader) -> Re
     header.start = cursor.unsigned()?;
     header.stamp = cursor.unsigned()?;
     header.left_out = LeftOut {
-        inputs: cursor.unsigned()?,
-        apps: cursor.unsigned()?,
-        groups: cursor.unsigned()?,
+        inputs: cursor.fixed_u64()?,
+        columns: cursor.fixed_u64()?,
+        apps: cursor.fixed_u64()?,
+        groups: cursor.fixed_u64()?,
     };
     header.places = cursor.unsigned()?;
     header.runs = cursor.index(RUNS_MAX + 1)?;
@@ -349,7 +368,11 @@ fn header_decode(period: Period, fields: &[u8], header: &mut PeriodHeader) -> Re
         .checked_mul(period.seconds())
         .and_then(|seconds| seconds.checked_mul(1_000_000_000));
     let places_fit = header.places >> period.places() == 0;
-    if !cursor.is_empty() || nanoseconds.is_none() || !places_fit {
+    let within =
+        header.totals.iter().flatten().all(|totals| {
+            totals.seconds <= period.sum_max() && totals.elapsed_ns <= period.sum_max()
+        });
+    if !cursor.is_empty() || nanoseconds.is_none() || !places_fit || !within {
         return Err(Refusal);
     }
     totals_nested(period, &header.totals)
@@ -359,10 +382,10 @@ fn header_decode(period: Period, fields: &[u8], header: &mut PeriodHeader) -> Re
 fn totals_nested(period: Period, totals: &[Vec<SpanTotals>]) -> Result<(), Refusal> {
     let levels = period.levels();
     for pair in 0..levels.len().saturating_sub(1) {
-        let (coarse, fine) = (&totals[pair], &totals[pair + 1]);
-        let ratio = fine.len() / coarse.len().max(1);
+        let (coarse, fine) = (&totals[pair], &totals[pair.strict_add(1)]);
+        let ratio = fine.len().strict_div(coarse.len().max(1));
         for (span, coarse) in coarse.iter().enumerate() {
-            let within = &fine[span * ratio..(span + 1) * ratio];
+            let within = &fine[span.strict_mul(ratio)..span.strict_add(1).strict_mul(ratio)];
             let seconds = within
                 .iter()
                 .try_fold(0_u64, |sum, fine| sum.checked_add(fine.seconds));
@@ -408,18 +431,18 @@ pub(crate) fn details_encode(
     details: &[Detail],
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
-    let mut written = 0;
+    let mut written = 0_usize;
     for detail in details {
         values.unsigned(u64::from(detail.present))?;
-        written += 1;
+        written = written.strict_add(1);
     }
     for detail in details.iter().filter(|detail| detail.present) {
         values.unsigned(detail.partial)?;
-        written += 1;
+        written = written.strict_add(1);
     }
     for detail in details.iter().filter(|detail| detail.present) {
         values.unsigned(u64::from(detail.high.is_some()))?;
-        written += 1;
+        written = written.strict_add(1);
     }
     let mut previous = NAMED_ZERO;
     let highs = details
@@ -430,7 +453,7 @@ pub(crate) fn details_encode(
         values.signed(high.reading.value)?;
         let elapsed = high.reading.elapsed.wrapping_sub(previous.reading.elapsed);
         values.signed(elapsed.cast_signed())?;
-        values.signed(i64::from(high.name.offset) - i64::from(previous.name.offset))?;
+        values.signed(i64::from(high.name.offset).strict_sub(i64::from(previous.name.offset)))?;
         values.unsigned(u64::from(high.name.run))?;
         values.unsigned(u64::from(high.name.part))?;
         values.signed(
@@ -440,7 +463,7 @@ pub(crate) fn details_encode(
                 .cast_signed(),
         )?;
         previous = high;
-        written += 6;
+        written = written.strict_add(6);
     }
     Ok(written)
 }
@@ -512,7 +535,7 @@ impl PeriodFile {
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
             frame_index: FrameIndex::with_room(),
             frame_output: Vec::with_capacity(FRAME_RAW_BYTES_MAX),
-            ranks: Vec::with_capacity(OWNERS_MAX * spans_max),
+            ranks: Vec::with_capacity(OWNERS_MAX.strict_mul(spans_max)),
             details: Vec::with_capacity(ROW_SPANS_MAX),
         }
     }
@@ -642,11 +665,14 @@ impl PeriodFile {
         level: Level,
         code: u16,
     ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, Refusal> {
-        let (period, runs) = (self.period, self.header.runs);
-        let spans = period.spans(level);
+        let shape = Shape {
+            period: self.period,
+            level,
+            runs: self.header.runs,
+        };
+        let spans = shape.spans();
         let (entry, bytes) = self.column(source, ids::machine(level, code))?;
         let mut summaries: Vec<(u32, Vec<SeriesSummary>)> = Vec::new();
-        let shape = (period, spans, runs);
         machine_decode(
             bytes,
             &entry,
@@ -673,8 +699,11 @@ impl PeriodFile {
         code: u16,
         mut each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), Refusal> {
-        let (period, runs) = (self.period, self.header.runs);
-        let shape = (period, period.spans(level), runs);
+        let shape = Shape {
+            period: self.period,
+            level,
+            runs: self.header.runs,
+        };
         let (entry, bytes) = self.column(source, ids::machine(level, code))?;
         machine_decode(bytes, &entry, code, shape, &mut |_, _, _| {})?;
         machine_decode(bytes, &entry, code, shape, &mut each)
@@ -703,7 +732,13 @@ impl PeriodFile {
             &mut self.stored,
             &mut self.output,
         )?;
-        ranks_decode(&self.output, &entry, (owners, spans), &mut self.ranks)?;
+        let sum_max = self.period.sum_max();
+        ranks_decode(
+            &self.output,
+            &entry,
+            (owners, spans, sum_max),
+            &mut self.ranks,
+        )?;
         Ok(&self.ranks)
     }
 
@@ -768,7 +803,11 @@ impl PeriodFile {
         level: Level,
         row: usize,
     ) -> Result<Vec<Detail>, Refusal> {
-        let (period, runs) = (self.period, self.header.runs);
+        let shape = Shape {
+            period: self.period,
+            level,
+            runs: self.header.runs,
+        };
         let buffers = (
             &mut self.decompressor,
             &mut self.stored,
@@ -777,8 +816,7 @@ impl PeriodFile {
         let count = self
             .frame_index
             .frame_read(&self.columns, source, row, buffers)?;
-        let shape = (period, period.spans(level), runs);
-        let mut details = Vec::with_capacity(period.spans(level));
+        let mut details = Vec::with_capacity(shape.spans());
         detail_row_decode(
             &self.frame_output,
             (count, shape),
@@ -831,8 +869,12 @@ impl PeriodFile {
         (measure, groups): (usize, bool),
         each: &mut impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), Refusal> {
-        let (period, runs) = (self.period, self.header.runs);
-        let spans = period.spans(level);
+        let shape = Shape {
+            period: self.period,
+            level,
+            runs: self.header.runs,
+        };
+        let spans = shape.spans();
         self.ranks(source, level, (measure, groups))?;
         self.frames_index(source, level, (measure, groups))?;
         let frames = *self
@@ -855,9 +897,8 @@ impl PeriodFile {
             )?;
             let ranks = self
                 .ranks
-                .get(owner * spans..(owner + 1) * spans)
+                .get(owner.strict_mul(spans)..owner.strict_add(1).strict_mul(spans))
                 .ok_or(Refusal)?;
-            let shape = (period, spans, runs);
             let mut absent_ranked = false;
             let row = (count, shape);
             detail_row_decode(
@@ -944,15 +985,27 @@ fn groups_decode(
     }
 }
 
-/// The period, its spans at the level read, and its run count, which bound a kept reading's
-/// name.
-type Shape = (Period, usize, usize);
+/// The period, the level read and the period's run count, which bound a kept reading's name.
+#[derive(Clone, Copy)]
+struct Shape {
+    period: Period,
+    level: Level,
+    runs: usize,
+}
 
-/// Checks a kept reading's name against a period: its offset within the period and its run
-/// within the run table.
-fn name_check(name: Name, (period, _, runs): Shape) -> Result<(), Refusal> {
+impl Shape {
+    fn spans(self) -> usize {
+        self.period.spans(self.level)
+    }
+}
+
+/// Checks a kept reading's name against span `span` of a period: its offset within the span and
+/// its run within the run table.
+fn name_check(name: Name, span: usize, shape: Shape) -> Result<(), Refusal> {
     let run = usize::try_from(name.run).map_err(|_| Refusal)?;
-    if u64::from(name.offset) < period.seconds() && run < runs {
+    let offset = u64::from(name.offset);
+    let in_span = offset.strict_div(shape.level.span_seconds()) == u64_from_usize(span);
+    if offset < shape.period.seconds() && in_span && run < shape.runs {
         Ok(())
     } else {
         Err(Refusal)
@@ -968,59 +1021,81 @@ fn machine_decode(
     shape: Shape,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let kind = machine_reading(code).ok_or(Refusal)?.kind;
-    let spans = shape.1;
+    let reading = machine_reading(code).ok_or(Refusal)?;
+    let spans = shape.spans();
     let mut cursor = Cursor::new(bytes);
-    let mut read = 0;
+    let mut read = 0_usize;
     let mut last = None;
-    while !cursor.is_empty() {
+    for _instance in 0..instances_max(reading) {
+        if cursor.is_empty() {
+            break;
+        }
         let instance = cursor.unsigned_u32()?;
-        if last.is_some_and(|last| instance <= last) {
+        if last.is_some_and(|last| instance <= last) || instance >= reading.instances {
             return Err(Refusal);
         }
         last = Some(instance);
-        read += 1;
+        read = read.strict_add(1);
         for span in 0..spans {
             let (summary, values) = series_summary_decode(&mut cursor)?;
             for named in [summary.first, summary.high].into_iter().flatten() {
-                name_check(named.name, shape)?;
+                name_check(named.name, span, shape)?;
             }
-            series_summary_check(kind, &summary)?;
+            series_summary_check(reading.kind, &summary)?;
             each(instance, span, &summary);
-            read += values;
+            read = read.strict_add(values);
         }
+    }
+    if !cursor.is_empty() {
+        return Err(Refusal);
     }
     counted(read, entry)
 }
 
 /// Decodes a ranking column of `owners` owners of `spans` spans into `ranks`, which it clears
 /// first: for each owner its spans' sums and then their withheld times, so the zeros of an idle
-/// App lie together.
+/// App lie together. Each sum and withheld time lies within `sum_max`, the period's bound.
 fn ranks_decode(
     bytes: &[u8],
     entry: &Entry,
-    (owners, spans): (usize, usize),
+    (owners, spans, sum_max): (usize, usize, u64),
     ranks: &mut Vec<Rank>,
 ) -> Result<(), Refusal> {
     ranks.clear();
-    if entry.form != FORM_SIGNED {
+    if entry.form != FORM_SIGNED || owners > OWNERS_MAX || spans > ROW_SPANS_MAX {
         return Err(Refusal);
     }
-    ranks.resize(owners * spans, Rank::default());
+    ranks.resize(owners.strict_mul(spans), Rank::default());
     let mut cursor = Cursor::new(bytes);
-    for owner in ranks.chunks_mut(spans.max(1)) {
-        for rank in owner.iter_mut() {
-            rank.sum = cursor.signed()?;
-        }
-        for rank in owner.iter_mut() {
-            rank.withheld = cursor.unsigned()?;
-        }
-    }
-    if !cursor.is_empty() {
+    let decoded = ranks_fill(&mut cursor, spans, sum_max, ranks);
+    if decoded.is_err() || !cursor.is_empty() {
         ranks.clear();
         return Err(Refusal);
     }
-    counted(owners * spans * 2, entry)
+    counted(owners.strict_mul(spans).strict_mul(2), entry)
+}
+
+fn ranks_fill(
+    cursor: &mut Cursor<'_>,
+    spans: usize,
+    sum_max: u64,
+    ranks: &mut [Rank],
+) -> Result<(), Refusal> {
+    for owner in ranks.chunks_mut(spans.max(1)) {
+        for rank in owner.iter_mut() {
+            rank.sum = cursor.signed()?;
+            if rank.sum.unsigned_abs() > sum_max {
+                return Err(Refusal);
+            }
+        }
+        for rank in owner.iter_mut() {
+            rank.withheld = cursor.unsigned()?;
+            if rank.withheld > sum_max {
+                return Err(Refusal);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decodes one frames row of `count` values, as `details_encode` writes it, and hands `each`
@@ -1031,29 +1106,36 @@ fn detail_row_decode(
     details: &mut Vec<Detail>,
     each: &mut impl FnMut(usize, &Detail),
 ) -> Result<(), Refusal> {
-    let spans = shape.1;
+    let spans = shape.spans();
     if spans > ROW_SPANS_MAX {
         return Err(Refusal);
     }
     details.clear();
     details.resize(spans, Detail::default());
     let mut cursor = Cursor::new(bytes);
-    let mut read = 0;
+    let mut read = 0_usize;
     for detail in details.iter_mut() {
         detail.present = flag(cursor.unsigned()?)?;
-        read += 1;
+        read = read.strict_add(1);
     }
     for detail in details.iter_mut().filter(|detail| detail.present) {
         detail.partial = cursor.unsigned()?;
-        read += 1;
+        if detail.partial > shape.period.sum_max() {
+            return Err(Refusal);
+        }
+        read = read.strict_add(1);
     }
     for detail in details.iter_mut().filter(|detail| detail.present) {
         // A highest to come, which the loop below reads.
         detail.high = flag(cursor.unsigned()?)?.then_some(NAMED_ZERO);
-        read += 1;
+        read = read.strict_add(1);
     }
     let mut previous = NAMED_ZERO;
-    for detail in details.iter_mut().filter(|detail| detail.high.is_some()) {
+    for (span, detail) in details
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, detail)| detail.high.is_some())
+    {
         let value = cursor.signed()?;
         let elapsed = previous
             .reading
@@ -1074,10 +1156,10 @@ fn detail_row_decode(
                     .wrapping_add(cursor.signed()?.cast_unsigned()),
             },
         };
-        name_check(high.name, shape)?;
+        name_check(high.name, span, shape)?;
         detail.high = Some(high);
         previous = high;
-        read += 6;
+        read = read.strict_add(6);
     }
     if !cursor.is_empty() || read != count {
         return Err(Refusal);
@@ -1107,6 +1189,6 @@ pub(crate) fn table_name_encode(
         return Err(Refusal);
     }
     values.unsigned(first)?;
-    values.unsigned(u64::try_from(name.len()).map_err(|_| Refusal)?)?;
+    values.unsigned(u64_from_usize(name.len()))?;
     values.bytes(name)
 }

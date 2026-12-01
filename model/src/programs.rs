@@ -11,7 +11,8 @@ pub struct Program<'bytes> {
 
 impl<'bytes> Program<'bytes> {
     /// The App the program belongs to: its bundle, or its executable's name outside one.
-    fn key(self) -> AppKey<'bytes> {
+    #[must_use]
+    pub fn key(self) -> AppKey<'bytes> {
         match self.app_path {
             Some(path) => AppKey::Bundle(path),
             None => AppKey::Executable(self.executable_name),

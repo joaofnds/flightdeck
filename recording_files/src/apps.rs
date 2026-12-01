@@ -6,7 +6,10 @@
 use std::cmp::Ordering;
 use std::ops::Range;
 
+use model::programs::{AppKey, Program};
+
 use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX};
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::open_file::{DecodedFile, FileProgram};
 
 #[cfg(test)]
@@ -89,26 +92,28 @@ impl AppGrouping {
     pub fn group(&mut self, file: &DecodedFile) {
         let text = &file.program_text;
         self.order.clear();
-        self.order.extend((0..file.programs.len()).map(narrow));
+        self.order
+            .extend((0..file.programs.len()).map(u32_from_usize));
         self.order.sort_unstable_by(|left, right| {
             app_order(
                 text,
-                &file.programs[wide(*left)],
-                &file.programs[wide(*right)],
+                &file.programs[usize_from_u32(*left)],
+                &file.programs[usize_from_u32(*right)],
             )
         });
         self.apps.clear();
         self.program_app.clear();
         self.program_app.resize(file.programs.len(), 0);
         for &program in &self.order {
-            let entry = app_entry(&file.programs[wide(program)]);
+            let entry = app_entry(text, &file.programs[usize_from_u32(program)]);
             let same = self.apps.last().is_some_and(|last| {
                 last.kind == entry.kind && slice(text, &last.key) == slice(text, &entry.key)
             });
             if !same {
                 self.apps.push(entry);
             }
-            self.program_app[wide(program)] = narrow(self.apps.len() - 1);
+            self.program_app[usize_from_u32(program)] =
+                u32_from_usize(self.apps.len().strict_sub(1));
         }
         let ungrouped = file
             .processes
@@ -129,10 +134,12 @@ impl AppGrouping {
         let text = &file.program_text;
         let program_app = &self.program_app;
         self.order.sort_unstable_by(|left, right| {
-            let (left_program, right_program) =
-                (&file.programs[wide(*left)], &file.programs[wide(*right)]);
-            program_app[wide(*left)]
-                .cmp(&program_app[wide(*right)])
+            let (left_program, right_program) = (
+                &file.programs[usize_from_u32(*left)],
+                &file.programs[usize_from_u32(*right)],
+            );
+            program_app[usize_from_u32(*left)]
+                .cmp(&program_app[usize_from_u32(*right)])
                 .then_with(|| {
                     slice(text, &left_program.executable_name)
                         .cmp(slice(text, &right_program.executable_name))
@@ -142,15 +149,18 @@ impl AppGrouping {
         self.program_group.clear();
         self.program_group.resize(file.programs.len(), 0);
         for &program in &self.order {
-            let app = self.program_app[wide(program)];
-            let name = file.programs[wide(program)].executable_name.clone();
+            let app = self.program_app[usize_from_u32(program)];
+            let name = file.programs[usize_from_u32(program)]
+                .executable_name
+                .clone();
             let same = self.groups.last().is_some_and(|last| {
                 last.app == app && slice(text, &last.name) == slice(text, &name)
             });
             if !same {
                 self.groups.push(GroupEntry { app, name });
             }
-            self.program_group[wide(program)] = narrow(self.groups.len() - 1);
+            self.program_group[usize_from_u32(program)] =
+                u32_from_usize(self.groups.len().strict_sub(1));
         }
         if self
             .apps
@@ -158,21 +168,23 @@ impl AppGrouping {
             .is_some_and(|app| app.kind == KeyKind::Ungrouped)
         {
             self.groups.push(GroupEntry {
-                app: narrow(self.apps.len() - 1),
+                app: u32_from_usize(self.apps.len().strict_sub(1)),
                 name: UNGROUPED,
             });
         }
     }
 
     fn group_processes(&mut self, file: &DecodedFile) {
-        let ungrouped_app = narrow(self.apps.len().saturating_sub(1));
-        let ungrouped_group = narrow(self.groups.len().saturating_sub(1));
+        let ungrouped_app = u32_from_usize(self.apps.len().saturating_sub(1));
+        let ungrouped_group = u32_from_usize(self.groups.len().saturating_sub(1));
         self.process_app.clear();
         self.process_group.clear();
         for process in &file.processes {
             if let Some(program) = process.program {
-                self.process_app.push(self.program_app[wide(program)]);
-                self.process_group.push(self.program_group[wide(program)]);
+                self.process_app
+                    .push(self.program_app[usize_from_u32(program)]);
+                self.process_group
+                    .push(self.program_group[usize_from_u32(program)]);
             } else {
                 self.process_app.push(ungrouped_app);
                 self.process_group.push(ungrouped_group);
@@ -187,35 +199,40 @@ impl Default for AppGrouping {
     }
 }
 
-fn app_entry(program: &FileProgram) -> AppEntry {
-    match &program.app_path {
-        Some(path) => AppEntry {
+/// The program `program` names in the file's program text, as the App rule takes it.
+fn program_of<'text>(text: &'text [u8], program: &FileProgram) -> Program<'text> {
+    Program {
+        executable_name: slice(text, &program.executable_name),
+        app_path: program.app_path.as_ref().map(|path| slice(text, path)),
+    }
+}
+
+/// The App of `program`, by the App rule of `model/src/programs.rs`, its key the range of the
+/// file's program text the rule takes.
+fn app_entry(text: &[u8], program: &FileProgram) -> AppEntry {
+    match (program_of(text, program).key(), &program.app_path) {
+        (AppKey::Bundle(_), Some(path)) => AppEntry {
             kind: KeyKind::Bundle,
             key: path.clone(),
         },
-        None => AppEntry {
+        (AppKey::Bundle(_), None) => {
+            unreachable!("the App rule names a bundle only where it has one")
+        }
+        (AppKey::Executable(_), _) => AppEntry {
             kind: KeyKind::Executable,
             key: program.executable_name.clone(),
         },
     }
 }
 
+/// The order of two programs' Apps, the order of their keys under the App rule.
 fn app_order(text: &[u8], left: &FileProgram, right: &FileProgram) -> Ordering {
-    let (left, right) = (app_entry(left), app_entry(right));
-    left.kind
-        .cmp(&right.kind)
-        .then_with(|| slice(text, &left.key).cmp(slice(text, &right.key)))
+    program_of(text, left)
+        .key()
+        .cmp(&program_of(text, right).key())
 }
 
 #[must_use]
 pub fn slice<'text>(text: &'text [u8], range: &Range<u32>) -> &'text [u8] {
-    &text[wide(range.start)..wide(range.end)]
-}
-
-fn wide(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
-fn narrow(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+    &text[usize_from_u32(range.start)..usize_from_u32(range.end)]
 }

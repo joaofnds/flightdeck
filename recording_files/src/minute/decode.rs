@@ -9,10 +9,12 @@
 use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
 use crate::Refusal;
 use crate::apps::KeyKind;
-use crate::bounds::{COLUMN_BYTES_MAX, FACTS_BYTES_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX};
+use crate::bounds::{
+    COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX,
+};
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
-use crate::machine::machine_reading;
+use crate::machine::{instances_max, machine_reading};
 use crate::read_at::ReadAt;
 use crate::summary::{
     AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
@@ -263,24 +265,30 @@ fn machine_decode(
     (code, seconds): (u16, usize),
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let kind = machine_reading(code).ok_or(Refusal)?.kind;
+    let reading = machine_reading(code).ok_or(Refusal)?;
     let mut cursor = Cursor::new(bytes);
-    let mut read = 0;
+    let mut read = 0_usize;
     let mut last = None;
-    while !cursor.is_empty() {
+    for _instance in 0..instances_max(reading) {
+        if cursor.is_empty() {
+            break;
+        }
         let instance = cursor.unsigned_u32()?;
-        if last.is_some_and(|last| instance <= last) {
+        if last.is_some_and(|last| instance <= last) || instance >= reading.instances {
             return Err(Refusal);
         }
         last = Some(instance);
-        read += 1;
+        read = read.strict_add(1);
         for span in 0..SPANS {
             let (summary, count) = series_summary_decode(&mut cursor)?;
-            summary_check(&summary, seconds)?;
-            series_summary_check(kind, &summary)?;
+            summary_check(&summary, span, seconds)?;
+            series_summary_check(reading.kind, &summary)?;
             each(instance, span, &summary);
-            read += count;
+            read = read.strict_add(count);
         }
+    }
+    if !cursor.is_empty() {
+        return Err(Refusal);
     }
     values_counted(read, entry)
 }
@@ -297,19 +305,20 @@ fn owners_decode(
         return Err(Refusal);
     }
     let mut cursor = Cursor::new(bytes);
-    let mut read = 0;
+    let mut read = 0_usize;
     for owner in 0..owners {
         for span in 0..SPANS {
-            read += 1;
+            read = read.strict_add(1);
             match cursor.unsigned()? {
                 0 => {}
                 1 => {
                     let (summary, count) = app_summary_decode(&mut cursor)?;
+                    summary.check(MINUTE_SUM_MAX)?;
                     if let Some(high) = summary.high {
-                        name_check(high.name, seconds)?;
+                        name_check(high.name, span, seconds)?;
                     }
                     each(owner, span, &summary);
-                    read += count;
+                    read = read.strict_add(count);
                 }
                 _ => return Err(Refusal),
             }
@@ -391,17 +400,18 @@ fn values_counted(read: usize, entry: &Entry) -> Result<(), Refusal> {
     }
 }
 
-fn summary_check(summary: &SeriesSummary, seconds: usize) -> Result<(), Refusal> {
+fn summary_check(summary: &SeriesSummary, span: usize, seconds: usize) -> Result<(), Refusal> {
     for named in [summary.first, summary.high].into_iter().flatten() {
-        name_check(named.name, seconds)?;
+        name_check(named.name, span, seconds)?;
     }
     Ok(())
 }
 
-/// Checks a kept reading's name against a minute: its offset within the minute and its run the
-/// file's own.
-fn name_check(name: Name, seconds: usize) -> Result<(), Refusal> {
-    if name.offset < 60 && name.run == 0 && seconds > 0 {
+/// Checks a kept reading's name against a ten-second span of a minute: its offset within the
+/// span and its run the file's own.
+fn name_check(name: Name, span: usize, seconds: usize) -> Result<(), Refusal> {
+    let in_span = usize::try_from(name.offset / 10) == Ok(span);
+    if name.offset < 60 && in_span && name.run == 0 && seconds > 0 {
         Ok(())
     } else {
         Err(Refusal)
@@ -430,8 +440,21 @@ fn header_decode(fields: &[u8], header: &mut MinuteHeader) -> Result<(), Refusal
     if !cursor.is_empty() || seconds == 0 || spans[SPANS].seconds != seconds_count {
         return Err(Refusal);
     }
-    let in_spans: u64 = spans[..SPANS].iter().map(|span| span.seconds).sum();
-    if in_spans != spans[SPANS].seconds || wall_minute.checked_mul(60_000_000_000).is_none() {
+    let within = spans
+        .iter()
+        .all(|span| span.seconds <= seconds_count && span.elapsed_ns <= MINUTE_SUM_MAX);
+    if !within || wall_minute.checked_mul(60_000_000_000).is_none() {
+        return Err(Refusal);
+    }
+    let in_spans = spans[..SPANS]
+        .iter()
+        .try_fold(SpanTotals::default(), |sum, span| {
+            Some(SpanTotals {
+                seconds: sum.seconds.checked_add(span.seconds)?,
+                elapsed_ns: sum.elapsed_ns.checked_add(span.elapsed_ns)?,
+            })
+        });
+    if in_spans != Some(spans[SPANS]) {
         return Err(Refusal);
     }
     header.run = run;

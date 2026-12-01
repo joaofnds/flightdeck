@@ -19,10 +19,38 @@ pub struct MachineReading {
     pub code: u16,
     pub name: &'static str,
     pub kind: Kind,
+    /// The bound its instances lie under: one for a reading of the whole Mac, and the format's
+    /// bound of CPUs, interfaces, frequency states, disks or fans for one of each
+    /// (docs/recording-format.md, Bounds and what the writer does at each).
+    pub instances: u32,
 }
 
+/// The most CPUs and cores, network interfaces, frequency states of a core or the GPU, physical
+/// disks and fans a file names.
+pub const CPUS_MAX: u32 = 1_024;
+pub const INTERFACES_MAX: u32 = 1_024;
+pub const STATES_MAX: u32 = 64;
+pub const DISKS_MAX: u32 = 16;
+pub const FANS_MAX: u32 = 10;
+/// The stride of a core's frequency states in a core state's instance, core times 256 plus
+/// state.
+pub const CORE_STATE_STRIDE: u32 = 256;
+
+const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
+
+/// A reading of the whole Mac, with one instance.
 const fn reading(code: u16, name: &'static str, kind: Kind) -> MachineReading {
-    MachineReading { code, name, kind }
+    readings(code, name, kind, 1)
+}
+
+/// A reading of each of `instances` CPUs, interfaces, states, disks or fans.
+const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> MachineReading {
+    MachineReading {
+        code,
+        name,
+        kind,
+        instances,
+    }
 }
 
 use Kind::{Counter, Float, Gauge};
@@ -56,20 +84,25 @@ pub const MACHINE_READINGS: [MachineReading; 66] = [
     reading(26, "memory_compressions", Counter),
     reading(27, "memory_decompressions", Counter),
     reading(28, "memory_pressure", Gauge),
-    reading(30, "cpu_user_ticks", Counter),
-    reading(31, "cpu_system_ticks", Counter),
-    reading(32, "cpu_nice_ticks", Counter),
-    reading(33, "cpu_idle_ticks", Counter),
-    reading(40, "interface_received_bytes", Counter),
-    reading(41, "interface_sent_bytes", Counter),
-    reading(42, "interface_received_packets", Counter),
-    reading(43, "interface_sent_packets", Counter),
-    reading(44, "interface_receive_errors", Counter),
-    reading(45, "interface_send_errors", Counter),
-    reading(46, "interface_receive_drops", Counter),
-    reading(50, "gpu_state_active_ns", Counter),
-    reading(51, "core_state_active_ns", Counter),
-    reading(55, "fan_rpm", Float),
+    readings(30, "cpu_user_ticks", Counter, CPUS_MAX),
+    readings(31, "cpu_system_ticks", Counter, CPUS_MAX),
+    readings(32, "cpu_nice_ticks", Counter, CPUS_MAX),
+    readings(33, "cpu_idle_ticks", Counter, CPUS_MAX),
+    readings(40, "interface_received_bytes", Counter, INTERFACES_MAX),
+    readings(41, "interface_sent_bytes", Counter, INTERFACES_MAX),
+    readings(42, "interface_received_packets", Counter, INTERFACES_MAX),
+    readings(43, "interface_sent_packets", Counter, INTERFACES_MAX),
+    readings(44, "interface_receive_errors", Counter, INTERFACES_MAX),
+    readings(45, "interface_send_errors", Counter, INTERFACES_MAX),
+    readings(46, "interface_receive_drops", Counter, INTERFACES_MAX),
+    readings(50, "gpu_state_active_ns", Counter, STATES_MAX),
+    readings(
+        51,
+        "core_state_active_ns",
+        Counter,
+        CPUS_MAX * CORE_STATE_STRIDE,
+    ),
+    readings(55, "fan_rpm", Float, FANS_MAX),
     reading(60, "battery_charge_current", Gauge),
     reading(61, "battery_charge_maximum", Gauge),
     reading(62, "battery_full_charge_capacity", Gauge),
@@ -80,12 +113,12 @@ pub const MACHINE_READINGS: [MachineReading; 66] = [
     reading(67, "battery_voltage_mv", Gauge),
     reading(68, "battery_current_ma", Gauge),
     reading(69, "battery_adapter_watts", Gauge),
-    reading(80, "disk_read_bytes", Counter),
-    reading(81, "disk_written_bytes", Counter),
-    reading(82, "disk_reads", Counter),
-    reading(83, "disk_writes", Counter),
-    reading(84, "disk_read_ns", Counter),
-    reading(85, "disk_write_ns", Counter),
+    readings(80, "disk_read_bytes", Counter, DISKS_MAX),
+    readings(81, "disk_written_bytes", Counter, DISKS_MAX),
+    readings(82, "disk_reads", Counter, DISKS_MAX),
+    readings(83, "disk_writes", Counter, DISKS_MAX),
+    readings(84, "disk_read_ns", Counter, DISKS_MAX),
+    readings(85, "disk_write_ns", Counter, DISKS_MAX),
     reading(90, "load_average_1", Float),
     reading(91, "load_average_5", Float),
     reading(92, "load_average_15", Float),
@@ -107,6 +140,13 @@ const _: () = {
         index += 1;
     }
 };
+
+/// The most instances of reading `reading` a file holds: its instance bound, within the most
+/// whole-Mac series a file names.
+#[must_use]
+pub fn instances_max(reading: &MachineReading) -> usize {
+    crate::convert::usize_from_u32(reading.instances).min(crate::bounds::MACHINE_SERIES_MAX)
+}
 
 /// The reading of `code`, none for a code this build does not know.
 #[must_use]

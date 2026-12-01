@@ -16,6 +16,7 @@ use crate::bounds::{
     RECORD_LENGTH_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::compression::Decompressor;
+use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -193,7 +194,7 @@ impl DecodedFile {
         self.coalition_rows.truncate(lengths.coalition_rows);
         self.events.truncate(lengths.events);
         while let Some((process, gauges)) = self.gauges_since_mark.pop() {
-            self.gauges[index(process)] = gauges;
+            self.gauges[usize_from_u32(process)] = gauges;
         }
     }
 }
@@ -229,14 +230,6 @@ fn push<T>(list: &mut Vec<T>, item: T, bound: usize) -> Result<(), Refusal> {
     } else {
         Err(Refusal)
     }
-}
-
-fn index(number: u32) -> usize {
-    usize::try_from(number).unwrap_or(usize::MAX)
-}
-
-fn number(length: usize) -> u32 {
-    u32::try_from(length).unwrap_or(u32::MAX)
 }
 
 /// Reads open files through buffers it takes once.
@@ -286,7 +279,10 @@ impl OpenFileReader {
             let Ok((kind, piece, raw)) = self.record_read(source, offset, length) else {
                 break;
             };
-            offset += u64::try_from(RECORD_HEAD_BYTES + self.record_length()).unwrap_or(u64::MAX);
+            // A record that read is within the file, so its end is too.
+            offset = offset.strict_add(u64_from_usize(
+                RECORD_HEAD_BYTES.strict_add(self.record_length()),
+            ));
             let read = if record == 0 {
                 self.header_read(kind, raw, file)
             } else {
@@ -349,7 +345,7 @@ impl OpenFileReader {
         ];
         let crc = u32::from_le_bytes(fields);
         let end = offset
-            .checked_add(u64::try_from(RECORD_HEAD_BYTES + body).map_err(|_| Refusal)?)
+            .checked_add(u64_from_usize(RECORD_HEAD_BYTES.strict_add(body)))
             .ok_or(Refusal)?;
         if body <= RECORD_FIELDS_BYTES || body > RECORD_LENGTH_MAX {
             return Err(Refusal);
@@ -357,9 +353,9 @@ impl OpenFileReader {
         if end > length {
             return Err(Refusal);
         }
-        let stored = &mut self.record[RECORD_HEAD_BYTES..RECORD_HEAD_BYTES + body];
+        let stored = &mut self.record[RECORD_HEAD_BYTES..RECORD_HEAD_BYTES.strict_add(body)];
         source
-            .read_exact_at(stored, offset + 8)
+            .read_exact_at(stored, offset.checked_add(8).ok_or(Refusal)?)
             .map_err(|_| Refusal)?;
         if crc32c(stored) != crc {
             return Err(Refusal);
@@ -423,7 +419,7 @@ impl OpenFileReader {
         if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != state.next_piece {
             return Err(Refusal);
         }
-        state.next_piece += 1;
+        state.next_piece = state.next_piece.strict_add(1);
         let mut cursor = Cursor::new(&self.piece[..raw]);
         for _item in 0..raw {
             if cursor.is_empty() {
@@ -486,10 +482,10 @@ fn tick_read(
             elapsed_ns,
             sources,
         },
-        machine: number(lengths.machine)..number(lengths.machine),
-        processes: number(lengths.process_rows)..number(lengths.process_rows),
-        coalitions: number(lengths.coalition_rows)..number(lengths.coalition_rows),
-        events: number(lengths.events)..number(lengths.events),
+        machine: u32_from_usize(lengths.machine)..u32_from_usize(lengths.machine),
+        processes: u32_from_usize(lengths.process_rows)..u32_from_usize(lengths.process_rows),
+        coalitions: u32_from_usize(lengths.coalition_rows)..u32_from_usize(lengths.coalition_rows),
+        events: u32_from_usize(lengths.events)..u32_from_usize(lengths.events),
     };
     push(&mut file.seconds, second, SECONDS_MAX)
 }
@@ -504,7 +500,8 @@ fn second_end(file: &mut DecodedFile, state: &SecondState) -> Result<(), Refusal
     let Some(second) = file.seconds.last_mut() else {
         return Err(Refusal);
     };
-    let within = |start: u32, end: usize, bound: usize| end - index(start) <= bound;
+    let within =
+        |start: u32, end: usize, bound: usize| end.strict_sub(usize_from_u32(start)) <= bound;
     if !within(
         second.machine.start,
         lengths.machine,
@@ -521,10 +518,10 @@ fn second_end(file: &mut DecodedFile, state: &SecondState) -> Result<(), Refusal
     {
         return Err(Refusal);
     }
-    second.machine.end = number(lengths.machine);
-    second.processes.end = number(lengths.process_rows);
-    second.coalitions.end = number(lengths.coalition_rows);
-    second.events.end = number(lengths.events);
+    second.machine.end = u32_from_usize(lengths.machine);
+    second.processes.end = u32_from_usize(lengths.process_rows);
+    second.coalitions.end = u32_from_usize(lengths.coalition_rows);
+    second.events.end = u32_from_usize(lengths.events);
     Ok(())
 }
 
@@ -538,23 +535,23 @@ fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result
                 unique_id: cursor.unsigned()?,
                 pid_version: cursor.signed_i32()?,
             };
-            let program = match cursor.index(file.programs.len() + 1)? {
+            let program = match cursor.index(file.programs.len().strict_add(1))? {
                 0 => None,
-                reference => Some(number(reference - 1)),
+                reference => Some(u32_from_usize(reference.strict_sub(1))),
             };
-            let process = number(file.processes.len());
+            let process = u32_from_usize(file.processes.len());
             push(
                 &mut file.processes,
                 FileProcess { identity, program },
                 PROCESS_ROWS_MAX,
             )?;
-            let prior = file.gauges[index(process)];
+            let prior = file.gauges[usize_from_u32(process)];
             push(
                 &mut file.gauges_since_mark,
                 (process, prior),
                 GAUGE_UNDO_MAX,
             )?;
-            file.gauges[index(process)] = Gauges::default();
+            file.gauges[usize_from_u32(process)] = Gauges::default();
             Ok(())
         }
         ITEM_COALITION => {
@@ -580,7 +577,7 @@ fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result
         }
         ITEM_PROCESS_ROW => process_row_read(cursor, file),
         ITEM_COALITION_ROW => {
-            let coalition = number(cursor.index(file.coalitions.len())?);
+            let coalition = u32_from_usize(cursor.index(file.coalitions.len())?);
             let (usage, _attribution) =
                 usage_read::<COALITION_READINGS>(cursor, COALITION_READINGS)?;
             let row = DecodedCoalition { coalition, usage };
@@ -590,7 +587,7 @@ fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result
             let event = DecodedEvent {
                 number: cursor.unsigned()?,
                 kind: cursor.byte()?,
-                process: number(cursor.index(file.processes.len())?),
+                process: u32_from_usize(cursor.index(file.processes.len())?),
                 coalition: cursor.unsigned()?,
                 noticed: cursor.byte()?,
             };
@@ -619,12 +616,12 @@ fn program_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), R
 }
 
 fn process_row_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
-    let process = number(cursor.index(file.processes.len())?);
+    let process = u32_from_usize(cursor.index(file.processes.len())?);
     let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
-    let prior = file.gauges[index(process)];
+    let prior = file.gauges[usize_from_u32(process)];
     let mut next = prior;
     for gauge in 0..PROCESS_GAUGES {
-        let reading = PROCESS_GAUGE_FIRST + gauge;
+        let reading = PROCESS_GAUGE_FIRST.strict_add(gauge);
         if usage.has(reading) {
             if prior.known & (1 << gauge) != 0 {
                 let value = prior.values[gauge].checked_add(usage.values[reading]);
@@ -639,7 +636,7 @@ fn process_row_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(
         (process, prior),
         GAUGE_UNDO_MAX,
     )?;
-    file.gauges[index(process)] = next;
+    file.gauges[usize_from_u32(process)] = next;
     let row = DecodedProcess {
         process,
         usage,
@@ -658,7 +655,7 @@ fn usage_read<const READINGS: usize>(
         return Err(Refusal);
     }
     let attribution = Attribution::from_code(state & STATE_ATTRIBUTION).ok_or(Refusal)?;
-    let all = (1_u32 << READINGS) - 1;
+    let all = (1_u32 << READINGS).strict_sub(1);
     let mut usage = Usage::read([0; READINGS]);
     if state & STATE_IDLE != 0 {
         return Ok((usage, attribution));
@@ -698,9 +695,9 @@ fn name_read(
 ) -> Result<Range<u32>, Refusal> {
     let length = cursor.index(NAME_BYTES_MAX + 1)?;
     let start = text.len();
-    if start + length > text_max {
+    if start.strict_add(length) > text_max {
         return Err(Refusal);
     }
     text.extend_from_slice(cursor.take(length)?);
-    Ok(number(start)..number(text.len()))
+    Ok(u32_from_usize(start)..u32_from_usize(text.len()))
 }

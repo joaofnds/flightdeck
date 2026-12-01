@@ -69,18 +69,22 @@ fn two_runs_merge_to_the_same_summary_in_either_order() {
             known,
             unknown: 0,
         };
-        first.add(
-            Kind::Counter,
-            one,
-            Some(1_000),
-            name(u32::try_from(offset).unwrap(), 0),
-        );
-        second.add(
-            Kind::Counter,
-            one,
-            Some(500),
-            name(u32::try_from(offset).unwrap(), 1),
-        );
+        first
+            .add(
+                Kind::Counter,
+                one,
+                Some(1_000),
+                name(u32::try_from(offset).unwrap(), 0),
+            )
+            .unwrap();
+        second
+            .add(
+                Kind::Counter,
+                one,
+                Some(500),
+                name(u32::try_from(offset).unwrap(), 1),
+            )
+            .unwrap();
     }
 
     let mut forward = first;
@@ -110,8 +114,12 @@ fn a_second_whose_members_are_all_withheld_counts_as_withheld_time() {
         unknown: 0,
     };
 
-    summary.add(Kind::Counter, withheld, Some(1_000), name(0, 0));
-    summary.add(Kind::Counter, read, Some(1_000), name(1, 0));
+    summary
+        .add(Kind::Counter, withheld, Some(1_000), name(0, 0))
+        .unwrap();
+    summary
+        .add(Kind::Counter, read, Some(1_000), name(1, 0))
+        .unwrap();
 
     assert_eq!(
         (summary.sum, summary.withheld, summary.partial),

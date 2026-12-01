@@ -21,6 +21,9 @@ use crate::Refusal;
 use crate::apps::KeyKind;
 use crate::bounds::{MACHINE_SERIES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, WriteAt};
+use crate::convert::{
+    u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64,
+};
 use crate::frames::FramesWriter;
 use crate::level::Level;
 use crate::machine::{Kind, MACHINE_READINGS, machine_reading};
@@ -52,12 +55,15 @@ pub trait Input {
     const RUNS_MAX: usize;
     const OWNERS_MAX: usize;
 
-    /// A reader with room for any input of a file of `output`.
-    fn with_room(output: Period) -> Self;
+    /// A reader with room for any input of a file of `OUTPUT`.
+    fn with_room() -> Self;
     fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal>;
     /// Its start: its wall minute, or wall hour.
     fn start(&self) -> u64;
     fn stamp(&self) -> u64;
+    /// What tells it from another input of its place: a minute file's run and part, none for
+    /// an hour file, of which a day takes one an hour.
+    fn identity(&self) -> ([u8; 16], u32);
     fn runs_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
@@ -97,9 +103,8 @@ impl Input for MinuteFile {
     const RUNS_MAX: usize = 1;
     const OWNERS_MAX: usize = PROGRAMS_MAX + 1;
 
-    fn with_room(output: Period) -> Self {
-        assert_eq!(output, Period::Hour);
-        Self::with_room()
+    fn with_room() -> Self {
+        MinuteFile::with_room()
     }
 
     fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
@@ -112,6 +117,10 @@ impl Input for MinuteFile {
 
     fn stamp(&self) -> u64 {
         self.header.stamp
+    }
+
+    fn identity(&self) -> ([u8; 16], u32) {
+        (self.header.run, self.header.part)
     }
 
     fn runs_each<S: ReadAt + ?Sized>(
@@ -173,9 +182,8 @@ impl Input for PeriodFile {
     const RUNS_MAX: usize = RUNS_MAX;
     const OWNERS_MAX: usize = OWNERS_MAX;
 
-    fn with_room(output: Period) -> Self {
-        assert_eq!(output, Period::Day);
-        Self::with_room(Period::Hour)
+    fn with_room() -> Self {
+        PeriodFile::with_room(Period::Hour)
     }
 
     fn reread<S: ReadAt + ?Sized>(&mut self, source: &S) -> Result<(), Refusal> {
@@ -188,6 +196,10 @@ impl Input for PeriodFile {
 
     fn stamp(&self) -> u64 {
         self.header.stamp
+    }
+
+    fn identity(&self) -> ([u8; 16], u32) {
+        ([0; 16], 0)
     }
 
     fn runs_each<S: ReadAt + ?Sized>(
@@ -260,6 +272,7 @@ impl Input for PeriodFile {
 struct Kept {
     source: usize,
     place: usize,
+    identity: ([u8; 16], u32),
     stamp: u64,
     live: bool,
     runs: Range<usize>,
@@ -287,7 +300,9 @@ pub struct PeriodBuilder<I: Input> {
     group_map: Vec<u32>,
     apps: KeyUnion,
     groups: KeyUnion,
-    input_apps: Vec<(KeyKind, Range<u32>)>,
+    /// The current input's Apps, each with its key's range of `input_text`, none where the
+    /// union left the App out.
+    input_apps: Vec<(KeyKind, Option<Range<u32>>)>,
     input_text: Vec<u8>,
     scores: Vec<[i64; 4]>,
     order: Vec<u32>,
@@ -295,9 +310,13 @@ pub struct PeriodBuilder<I: Input> {
     totals: Vec<Vec<SpanTotals>>,
     codes: Vec<u16>,
     instances: Vec<u32>,
+    /// Which kept inputs' column of the reading being written passed its checks.
+    instances_read: Vec<bool>,
     series: Vec<SeriesSummary>,
     owners: Vec<OwnerSpan>,
     details: Vec<Detail>,
+    /// The columns of kept inputs that failed their checks while the build wrote the period's.
+    columns_failed: u64,
 }
 
 /// Builds hour files from minute files.
@@ -337,19 +356,19 @@ impl<I: Input> PeriodBuilder<I> {
             .map(|&level| period.spans(level))
             .max()
             .unwrap_or(0);
-        let maps = inputs * I::OWNERS_MAX;
+        let maps = inputs.strict_mul(I::OWNERS_MAX);
         Self {
             period,
-            input: I::with_room(period),
+            input: I::with_room(),
             writer: ColumnFileWriter::new(3),
             frames: FramesWriter::new(),
             runs: Vec::with_capacity(RUNS_MAX),
             kept: Vec::with_capacity(inputs),
-            run_map: Vec::with_capacity(inputs * I::RUNS_MAX),
+            run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
             app_map: Vec::with_capacity(maps),
             group_map: Vec::with_capacity(maps),
             apps: KeyUnion::new(UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX),
-            groups: KeyUnion::new(UNION_KEYS_MAX, 2 * UNION_TEXT_BYTES_MAX),
+            groups: KeyUnion::new(UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX.strict_mul(2)),
             input_apps: Vec::with_capacity(I::OWNERS_MAX),
             input_text: Vec::with_capacity(INPUT_TEXT_BYTES_MAX),
             scores: Vec::with_capacity(UNION_KEYS_MAX),
@@ -362,9 +381,11 @@ impl<I: Input> PeriodBuilder<I> {
                 .collect(),
             codes: Vec::with_capacity(MACHINE_READINGS.len()),
             instances: Vec::with_capacity(MACHINE_SERIES_MAX),
-            series: Vec::with_capacity(CHUNK_INSTANCES * spans),
-            owners: Vec::with_capacity(CHUNK_OWNERS * spans),
+            instances_read: Vec::with_capacity(inputs),
+            series: Vec::with_capacity(CHUNK_INSTANCES.strict_mul(spans)),
+            owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
             details: Vec::with_capacity(spans),
+            columns_failed: 0,
         }
     }
 
@@ -381,13 +402,22 @@ impl<I: Input> PeriodBuilder<I> {
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         let mut left_out = LeftOut::default();
         self.inputs_choose(sources, start, &mut left_out);
+        self.runs_merge(sources, &mut left_out);
         let places = self.inputs_read(sources, &mut left_out);
-        self.keys_merge(sources);
+        left_out.columns = self.keys_merge(sources);
         self.keys_map(sources);
         left_out.apps = self.apps.left_out;
         left_out.groups = self.groups.left_out;
         self.keys_cut(sources, &mut left_out);
-        let header = HeaderParts {
+        let levels = self.period.levels().len();
+        let column_count = levels
+            .strict_mul(
+                self.codes
+                    .len()
+                    .strict_add(MEASURES.len().strict_mul(2 * 3)),
+            )
+            .strict_add(3);
+        let fields = HeaderParts {
             start,
             stamp,
             left_out,
@@ -397,12 +427,11 @@ impl<I: Input> PeriodBuilder<I> {
             groups: self.groups.len(),
             totals: &self.totals,
         };
-        let levels = self.period.levels().len();
-        let column_count = 3 + levels * (self.codes.len() + 2 * MEASURES.len() * 3);
         self.writer
-            .begin(column_count, |fields| header_encode(&header, fields))
+            .begin(column_count, |writer| header_encode(&fields, writer))
             .map_err(refused)?;
         self.tables_write(out)?;
+        self.columns_failed = 0;
         for &level in self.period.levels() {
             for index in 0..self.codes.len() {
                 let code = self.codes[index];
@@ -414,12 +443,28 @@ impl<I: Input> PeriodBuilder<I> {
                 }
             }
         }
+        left_out.columns = left_out.columns.strict_add(self.columns_failed);
+        let fields = HeaderParts {
+            start,
+            stamp,
+            left_out,
+            places,
+            runs: self.runs.len(),
+            apps: self.apps.len(),
+            groups: self.groups.len(),
+            totals: &self.totals,
+        };
+        self.writer
+            .fields_rewrite(|writer| header_encode(&fields, writer))
+            .map_err(refused)?;
         self.writer.finish(out, self.period.magic())?;
         Ok(left_out)
     }
 
-    /// Takes the sources of the period, up to its bound, whose headers read, and merges their
-    /// runs. A day takes one hour file an hour, the one with the larger stamp.
+    /// Takes the sources of the period, up to its bound, whose headers and runs read. Of two
+    /// inputs of one place and identity, a day's two hour files of one hour or a minute file and
+    /// its copy, it keeps the one with the larger stamp, the first where they are equal, and
+    /// leaves the other out.
     fn inputs_choose<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
@@ -427,66 +472,64 @@ impl<I: Input> PeriodBuilder<I> {
         left_out: &mut LeftOut,
     ) {
         self.kept.clear();
-        self.runs.clear();
+        let places = self.period.places();
         for (index, source) in sources.iter().enumerate() {
-            if index >= self.period.inputs_max() || self.input.reread(*source).is_err() {
-                left_out.inputs += 1;
+            let readable = index < self.period.inputs_max()
+                && self.input.reread(*source).is_ok()
+                && self.input.runs_each(*source, |_| {}).is_ok();
+            if !readable || self.input.start().strict_div(places) != start {
+                left_out.inputs = left_out.inputs.strict_add(1);
                 continue;
             }
-            let input_start = self.input.start();
-            if input_start / self.period.places() != start {
-                left_out.inputs += 1;
-                continue;
-            }
-            let place = usize::try_from(input_start % self.period.places()).unwrap_or(0);
-            let stamp = self.input.stamp();
-            if self.period == Period::Day {
-                if let Some(same) = self.kept.iter_mut().find(|kept| kept.place == place) {
-                    left_out.inputs += 1;
-                    if stamp > same.stamp {
-                        same.source = index;
-                        same.stamp = stamp;
-                    } else {
-                        continue;
-                    }
-                    let runs = &mut self.runs;
-                    if self
-                        .input
-                        .runs_each(*source, |run| runs_insert(runs, run))
-                        .is_err()
-                    {
-                        same.live = false;
-                    }
-                    continue;
+            let place = usize_from_u64(self.input.start().strict_rem(places));
+            let (identity, stamp) = (self.input.identity(), self.input.stamp());
+            let same = self
+                .kept
+                .iter_mut()
+                .find(|kept| kept.place == place && kept.identity == identity);
+            if let Some(same) = same {
+                left_out.inputs = left_out.inputs.strict_add(1);
+                if stamp > same.stamp {
+                    same.source = index;
+                    same.stamp = stamp;
                 }
-            }
-            let mut new_runs = 0;
-            let runs = &self.runs;
-            let counted = self.input.runs_each(*source, |run| {
-                new_runs += usize::from(runs.binary_search(run).is_err());
-            });
-            if counted.is_err() || self.runs.len() + new_runs > RUNS_MAX {
-                left_out.inputs += 1;
-                continue;
-            }
-            let runs = &mut self.runs;
-            if self
-                .input
-                .runs_each(*source, |run| runs_insert(runs, run))
-                .is_err()
-            {
-                left_out.inputs += 1;
                 continue;
             }
             self.kept.push(Kept {
                 source: index,
                 place,
+                identity,
                 stamp,
                 live: true,
                 runs: 0..0,
                 apps: 0..0,
                 groups: 0..0,
             });
+        }
+    }
+
+    /// Merges the kept inputs' runs into the period's run table, in the order of the sources,
+    /// and leaves out an input whose new runs pass its room, or that no longer reads.
+    fn runs_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) {
+        self.runs.clear();
+        self.kept.sort_unstable_by_key(|kept| kept.source);
+        for kept in &mut self.kept {
+            let source = sources[kept.source];
+            let mut new_runs = 0_usize;
+            let runs = &self.runs;
+            let counted = self.input.reread(source).and_then(|()| {
+                self.input.runs_each(source, |run| {
+                    new_runs = new_runs.strict_add(usize::from(runs.binary_search(run).is_err()));
+                })
+            });
+            if counted.is_err() || self.runs.len().strict_add(new_runs) > RUNS_MAX {
+                kept.live = false;
+                left_out.inputs = left_out.inputs.strict_add(1);
+                continue;
+            }
+            let runs = &mut self.runs;
+            let merged = self.input.runs_each(source, |run| runs_insert(runs, run));
+            assert!(merged.is_ok(), "a source whose runs read once reads again");
         }
     }
 
@@ -500,11 +543,14 @@ impl<I: Input> PeriodBuilder<I> {
         }
         self.run_map.clear();
         self.codes.clear();
-        let mut places = 0;
+        let mut places = 0_u64;
         for kept in &mut self.kept {
-            if !kept.live || self.input.reread(sources[kept.source]).is_err() {
+            if !kept.live {
+                continue;
+            }
+            if self.input.reread(sources[kept.source]).is_err() {
                 kept.live = false;
-                left_out.inputs += 1;
+                left_out.inputs = left_out.inputs.strict_add(1);
                 continue;
             }
             let start = self.run_map.len();
@@ -518,16 +564,18 @@ impl<I: Input> PeriodBuilder<I> {
             if mapped.is_err() || unknown {
                 self.run_map.truncate(start);
                 kept.live = false;
-                left_out.inputs += 1;
+                left_out.inputs = left_out.inputs.strict_add(1);
                 continue;
             }
             kept.runs = start..self.run_map.len();
-            places |= 1 << kept.place;
+            places |= 1_u64.strict_shl(u32_from_usize(kept.place));
+            // An input's totals lie within its sum bound, and a period takes at most its inputs'
+            // bound of them, so a period's totals stay within its own (bounds.rs).
             for (span, totals) in self.input.totals().iter().enumerate() {
                 for (level_totals, &level) in self.totals.iter_mut().zip(period.levels()) {
                     let target = &mut level_totals[period.span_of(level, kept.place, span)];
-                    target.seconds += totals.seconds;
-                    target.elapsed_ns += totals.elapsed_ns;
+                    target.seconds = target.seconds.strict_add(totals.seconds);
+                    target.elapsed_ns = target.elapsed_ns.strict_add(totals.elapsed_ns);
                 }
             }
             let codes = &mut self.codes;
@@ -540,8 +588,10 @@ impl<I: Input> PeriodBuilder<I> {
         places
     }
 
-    /// Merges every kept input's Apps and process groups into the unions.
-    fn keys_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) {
+    /// Merges every kept input's Apps and process groups into the unions, and returns how
+    /// many of their tables failed their checks. A process group of an App the union left out
+    /// is left out with it.
+    fn keys_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
         self.apps.clear();
         self.groups.clear();
         let Self {
@@ -553,29 +603,41 @@ impl<I: Input> PeriodBuilder<I> {
             input_text,
             ..
         } = self;
+        let mut failed = 0_u64;
         for kept in kept.iter().filter(|kept| kept.live) {
             let source = sources[kept.source];
             if input.reread(source).is_err() {
+                failed = failed.strict_add(1);
                 continue;
             }
             input_apps.clear();
             input_text.clear();
-            let mut roomless = false;
             let read = input.apps_each(source, |kind, key| {
-                let range = key_kept(input_text, key);
-                roomless |= range.is_none();
-                input_apps.push((kind, range.unwrap_or(0..0)));
-                apps.insert((kind, key, b""));
+                let held = apps.insert((kind, key, b""));
+                let range = if held {
+                    key_kept(input_text, key)
+                } else {
+                    None
+                };
+                input_apps.push((kind, range));
             });
-            let Ok(count) = read else { continue };
-            if roomless {
+            let Ok(count) = read else {
+                failed = failed.strict_add(1);
                 continue;
-            }
-            let _groups = input.groups_each(source, count, |app, name| {
-                let (kind, key) = &input_apps[usize::try_from(app).unwrap_or(0)];
-                groups.insert((*kind, text(input_text, key), name));
+            };
+            let read = input.groups_each(source, count, |app, name| {
+                match &input_apps[usize_from_u32(app)] {
+                    (kind, Some(key)) => {
+                        groups.insert((*kind, text(input_text, key), name));
+                    }
+                    (_, None) => groups.left_out_add(),
+                }
             });
+            if read.is_err() {
+                failed = failed.strict_add(1);
+            }
         }
+        failed
     }
 
     /// Maps each kept input's Apps and process groups onto the unions' rows.
@@ -603,25 +665,28 @@ impl<I: Input> PeriodBuilder<I> {
             input_apps.clear();
             input_text.clear();
             let start = app_map.len();
-            let mut roomless = false;
             let read = input.apps_each(source, |kind, key| {
-                let range = key_kept(input_text, key);
-                roomless |= range.is_none();
-                input_apps.push((kind, range.unwrap_or(0..0)));
-                app_map.push(row_of(apps.find((kind, key, b""))));
+                let row = apps.find((kind, key, b""));
+                let range = if row.is_some() {
+                    key_kept(input_text, key)
+                } else {
+                    None
+                };
+                input_apps.push((kind, range));
+                app_map.push(row_of(row));
             });
             let Ok(count) = read else {
                 app_map.truncate(start);
                 continue;
             };
             kept.apps = start..app_map.len();
-            if roomless {
-                continue;
-            }
             let group_start = group_map.len();
             let read = input.groups_each(source, count, |app, name| {
-                let (kind, key) = &input_apps[usize::try_from(app).unwrap_or(0)];
-                group_map.push(row_of(groups.find((*kind, text(input_text, key), name))));
+                let row = match &input_apps[usize_from_u32(app)] {
+                    (kind, Some(key)) => groups.find((*kind, text(input_text, key), name)),
+                    (_, None) => None,
+                };
+                group_map.push(row_of(row));
             });
             if read.is_ok() {
                 kept.groups = group_start..group_map.len();
@@ -636,26 +701,29 @@ impl<I: Input> PeriodBuilder<I> {
     /// out goes with it.
     fn keys_cut<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) {
         if self.apps.len() > OWNERS_MAX {
-            self.scores_read(sources, false);
+            left_out.columns = left_out
+                .columns
+                .strict_add(self.scores_read(sources, false));
             let dropped = self.keep_top();
-            left_out.apps += self.apps.retain(&self.keep);
+            left_out.apps = left_out.apps.strict_add(self.apps.retain(&self.keep));
             map_translate(&mut self.app_map, &self.keep, &mut self.order);
             assert!(dropped > 0);
             self.groups_of_kept_apps();
-            left_out.groups += self.groups.retain(&self.keep);
+            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
             map_translate(&mut self.group_map, &self.keep, &mut self.order);
         }
         if self.groups.len() > OWNERS_MAX {
-            self.scores_read(sources, true);
+            left_out.columns = left_out.columns.strict_add(self.scores_read(sources, true));
             self.keep_top();
-            left_out.groups += self.groups.retain(&self.keep);
+            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
             map_translate(&mut self.group_map, &self.keep, &mut self.order);
         }
     }
 
     /// Each App's, or process group's, scores under the four ranked measures over the period:
-    /// CPU, power and disk by their sums, and memory by its highest.
-    fn scores_read<S: ReadAt + ?Sized>(&mut self, sources: &[&S], groups: bool) {
+    /// CPU, power and disk by their sums, and memory by its highest. Returns how many of the
+    /// inputs' columns failed their checks, which add nothing.
+    fn scores_read<S: ReadAt + ?Sized>(&mut self, sources: &[&S], groups: bool) -> u64 {
         let keys = if groups {
             self.groups.len()
         } else {
@@ -671,9 +739,11 @@ impl<I: Input> PeriodBuilder<I> {
             scores,
             ..
         } = self;
+        let mut failed = 0_u64;
         for kept in kept.iter().filter(|kept| kept.live) {
             let source = sources[kept.source];
             if input.reread(source).is_err() {
+                failed = failed.strict_add(4);
                 continue;
             }
             let map = if groups {
@@ -683,21 +753,23 @@ impl<I: Input> PeriodBuilder<I> {
             };
             for (slot, measure) in [0, 1, 2, 3].into_iter().enumerate() {
                 let gauge = MEASURES[measure].kind == Kind::Gauge;
-                let _read =
+                let read =
                     input.owners_each(source, (measure, groups), map.len(), |owner, _, summary| {
                         let row = map[owner];
                         if row == NONE {
                             return;
                         }
-                        let score = &mut scores[usize::try_from(row).unwrap_or(0)][slot];
+                        let score = &mut scores[usize_from_u32(row)][slot];
                         *score = if gauge {
                             (*score).max(summary.high.map_or(0, |high| high.reading.value))
                         } else {
                             score.saturating_add(summary.sum)
                         };
                     });
+                failed = failed.strict_add(u64::from(read.is_err()));
             }
         }
+        failed
     }
 
     /// Marks in `keep` the union of the top `OWNERS_TOP` keys of each ranked measure, the
@@ -708,17 +780,12 @@ impl<I: Input> PeriodBuilder<I> {
         self.keep.resize(keys, false);
         for slot in 0..4 {
             self.order.clear();
-            self.order
-                .extend((0..keys).map(|row| u32::try_from(row).unwrap_or(NONE)));
+            self.order.extend((0..keys).map(u32_from_usize));
             let scores = &self.scores;
-            self.order.sort_unstable_by_key(|&row| {
-                (
-                    Reverse(scores[usize::try_from(row).unwrap_or(0)][slot]),
-                    row,
-                )
-            });
+            self.order
+                .sort_unstable_by_key(|&row| (Reverse(scores[usize_from_u32(row)][slot]), row));
             for &row in self.order.iter().take(OWNERS_TOP) {
-                self.keep[usize::try_from(row).unwrap_or(0)] = true;
+                self.keep[usize_from_u32(row)] = true;
             }
         }
         self.keep.iter().filter(|&&kept| !kept).count()
@@ -759,10 +826,10 @@ impl<I: Input> PeriodBuilder<I> {
         })?;
         writer.column(out, ids::GROUPS, FORM_NAMES, |values| {
             for key in groups.keys() {
-                let app = apps
-                    .find((key.kind, groups.text(&key.app), b""))
-                    .ok_or(Refusal)?;
-                let app = u64::try_from(app).map_err(|_| Refusal)?;
+                let Some(app) = apps.find((key.kind, groups.text(&key.app), b"")) else {
+                    unreachable!("every process group the union holds names an App it holds");
+                };
+                let app = u64_from_usize(app);
                 table_name_encode(app, groups.text(&key.name), values)?;
             }
             Ok(groups.len())
@@ -779,56 +846,54 @@ impl<I: Input> PeriodBuilder<I> {
     ) -> io::Result<()> {
         let period = self.period;
         let spans = period.spans(level);
-        let kind = machine_reading(code).map_or(Kind::Gauge, |reading| reading.kind);
+        let Some(reading) = machine_reading(code) else {
+            unreachable!("a build gathers only the readings this build knows");
+        };
+        let kind = reading.kind;
         let Self {
             input,
             writer,
             kept,
             run_map,
             instances,
+            instances_read,
             series,
             ..
         } = self;
-        machine_write_instances(input, sources, (kept, code), instances);
+        let mut failed =
+            machine_write_instances(input, sources, (kept, code), (instances, instances_read));
         writer.column(out, ids::machine(level, code), FORM_SIGNED, |values| {
-            let mut written = 0;
+            let mut written = 0_usize;
             for chunk_start in (0..instances.len()).step_by(CHUNK_INSTANCES) {
-                let chunk =
-                    &instances[chunk_start..instances.len().min(chunk_start + CHUNK_INSTANCES)];
+                let chunk_end = instances.len().min(chunk_start.strict_add(CHUNK_INSTANCES));
+                let chunk = &instances[chunk_start..chunk_end];
                 series.clear();
-                series.resize(chunk.len() * spans, SeriesSummary::default());
-                for kept in kept.iter().filter(|kept| kept.live) {
-                    let source = sources[kept.source];
-                    if input.reread(source).is_err() {
-                        continue;
-                    }
+                series.resize(chunk.len().strict_mul(spans), SeriesSummary::default());
+                let gathered = kept.iter().zip(instances_read.iter());
+                for kept in gathered.filter(|&(_, &read)| read).map(|(kept, _)| kept) {
                     let runs = &run_map[kept.runs.clone()];
-                    let _read = input.machine_each(source, code, |instance, span, summary| {
-                        let Ok(row) = chunk.binary_search(&instance) else {
-                            return;
-                        };
-                        let renamed = SeriesSummary {
-                            first: summary
-                                .first
-                                .map(|named| renamed(period, named, kept.place, runs)),
-                            high: summary
-                                .high
-                                .map(|named| renamed(period, named, kept.place, runs)),
-                        };
-                        let at = row * spans + period.span_of(level, kept.place, span);
-                        series[at].merge(kind, &renamed);
-                    });
+                    let merged = machine_write_merge(
+                        input,
+                        sources[kept.source],
+                        (kept, runs),
+                        (level, code, kind),
+                        (chunk, series),
+                    );
+                    failed = failed.strict_add(u64::from(merged.is_err()));
                 }
                 for (row, &instance) in chunk.iter().enumerate() {
                     values.unsigned(u64::from(instance))?;
-                    written += 1;
-                    for summary in &series[row * spans..(row + 1) * spans] {
-                        written += series_summary_encode(summary, values)?;
+                    written = written.strict_add(1);
+                    let row_spans = row.strict_mul(spans)..row.strict_add(1).strict_mul(spans);
+                    for summary in &series[row_spans] {
+                        written = written.strict_add(series_summary_encode(summary, values)?);
                     }
                 }
             }
             Ok(written)
-        })
+        })?;
+        self.columns_failed = self.columns_failed.strict_add(failed);
+        Ok(())
     }
 
     /// Writes the ranking, frames index and frames of `measure` of the Apps, or process groups,
@@ -858,15 +923,17 @@ impl<I: Input> PeriodBuilder<I> {
             ..
         } = self;
         frames.clear();
+        let mut failed = 0_u64;
         let rank = ids::owner(level, groups, measure, Part::Rank);
         writer.column(out, rank, FORM_SIGNED, |values| {
             for chunk_start in (0..owners).step_by(CHUNK_OWNERS) {
-                let chunk = chunk_start..owners.min(chunk_start + CHUNK_OWNERS);
+                let chunk = chunk_start..owners.min(chunk_start.strict_add(CHUNK_OWNERS));
                 merged.clear();
-                merged.resize(chunk.len() * spans, OwnerSpan::default());
+                merged.resize(chunk.len().strict_mul(spans), OwnerSpan::default());
                 for kept in kept.iter().filter(|kept| kept.live) {
                     let source = sources[kept.source];
                     if input.reread(source).is_err() {
+                        failed = failed.strict_add(1);
                         continue;
                     }
                     let map = if groups {
@@ -879,51 +946,92 @@ impl<I: Input> PeriodBuilder<I> {
                     }
                     let runs = &run_map[kept.runs.clone()];
                     let into = (chunk.clone(), &mut **merged);
-                    owners_write_merge(
+                    let read = owners_write_merge(
                         input,
                         source,
                         (kept, map, runs),
                         (level, measure, groups),
                         into,
-                    )?;
+                    );
+                    failed = failed.strict_add(u64::from(read.is_err()));
                 }
                 owners_emit((merged, spans), values, (frames, details))?;
             }
-            Ok(owners * spans * 2)
+            Ok(owners.strict_mul(spans).strict_mul(2))
         })?;
+        self.columns_failed = self.columns_failed.strict_add(failed);
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames_id = ids::owner(level, groups, measure, Part::Frames);
-        writer.frames(out, index, frames_id, frames)
+        self.writer.frames(out, index, frames_id, &self.frames)
     }
 }
 
 /// Gathers into `instances`, sorted, every instance of whole-Mac reading `code` that a kept input
-/// summarizes, up to the bound of a file's series.
+/// summarizes, up to the bound of a file's series, marks in `read` which kept inputs' columns
+/// passed their checks, and returns how many failed.
 fn machine_write_instances<I: Input, S: ReadAt + ?Sized>(
     input: &mut I,
     sources: &[&S],
     (kept, code): (&[Kept], u16),
-    instances: &mut Vec<u32>,
-) {
+    (instances, read): (&mut Vec<u32>, &mut Vec<bool>),
+) -> u64 {
     instances.clear();
-    for kept in kept.iter().filter(|kept| kept.live) {
+    read.clear();
+    let mut failed = 0_u64;
+    for kept in kept {
         let source = sources[kept.source];
-        if input.reread(source).is_err() {
-            continue;
-        }
-        let _read = input.machine_each(source, code, |instance, _, _| {
-            if let Err(at) = instances.binary_search(&instance) {
-                if instances.len() < MACHINE_SERIES_MAX {
-                    instances.insert(at, instance);
-                }
-            }
-        });
+        let gathered = kept.live
+            && input.reread(source).is_ok()
+            && input
+                .machine_each(source, code, |instance, _, _| {
+                    if let Err(at) = instances.binary_search(&instance) {
+                        if instances.len() < MACHINE_SERIES_MAX {
+                            instances.insert(at, instance);
+                        }
+                    }
+                })
+                .is_ok();
+        read.push(gathered);
+        failed = failed.strict_add(u64::from(kept.live && !gathered));
     }
+    failed
+}
+
+/// Merges whole-Mac reading `code` of one kept input, for the instances `chunk` names, into
+/// `series` at `level`, renamed to the period. A column that fails its checks adds nothing and
+/// is refused.
+fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
+    input: &mut I,
+    source: &S,
+    (kept, runs): (&Kept, &[u32]),
+    (level, code, kind): (Level, u16, Kind),
+    (chunk, series): (&[u32], &mut [SeriesSummary]),
+) -> Result<(), Refusal> {
+    let period = I::OUTPUT;
+    let spans = period.spans(level);
+    input.reread(source)?;
+    input.machine_each(source, code, |instance, span, summary| {
+        let Ok(row) = chunk.binary_search(&instance) else {
+            return;
+        };
+        let renamed = SeriesSummary {
+            first: summary
+                .first
+                .map(|named| renamed(period, named, kept.place, runs)),
+            high: summary
+                .high
+                .map(|named| renamed(period, named, kept.place, runs)),
+        };
+        let at = row
+            .strict_mul(spans)
+            .strict_add(period.span_of(level, kept.place, span));
+        series[at].merge(kind, &renamed);
+    })
 }
 
 /// Merges `measure` of one kept input's Apps, or process groups, that fall in `chunk` of the
 /// period's rows into `merged`, renamed to the period. A column of the input that fails its
-/// checks adds nothing, and a sum that overflows refuses the build.
+/// checks adds nothing and is refused.
 fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     input: &mut I,
     source: &S,
@@ -934,13 +1042,16 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     let period = I::OUTPUT;
     let spans = period.spans(level);
     let kind = MEASURES[measure].kind;
-    let mut overflowed = false;
-    let _read = input.owners_each(
+    input.owners_each(
         source,
         (measure, groups),
         map.len(),
         |owner, span, summary| {
-            let row = usize::try_from(map[owner]).unwrap_or(usize::MAX);
+            let row = map[owner];
+            if row == NONE {
+                return;
+            }
+            let row = usize_from_u32(row);
             if !chunk.contains(&row) {
                 return;
             }
@@ -948,10 +1059,17 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
             renamed_summary.high = summary
                 .high
                 .map(|named| renamed(period, named, kept.place, runs));
-            let at = (row - chunk.start) * spans + period.span_of(level, kept.place, span);
+            let at = row
+                .strict_sub(chunk.start)
+                .strict_mul(spans)
+                .strict_add(period.span_of(level, kept.place, span));
             let slot = &mut merged[at];
             if slot.present {
-                overflowed |= slot.summary.merge(kind, &renamed_summary).is_err();
+                let merged = slot.summary.merge(kind, &renamed_summary);
+                assert!(
+                    merged.is_ok(),
+                    "an input's sums lie within its bound, so a period's stay within an i64"
+                );
             } else {
                 *slot = OwnerSpan {
                     summary: renamed_summary,
@@ -959,8 +1077,7 @@ fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
                 };
             }
         },
-    );
-    if overflowed { Err(Refusal) } else { Ok(()) }
+    )
 }
 
 /// Writes a chunk of merged owners: each span's ranking values into the ranking column, and
@@ -991,14 +1108,13 @@ fn owners_emit(
 /// An input's name of a reading as the period names it: its offset in the period and its run's
 /// row in the period's run table.
 fn renamed(period: Period, mut named: Named, place: usize, runs: &[u32]) -> Named {
-    let place = u32::try_from(place).unwrap_or(0);
-    let input_seconds = u32::try_from(period.input_seconds()).unwrap_or(0);
+    let input_seconds = u32_from_u64(period.input_seconds());
     named.name = Name {
-        offset: place * input_seconds + named.name.offset,
-        run: runs
-            .get(usize::try_from(named.name.run).unwrap_or(usize::MAX))
-            .copied()
-            .unwrap_or(NONE),
+        offset: u32_from_usize(place)
+            .strict_mul(input_seconds)
+            .strict_add(named.name.offset),
+        // An input's decoder checks each name's run against its run table, which `runs` maps.
+        run: runs[usize_from_u32(named.name.run)],
         part: named.name.part,
         tick: named.name.tick,
     };
@@ -1017,24 +1133,20 @@ fn runs_insert(runs: &mut Vec<[u8; 16]>, run: &[u8; 16]) {
 /// and returns its range there, none where it has no room.
 fn key_kept(text: &mut Vec<u8>, key: &[u8]) -> Option<Range<u32>> {
     let start = text.len();
-    if start + key.len() > INPUT_TEXT_BYTES_MAX {
+    if start.strict_add(key.len()) > INPUT_TEXT_BYTES_MAX {
         return None;
     }
     text.extend_from_slice(key);
-    let start = u32::try_from(start).ok()?;
-    let end = u32::try_from(text.len()).ok()?;
-    Some(start..end)
+    Some(u32_from_usize(start)..u32_from_usize(text.len()))
 }
 
+/// A union's row as a map holds it, `NONE` where the union does not hold the key.
 fn row_of(found: Option<usize>) -> u32 {
-    found
-        .and_then(|row| u32::try_from(row).ok())
-        .unwrap_or(NONE)
+    found.map_or(NONE, u32_from_usize)
 }
 
 fn text<'text>(text: &'text [u8], range: &Range<u32>) -> &'text [u8] {
-    let wide = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
-    &text[wide(range.start)..wide(range.end)]
+    &text[usize_from_u32(range.start)..usize_from_u32(range.end)]
 }
 
 /// Rewrites `map`'s union rows as the rows they hold once the keys `keep` leaves out are gone,
@@ -1045,11 +1157,11 @@ fn map_translate(map: &mut [u32], keep: &[bool], order: &mut Vec<u32>) {
     let mut next = 0_u32;
     for &kept in keep {
         order.push(if kept { next } else { NONE });
-        next += u32::from(kept);
+        next = next.strict_add(u32::from(kept));
     }
     for row in map.iter_mut() {
         if *row != NONE {
-            *row = order[usize::try_from(*row).unwrap_or(0)];
+            *row = order[usize_from_u32(*row)];
         }
     }
 }

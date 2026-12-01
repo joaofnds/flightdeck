@@ -7,6 +7,7 @@ use crate::bounds::{
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX,
     PROGRAMS_MAX, SECONDS_MAX,
 };
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::minute::MinuteFile;
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
@@ -55,7 +56,7 @@ impl MinuteFile {
         let wall_minute = self.header.wall_minute;
         let stated = self.header.spans.map(|span| span.seconds);
         let (entry, bytes) = self.column(source, ids::SECONDS)?;
-        if usize::try_from(entry.value_count) != Ok(seconds * 7) {
+        if usize::try_from(entry.value_count) != Ok(seconds.strict_mul(7)) {
             return Err(Refusal);
         }
         let mut cursor = Cursor::new(bytes);
@@ -78,7 +79,8 @@ impl MinuteFile {
             if !in_minute || !later || offset != minute_offset(tick.wall_ns) {
                 return Err(Refusal);
             }
-            spans[usize::try_from(offset / 10).map_err(|_| Refusal)?] += 1;
+            let span = &mut spans[usize::try_from(offset / 10).map_err(|_| Refusal)?];
+            *span = span.strict_add(1);
             file.seconds.push(DecodedSecond {
                 tick,
                 machine: 0..0,
@@ -213,12 +215,11 @@ fn name_read(
 ) -> Result<std::ops::Range<u32>, Refusal> {
     let length = cursor.index(NAME_BYTES_MAX + 1)?;
     let start = text.len();
-    if start + length > text_max {
+    if start.strict_add(length) > text_max {
         return Err(Refusal);
     }
     text.extend_from_slice(cursor.take(length)?);
-    let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-    Ok(narrow(start)..narrow(text.len()))
+    Ok(u32_from_usize(start)..u32_from_usize(text.len()))
 }
 
 /// A row read from an owner's columns: its second, its owner, its readings and, for a process,
@@ -253,7 +254,7 @@ impl MinuteFile {
             let (entry, bytes) = self.column(source, id)?;
             let mut cursor = Cursor::new(bytes);
             let bitmap = bitmap_read(&mut cursor, seconds)?;
-            if usize::try_from(entry.value_count) != Ok(2 + bits(bitmap)) {
+            if usize::try_from(entry.value_count) != Ok(bits(bitmap).strict_add(2)) {
                 return Err(Refusal);
             }
             for second in 0..seconds {
@@ -271,11 +272,11 @@ impl MinuteFile {
         let mut next = 0;
         for (second, decoded) in file.seconds.iter_mut().enumerate() {
             let start = file.machine.len();
-            while next < values.len() && index(values[next].0) == second {
+            while next < values.len() && usize_from_u32(values[next].0) == second {
                 file.machine.push(values[next].1);
-                next += 1;
+                next = next.strict_add(1);
             }
-            decoded.machine = narrow(start)..narrow(file.machine.len());
+            decoded.machine = u32_from_usize(start)..u32_from_usize(file.machine.len());
         }
         Ok(())
     }
@@ -303,7 +304,7 @@ impl MinuteFile {
             )
         };
         let (entry, bytes) = self.column(source, presence)?;
-        if usize::try_from(entry.value_count) != Ok(owners * 2) {
+        if usize::try_from(entry.value_count) != Ok(owners.strict_mul(2)) {
             return Err(Refusal);
         }
         let mut cursor = Cursor::new(bytes);
@@ -370,7 +371,8 @@ impl MinuteFile {
         }
         let gauge = !coalitions && reading >= PROCESS_GAUGE_FIRST;
         let (entry, bytes) = self.column(source, values)?;
-        if usize::try_from(entry.value_count) != Ok(rows.len() - pairs / 2) {
+        let present = rows.len().checked_sub(pairs / 2).ok_or(Refusal)?;
+        if usize::try_from(entry.value_count) != Ok(present) {
             return Err(Refusal);
         }
         let mut cursor = Cursor::new(bytes);
@@ -471,9 +473,9 @@ fn rows_into_seconds(
     processes.sort_by_key(|row| (row.second, row.owner));
     coalitions.sort_by_key(|row| (row.second, row.owner));
     for (second, decoded) in &mut file.seconds.iter_mut().enumerate() {
-        decoded.processes = narrow(file.process_rows.len())..0;
-        decoded.coalitions = narrow(file.coalition_rows.len())..0;
-        decoded.events = narrow(file.events.len())..0;
+        decoded.processes = u32_from_usize(file.process_rows.len())..0;
+        decoded.coalitions = u32_from_usize(file.coalition_rows.len())..0;
+        decoded.events = u32_from_usize(file.events.len())..0;
         let second = u32::try_from(second).map_err(|_| Refusal)?;
         for row in processes.iter().filter(|row| row.second == second) {
             file.process_rows.push(DecodedProcess {
@@ -494,9 +496,9 @@ fn rows_into_seconds(
         {
             file.events.push(*event);
         }
-        decoded.processes.end = narrow(file.process_rows.len());
-        decoded.coalitions.end = narrow(file.coalition_rows.len());
-        decoded.events.end = narrow(file.events.len());
+        decoded.processes.end = u32_from_usize(file.process_rows.len());
+        decoded.coalitions.end = u32_from_usize(file.coalition_rows.len());
+        decoded.events.end = u32_from_usize(file.events.len());
     }
     Ok(())
 }
@@ -513,13 +515,5 @@ fn bitmap_read(cursor: &mut Cursor<'_>, seconds: usize) -> Result<u128, Refusal>
 }
 
 fn bits(bitmap: u128) -> usize {
-    usize::try_from(bitmap.count_ones()).unwrap_or(usize::MAX)
-}
-
-fn index(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
-fn narrow(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+    usize_from_u32(bitmap.count_ones())
 }

@@ -29,7 +29,7 @@ impl<'buffer> Writer<'buffer> {
     /// The bytes left in the buffer.
     #[must_use]
     pub fn room(&self) -> usize {
-        self.buffer.len() - self.length
+        self.buffer.len().strict_sub(self.length)
     }
 
     pub fn unsigned(&mut self, value: u64) -> Result<(), Refusal> {
@@ -55,7 +55,7 @@ impl<'buffer> Writer<'buffer> {
         if bytes.len() > self.room() {
             return Err(Refusal);
         }
-        let end = self.length + bytes.len();
+        let end = self.length.strict_add(bytes.len());
         self.buffer[self.length..end].copy_from_slice(bytes);
         self.length = end;
         Ok(())
@@ -69,7 +69,7 @@ fn unsigned_bytes(mut value: u64, bytes: &mut [u8; VARINT_BYTES_MAX]) -> usize {
         value >>= 7;
         if value == 0 {
             *byte = low;
-            return index + 1;
+            return index.strict_add(1);
         }
         *byte = low | 0x80;
     }
@@ -84,7 +84,7 @@ pub fn zigzag(value: i64) -> u64 {
 
 #[must_use]
 pub fn zigzag_decode(value: u64) -> i64 {
-    (value >> 1).cast_signed() ^ -(value & 1).cast_signed()
+    (value >> 1).cast_signed() ^ (value & 1).cast_signed().wrapping_neg()
 }
 
 /// Reads a buffer from a file, refusing every value that would read past its end or past the
@@ -115,11 +115,11 @@ impl<'bytes> Cursor<'bytes> {
         for index in 0..VARINT_BYTES_MAX {
             let byte = self.byte()?;
             let low = u64::from(byte & 0x7F);
-            let shift = u32::try_from(index * 7).map_err(|_| Refusal)?;
+            let shift = u32::try_from(index.strict_mul(7)).map_err(|_| Refusal)?;
             if index == VARINT_BYTES_MAX - 1 && low > 1 {
                 return Err(Refusal);
             }
-            value |= low << shift;
+            value |= low.checked_shl(shift).ok_or(Refusal)?;
             if byte & 0x80 == 0 {
                 return Ok(value);
             }

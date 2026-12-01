@@ -143,7 +143,7 @@ impl<const READINGS: usize> Usage<READINGS> {
         const { assert!(READINGS < 32) };
         Self {
             values,
-            present: (1 << READINGS) - 1,
+            present: (1_u32 << READINGS).strict_sub(1),
             absences: [None; READINGS],
         }
     }

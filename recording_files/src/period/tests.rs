@@ -8,7 +8,10 @@ use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::second::{
     Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Tick, USER_NS, Usage,
 };
-use crate::test_files::{columns_of, columns_written};
+use crate::summary::{Name, Named, Reading};
+use crate::test_files::{
+    MinuteSecond, columns_of, columns_written, minute_sealed, period_with_header,
+};
 use crate::varint::{Cursor, Writer};
 
 const HOUR: u64 = 483_000;
@@ -133,22 +136,14 @@ fn an_app_s_spans_without_a_member_read_as_none() {
 /// `bytes`, an hour file, with its header's totals of ten-second span 7 × 6 one second
 /// higher, every CRC made to match.
 fn with_ten_second_total_raised(bytes: &[u8]) -> Vec<u8> {
-    let (columns, fields) = columns_of(bytes, Period::Hour.magic());
-    let mut cursor = Cursor::new(&fields);
-    let mut values: Vec<u64> = Vec::new();
-    while !cursor.is_empty() {
-        values.push(cursor.unsigned().unwrap());
-    }
-    let ten_seconds = 9 + 2 * Period::Hour.spans(Level::Minute);
-    values[ten_seconds + 2 * (7 * 6)] += 1;
-    let mut raised = vec![0_u8; fields.len() + 16];
-    let mut writer = Writer::new(&mut raised);
-    for &value in &values {
-        writer.unsigned(value).unwrap();
-    }
-    let length = writer.length();
-    raised.truncate(length);
-    columns_written(&(columns, raised), Period::Hour.magic()).unwrap()
+    let ten_seconds = Period::Hour
+        .levels()
+        .iter()
+        .position(|&level| level == Level::TenSeconds)
+        .unwrap();
+    period_with_header(bytes, Period::Hour, |header| {
+        header.totals[ten_seconds][7 * 6].seconds += 1;
+    })
 }
 
 #[test]
@@ -194,14 +189,53 @@ fn a_span_without_a_member_that_ranks_is_refused() {
 }
 
 #[test]
-fn a_row_whose_highests_move_back_reads_back_as_written() {
+fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
     // Goal: a frames row keeps each highest exactly, though a later span's highest comes from
-    // another run whose tick, elapsed time or part is lower than the span's before it.
-    // Method: write a row of four spans, one without a member and one without a highest, whose
-    // highests' ticks, elapsed times and parts fall and rise, and decode it.
-    use super::{Detail, detail_row_decode, details_encode};
-    use crate::summary::{Name, Named, Reading};
-    let high = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
+    // another run whose tick, elapsed time and part are lower than the span's before it.
+    // Method: seal minute 7 from run 9's part 9, near the largest tick, and minute 8 from run 4's
+    // part 0, from tick 4 and with shorter seconds, each with the tool spiking at second 30,
+    // build the hour, and read the tool's highests over both minutes from its frame.
+    let tool = |cpu_ms: i64| {
+        let mut values = [0; PROCESS_READINGS];
+        values[USER_NS] = cpu_ms * 1_000_000;
+        SecondProcess {
+            identity: ProcessIdentity {
+                pid: 10,
+                unique_id: 1,
+                pid_version: 0,
+            },
+            program: 0,
+            usage: Usage::read(values),
+            attribution: Attribution::App,
+        }
+    };
+    let minute = |(run, part, minute): ([u8; 16], u32, u64), first_tick: u64, elapsed_ns: u64| {
+        let seconds: Vec<MinuteSecond> = (0..60)
+            .map(|offset| MinuteSecond {
+                offset,
+                tick: first_tick + offset,
+                elapsed_ns: Some(elapsed_ns),
+                processes: vec![tool(if offset == 30 { 50 } else { 1 })],
+            })
+            .collect();
+        minute_sealed((run, part, HOUR * 60 + minute), &seconds)
+    };
+    let minutes = [
+        minute(([9; 16], 9, 7), u64::MAX - 1_000, 1_000_000_001),
+        minute(([4; 16], 0, 8), 4, 900_000_000),
+    ];
+    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let mut bytes = Vec::new();
+    HourBuilder::hour()
+        .build(&sources, (HOUR, 5), &mut bytes)
+        .unwrap();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    hour.frames_index(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap();
+
+    let details = hour.details(bytes.as_slice(), Level::Minute, 0).unwrap();
+
+    let named = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
         Some(Named {
             reading: Reading { value, elapsed },
             name: Name {
@@ -212,41 +246,16 @@ fn a_row_whose_highests_move_back_reads_back_as_written() {
             },
         })
     };
-    let written = [
-        Detail {
-            present: true,
-            partial: 2,
-            high: high(-5, 1_000_000_001, (12, 1, 9, u64::MAX - 3)),
-        },
-        Detail::default(),
-        Detail {
-            present: true,
-            partial: 0,
-            high: None,
-        },
-        Detail {
-            present: true,
-            partial: 7,
-            high: high(i64::MIN, 1, (3_599, 0, 0, 4)),
-        },
-    ];
-    let mut raw = vec![0_u8; 4_096];
-    let mut writer = Writer::new(&mut raw);
-    let count = details_encode(&written, &mut writer).unwrap();
-    let length = writer.length();
-
-    let mut read = Vec::new();
-    let mut details = Vec::new();
-    let shape = (Period::Hour, written.len(), 2);
-    detail_row_decode(
-        &raw[..length],
-        (count, shape),
-        &mut details,
-        &mut |_, detail| {
-            read.push(*detail);
-        },
-    )
-    .unwrap();
-
-    assert_eq!(read, written);
+    let highs = [details[7].high, details[8].high];
+    assert_eq!(
+        highs,
+        [
+            named(
+                50_000_000,
+                1_000_000_001,
+                (7 * 60 + 30, 1, 9, u64::MAX - 1_000 + 30)
+            ),
+            named(50_000_000, 900_000_000, (8 * 60 + 30, 0, 0, 34)),
+        ]
+    );
 }

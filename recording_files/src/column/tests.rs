@@ -338,8 +338,9 @@ mod when_a_page_loads_its_columns {
     }
 
     #[test]
-    fn a_second_load_keeps_what_the_first_read() {
-        // Goal: a page that loads its indexes and then its frames reads neither twice.
+    fn a_second_load_takes_the_place_of_the_first() {
+        // Goal: what loads keep never passes the file, however many a page makes, and a column
+        // only an earlier load took still reads, in one read of its own.
         // Method: load column 20, then column 50, and read column 20 again.
         let bytes = spread();
         let source = Counted {
@@ -364,7 +365,7 @@ mod when_a_page_loads_its_columns {
         );
 
         assert!(read.is_ok());
-        assert_eq!(source.reads.get(), 0);
+        assert_eq!(source.reads.get(), 1);
     }
 
     #[test]

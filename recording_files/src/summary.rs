@@ -26,8 +26,9 @@ impl Reading {
     pub fn compare(kind: Kind, left: Self, right: Self) -> Ordering {
         match kind {
             Kind::Counter => {
-                let left_side = i128::from(left.value) * i128::from(right.elapsed);
-                let right_side = i128::from(right.value) * i128::from(left.elapsed);
+                // An i64 times a u64 always fits an i128.
+                let left_side = i128::from(left.value).strict_mul(i128::from(right.elapsed));
+                let right_side = i128::from(right.value).strict_mul(i128::from(left.elapsed));
                 left_side.cmp(&right_side)
             }
             Kind::Gauge => left.value.cmp(&right.value),
@@ -282,16 +283,26 @@ pub struct AppSummary {
 
 impl AppSummary {
     /// Takes in one second of the App, whose elapsed time is `elapsed`, none for a run's first
-    /// tick and after a missed tick, where a counter has no change.
-    pub fn add(&mut self, kind: Kind, second: AppSecond, elapsed: Option<u64>, name: Name) {
+    /// tick and after a missed tick, where a counter has no change. Refuses a second that would
+    /// take a sum past its type, which only an open file a hand or a fault made holds.
+    pub fn add(
+        &mut self,
+        kind: Kind,
+        second: AppSecond,
+        elapsed: Option<u64>,
+        name: Name,
+    ) -> Result<(), Refusal> {
         let elapsed = match (kind, elapsed) {
-            (Kind::Counter, None) => return,
+            (Kind::Counter, None) => return Ok(()),
             (Kind::Counter, Some(elapsed)) => elapsed,
             (Kind::Gauge | Kind::Float, _) => 1,
         };
-        self.partial += u64::from(second.unknown);
+        self.partial = self
+            .partial
+            .checked_add(u64::from(second.unknown))
+            .ok_or(Refusal)?;
         if second.known > 0 {
-            self.sum += second.known_sum;
+            self.sum = self.sum.checked_add(second.known_sum).ok_or(Refusal)?;
             let reading = Reading {
                 value: second.known_sum,
                 elapsed,
@@ -309,8 +320,18 @@ impl AppSummary {
             );
             self.high = high.high;
         } else if second.unknown > 0 {
-            self.withheld += elapsed;
+            self.withheld = self.withheld.checked_add(elapsed).ok_or(Refusal)?;
         }
+        Ok(())
+    }
+
+    /// Checks that each of the summary's sums lies within `sum_max`, the bound of the file
+    /// that keeps it (bounds.rs, `MINUTE_SUM_MAX`).
+    pub fn check(&self, sum_max: u64) -> Result<(), Refusal> {
+        let within = self.sum.unsigned_abs() <= sum_max
+            && self.withheld <= sum_max
+            && self.partial <= sum_max;
+        if within { Ok(()) } else { Err(Refusal) }
     }
 
     /// Takes in another file's summary of the same App or group, measure and span. Sums of

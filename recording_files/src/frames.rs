@@ -9,6 +9,7 @@ use crate::bounds::{
 };
 use crate::column::{ColumnFile, FORM_UNSIGNED, STORED_FRAMES, STORED_RAW, STORED_ZSTD};
 use crate::compression::{Compressor, Decompressor};
+use crate::convert::u32_from_usize;
 use crate::crc::crc32c;
 use crate::read_at::ReadAt;
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
@@ -75,17 +76,17 @@ impl FramesWriter {
         let raw_length = writer.length();
         let at = self.stored.len();
         let kind = if raw_length < COLUMN_RAW_BELOW {
-            if at + raw_length > COLUMN_BYTES_MAX {
+            if at.strict_add(raw_length) > COLUMN_BYTES_MAX {
                 return Err(Refusal);
             }
             self.stored.extend_from_slice(&self.raw[..raw_length]);
             STORED_RAW
         } else {
             let bound = Compressor::output_bound(raw_length);
-            if at + bound > COLUMN_BYTES_MAX {
+            if at.strict_add(bound) > COLUMN_BYTES_MAX {
                 return Err(Refusal);
             }
-            self.stored.resize(at + bound, 0);
+            self.stored.resize(at.strict_add(bound), 0);
             let compressed = self
                 .compressor
                 .compress(&self.raw[..raw_length], &mut self.stored[at..]);
@@ -93,21 +94,20 @@ impl FramesWriter {
                 self.stored.truncate(at);
                 return Err(Refusal);
             };
-            self.stored.truncate(at + length);
+            self.stored.truncate(at.strict_add(length));
             STORED_ZSTD
         };
-        let value_total = self.value_count + value_count;
-        let decompressed_total = self.decompressed_bytes + raw_length;
+        let value_total = self.value_count.strict_add(value_count);
+        let decompressed_total = self.decompressed_bytes.strict_add(raw_length);
         if value_total > COLUMN_VALUES_MAX || decompressed_total > COLUMN_BYTES_MAX {
             self.stored.truncate(at);
             return Err(Refusal);
         }
-        let narrow = |value: usize| u32::try_from(value).map_err(|_| Refusal);
         self.rows.push(FrameRow {
             stored: kind,
-            stored_bytes: narrow(self.stored.len() - at)?,
-            decompressed_bytes: narrow(raw_length)?,
-            value_count: narrow(value_count)?,
+            stored_bytes: u32_from_usize(self.stored.len().strict_sub(at)),
+            decompressed_bytes: u32_from_usize(raw_length),
+            value_count: u32_from_usize(value_count),
             crc: crc32c(&self.stored[at..]),
         });
         self.value_count = value_total;
@@ -193,14 +193,17 @@ impl FrameIndex {
         let mut cursor = Cursor::new(output);
         let mut start = u64::from(frames.offset);
         let (mut decompressed, mut value_count) = (0_u64, 0_u64);
+        // At most `FRAME_ROWS_MAX` rows of `u32` lengths, after a `u32` offset, add up within a
+        // `u64`.
         for _row in 0..rows {
             let row = row_decode(&mut cursor)?;
             self.rows.push((start, row));
-            start += u64::from(row.stored_bytes);
-            decompressed += u64::from(row.decompressed_bytes);
-            value_count += u64::from(row.value_count);
+            start = start.strict_add(u64::from(row.stored_bytes));
+            decompressed = decompressed.strict_add(u64::from(row.decompressed_bytes));
+            value_count = value_count.strict_add(u64::from(row.value_count));
         }
-        let filled = start == u64::from(frames.offset) + u64::from(frames.stored_bytes);
+        let end = u64::from(frames.offset).strict_add(u64::from(frames.stored_bytes));
+        let filled = start == end;
         if !cursor.is_empty()
             || !filled
             || decompressed != u64::from(frames.decompressed_bytes)
@@ -221,7 +224,7 @@ impl FrameIndex {
     /// `ColumnFile::load_ranges`. A row past the index names nothing.
     pub fn ranges(&self, rows: impl Iterator<Item = usize>) -> impl Iterator<Item = (u64, u64)> {
         rows.filter_map(|row| self.rows.get(row))
-            .map(|(start, row)| (*start, start + u64::from(row.stored_bytes)))
+            .map(|(start, row)| (*start, start.strict_add(u64::from(row.stored_bytes))))
     }
 
     /// Checks and decompresses row `row` into `output` from `column`, the whole frames column's
@@ -237,7 +240,8 @@ impl FrameIndex {
         let at = usize::try_from(start.checked_sub(column_start).ok_or(Refusal)?)
             .map_err(|_| Refusal)?;
         let length = usize::try_from(frame.stored_bytes).map_err(|_| Refusal)?;
-        let stored = column.get(at..at + length).ok_or(Refusal)?;
+        let end = at.checked_add(length).ok_or(Refusal)?;
+        let stored = column.get(at..end).ok_or(Refusal)?;
         frame_decompressed(stored, frame, decompressor, output)
     }
 
@@ -252,7 +256,7 @@ impl FrameIndex {
         (decompressor, scratch, output): Buffers<'_>,
     ) -> Result<usize, Refusal> {
         let &(start, frame) = self.rows.get(row).ok_or(Refusal)?;
-        let end = start + u64::from(frame.stored_bytes);
+        let end = start.strict_add(u64::from(frame.stored_bytes));
         let stored = if let Some(stored) = file.stored_range(start, end) {
             stored
         } else {

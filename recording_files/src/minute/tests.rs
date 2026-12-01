@@ -239,8 +239,8 @@ fn a_seal_allocates_nothing() {
 /// The power reading, whose summaries keep a float's bits.
 const POWER: u16 = 2;
 
-/// `bytes`, a sealed minute, with CPU 3's summaries moved to the power reading and the highest
-/// of span 1 set to `bits`, every CRC made to match.
+/// `bytes`, a sealed minute, with CPU 3's summaries moved to the power reading's one instance
+/// and the highest of span 1 set to `bits`, every CRC made to match.
 fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     use super::ids;
     use crate::summary::{series_summary_decode, series_summary_encode};
@@ -251,7 +251,7 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
     let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
     let mut cursor = Cursor::new(&column.bytes);
-    let instance = cursor.unsigned().unwrap();
+    assert_eq!(cursor.unsigned().unwrap(), u64::from(CPU_USER.instance));
     let mut spans: Vec<_> = (0..SPANS)
         .map(|_| series_summary_decode(&mut cursor).unwrap().0)
         .collect();
@@ -260,7 +260,7 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     spans[1].high = Some(high);
     let mut raw = vec![0; 4_096];
     let mut writer = Writer::new(&mut raw);
-    writer.unsigned(instance).unwrap();
+    writer.unsigned(0).unwrap();
     for span in &spans {
         series_summary_encode(span, &mut writer).unwrap();
     }

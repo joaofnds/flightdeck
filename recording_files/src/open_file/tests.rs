@@ -180,7 +180,7 @@ fn a_second_reads_back_as_it_was_written() {
     assert_eq!(file.coalitions, [41]);
     let event = file.events[0];
     assert_eq!(
-        file.processes[crate::open_file::file_index(event.process)].identity,
+        file.processes[crate::convert::usize_from_u32(event.process)].identity,
         identity(77)
     );
     assert_eq!(file.processes.len(), 4);

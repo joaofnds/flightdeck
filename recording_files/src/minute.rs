@@ -5,8 +5,9 @@ use std::io;
 
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
-use crate::bounds::{PROCESS_ROWS_MAX, SECONDS_MAX};
+use crate::bounds::{MINUTE_SUM_MAX, PROCESS_ROWS_MAX, SECONDS_MAX};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, WriteAt};
+use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::DecodedFile;
 use crate::second::{
@@ -35,7 +36,9 @@ const SECOND_NS: u64 = 1_000_000_000;
 /// come first, right after the header, so a page of an hour or more reads them in one read and
 /// never reads past them into seconds it does not draw.
 pub mod ids {
-    use crate::second::Series;
+    use crate::convert::u64_from_usize;
+    use crate::second::{COALITION_READINGS, PROCESS_READINGS, Series};
+    use crate::summary::MEASURES;
 
     pub const APPS: u64 = 1 << 56;
     pub const GROUPS: u64 = (1 << 56) | 1;
@@ -56,12 +59,14 @@ pub mod ids {
 
     #[must_use]
     pub fn app_summary(resolution: u64, measure: usize) -> u64 {
-        (2 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
+        assert!(measure < MEASURES.len());
+        (2 << 56) | (resolution << 32) | u64_from_usize(measure)
     }
 
     #[must_use]
     pub fn group_summary(resolution: u64, measure: usize) -> u64 {
-        (3 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
+        assert!(measure < MEASURES.len());
+        (3 << 56) | (resolution << 32) | u64_from_usize(measure)
     }
 
     #[must_use]
@@ -76,22 +81,26 @@ pub mod ids {
 
     #[must_use]
     pub fn process_values(reading: usize) -> u64 {
-        PROCESS_PRESENCE | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+        assert!(reading < PROCESS_READINGS);
+        PROCESS_PRESENCE | (1 << 16) | u64_from_usize(reading)
     }
 
     #[must_use]
     pub fn process_absences(reading: usize) -> u64 {
-        PROCESS_PRESENCE | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+        assert!(reading < PROCESS_READINGS);
+        PROCESS_PRESENCE | (2 << 16) | u64_from_usize(reading)
     }
 
     #[must_use]
     pub fn coalition_values(reading: usize) -> u64 {
-        COALITION_PRESENCE | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+        assert!(reading < COALITION_READINGS);
+        COALITION_PRESENCE | (1 << 16) | u64_from_usize(reading)
     }
 
     #[must_use]
     pub fn coalition_absences(reading: usize) -> u64 {
-        COALITION_PRESENCE | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+        assert!(reading < COALITION_READINGS);
+        COALITION_PRESENCE | (2 << 16) | u64_from_usize(reading)
     }
 }
 
@@ -106,19 +115,30 @@ pub struct SpanTotals {
 /// A second's offset in its wall minute.
 #[must_use]
 pub fn minute_offset(wall_ns: u64) -> u32 {
-    u32::try_from(wall_ns / SECOND_NS % 60).unwrap_or(0)
+    u32_from_u64(wall_ns / SECOND_NS % 60)
 }
 
-fn wide(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
+/// The columns besides the whole-Mac series and summaries, which the encoder writes whatever
+/// the minute holds: the seconds; the programs, processes, coalitions, labels, Apps and process
+/// groups; each process reading's values and absences, the presence bitmaps and the
+/// attributions; each coalition reading's values and absences and their bitmaps; the events; and
+/// a column of each measure over the Apps and over the groups.
+const SECONDS_COLUMNS: usize = 1;
+const TABLE_COLUMNS: usize = 6;
+const PROCESS_COLUMNS: usize = 2 * PROCESS_READINGS + 2;
+const COALITION_COLUMNS: usize = 2 * COALITION_READINGS + 1;
+const EVENT_COLUMNS: usize = 1;
+const APP_SUMMARY_COLUMNS: usize = 2 * MEASURES.len();
+const FIXED_COLUMNS: usize = SECONDS_COLUMNS
+    + TABLE_COLUMNS
+    + PROCESS_COLUMNS
+    + COALITION_COLUMNS
+    + EVENT_COLUMNS
+    + APP_SUMMARY_COLUMNS;
 
-fn narrow(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
-}
-
-fn count(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
+/// The error a seal returns for a minute it refuses to write.
+fn refused(_: Refusal) -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
 }
 
 /// The machine summaries of one series over a minute's spans.
@@ -175,7 +195,6 @@ impl MinuteEncoder {
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
-        let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         assert!(!file.seconds.is_empty(), "an empty minute is not saved");
         assert!(file.seconds.len() <= SECONDS_MAX);
         self.grouping.group(file);
@@ -203,8 +222,10 @@ impl MinuteEncoder {
             ),
         );
         let readings = self.summary_readings();
-        let column_count = 1 + 6 + self.series.len() + 38 + 19 + 1 + readings + 2 * MEASURES.len();
-        let spans = span_totals(file);
+        let column_count = FIXED_COLUMNS
+            .strict_add(self.series.len())
+            .strict_add(readings);
+        let spans = span_totals(file).map_err(refused)?;
         self.writer
             .begin(column_count, |fields| {
                 header_encode(file, stamp, &spans, fields)
@@ -237,11 +258,11 @@ impl MinuteEncoder {
     /// The count of readings of the file's series whose kind this build knows, which take a
     /// summary column each.
     fn summary_readings(&self) -> usize {
-        let mut readings = 0;
+        let mut readings = 0_usize;
         let mut last = None;
         for series in &self.series {
             if last != Some(series.reading) && machine_reading(series.reading).is_some() {
-                readings += 1;
+                readings = readings.strict_add(1);
             }
             last = Some(series.reading);
         }
@@ -266,44 +287,52 @@ fn rows_by_owner(
     (order, starts, second_of): (&mut Vec<u32>, &mut Vec<u32>, &mut Vec<u32>),
 ) {
     starts.clear();
-    starts.resize(owner_count + 1, 0);
+    starts.resize(owner_count.strict_add(1), 0);
     for owner in owners.clone() {
-        starts[wide(owner) + 1] += 1;
+        let next = usize_from_u32(owner).strict_add(1);
+        starts[next] = starts[next].strict_add(1);
     }
     for index in 0..owner_count {
-        starts[index + 1] += starts[index];
+        starts[index.strict_add(1)] = starts[index.strict_add(1)].strict_add(starts[index]);
     }
-    let row_count = wide(starts[owner_count]);
+    let row_count = usize_from_u32(starts[owner_count]);
     second_of.clear();
     second_of.resize(row_count, 0);
     for (index, second) in seconds.iter().enumerate() {
         for row in rows_of(second) {
-            second_of[wide(row)] = narrow(index);
+            second_of[usize_from_u32(row)] = u32_from_usize(index);
         }
     }
     order.clear();
     order.resize(row_count, 0);
     for (row, owner) in owners.enumerate() {
-        order[wide(starts[wide(owner)])] = narrow(row);
-        starts[wide(owner)] += 1;
+        let start = &mut starts[usize_from_u32(owner)];
+        order[usize_from_u32(*start)] = u32_from_usize(row);
+        *start = start.strict_add(1);
     }
     // Each owner's start has moved to its end, which is the next owner's start.
     for index in (1..=owner_count).rev() {
-        starts[index] = starts[index - 1];
+        starts[index] = starts[index.strict_sub(1)];
     }
     starts[0] = 0;
 }
 
-fn span_totals(file: &DecodedFile) -> [SpanTotals; SPANS + 1] {
+/// The second count and elapsed sum of each ten-second span and of the minute. Refuses a file
+/// whose elapsed times pass a minute file's sum bound, which only a hand or a fault makes.
+fn span_totals(file: &DecodedFile) -> Result<[SpanTotals; SPANS + 1], Refusal> {
     let mut spans = [SpanTotals::default(); SPANS + 1];
     for second in &file.seconds {
-        let span = wide(minute_offset(second.tick.wall_ns) / 10);
+        let span = usize_from_u32(minute_offset(second.tick.wall_ns) / 10);
+        let elapsed_ns = second.tick.elapsed_ns.unwrap_or(0);
         for index in [span, SPANS] {
-            spans[index].seconds += 1;
-            spans[index].elapsed_ns += second.tick.elapsed_ns.unwrap_or(0);
+            spans[index].seconds = spans[index].seconds.strict_add(1);
+            let elapsed_sum = spans[index].elapsed_ns.checked_add(elapsed_ns);
+            spans[index].elapsed_ns = elapsed_sum
+                .filter(|&sum| sum <= MINUTE_SUM_MAX)
+                .ok_or(Refusal)?;
         }
     }
-    spans
+    Ok(spans)
 }
 
 fn header_encode(
@@ -318,9 +347,9 @@ fn header_encode(
     fields.unsigned(file.boot)?;
     fields.signed(file.retention_offset_ns)?;
     fields.unsigned(stamp)?;
-    fields.unsigned(count(file.facts.len()))?;
+    fields.unsigned(u64_from_usize(file.facts.len()))?;
     fields.bytes(&file.facts)?;
-    fields.unsigned(count(file.seconds.len()))?;
+    fields.unsigned(u64_from_usize(file.seconds.len()))?;
     for span in spans {
         fields.unsigned(span.seconds)?;
         fields.unsigned(span.elapsed_ns)?;
@@ -343,10 +372,14 @@ impl MinuteEncoder {
                     values.unsigned(tick.wall_ns)?;
                     values.unsigned(tick.continuous_ns)?;
                     values.unsigned(tick.awake_ns)?;
-                    values.unsigned(tick.elapsed_ns.map_or(0, |elapsed| elapsed + 1))?;
+                    let elapsed = match tick.elapsed_ns {
+                        Some(elapsed) => elapsed.checked_add(1).ok_or(Refusal)?,
+                        None => 0,
+                    };
+                    values.unsigned(elapsed)?;
                     values.unsigned(u64::from(tick.sources))?;
                 }
-                Ok(file.seconds.len() * 7)
+                Ok(file.seconds.len().strict_mul(7))
             })?;
         self.writer
             .column(out, ids::PROGRAMS, FORM_NAMES, |values| {
@@ -368,9 +401,12 @@ impl MinuteEncoder {
                     values.signed(i64::from(process.identity.pid))?;
                     values.signed(process.identity.unique_id.cast_signed())?;
                     values.signed(i64::from(process.identity.pid_version))?;
-                    values.signed(process.program.map_or(0, |program| i64::from(program) + 1))?;
+                    let program = process
+                        .program
+                        .map_or(0, |program| i64::from(program).strict_add(1));
+                    values.signed(program)?;
                 }
-                Ok(file.processes.len() * 4)
+                Ok(file.processes.len().strict_mul(4))
             })?;
         self.writer
             .column(out, ids::COALITIONS, FORM_UNSIGNED, |values| {
@@ -417,20 +453,20 @@ impl MinuteEncoder {
                 .column(out, ids::machine(series), FORM_SIGNED, |values| {
                     let mut bitmap = 0_u128;
                     for (second_index, second) in file.seconds.iter().enumerate() {
-                        let machine =
-                            &file.machine[wide(second.machine.start)..wide(second.machine.end)];
+                        let machine = &file.machine[usize_from_u32(second.machine.start)
+                            ..usize_from_u32(second.machine.end)];
                         if machine.iter().any(|value| value.series == series) {
-                            bitmap |= 1 << second_index;
+                            bitmap |= 1_u128.strict_shl(u32_from_usize(second_index));
                         }
                     }
                     bitmap_encode(bitmap, values)?;
-                    let mut written = 2;
+                    let mut written = 2_usize;
                     for second in &file.seconds {
-                        let machine =
-                            &file.machine[wide(second.machine.start)..wide(second.machine.end)];
+                        let machine = &file.machine[usize_from_u32(second.machine.start)
+                            ..usize_from_u32(second.machine.end)];
                         if let Some(value) = machine.iter().find(|value| value.series == series) {
                             values.signed(value.value)?;
-                            written += 1;
+                            written = written.strict_add(1);
                         }
                     }
                     Ok(written)
@@ -441,14 +477,17 @@ impl MinuteEncoder {
 }
 
 fn name_encode(name: &[u8], values: &mut Writer<'_>) -> Result<(), Refusal> {
-    values.unsigned(count(name.len()))?;
+    values.unsigned(u64_from_usize(name.len()))?;
     values.bytes(name)
 }
 
 /// A bitmap of at most 128 seconds, as two words.
 fn bitmap_encode(bitmap: u128, values: &mut Writer<'_>) -> Result<(), Refusal> {
-    let low = u64::try_from(bitmap & u128::from(u64::MAX)).unwrap_or(0);
-    let high = u64::try_from(bitmap >> 64).unwrap_or(0);
+    let [low, high] =
+        [bitmap, bitmap >> 64].map(|word| match u64::try_from(word & u128::from(u64::MAX)) {
+            Ok(low) => low,
+            Err(error) => unreachable!("the low 64 bits fit a u64: {error}"),
+        });
     values.unsigned(low)?;
     values.unsigned(high)
 }
@@ -484,13 +523,13 @@ impl MinuteEncoder {
         }
         self.writer
             .column(out, ids::PROCESS_ATTRIBUTION, FORM_UNSIGNED, |values| {
-                let mut written = 0;
+                let mut written = 0_usize;
                 for (place, &row) in order.iter().enumerate() {
-                    let attribution = rows[wide(row)].attribution;
+                    let attribution = rows[usize_from_u32(row)].attribution;
                     if attribution != Attribution::App {
-                        values.unsigned(count(place))?;
+                        values.unsigned(u64_from_usize(place))?;
                         values.unsigned(u64::from(attribution.code()))?;
-                        written += 2;
+                        written = written.strict_add(2);
                     }
                 }
                 Ok(written)
@@ -531,8 +570,10 @@ impl MinuteEncoder {
         self.writer
             .column(out, ids::EVENTS, FORM_UNSIGNED, |values| {
                 for (second_index, second) in file.seconds.iter().enumerate() {
-                    for event in &file.events[wide(second.events.start)..wide(second.events.end)] {
-                        values.unsigned(count(second_index))?;
+                    let events = &file.events
+                        [usize_from_u32(second.events.start)..usize_from_u32(second.events.end)];
+                    for event in events {
+                        values.unsigned(u64_from_usize(second_index))?;
                         values.unsigned(event.number)?;
                         values.unsigned(u64::from(event.kind))?;
                         values.unsigned(u64::from(event.process))?;
@@ -540,7 +581,7 @@ impl MinuteEncoder {
                         values.unsigned(u64::from(event.noticed))?;
                     }
                 }
-                Ok(file.events.len() * 6)
+                Ok(file.events.len().strict_mul(6))
             })
     }
 }
@@ -552,15 +593,16 @@ fn owner_bitmaps(
     second_of: &[u32],
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
-    let owners = starts.len() - 1;
+    let owners = starts.len().strict_sub(1);
     for owner in 0..owners {
         let mut bitmap = 0_u128;
-        for &row in &order[wide(starts[owner])..wide(starts[owner + 1])] {
-            bitmap |= 1 << second_of[wide(row)];
+        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
+        for &row in &order[rows] {
+            bitmap |= 1_u128.strict_shl(second_of[usize_from_u32(row)]);
         }
         bitmap_encode(bitmap, values)?;
     }
-    Ok(owners * 2)
+    Ok(owners.strict_mul(2))
 }
 
 /// The present values of one reading, by owner and second, a gauge as its change from the
@@ -573,11 +615,12 @@ fn usage_values<const READINGS: usize>(
     gauge: bool,
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
-    let mut written = 0;
-    for owner in 0..starts.len() - 1 {
+    let mut written = 0_usize;
+    for owner in 0..starts.len().strict_sub(1) {
         let mut before = 0_i64;
-        for &row in &order[wide(starts[owner])..wide(starts[owner + 1])] {
-            let usage = usage_of(wide(row));
+        let rows = usize_from_u32(starts[owner])..usize_from_u32(starts[owner.strict_add(1)]);
+        for &row in &order[rows] {
+            let usage = usage_of(usize_from_u32(row));
             if usage.has(reading) {
                 let value = usage.values[reading];
                 if gauge {
@@ -586,7 +629,7 @@ fn usage_values<const READINGS: usize>(
                 } else {
                     values.unsigned(value.cast_unsigned())?;
                 }
-                written += 1;
+                written = written.strict_add(1);
             }
         }
     }
@@ -600,14 +643,14 @@ fn usage_absences<const READINGS: usize>(
     reading: usize,
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
-    let mut written = 0;
+    let mut written = 0_usize;
     for (place, &row) in order.iter().enumerate() {
-        let usage = usage_of(wide(row));
+        let usage = usage_of(usize_from_u32(row));
         if !usage.has(reading) {
-            values.unsigned(count(place))?;
+            values.unsigned(u64_from_usize(place))?;
             let absence = usage.absences[reading];
             values.unsigned(u64::from(absence.map_or(0, crate::second::Absence::code)))?;
-            written += 2;
+            written = written.strict_add(2);
         }
     }
     Ok(written)
@@ -621,6 +664,32 @@ impl MinuteEncoder {
         file: &DecodedFile,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
+        self.columns_machine_summaries_spans(file);
+        let mut start = 0;
+        while start < self.series.len() {
+            let code = self.series[start].reading;
+            let end = start.strict_add(
+                self.series[start..]
+                    .iter()
+                    .take_while(|series| series.reading == code)
+                    .count(),
+            );
+            if machine_reading(code).is_some() {
+                let (series, spans) = (&self.series[start..end], &self.series_spans[start..end]);
+                self.writer.column(
+                    out,
+                    ids::machine_summary(ids::TEN_SECONDS, code),
+                    FORM_SIGNED,
+                    |values| columns_machine_summaries_encode(series, spans, values),
+                )?;
+            }
+            start = end;
+        }
+        Ok(())
+    }
+
+    /// Summarizes each whole-Mac series of the file over each of its six spans.
+    fn columns_machine_summaries_spans(&mut self, file: &DecodedFile) {
         self.series_spans.clear();
         self.series_spans
             .resize(self.series.len(), [SeriesSummary::default(); SPANS]);
@@ -633,7 +702,9 @@ impl MinuteEncoder {
                 part: file.part,
                 tick: tick.tick,
             };
-            for value in &file.machine[wide(second.machine.start)..wide(second.machine.end)] {
+            let machine = &file.machine
+                [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)];
+            for value in machine {
                 let Some(reading) = machine_reading(value.series.reading) else {
                     continue;
                 };
@@ -651,39 +722,9 @@ impl MinuteEncoder {
                     },
                     name,
                 };
-                self.series_spans[index][wide(offset / 10)].add(reading.kind, named);
+                self.series_spans[index][usize_from_u32(offset / 10)].add(reading.kind, named);
             }
         }
-        let mut start = 0;
-        while start < self.series.len() {
-            let code = self.series[start].reading;
-            let end = start
-                + self.series[start..]
-                    .iter()
-                    .take_while(|series| series.reading == code)
-                    .count();
-            if machine_reading(code).is_some() {
-                let (series, spans) = (&self.series[start..end], &self.series_spans[start..end]);
-                self.writer.column(
-                    out,
-                    ids::machine_summary(ids::TEN_SECONDS, code),
-                    FORM_SIGNED,
-                    |values| {
-                        let mut written = 0;
-                        for (one, spans) in series.iter().zip(spans) {
-                            values.unsigned(u64::from(one.instance))?;
-                            written += 1;
-                            for span in spans {
-                                written += series_summary_encode(span, values)?;
-                            }
-                        }
-                        Ok(written)
-                    },
-                )?;
-            }
-            start = end;
-        }
-        Ok(())
     }
 
     /// One column of measure `measure` over the file's Apps, or its process groups: for each, in
@@ -706,10 +747,12 @@ impl MinuteEncoder {
         for second in &file.seconds {
             self.app_seconds.clear();
             self.app_seconds.resize(owners, AppSecond::default());
-            for row in &file.process_rows[wide(second.processes.start)..wide(second.processes.end)]
-            {
-                let owner = &mut self.app_seconds[wide(owner_of[wide(row.process)])];
-                member_add(owner, &row.usage, row.attribution, definition);
+            let rows = &file.process_rows
+                [usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end)];
+            for row in rows {
+                let owner = owner_of[usize_from_u32(row.process)];
+                let owner = &mut self.app_seconds[usize_from_u32(owner)];
+                member_add(owner, &row.usage, row.attribution, definition).map_err(refused)?;
             }
             let tick = second.tick;
             let offset = minute_offset(tick.wall_ns);
@@ -720,9 +763,11 @@ impl MinuteEncoder {
                 tick: tick.tick,
             };
             for (spans, one) in self.app_spans.iter_mut().zip(&self.app_seconds) {
-                if one.known + one.unknown > 0 {
-                    let span = wide(offset / 10);
-                    spans.summaries[span].add(definition.kind, *one, tick.elapsed_ns, name);
+                if one.known.strict_add(one.unknown) > 0 {
+                    let span = usize_from_u32(offset / 10);
+                    spans.summaries[span]
+                        .add(definition.kind, *one, tick.elapsed_ns, name)
+                        .map_err(refused)?;
                     spans.present[span] = true;
                 }
             }
@@ -734,13 +779,14 @@ impl MinuteEncoder {
         };
         let spans = &self.app_spans;
         self.writer.column(out, id, FORM_SIGNED, |values| {
-            let mut written = 0;
+            let mut written = 0_usize;
             for owner in spans {
                 for (summary, &present) in owner.summaries.iter().zip(&owner.present) {
                     values.unsigned(u64::from(present))?;
-                    written += 1;
+                    written = written.strict_add(1);
                     if present {
-                        written += app_summary_encode(summary, values)?;
+                        summary.check(MINUTE_SUM_MAX)?;
+                        written = written.strict_add(app_summary_encode(summary, values)?);
                     }
                 }
             }
@@ -749,23 +795,47 @@ impl MinuteEncoder {
     }
 }
 
+/// Writes the summaries of one whole-Mac reading's instances `series` over their six spans:
+/// each instance, then its spans.
+fn columns_machine_summaries_encode(
+    series: &[Series],
+    spans: &[SeriesSpans],
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut written = 0_usize;
+    for (one, spans) in series.iter().zip(spans) {
+        values.unsigned(u64::from(one.instance))?;
+        written = written.strict_add(1);
+        for span in spans {
+            written = written.strict_add(series_summary_encode(span, values)?);
+        }
+    }
+    Ok(written)
+}
+
 /// Adds one member's value under `measure` to its App's second: known where every reading the
-/// measure sums is present and, for a rate, where the App takes the member's changes.
+/// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a
+/// value that takes the App's sum past an `i64`, which only an open file a hand or a fault made
+/// holds.
 pub fn member_add(
     second: &mut AppSecond,
     usage: &Usage<PROCESS_READINGS>,
     attribution: Attribution,
     measure: crate::summary::Measure,
-) {
+) -> Result<(), Refusal> {
     let withheld = measure.kind == Kind::Counter && attribution != Attribution::App;
     if withheld || !measure.readings.iter().all(|&reading| usage.has(reading)) {
-        second.unknown += 1;
-        return;
+        second.unknown = second.unknown.strict_add(1);
+        return Ok(());
     }
-    second.known += 1;
+    second.known = second.known.strict_add(1);
     for &reading in measure.readings {
-        second.known_sum += usage.values[reading];
+        second.known_sum = second
+            .known_sum
+            .checked_add(usage.values[reading])
+            .ok_or(Refusal)?;
     }
+    Ok(())
 }
 
 const _: () = assert!(SPANS * 10 == 60);

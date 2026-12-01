@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
+use crate::convert::{u64_from_usize, usize_from_u64};
+
 pub trait ReadAt {
     /// The bytes there are to read.
     fn length(&self) -> io::Result<u64>;
@@ -19,10 +21,12 @@ pub trait ReadAt {
             if filled == buffer.len() {
                 return Ok(());
             }
-            let position = offset + u64::try_from(filled).unwrap_or(u64::MAX);
+            let position = offset
+                .checked_add(u64_from_usize(filled))
+                .ok_or(io::ErrorKind::InvalidInput)?;
             match ReadAt::read_at(self, &mut buffer[filled..], position) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-                Ok(count) => filled += count,
+                Ok(count) => filled = filled.strict_add(count),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
@@ -43,15 +47,13 @@ impl ReadAt for File {
 
 impl ReadAt for [u8] {
     fn length(&self) -> io::Result<u64> {
-        Ok(u64::try_from(self.len()).unwrap_or(u64::MAX))
+        Ok(u64_from_usize(self.len()))
     }
 
     fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
-        let start = usize::try_from(offset)
-            .unwrap_or(usize::MAX)
-            .min(self.len());
-        let count = buffer.len().min(self.len() - start);
-        buffer[..count].copy_from_slice(&self[start..start + count]);
+        let start = usize_from_u64(offset.min(u64_from_usize(self.len())));
+        let count = buffer.len().min(self.len().strict_sub(start));
+        buffer[..count].copy_from_slice(&self[start..start.strict_add(count)]);
         Ok(count)
     }
 }

@@ -1,6 +1,7 @@
 //! A table that numbers keys in the order a file first names them, with room fixed at startup,
 //! so interning a process or a coalition each second allocates nothing. It undoes the keys of a
 //! second whose write failed, so the file and the table stay in step.
+use crate::convert::{u32_from_usize, usize_from_u32, usize_from_u64};
 
 #[cfg(test)]
 mod tests;
@@ -56,8 +57,8 @@ impl<K: Key> Interner<K> {
     #[must_use]
     pub fn new(count_max: usize, marked_max: usize, empty: K) -> Self {
         assert!(count_max > 0);
-        assert!(count_max < usize::try_from(u32::MAX).unwrap_or(usize::MAX));
-        let slot_count = (count_max * 2).next_power_of_two();
+        assert!(count_max < usize_from_u32(u32::MAX));
+        let slot_count = count_max.strict_mul(2).next_power_of_two();
         Self {
             slots: vec![
                 Slot {
@@ -79,10 +80,10 @@ impl<K: Key> Interner<K> {
 
     /// Gives `key` its number, a new one where the table has not met it.
     pub fn intern(&mut self, key: K) -> Interned {
-        let mask = self.slots.len() - 1;
-        let start = usize::try_from(key.hash()).unwrap_or(usize::MAX) & mask;
+        let mask = self.slots.len().strict_sub(1);
+        let start = usize_from_u64(key.hash()) & mask;
         for probe in 0..self.slots.len() {
-            let position = (start + probe) & mask;
+            let position = start.strict_add(probe) & mask;
             let slot = self.slots[position];
             if slot.number == 0 {
                 if self.count == self.count_max
@@ -90,17 +91,17 @@ impl<K: Key> Interner<K> {
                 {
                     return Interned::Full;
                 }
-                let number = u32::try_from(self.count).unwrap_or(u32::MAX);
+                let number = u32_from_usize(self.count);
                 self.slots[position] = Slot {
                     key,
-                    number: number + 1,
+                    number: number.strict_add(1),
                 };
-                self.count += 1;
+                self.count = self.count.strict_add(1);
                 self.since_mark.push(position);
                 return Interned::New(number);
             }
             if slot.key == key {
-                return Interned::Known(slot.number - 1);
+                return Interned::Known(slot.number.strict_sub(1));
             }
         }
         unreachable!("a table at most half full always has an empty slot")
@@ -118,7 +119,7 @@ impl<K: Key> Interner<K> {
         while let Some(position) = self.since_mark.pop() {
             assert!(self.slots[position].number > 0);
             self.slots[position].number = 0;
-            self.count -= 1;
+            self.count = self.count.strict_sub(1);
         }
     }
 

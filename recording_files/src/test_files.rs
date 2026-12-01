@@ -2,6 +2,7 @@
 //! match, so a test can change one column's decompressed bytes and reach that column's decoder.
 use crate::column::{ColumnFile, ColumnFileWriter, STORED_FRAMES};
 use crate::compression::Decompressor;
+use crate::varint::Writer;
 
 /// One column of a file: its id, form, value count and decompressed bytes, or for a frames
 /// column its stored rows, which `frames` marks with their decompressed length.
@@ -69,4 +70,129 @@ pub(crate) fn columns_written((columns, fields): &Columns, magic: [u8; 8]) -> Op
     }
     writer.finish(&mut bytes, magic).ok()?;
     Some(bytes)
+}
+
+/// `valid`, a minute file, with its header changed by `change`, every CRC made to match.
+pub(crate) fn minute_with_header(
+    valid: &[u8],
+    change: impl FnOnce(&mut crate::minute::MinuteHeader),
+) -> Vec<u8> {
+    use crate::minute::{MINUTE_MAGIC, MinuteFile};
+    let mut header = MinuteFile::read(valid).unwrap().header;
+    change(&mut header);
+    let mut buffer = vec![0; 64 * 1024];
+    let mut fields = Writer::new(&mut buffer);
+    fields.bytes(&header.run).unwrap();
+    fields.unsigned(u64::from(header.part)).unwrap();
+    fields.unsigned(header.wall_minute).unwrap();
+    fields.unsigned(header.boot).unwrap();
+    fields.signed(header.retention_offset_ns).unwrap();
+    fields.unsigned(header.stamp).unwrap();
+    fields
+        .unsigned(u64::try_from(header.facts.len()).unwrap())
+        .unwrap();
+    fields.bytes(&header.facts).unwrap();
+    fields
+        .unsigned(u64::try_from(header.seconds).unwrap())
+        .unwrap();
+    for span in &header.spans {
+        fields.unsigned(span.seconds).unwrap();
+        fields.unsigned(span.elapsed_ns).unwrap();
+    }
+    let length = fields.length();
+    buffer.truncate(length);
+    let (columns, _) = columns_of(valid, MINUTE_MAGIC);
+    columns_written(&(columns, buffer), MINUTE_MAGIC).unwrap()
+}
+
+/// `valid`, a file of `period`, with its header changed by `change`, every CRC made to match.
+pub(crate) fn period_with_header(
+    valid: &[u8],
+    period: crate::period::Period,
+    change: impl FnOnce(&mut crate::period::PeriodHeader),
+) -> Vec<u8> {
+    use crate::period::{HeaderParts, PeriodFile, header_encode};
+    let mut header = PeriodFile::read(valid, period).unwrap().header;
+    change(&mut header);
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut fields = Writer::new(&mut buffer);
+    let parts = HeaderParts {
+        start: header.start,
+        stamp: header.stamp,
+        left_out: header.left_out,
+        places: header.places,
+        runs: header.runs,
+        apps: header.apps,
+        groups: header.groups,
+        totals: &header.totals,
+    };
+    header_encode(&parts, &mut fields).unwrap();
+    let length = fields.length();
+    buffer.truncate(length);
+    let (columns, _) = columns_of(valid, period.magic());
+    columns_written(&(columns, buffer), period.magic()).unwrap()
+}
+
+/// One second of a minute an open file holds: its offset in the minute, its tick number, its
+/// elapsed time and its processes.
+pub(crate) struct MinuteSecond {
+    pub offset: u64,
+    pub tick: u64,
+    pub elapsed_ns: Option<u64>,
+    pub processes: Vec<crate::second::SecondProcess>,
+}
+
+/// The minute file sealed from run `run`'s part `part` of wall minute `wall_minute`, holding
+/// `seconds`, its processes all of program 0, `tool`, with a whole-Mac CPU reading each second.
+pub(crate) fn minute_sealed(
+    (run, part, wall_minute): ([u8; 16], u32, u64),
+    seconds: &[MinuteSecond],
+) -> Vec<u8> {
+    use model::programs::Program;
+
+    use crate::minute::MinuteEncoder;
+    use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+    use crate::second::{MachineValue, Second, Series, Tick};
+
+    let header = OpenHeader {
+        run,
+        part,
+        wall_minute,
+        boot: 1,
+        retention_offset_ns: 0,
+        facts: b"",
+    };
+    let mut writer = OpenFileWriter::new();
+    let mut open = Vec::new();
+    writer.begin(&header, &mut open).unwrap();
+    let mut second = Second::new();
+    for one in seconds {
+        second.clear();
+        second.tick = Tick {
+            tick: one.tick,
+            wall_ns: (wall_minute * 60 + one.offset) * 1_000_000_000,
+            continuous_ns: one.offset,
+            awake_ns: one.offset,
+            elapsed_ns: one.elapsed_ns,
+            sources: 0,
+        };
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: 30,
+                instance: 0,
+            },
+            value: 10,
+        });
+        second.processes.extend(one.processes.iter().copied());
+        let programs = |_| Program {
+            executable_name: b"tool",
+            app_path: None,
+        };
+        writer.append(&second, programs, &mut open).unwrap();
+    }
+    let mut file = DecodedFile::new();
+    OpenFileReader::new().read(open.as_slice(), &mut file);
+    let mut sealed = Vec::new();
+    MinuteEncoder::new().encode(&file, 7, &mut sealed).unwrap();
+    sealed
 }

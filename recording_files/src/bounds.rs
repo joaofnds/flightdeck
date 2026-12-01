@@ -70,6 +70,19 @@ pub const FRAME_ROWS_MAX: usize = OWNERS_MAX;
 /// The most decompressed bytes of one row of a frames column: an App's spans of one measure at
 /// one level, at most 360 spans of at most 9 varints each.
 pub const FRAME_RAW_BYTES_MAX: usize = 64 * 1024;
+/// The most minute files an hour build reads, and the most hour files a day build reads.
+pub const HOUR_INPUTS_MAX: u64 = 120;
+pub const DAY_INPUTS_MAX: u64 = 48;
+/// The largest a sum a minute file keeps may be, in either sign: a span's second count or
+/// elapsed time, and an App's or a process group's sum, withheld time or partial count. A day's
+/// sums of hour sums of minute sums then never pass an `i64`, so a build adds its inputs without
+/// a check that could fail. It is far past what a Mac reaches: an App busy on 1,024 cores for a
+/// minute spends 6.1e13 ns of CPU, against 1.6e15.
+pub const MINUTE_SUM_MAX: u64 = i64::MAX.cast_unsigned() / (HOUR_INPUTS_MAX * DAY_INPUTS_MAX);
+/// The same for an hour file, which sums at most `HOUR_INPUTS_MAX` minute files.
+pub const HOUR_SUM_MAX: u64 = MINUTE_SUM_MAX * HOUR_INPUTS_MAX;
+/// The same for a day file, which sums at most `DAY_INPUTS_MAX` hour files.
+pub const DAY_SUM_MAX: u64 = HOUR_SUM_MAX * DAY_INPUTS_MAX;
 /// The bytes a reader takes at a file's start in its first read: the prefix and a header the
 /// size this Mac's minute files have.
 pub const FIRST_READ_BYTES: usize = 64 * 1024;
@@ -85,3 +98,4 @@ const _: () = assert!(SECOND_EVENTS_MAX <= EVENTS_MAX);
 const _: () = assert!(SECONDS_MAX <= 128);
 const _: () = assert!(FRAME_RAW_BYTES_MAX >= 360 * 9 * 10);
 const _: () = assert!(FRAME_RAW_BYTES_MAX < COLUMN_BYTES_MAX);
+const _: () = assert!(DAY_SUM_MAX <= i64::MAX.cast_unsigned());

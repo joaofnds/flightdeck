@@ -46,7 +46,8 @@ pub fn level_for(range_seconds: u64, plot_pixels: u32) -> Level {
     assert!(plot_pixels > 0, "a chart has at least one pixel");
     let mut chosen = Level::Second;
     for level in Level::ALL {
-        let covered = u128::from(level.span_seconds()) * u128::from(plot_pixels);
+        // A u64 times a u32 always fits a u128.
+        let covered = u128::from(level.span_seconds()).strict_mul(u128::from(plot_pixels));
         if covered <= u128::from(range_seconds) {
             chosen = level;
         }
