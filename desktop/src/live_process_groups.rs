@@ -198,11 +198,7 @@ fn panels_panel(
         unit: definition.unit.into(),
         kind: "line".into(),
         lines,
-        minimum: if mirrored || definition.suffix == "network" {
-            None
-        } else {
-            Some(0.0)
-        },
+        minimum: if mirrored { None } else { Some(0.0) },
         maximum: None,
         stack: Some(definition.stacked),
         fill: Some(if definition.stacked { 0.45 } else { 0.1 }),

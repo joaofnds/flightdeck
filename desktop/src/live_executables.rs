@@ -19,7 +19,6 @@ pub struct Executable {
     pub disk_read_bytes: Subtotal,
     pub disk_written_bytes: Subtotal,
     pub disk_io_bytes: Subtotal,
-    pub gpu_ns: Subtotal,
     pub idle_wakeups: Subtotal,
     pub pageins: Subtotal,
     pub threads: Subtotal,
@@ -87,7 +86,6 @@ pub fn groups(detail: Option<&Value>) -> Result<Vec<Executable>, String> {
             disk_read_bytes: Subtotal::default(),
             disk_written_bytes: Subtotal::default(),
             disk_io_bytes: Subtotal::default(),
-            gpu_ns: Subtotal::default(),
             idle_wakeups: Subtotal::default(),
             pageins: Subtotal::default(),
             threads: Subtotal::default(),
@@ -200,7 +198,7 @@ impl Executable {
             "footprint_bytes":self.footprint_bytes.json(),
             "disk_read_bytes":self.disk_read_bytes.json(),
             "disk_written_bytes":self.disk_written_bytes.json(),
-            "disk_io_bytes":self.disk_io_bytes.json(), "gpu_ns":self.gpu_ns.json(),
+            "disk_io_bytes":self.disk_io_bytes.json(),
             "idle_wakeups":self.idle_wakeups.json(), "pageins":self.pageins.json(),
             "threads":self.threads.json()})
     }
@@ -340,7 +338,6 @@ fn groups_add(group: &mut Executable, process: &Value) -> Result<(), String> {
             .disk_written_bytes
             .add(amount(&process["disk_written_bytes"])?);
         group.disk_io_bytes.add(amount(&process["disk_io_bytes"])?);
-        group.gpu_ns.add(amount(&process["gpu_ns"])?);
         group.idle_wakeups.add(amount(&process["idle_wakeups"])?);
         group.pageins.add(amount(&process["pageins"])?);
     } else {
@@ -349,7 +346,6 @@ fn groups_add(group: &mut Executable, process: &Value) -> Result<(), String> {
         group.disk_read_bytes.add(None);
         group.disk_written_bytes.add(None);
         group.disk_io_bytes.add(None);
-        group.gpu_ns.add(None);
         group.idle_wakeups.add(None);
         group.pageins.add(None);
     }
@@ -515,8 +511,7 @@ mod tests {
             "disk_io_bytes":{"known":null,"unavailable":"interval"},
             "idle_wakeups":{"known":6,"unavailable":null},
             "pageins":{"known":4,"unavailable":null},
-            "threads":{"known":8,"unavailable":null},
-            "gpu_ns":{"known":null,"unavailable":"unknown"}})
+            "threads":{"known":8,"unavailable":null}})
     }
 
     macro_rules! missing_captured_amount {
@@ -553,8 +548,6 @@ mod tests {
     null_captured_amount!(rejects_null_wakeups_amount, "idle_wakeups");
     null_captured_amount!(rejects_null_pageins_amount, "pageins");
     null_captured_amount!(rejects_null_threads_amount, "threads");
-    missing_captured_amount!(rejects_missing_gpu_amount, "gpu_ns");
-    null_captured_amount!(rejects_null_gpu_amount, "gpu_ns");
 
     #[test]
     fn writes_a_groups_power_in_the_cards_units() {
