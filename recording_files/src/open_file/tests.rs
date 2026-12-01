@@ -240,6 +240,34 @@ fn appending_a_second_allocates_nothing() {
     assert_eq!(calls, 0);
 }
 
+#[test]
+fn reading_a_minute_back_for_its_seal_allocates_nothing() {
+    // Goal: the collector's seal reads each open file back before it writes the minute file,
+    // so the read may not allocate (coding-style.md, Memory).
+    // Method: write sixty seconds of a thousand processes, make the reader and the decoded
+    // file first, then count the allocator's calls over two reads of the whole file.
+    let mut writer = OpenFileWriter::new();
+    let mut bytes = Vec::with_capacity(64 << 20);
+    let mut second = Second::new();
+    writer.begin(&header(), &mut bytes).unwrap();
+    for offset in 0..60 {
+        second_at(&mut second, offset, 1_000);
+        writer.append(&second, programs, &mut bytes).unwrap();
+    }
+    let mut reader = OpenFileReader::new();
+    let mut file = DecodedFile::new();
+
+    let calls = allocator_calls_in(|| {
+        for _read in 0..2 {
+            reader.read(bytes.as_slice(), &mut file);
+        }
+    });
+
+    assert_eq!(calls, 0);
+    assert_eq!(file.seconds.len(), 60);
+    assert_eq!(file.process_rows.len(), 60_000);
+}
+
 mod when_the_file_is_damaged {
     use super::*;
 
