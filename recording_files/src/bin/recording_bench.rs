@@ -8,7 +8,7 @@
 //!
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
 //! `recording_bench read --directory PATH --range day|week|month|year [--runs N] [--cold yes|no]
-//!     [--pixels N]`
+//!     [--pixels N] [--threads N]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
@@ -19,9 +19,11 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use model::programs::Program;
+use recording_files::ReadAt;
 use recording_files::apps::KeyKind;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::level::{Level, level_for};
@@ -41,6 +43,38 @@ const F_NOCACHE: i32 = 48;
 
 unsafe extern "C" {
     fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+}
+
+/// The most threads a read takes its files with.
+const THREADS_MAX: usize = 64;
+
+/// The reads the bench's files took, and their bytes, since it started.
+static READS: AtomicU64 = AtomicU64::new(0);
+static READ_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// A file a read run takes, which counts its reads and their bytes in `READS` and `READ_BYTES`,
+/// so a run's report says what each phase read.
+struct Counted(File);
+
+impl ReadAt for Counted {
+    fn length(&self) -> io::Result<u64> {
+        self.0.length()
+    }
+
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+        let count = ReadAt::read_at(&self.0, buffer, offset)?;
+        READS.fetch_add(1, Ordering::Relaxed);
+        READ_BYTES.fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+/// The reads and bytes counted so far.
+fn reads_counted() -> [u64; 2] {
+    [
+        READS.load(Ordering::Relaxed),
+        READ_BYTES.load(Ordering::Relaxed),
+    ]
 }
 
 /// The whole-Mac readings the Overview draws: each CPU's ticks, power, GPU energy, memory in
@@ -96,11 +130,18 @@ fn main() -> io::Result<()> {
             };
             let pixels = u32::try_from(number("--pixels", u64::from(OVERVIEW_PIXELS))?)
                 .map_err(io::Error::other)?;
+            let threads = usize::try_from(number("--threads", 1)?)
+                .ok()
+                .filter(|&threads| (1..=THREADS_MAX).contains(&threads))
+                .ok_or_else(usage)?;
             read(
                 &directory,
                 (range_seconds, pixels),
-                number("--runs", 20)?,
-                cold,
+                Run {
+                    runs: number("--runs", 20)?,
+                    cold,
+                    threads,
+                },
             )
         }
         "seal" => seal(
@@ -114,7 +155,7 @@ fn main() -> io::Result<()> {
 }
 
 /// The flags the bench takes, each with a value.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 10] = [
     "--minutes",
     "--directory",
     "--processes",
@@ -124,11 +165,12 @@ const FLAGS: [&str; 9] = [
     "--runs",
     "--cold",
     "--pixels",
+    "--threads",
 ];
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
 /// value and a flag given twice.
-fn flags_parsed(flags: &[String], known: [&str; 9]) -> io::Result<Vec<(String, String)>> {
+fn flags_parsed(flags: &[String], known: [&str; 10]) -> io::Result<Vec<(String, String)>> {
     let (pairs, rest) = flags.as_chunks::<2>();
     if !rest.is_empty() {
         return Err(usage());
@@ -148,7 +190,7 @@ fn usage() -> io::Error {
     io::Error::other(
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
          [--days N] | read --directory PATH --range day|week|month|year [--runs N] \
-         [--cold yes|no] [--pixels N] | seal --directory PATH [--processes N] \
+         [--cold yes|no] [--pixels N] [--threads N] | seal --directory PATH [--processes N] \
          [--changing PERCENT] [--minutes N]",
     )
 }
@@ -684,12 +726,12 @@ fn file_name(path: &Path) -> Option<FileName> {
     name_parse(directory, path.file_name()?.to_str()?).ok()
 }
 
-fn opened(path: &Path, cold: bool) -> io::Result<File> {
+fn opened(path: &Path, cold: bool) -> io::Result<Counted> {
     let file = open_checked(path)?;
     if cold {
         uncached(&file)?;
     }
-    Ok(file)
+    Ok(Counted(file))
 }
 
 /// An App's key, which matches it across files.
@@ -706,42 +748,70 @@ struct Gathered {
     decoded: usize,
 }
 
-fn read(
-    directory: &Path,
-    (range_seconds, pixels): (u64, u32),
+impl Gathered {
+    /// Adds what another share of a read gathered.
+    fn absorb(&mut self, other: Self) {
+        for (key, sums) in other.sums {
+            let ours = self.sums.entry(key).or_insert([0; 4]);
+            for (ours, theirs) in ours.iter_mut().zip(sums) {
+                *ours += theirs;
+            }
+        }
+        self.values += other.values;
+        self.decoded += other.decoded;
+    }
+}
+
+/// How a read is run: how many times, whether cold, and with how many threads, each taking an
+/// equal share of each phase's files.
+#[derive(Clone, Copy)]
+struct Run {
     runs: u64,
     cold: bool,
-) -> io::Result<()> {
+    threads: usize,
+}
+
+fn read(directory: &Path, (range_seconds, pixels): (u64, u32), run: Run) -> io::Result<()> {
+    let Run { runs, threads, .. } = run;
     let level = level_for(range_seconds, pixels);
     let mut times = Vec::new();
     let mut phases = [0.0_f64; 4];
+    let mut phase_reads = [[0_u64; 2]; 4];
     let mut files = 0;
     let mut values = 0;
-    let mut replay = (OpenFileReader::new(), DecodedFile::new());
     for _run in 0..runs {
         let started = Instant::now();
+        let reads_started = reads_counted();
         let plan = plan(directory, range_seconds, level)?;
         let listed = started.elapsed().as_secs_f64();
         let mut gathered = Gathered::default();
-        let mut periods = periods_ranked(&plan, level, cold, &mut gathered)?;
+        let mut periods = periods_ranked(&plan, (level, run), &mut gathered)?;
         let ranked = started.elapsed().as_secs_f64();
-        for path in &plan.minutes {
-            let read = minute_summaries_read(&opened(path, cold)?, file_name(path), &mut gathered);
-            gathered.decoded += usize::from(read);
-        }
-        for path in &plan.opens {
-            let read = open_replayed(&opened(path, cold)?, file_name(path), &mut replay);
-            gathered.values += read;
-            gathered.decoded += usize::from(read > 0);
-        }
+        let reads_ranked = reads_counted();
+        current_hour_read(&plan, run, &mut gathered)?;
         let summarized = started.elapsed().as_secs_f64();
+        let reads_summarized = reads_counted();
         let drawn = drawn_apps(&gathered.sums);
-        for (file, period) in &mut periods {
-            if let Some(ranked) = period {
-                gathered.values += period_frames(file, ranked, &drawn);
+        gathered.values += shared(&mut periods, threads, |periods| {
+            periods
+                .iter_mut()
+                .filter_map(|(file, period)| Some(period_frames(file, period.as_mut()?, &drawn)))
+                .sum::<usize>()
+        })
+        .into_iter()
+        .sum::<usize>();
+        let whole = started.elapsed().as_secs_f64();
+        let reads_whole = reads_counted();
+        for (phase, (from, to)) in phase_reads.iter_mut().zip([
+            (reads_started, reads_started),
+            (reads_started, reads_ranked),
+            (reads_ranked, reads_summarized),
+            (reads_summarized, reads_whole),
+        ]) {
+            for (sum, (from, to)) in phase.iter_mut().zip(from.into_iter().zip(to)) {
+                *sum += to - from;
             }
         }
-        let whole = started.elapsed().as_secs_f64();
         for (phase, (from, to)) in phases.iter_mut().zip([
             (0.0, listed),
             (listed, ranked),
@@ -761,27 +831,85 @@ fn read(
         }
     }
     report(
-        (level, files, range_seconds, cold),
-        &phases,
+        (level, files, range_seconds, run),
+        (&phases, &phase_reads),
         &mut times,
         (runs, values),
     )
 }
 
+/// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are
+/// more than one, and returns each share's result in order.
+fn shared<T: Send, R: Send>(
+    items: &mut [T],
+    threads: usize,
+    work: impl Fn(&mut [T]) -> R + Sync,
+) -> Vec<R> {
+    let share = items.len().div_ceil(threads).max(1);
+    if threads == 1 {
+        return vec![work(items)];
+    }
+    std::thread::scope(|scope| {
+        let work = &work;
+        let handles: Vec<_> = items
+            .chunks_mut(share)
+            .map(|chunk| scope.spawn(move || work(chunk)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+/// Reads the current hour's minute files' summaries and replays its open files, a share of them
+/// a thread, and adds what each gathered.
+fn current_hour_read(plan: &Plan, run: Run, gathered: &mut Gathered) -> io::Result<()> {
+    let mut paths: Vec<(&PathBuf, bool)> = plan
+        .minutes
+        .iter()
+        .map(|path| (path, false))
+        .chain(plan.opens.iter().map(|path| (path, true)))
+        .collect();
+    let shares = shared(&mut paths, run.threads, |paths| -> io::Result<Gathered> {
+        let mut gathered = Gathered::default();
+        let mut replay = (OpenFileReader::new(), DecodedFile::new());
+        for &mut (path, open) in paths {
+            let file = opened(path, run.cold)?;
+            if open {
+                let read = open_replayed(&file, file_name(path), &mut replay);
+                gathered.values += read;
+                gathered.decoded += usize::from(read > 0);
+            } else {
+                let read = minute_summaries_read(&file, file_name(path), &mut gathered);
+                gathered.decoded += usize::from(read);
+            }
+        }
+        Ok(gathered)
+    });
+    for share in shares {
+        gathered.absorb(share?);
+    }
+    Ok(())
+}
+
 /// Reads the rankings of the day and hour files of `plan` at `level`, or for hour files of a
-/// range read by days, at their minute level.
+/// range read by days, at their minute level, a share of them a thread.
 fn periods_ranked(
     plan: &Plan,
-    level: Level,
-    cold: bool,
+    (level, run): (Level, Run),
     gathered: &mut Gathered,
-) -> io::Result<Vec<(File, Option<Ranked>)>> {
+) -> io::Result<Vec<(Counted, Option<Ranked>)>> {
     let hour_level = if level >= Level::TenMinutes {
         Level::Minute
     } else {
         level
     };
-    let places = plan
+    let mut places: Vec<(&PathBuf, Period, Level)> = plan
         .days
         .iter()
         .map(|path| (path, Period::Day, level))
@@ -789,42 +917,65 @@ fn periods_ranked(
             plan.hours
                 .iter()
                 .map(|path| (path, Period::Hour, hour_level)),
-        );
+        )
+        .collect();
+    let shares = shared(&mut places, run.threads, |places| {
+        let mut gathered = Gathered::default();
+        let mut periods = Vec::new();
+        for &mut (path, period, level) in places {
+            let file = opened(path, run.cold)?;
+            let ranked = period_ranks(&file, (period, level, file_name(path)), &mut gathered);
+            gathered.decoded += usize::from(ranked.is_some());
+            periods.push((file, ranked));
+        }
+        Ok::<_, io::Error>((periods, gathered))
+    });
     let mut periods = Vec::new();
-    for (path, period, level) in places {
-        let file = opened(path, cold)?;
-        let ranked = period_ranks(&file, (period, level, file_name(path)), gathered);
-        gathered.decoded += usize::from(ranked.is_some());
-        periods.push((file, ranked));
+    for share in shares {
+        let (share_periods, share_gathered) = share?;
+        periods.extend(share_periods);
+        gathered.absorb(share_gathered);
     }
     Ok(periods)
 }
 
 /// Prints a read's mean phases and its percentiles.
 fn report(
-    (level, files, range_seconds, cold): (Level, usize, u64, bool),
-    phases: &[f64; 4],
+    (level, files, range_seconds, run): (Level, usize, u64, Run),
+    (phases, phase_reads): (&[f64; 4], &[[u64; 2]; 4]),
     times: &mut [f64],
     (runs, values): (u64, usize),
 ) -> io::Result<()> {
     let runs_count = f64::from(u32::try_from(runs).unwrap_or(1));
+    let reads = |phase: usize| {
+        let [count, bytes] = phase_reads[phase].map(|sum| sum / runs.max(1));
+        format!(
+            "{count} reads {:.0} KB",
+            f64::from(u32::try_from(bytes).unwrap_or(u32::MAX)) / 1e3
+        )
+    };
     writeln!(
         io::stdout(),
-        "level {level:?}, {files} files; mean ms: listing {:.1}, day and hour rankings {:.1}, \
-         current hour's summaries and open file {:.1}, drawn Apps' frames {:.1}",
+        "level {level:?}, {files} files; mean ms: listing {:.1}, day and hour rankings {:.1} \
+         ({}), current hour's summaries and open file {:.1} ({}), drawn Apps' frames {:.1} ({})",
         phases[0] / runs_count,
         phases[1] / runs_count,
+        reads(1),
         phases[2] / runs_count,
-        phases[3] / runs_count
+        reads(2),
+        phases[3] / runs_count,
+        reads(3)
     )?;
     times.sort_by(f64::total_cmp);
     // The nearest rank, which rounds up.
     let at = |percent: usize| times[(times.len() * percent).div_ceil(100).max(1) - 1];
     writeln!(
         io::stdout(),
-        "{} s {} runs {runs}: p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms (values {values})",
+        "{} s {} threads {} runs {runs}: p50 {:.1} ms, p95 {:.1} ms, max {:.1} ms \
+         (values {values})",
         range_seconds,
-        if cold { "cold" } else { "warm" },
+        if run.cold { "cold" } else { "warm" },
+        run.threads,
         at(50),
         at(95),
         times[times.len() - 1]
@@ -835,7 +986,7 @@ fn report(
 /// name: its App table, the four measures' rankings and the whole-Mac readings, loaded together,
 /// and adds each App's sums.
 fn period_ranks(
-    file: &File,
+    file: &Counted,
     (period, level, name): (Period, Level, Option<FileName>),
     gathered: &mut Gathered,
 ) -> Option<Ranked> {
@@ -906,7 +1057,7 @@ fn drawn_apps(sums: &BTreeMap<AppKey, [i64; 4]>) -> Vec<Vec<AppKey>> {
 /// Reads the drawn Apps' frames of each measure from an hour or day file: the measures' frames
 /// indexes, loaded together, then the drawn rows of every measure, loaded together, and each
 /// row's details, checked against its ranking.
-fn period_frames(file: &File, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> usize {
+fn period_frames(file: &Counted, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> usize {
     let level = ranked.level;
     let period_file = &mut ranked.file;
     let Ok(apps) = period_file.apps(file) else {
@@ -955,7 +1106,7 @@ fn period_frames(file: &File, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> usi
 /// Replays an open file of the current minute, once its header matches its name, as a reader
 /// of the newest seconds does, and returns the process rows it holds, none where it fails.
 fn open_replayed(
-    file: &File,
+    file: &Counted,
     name: Option<FileName>,
     (reader, decoded): &mut (OpenFileReader, DecodedFile),
 ) -> usize {
@@ -969,7 +1120,7 @@ fn open_replayed(
 /// Reads what an Overview takes from a minute file of the current hour, once its header matches
 /// its name: its App table, the four measures' ten-second summaries and the whole-Mac readings,
 /// loaded together, and returns whether every part passed its checks.
-fn minute_summaries_read(file: &File, name: Option<FileName>, gathered: &mut Gathered) -> bool {
+fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut Gathered) -> bool {
     let Ok(mut minute) = MinuteFile::read(file) else {
         return false;
     };
