@@ -28,7 +28,7 @@ use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use recording_files::period::{DayBuilder, HourBuilder, Part, Period, PeriodFile, ids};
+use recording_files::period::{DayBuilder, HourBuilder, Part, Period, PeriodFile, Rank, ids};
 use recording_files::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS,
     ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series, THREADS, Tick,
@@ -685,8 +685,8 @@ fn read(
         let summarized = started.elapsed().as_secs_f64();
         let drawn = drawn_apps(&gathered.sums);
         for (file, period) in &mut periods {
-            if let Some((period_file, level)) = period {
-                gathered.values += period_frames(file, period_file, *level, &drawn);
+            if let Some(ranked) = period {
+                gathered.values += period_frames(file, ranked, &drawn);
             }
         }
         let whole = started.elapsed().as_secs_f64();
@@ -749,7 +749,7 @@ fn period_ranks(
     file: &File,
     (period, level, name): (Period, Level, Option<FileName>),
     gathered: &mut Gathered,
-) -> Option<(PeriodFile, Level)> {
+) -> Option<Ranked> {
     let mut period_file = PeriodFile::read(file, period).ok()?;
     name?.period_check(period, &period_file.header).ok()?;
     let mut wanted = vec![ids::APPS];
@@ -763,24 +763,38 @@ fn period_ranks(
     period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
     let spans = period.spans(level);
+    let mut ranks_by_measure = Vec::new();
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        if let Ok(ranks) = period_file.ranks(file, level, (measure, false)) {
-            for (app, key) in apps.iter().enumerate() {
-                let sum: i64 = ranks[app * spans..(app + 1) * spans]
-                    .iter()
-                    .map(|rank| rank.sum)
-                    .sum();
+        let ranks = period_file
+            .ranks(file, level, (measure, false))
+            .map_or_else(|_| Vec::new(), <[Rank]>::to_vec);
+        for (app, key) in apps.iter().enumerate() {
+            if let Some(row) = ranks.get(app * spans..(app + 1) * spans) {
+                let sum: i64 = row.iter().map(|rank| rank.sum).sum();
                 gathered.sums.entry(key.clone()).or_insert([0; 4])[slot] += sum;
             }
-            gathered.values += ranks.len();
         }
+        gathered.values += ranks.len();
+        ranks_by_measure.push(ranks);
     }
     for code in OVERVIEW_READINGS {
         gathered.values += period_file
             .machine_summaries(file, level, code)
             .map_or(0, |series| series.len());
     }
-    Some((period_file, level))
+    Some(Ranked {
+        file: period_file,
+        level,
+        ranks: ranks_by_measure,
+    })
+}
+
+/// An hour or day file whose rankings a read took: the file, the level it read and each
+/// measure's ranking, empty where the ranking was refused.
+struct Ranked {
+    file: PeriodFile,
+    level: Level,
+    ranks: Vec<Vec<Rank>>,
 }
 
 /// The Apps the Overview draws: the top of each of its rankings.
@@ -801,13 +815,10 @@ fn drawn_apps(sums: &BTreeMap<AppKey, [i64; 4]>) -> Vec<Vec<AppKey>> {
 
 /// Reads the drawn Apps' frames of each measure from an hour or day file: the measures' frames
 /// indexes, loaded together, then the drawn rows of every measure, loaded together, and each
-/// row's details.
-fn period_frames(
-    file: &File,
-    period_file: &mut PeriodFile,
-    level: Level,
-    drawn: &[Vec<AppKey>],
-) -> usize {
+/// row's details, checked against its ranking.
+fn period_frames(file: &File, ranked: &mut Ranked, drawn: &[Vec<AppKey>]) -> usize {
+    let level = ranked.level;
+    let period_file = &mut ranked.file;
     let Ok(apps) = period_file.apps(file) else {
         return 0;
     };
@@ -827,28 +838,25 @@ fn period_frames(
     }
     let mut ranges = Vec::new();
     for (measure, rows) in OVERVIEW_MEASURES.into_iter().zip(&rows) {
-        if period_file
-            .frames_index(file, level, (measure, false))
-            .is_ok()
-        {
-            ranges.extend(period_file.frame_ranges(rows.iter().copied()));
+        if let Ok(frames) = period_file.frames_index(file, level, (measure, false)) {
+            ranges.extend(period_file.frame_ranges(frames, rows.iter().copied()));
         }
     }
     if period_file.load_ranges(file, &ranges).is_err() {
         return 0;
     }
+    let spans = period_file.period.spans(level);
     let mut values = 0;
-    for (measure, rows) in OVERVIEW_MEASURES.into_iter().zip(&rows) {
-        if period_file
-            .frames_index(file, level, (measure, false))
-            .is_err()
-        {
+    for ((measure, rows), ranks) in OVERVIEW_MEASURES.into_iter().zip(&rows).zip(&ranked.ranks) {
+        let Ok(frames) = period_file.frames_index(file, level, (measure, false)) else {
             continue;
-        }
+        };
         for &row in rows {
-            values += period_file
-                .details(file, level, row)
-                .map_or(0, |details| details.len());
+            if let Some(row_ranks) = ranks.get(row * spans..(row + 1) * spans) {
+                values += period_file
+                    .details(file, frames, row, row_ranks)
+                    .map_or(0, |details| details.len());
+            }
         }
     }
     values

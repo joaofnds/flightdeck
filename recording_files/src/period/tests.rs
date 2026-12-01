@@ -99,10 +99,16 @@ fn a_page_draws_an_app_from_its_ranking_and_its_frame_alone() {
     let rank = hour
         .ranks(bytes.as_slice(), Level::Minute, (0, false))
         .unwrap()[2 * spans + 8];
-    hour.frames_index(bytes.as_slice(), Level::Minute, (0, false))
+    let ranks = hour
+        .ranks(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap()[2 * spans..3 * spans]
+        .to_vec();
+    let frames = hour
+        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
         .unwrap();
-    hour.frames_load(bytes.as_slice(), [2].into_iter()).unwrap();
-    let detail = hour.details(bytes.as_slice(), Level::Minute, 2).unwrap()[8];
+    hour.frames_load(bytes.as_slice(), frames, [2].into_iter())
+        .unwrap();
+    let detail = hour.details(bytes.as_slice(), frames, 2, &ranks).unwrap()[8];
 
     let summary = whole[2][8].unwrap();
     assert_eq!(
@@ -164,6 +170,58 @@ fn a_span_without_a_member_that_ranks_is_refused() {
     // rather than drawn as an App with no member.
     // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum and read the
     // hour's CPU.
+    let changed = with_absent_span_ranked();
+    let mut hour = PeriodFile::read(changed.as_slice(), Period::Hour).unwrap();
+
+    let read = hour.owner_summaries(changed.as_slice(), Level::Minute, (0, false));
+
+    assert_eq!(read.err(), Some(ReadError::Refused));
+}
+
+#[test]
+fn a_page_refuses_an_app_whose_ranking_gives_a_value_to_a_span_without_a_member() {
+    // Goal: a page that draws one App checks its ranking against its frame as a whole read
+    // does, so it never draws a value where no member was (review SP6).
+    // Method: give tool 0's CPU over minute 12, which no minute file holds, a sum, and read
+    // tool 0 as a page does, from its ranking and its frame.
+    let changed = with_absent_span_ranked();
+    let mut hour = PeriodFile::read(changed.as_slice(), Period::Hour).unwrap();
+    let spans = Period::Hour.spans(Level::Minute);
+    let ranks = hour
+        .ranks(changed.as_slice(), Level::Minute, (0, false))
+        .unwrap()[..spans]
+        .to_vec();
+    let frames = hour
+        .frames_index(changed.as_slice(), Level::Minute, (0, false))
+        .unwrap();
+
+    let read = hour.details(changed.as_slice(), frames, 0, &ranks);
+
+    assert_eq!(read.err(), Some(ReadError::Refused));
+}
+
+#[test]
+#[should_panic(expected = "the frames index read last")]
+fn details_through_the_index_of_another_measure_stop() {
+    // Goal: a page never reads one measure's details through another's index, which would
+    // pass every check and draw the wrong measure (review AR3).
+    // Method: read CPU's index, then memory's, and ask for a row through CPU's.
+    let bytes = hour_file();
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let cpu = hour
+        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap();
+    hour.frames_index(bytes.as_slice(), Level::Minute, (1, false))
+        .unwrap();
+    let spans = Period::Hour.spans(Level::Minute);
+
+    hour.details(bytes.as_slice(), cpu, 0, &vec![Rank::default(); spans])
+        .unwrap();
+}
+
+/// The hour file, with tool 0's CPU over minute 12, which no minute file holds, given a sum in
+/// its ranking, every CRC made to match.
+fn with_absent_span_ranked() -> Vec<u8> {
     let bytes = hour_file();
     let (mut columns, fields) = columns_of(&bytes, Period::Hour.magic());
     let rank = ids::owner(Level::Minute, false, 0, Part::Rank);
@@ -181,12 +239,7 @@ fn a_span_without_a_member_that_ranks_is_refused() {
     let length = writer.length();
     raw.truncate(length);
     column.bytes = raw;
-    let changed = columns_written(&(columns, fields), Period::Hour.magic()).unwrap();
-    let mut hour = PeriodFile::read(changed.as_slice(), Period::Hour).unwrap();
-
-    let read = hour.owner_summaries(changed.as_slice(), Level::Minute, (0, false));
-
-    assert_eq!(read.err(), Some(ReadError::Refused));
+    columns_written(&(columns, fields), Period::Hour.magic()).unwrap()
 }
 
 #[test]
@@ -231,10 +284,16 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
         .build(&sources, (HOUR, 5), &mut bytes)
         .unwrap();
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
-    hour.frames_index(bytes.as_slice(), Level::Minute, (0, false))
+    let spans = Period::Hour.spans(Level::Minute);
+    let ranks = hour
+        .ranks(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap()[..spans]
+        .to_vec();
+    let frames = hour
+        .frames_index(bytes.as_slice(), Level::Minute, (0, false))
         .unwrap();
 
-    let details = hour.details(bytes.as_slice(), Level::Minute, 0).unwrap();
+    let details = hour.details(bytes.as_slice(), frames, 0, &ranks).unwrap();
 
     let named = |value: i64, elapsed: u64, (offset, run, part, tick): (u32, u32, u32, u64)| {
         Some(Named {

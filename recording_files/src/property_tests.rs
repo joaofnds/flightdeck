@@ -16,7 +16,7 @@ use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile};
+use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, Rank};
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
@@ -535,10 +535,15 @@ fn period_readers(period: Period, bytes: &[u8]) {
                         }
                     }
                 }
-                if file.frames_index(bytes, level, (measure, groups)).is_ok()
-                    && file.frames_load(bytes, [0, 1].into_iter()).is_ok()
+                let ranks = file
+                    .ranks(bytes, level, (measure, groups))
+                    .ok()
+                    .and_then(|ranks| ranks.get(..spans).map(<[Rank]>::to_vec));
+                let frames = file.frames_index(bytes, level, (measure, groups));
+                if let (Some(ranks), Ok(frames)) = (ranks, frames)
+                    && file.frames_load(bytes, frames, [0, 1].into_iter()).is_ok()
                 {
-                    if let Ok(details) = file.details(bytes, level, 0) {
+                    if let Ok(details) = file.details(bytes, frames, 0, &ranks) {
                         assert_eq!(details.len(), spans);
                         for high in details.iter().filter_map(|detail| detail.high) {
                             name_in_period(period, high.name, runs);
@@ -685,11 +690,17 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
                     }
                 }
             }
-            if file.frames_index(bytes, level, measure).is_ok()
-                && file.frames_load(bytes, [0].into_iter()).is_ok()
+            let spans = period.spans(level);
+            let ranks = file
+                .ranks(bytes, level, measure)
+                .ok()
+                .and_then(|ranks| ranks.get(..spans).map(<[Rank]>::to_vec));
+            let frames = file.frames_index(bytes, level, measure);
+            if let (Some(ranks), Ok(frames)) = (ranks, frames)
+                && file.frames_load(bytes, frames, [0].into_iter()).is_ok()
             {
-                if let Ok(details) = file.details(bytes, level, 0) {
-                    assert_eq!(details.len(), period.spans(level));
+                if let Ok(details) = file.details(bytes, frames, 0, &ranks) {
+                    assert_eq!(details.len(), spans);
                 }
             }
         }

@@ -519,6 +519,17 @@ fn flag(value: u64) -> Result<bool, Refusal> {
     }
 }
 
+/// A frames index a reader has read: the level and the measure of the Apps, or process groups,
+/// whose rows `frame_ranges`, `frames_load` and `details` then read. A reader holds one index at
+/// a time, so these take the value `frames_index` gave and stop where another index was read
+/// since, rather than read one measure's rows through another's index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frames {
+    level: Level,
+    measure: usize,
+    groups: bool,
+}
+
 /// An hour or a day file whose header a reader has checked, and the buffers it reads columns
 /// through.
 pub struct PeriodFile {
@@ -529,6 +540,8 @@ pub struct PeriodFile {
     stored: Vec<u8>,
     output: Vec<u8>,
     frame_index: FrameIndex,
+    /// The index `frame_index` holds, none before one is read or after a read of one failed.
+    indexed: Option<Frames>,
     frame_output: Vec<u8>,
     ranks: Vec<Rank>,
     details: Vec<Detail>,
@@ -545,6 +558,7 @@ impl PeriodFile {
             stored: Vec::new(),
             output: Vec::new(),
             frame_index: FrameIndex::new(),
+            indexed: None,
             frame_output: Vec::new(),
             ranks: Vec::new(),
             details: Vec::new(),
@@ -579,6 +593,7 @@ impl PeriodFile {
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
             frame_index: FrameIndex::with_room(),
+            indexed: None,
             frame_output: Vec::with_capacity(FRAME_RAW_BYTES_MAX),
             ranks: Vec::with_capacity(OWNERS_MAX.strict_mul(spans_max)),
             details: Vec::with_capacity(ROW_SPANS_MAX),
@@ -799,13 +814,13 @@ impl PeriodFile {
     }
 
     /// Reads and checks the frames index of `measure` of the Apps, or process groups, at
-    /// `level`, so `details` can read their rows.
+    /// `level`, and returns it, so `details` can read their rows.
     pub fn frames_index(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
         (measure, groups): (usize, bool),
-    ) -> Result<(), ReadError> {
+    ) -> Result<Frames, ReadError> {
         let owners = if groups {
             self.header.groups
         } else {
@@ -813,20 +828,40 @@ impl PeriodFile {
         };
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames = ids::owner(level, groups, measure, Part::Frames);
+        self.indexed = None;
         let buffers = (&mut self.decompressor, &mut self.stored, &mut self.output);
         self.frame_index
             .read(&self.columns, source, (index, frames), buffers)?;
-        if self.frame_index.rows() == owners {
-            Ok(())
-        } else {
-            Err(ReadError::Refused)
+        if self.frame_index.rows() != owners {
+            return Err(ReadError::Refused);
         }
+        let read = Frames {
+            level,
+            measure,
+            groups,
+        };
+        self.indexed = Some(read);
+        Ok(read)
     }
 
-    /// The places in the file of the rows `rows` of the frames whose index `frames_index` read,
-    /// so a page can load the rows of several measures together.
+    /// Stops where `frames` is not the index this reader read last.
+    fn frames_check(&self, frames: Frames) {
+        assert_eq!(
+            self.indexed,
+            Some(frames),
+            "a frames read goes through the frames index read last"
+        );
+    }
+
+    /// The places in the file of the rows `rows` of `frames`, so a page can load the rows of
+    /// several measures together.
     #[must_use]
-    pub fn frame_ranges(&self, rows: impl Iterator<Item = usize>) -> Vec<(u64, u64)> {
+    pub fn frame_ranges(
+        &self,
+        frames: Frames,
+        rows: impl Iterator<Item = usize>,
+    ) -> Vec<(u64, u64)> {
+        self.frames_check(frames);
         self.frame_index.ranges(rows).collect()
     }
 
@@ -840,30 +875,35 @@ impl PeriodFile {
         self.columns.load_ranges(source, ranges.iter().copied())
     }
 
-    /// Reads the rows `rows` of the frames whose index `frames_index` read, in as few reads as
-    /// lie between them.
+    /// Reads the rows `rows` of `frames` in as few reads as lie between them.
     pub fn frames_load(
         &mut self,
         source: &(impl ReadAt + ?Sized),
+        frames: Frames,
         rows: impl Iterator<Item = usize>,
     ) -> Result<(), ReadError> {
+        self.frames_check(frames);
         let ranges = self.frame_index.ranges(rows);
         self.columns.load_ranges(source, ranges)
     }
 
-    /// The details of row `row`, an App or a process group, over each span of `level`, from
-    /// the frames whose index `frames_index` read.
+    /// The details of row `row` of `frames`, an App or a process group, over each span of its
+    /// level, checked against `ranks`, the row's ranking over the same spans: a span without a
+    /// member must rank zero, as a whole read checks.
     pub fn details(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        level: Level,
+        frames: Frames,
         row: usize,
+        ranks: &[Rank],
     ) -> Result<Vec<Detail>, ReadError> {
+        self.frames_check(frames);
         let shape = Shape {
             period: self.period,
-            level,
+            level: frames.level,
             runs: self.header.runs,
         };
+        assert_eq!(ranks.len(), shape.spans(), "a ranking of the row's spans");
         let buffers = (
             &mut self.decompressor,
             &mut self.stored,
@@ -879,6 +919,13 @@ impl PeriodFile {
             &mut details,
             &mut |_, _| {},
         )?;
+        let absent_ranked = details
+            .iter()
+            .zip(ranks)
+            .any(|(detail, rank)| !detail.present && *rank != Rank::default());
+        if absent_ranked {
+            return Err(ReadError::Refused);
+        }
         Ok(details)
     }
 
