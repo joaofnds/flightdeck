@@ -190,6 +190,17 @@ pub enum Part {
     Frames,
 }
 
+impl Part {
+    /// Every part, in the order of their columns.
+    pub const ALL: [Self; 3] = [Self::Rank, Self::Index, Self::Frames];
+}
+
+/// The tables every hour or day file holds whatever its levels: its runs, Apps and process
+/// groups.
+pub(crate) const TABLE_IDS: [u64; 3] = [ids::RUNS, ids::APPS, ids::GROUPS];
+/// The owners a file keeps each measure of: its Apps, then its process groups.
+pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
+
 /// The ids of an hour or a day file's columns: the run table and the App and process group
 /// tables, then each level, the coarsest first: its whole-Mac readings, then for each App
 /// measure its ranking, frames index and frames, then the same for process groups.

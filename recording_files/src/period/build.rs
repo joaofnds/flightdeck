@@ -14,9 +14,9 @@ use std::ops::Range;
 
 use super::union::KeyUnion;
 use super::{
-    Detail, HeaderParts, LeftOut, MACHINE_CHUNK_INSTANCES, OWNERS_TOP, Part, Period, PeriodFile,
-    RUNS_MAX, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, details_encode, header_encode, ids,
-    table_name_encode,
+    Detail, HeaderParts, LeftOut, MACHINE_CHUNK_INSTANCES, OWNER_GROUPS, OWNERS_TOP, Part, Period,
+    PeriodFile, RUNS_MAX, TABLE_IDS, UNION_KEYS_MAX, UNION_TEXT_BYTES_MAX, details_encode,
+    header_encode, ids, table_name_encode,
 };
 use crate::apps::KeyKind;
 use crate::bounds::{MACHINE_SERIES_MAX, OWNERS_MAX, PROGRAM_TEXT_BYTES_MAX, PROGRAMS_MAX};
@@ -542,10 +542,14 @@ impl<I: Input> PeriodBuilder<I> {
             .levels()
             .len()
             .strict_mul(
-                self.machine_columns()
-                    .strict_add(MEASURES.len().strict_mul(2 * 3)),
+                self.machine_columns().strict_add(
+                    MEASURES
+                        .len()
+                        .strict_mul(OWNER_GROUPS.len())
+                        .strict_mul(Part::ALL.len()),
+                ),
             )
-            .strict_add(3)
+            .strict_add(TABLE_IDS.len())
     }
 
     /// Writes the tables and then each level's whole-Mac and owner columns, in the order of
@@ -560,7 +564,7 @@ impl<I: Input> PeriodBuilder<I> {
             for index in 0..self.codes.len() {
                 self.machine_write(sources, (level, index), out)?;
             }
-            for groups in [false, true] {
+            for groups in OWNER_GROUPS {
                 for measure in 0..MEASURES.len() {
                     self.owners_write(sources, (level, measure, groups), out)?;
                 }
