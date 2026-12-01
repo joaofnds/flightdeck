@@ -173,13 +173,13 @@ const _: () = {
     assert!(STRETCHES_MAX * 10 >= 3_660);
 };
 
-/// What the app's Store may hold of readings and of the responses the window shows. The hour of a
-/// Mac with 918 processes reached 283 MB as it loaded, a held View keeps a span apart from the one
-/// the Store goes on filling, and the window's two contexts come on top, so this leaves room for
-/// more than three times those processes. A return that loads the hour six minutes at once over
-/// the hour it holds reached 546 MB with about 860 processes, and one that runs short of this
-/// reads the hour one minute at a time. The older tail a page's selection carries is charged to
-/// no budget, since it comes from the saved minutes through the page's own session.
+/// What the app's Store may hold of readings and of the responses the window shows. A held View
+/// keeps a span apart from the one the Store goes on filling, and the window's two contexts come on
+/// top. A return that loads the hour six minutes at once over the hour it holds reached 546 MB with
+/// about 860 processes, and one that runs short of this reads the hour one minute at a time. A
+/// Store this refuses what it must read next tells the pages, and reads it again once as many
+/// bytes as the refused charge asked for came free. The older tail a page's selection carries is
+/// charged to no budget, since it comes from the saved minutes through the page's own session.
 pub const BYTES_MAX: usize = 1024 * 1024 * 1024;
 
 /// The Views the store writes: the one in the mailbox, the one the main thread draws, the one

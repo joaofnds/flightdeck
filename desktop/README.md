@@ -167,7 +167,8 @@ toolchain or hooks are installed.
 
 Live mode provides Overview, CPU, Apps, Memory, GPU, Storage,
 Energy, Network, Battery, Computer and Self-monitoring
-destinations. Click a chart to pause at a
+destinations. Where the live readings outgrow the memory Flightdeck keeps for them, the status
+reads "Too many readings to show live" beside an orange dot until room comes free. Click a chart to pause at a
 second; use time arrows, same-second publication choices, and Resume live. Page
 through App and process results, and
 select an App to inspect its observed histories and process instances. Executable
