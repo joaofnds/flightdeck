@@ -118,3 +118,30 @@ fn a_second_whose_members_are_all_withheld_counts_as_withheld_time() {
         (50, 1_000, 2)
     );
 }
+
+macro_rules! not_finite_cases {
+    ($($name:ident: $value:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a float that is not a number or is infinite never stands as a series'
+                // first or highest, since every reader refuses a summary that holds one.
+                // Method: add the float and then 1.5.
+                let mut summary = SeriesSummary::default();
+                let bits = |value: f64| value.to_bits().cast_signed();
+
+                summary.add(Kind::Float, named(bits($value), 1, 3, 0));
+                summary.add(Kind::Float, named(bits(1.5), 1, 4, 0));
+
+                assert_eq!(summary.first, Some(named(bits(1.5), 1, 4, 0)));
+                assert_eq!(summary.high, Some(named(bits(1.5), 1, 4, 0)));
+            }
+        )*
+    };
+}
+
+not_finite_cases! {
+    a_float_that_is_not_a_number_is_neither_first_nor_highest: f64::NAN;
+    an_infinite_float_is_neither_first_nor_highest: f64::INFINITY;
+    a_negative_infinite_float_is_neither_first_nor_highest: f64::NEG_INFINITY;
+}

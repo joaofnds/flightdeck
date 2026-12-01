@@ -19,6 +19,8 @@ mod property_tests;
 mod read_at;
 pub mod second;
 pub mod summary;
+#[cfg(test)]
+mod test_files;
 pub mod varint;
 
 pub use crc::{crc32c, crc32c_append};

@@ -7,8 +7,11 @@ use crate::apps::KeyKind;
 use crate::bounds::{FACTS_BYTES_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX};
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
+use crate::machine::machine_reading;
 use crate::read_at::ReadAt;
-use crate::summary::{AppSummary, SeriesSummary, app_summary_decode, series_summary_decode};
+use crate::summary::{
+    AppSummary, SeriesSummary, app_summary_decode, series_summary_check, series_summary_decode,
+};
 use crate::varint::Cursor;
 
 /// A minute file's header fields.
@@ -75,6 +78,7 @@ impl MinuteFile {
         code: u16,
     ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, Refusal> {
         let seconds = self.header.seconds;
+        let kind = machine_reading(code).ok_or(Refusal)?.kind;
         let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
         let mut cursor = Cursor::new(bytes);
         let mut read = 0;
@@ -91,6 +95,7 @@ impl MinuteFile {
             for span in &mut spans {
                 let (summary, count) = series_summary_decode(&mut cursor)?;
                 summary_check(&summary, seconds)?;
+                series_summary_check(kind, &summary)?;
                 *span = summary;
                 read += count;
             }

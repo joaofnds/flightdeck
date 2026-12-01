@@ -43,6 +43,24 @@ fn float(bits: i64) -> f64 {
     f64::from_bits(bits.cast_unsigned())
 }
 
+/// Whether a reading of `kind` is one a summary may keep: any integer, and a float that is
+/// neither a NaN nor infinite (docs/recording-format.md, Every read checks its bytes and
+/// bounds).
+#[must_use]
+pub fn reading_finite(kind: Kind, reading: Reading) -> bool {
+    kind != Kind::Float || float(reading.value).is_finite()
+}
+
+/// Checks that each reading `summary` keeps is one a summary may keep.
+pub fn series_summary_check(kind: Kind, summary: &SeriesSummary) -> Result<(), Refusal> {
+    for named in [summary.first, summary.high].into_iter().flatten() {
+        if !reading_finite(kind, named.reading) {
+            return Err(Refusal);
+        }
+    }
+    Ok(())
+}
+
 /// What names a reading: its wall second's offset in the file's minute or hour, its run's index
 /// in the file's run table, its part and its tick number. Ties anywhere in the format break in
 /// that order.
@@ -70,9 +88,13 @@ pub struct SeriesSummary {
 
 impl SeriesSummary {
     /// Takes in one reading. A counter's reading of a second with no elapsed time has no rate,
-    /// so it is neither first nor highest.
+    /// and a float that is not a number or is infinite is no reading every reader takes, so
+    /// neither is first or highest.
     pub fn add(&mut self, kind: Kind, reading: Named) {
         if kind == Kind::Counter && reading.reading.elapsed == 0 {
+            return;
+        }
+        if !reading_finite(kind, reading.reading) {
             return;
         }
         self.merge(

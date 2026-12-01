@@ -235,3 +235,69 @@ fn a_seal_allocates_nothing() {
 
     assert_eq!(calls, 0);
 }
+
+/// The power reading, whose summaries keep a float's bits.
+const POWER: u16 = 2;
+
+/// `bytes`, a sealed minute, with CPU 3's summaries moved to the power reading and the highest
+/// of span 1 set to `bits`, every CRC made to match.
+fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
+    use super::ids;
+    use crate::summary::{series_summary_decode, series_summary_encode};
+    use crate::test_files::{columns_of, columns_written};
+    use crate::varint::{Cursor, Writer};
+
+    let (mut columns, fields) = columns_of(bytes, super::MINUTE_MAGIC);
+    let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
+    let column = columns.iter_mut().find(|column| column.0 == cpu).unwrap();
+    let mut cursor = Cursor::new(&column.3);
+    let instance = cursor.unsigned().unwrap();
+    let mut spans: Vec<_> = (0..SPANS)
+        .map(|_| series_summary_decode(&mut cursor).unwrap().0)
+        .collect();
+    let mut high = spans[1].high.unwrap();
+    high.reading.value = bits;
+    spans[1].high = Some(high);
+    let mut raw = vec![0; 4_096];
+    let mut writer = Writer::new(&mut raw);
+    writer.unsigned(instance).unwrap();
+    for span in &spans {
+        series_summary_encode(span, &mut writer).unwrap();
+    }
+    let length = writer.length();
+    raw.truncate(length);
+    column.3 = raw;
+    column.0 = ids::machine_summary(ids::TEN_SECONDS, POWER);
+    columns.sort_by_key(|column| column.0);
+    columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
+}
+
+macro_rules! float_summary_cases {
+    ($($name:ident: $value:expr => $read:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a reader refuses a summary whose float is not a number or infinite, and
+                // reads one whose float is finite.
+                // Method: write a minute whose power summary keeps the float as its highest,
+                // and read the power summaries.
+                let bytes = with_power_high(&sealed(&open_minute(60, 3)), $value);
+                let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+                let summaries = minute.machine_summaries(bytes.as_slice(), POWER);
+
+                assert_eq!(summaries.is_ok(), $read);
+            }
+        )*
+    };
+}
+
+float_summary_cases! {
+    a_power_summary_of_a_finite_float_reads: 1.5_f64.to_bits().cast_signed() => true;
+    a_power_summary_of_a_float_that_is_not_a_number_is_refused:
+        f64::NAN.to_bits().cast_signed() => false;
+    a_power_summary_of_an_infinite_float_is_refused:
+        f64::INFINITY.to_bits().cast_signed() => false;
+    a_power_summary_of_a_negative_infinite_float_is_refused:
+        f64::NEG_INFINITY.to_bits().cast_signed() => false;
+}

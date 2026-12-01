@@ -12,7 +12,7 @@ use crate::minute::{MinuteFile, SPANS, SpanTotals, ids as minute_ids};
 use crate::read_at::ReadAt;
 use crate::summary::{
     AppSummary, MEASURES, Name, SeriesSummary, app_summary_decode, app_summary_encode,
-    series_summary_decode, series_summary_encode,
+    series_summary_check, series_summary_decode, series_summary_encode,
 };
 use crate::varint::{Cursor, Writer};
 
@@ -676,6 +676,7 @@ impl HourFile {
         code: u16,
         runs: usize,
     ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, Refusal> {
+        let kind = machine_reading(code).ok_or(Refusal)?.kind;
         let (count, bytes) = self.column(source, ids::machine(resolution, code))?;
         let mut cursor = Cursor::new(bytes);
         let mut read = 0;
@@ -692,6 +693,7 @@ impl HourFile {
                 for named in [summary.first, summary.high].into_iter().flatten() {
                     name_check(named.name, runs)?;
                 }
+                series_summary_check(kind, &summary)?;
                 spans.push(summary);
                 read += values;
             }
