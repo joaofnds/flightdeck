@@ -693,9 +693,14 @@ impl AppHoverDriver {
         self.context
             .simulate_resize(gpui::size(gpui::px(1536.0), gpui::px(900.0)));
         self.context.run_until_parked();
+        // The wheel scrolls only as far as brings the plot's bottom into the window, wherever the
+        // page laid it out, so a page that grows or shrinks around the graph still lands it in
+        // view and leaves the page room to scroll on.
+        let distance =
+            crate::charts::plot_bounds(self.chart_bounds()).bottom() - gpui::px(900.0 - 48.0);
         self.context.simulate_event(gpui::ScrollWheelEvent {
             position: gpui::point(gpui::px(185.0), gpui::px(700.0)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-500.0))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), -distance)),
             modifiers: Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
         });
