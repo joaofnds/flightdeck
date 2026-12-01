@@ -1,0 +1,65 @@
+//! The levels the recording keeps its readings at, and the rule that picks one for a chart
+//! (docs/recording-format.md, Which level a chart reads): the coarsest level whose span is no
+//! wider than the time one pixel of the chart covers, so a read decodes about as many points as
+//! the chart has pixels, and never fewer.
+
+#[cfg(test)]
+mod tests;
+
+/// A level of the recording: each second, or summaries of ten seconds, a minute or ten minutes.
+/// Minute and open files hold the seconds and their ten-second spans, hour files the ten-second
+/// and minute spans of an ended hour, and day files the ten-minute spans of an ended day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Second,
+    TenSeconds,
+    Minute,
+    TenMinutes,
+}
+
+impl Level {
+    /// Every level, the finest first.
+    pub const ALL: [Self; 4] = [
+        Self::Second,
+        Self::TenSeconds,
+        Self::Minute,
+        Self::TenMinutes,
+    ];
+
+    /// The wall seconds one span of the level covers.
+    #[must_use]
+    pub const fn span_seconds(self) -> u64 {
+        match self {
+            Self::Second => 1,
+            Self::TenSeconds => 10,
+            Self::Minute => 60,
+            Self::TenMinutes => 600,
+        }
+    }
+}
+
+/// The level a chart of `range_seconds` drawn over `plot_pixels` pixels reads: the coarsest whose
+/// span is no wider than the time one pixel covers, and each second where even a second is wider.
+/// A summary keeps its span's first and highest reading, so a peak stays exact at every level.
+#[must_use]
+pub fn level_for(range_seconds: u64, plot_pixels: u32) -> Level {
+    assert!(plot_pixels > 0, "a chart has at least one pixel");
+    let mut chosen = Level::Second;
+    for level in Level::ALL {
+        let covered = u128::from(level.span_seconds()) * u128::from(plot_pixels);
+        if covered <= u128::from(range_seconds) {
+            chosen = level;
+        }
+    }
+    chosen
+}
+
+const _: () = {
+    let mut index = 1;
+    while index < Level::ALL.len() {
+        let (finer, coarser) = (Level::ALL[index - 1], Level::ALL[index]);
+        assert!(finer.span_seconds() < coarser.span_seconds());
+        assert!(coarser.span_seconds() % finer.span_seconds() == 0);
+        index += 1;
+    }
+};

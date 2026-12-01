@@ -10,6 +10,7 @@ pub mod compression;
 mod crc;
 pub mod hour;
 mod interner;
+pub mod level;
 pub mod machine;
 pub mod minute;
 pub mod open_file;
