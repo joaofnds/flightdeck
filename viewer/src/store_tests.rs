@@ -884,6 +884,8 @@ fn a_startup_whose_recording_changed_after_it_took_some_in_lets_go_of_it() {
     // leaves a megabyte of room, so its startup takes the catalog in and waits for room, hidden
     // there, given another identity and the room, and shown, then its restarts and the bytes
     // it holds, which fall back to none, as before it took anything in, and that it still looks.
+    // Each look holds the startup's own state while it lists the recording, so the bytes reach
+    // none between looks.
     let mut fixture = Fixture::new();
     for minute in 0..6 {
         fixture.publish_with_system_rows(100 + minute * 60);
@@ -914,7 +916,9 @@ fn a_startup_whose_recording_changed_after_it_took_some_in_lets_go_of_it() {
     let turns = store.startup_turns();
     thread::sleep(3 * super::WAIT);
     assert_eq!(store.startup_restarts(), 1);
-    assert_eq!(budget.used(), 0);
+    wait_for("the store to hold nothing between its looks", || {
+        budget.used() == 0
+    });
     // A startup still looking for its recording, rather than a thread that ended and let go.
     assert!(store.startup_turns() > turns);
 }
