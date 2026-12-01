@@ -47,7 +47,31 @@ pub const FACTS_BYTES_MAX: usize = 16 * 1024;
 /// The entries of a run's program dictionary, from 0 (collector/src/ring/identity.rs).
 pub const RUN_PROGRAMS_MAX: usize = 65_536;
 
+/// The bytes of a minute or hour file's prefix.
+pub const PREFIX_BYTES: usize = 64;
+/// The most bytes of a minute or hour file's header, its column directory included.
+pub const HEADER_BYTES_MAX: usize = 1024 * 1024;
+/// The most columns a file's directory lists.
+pub const COLUMNS_MAX: usize = 30_000;
+/// The bytes of one entry of a column directory.
+pub const DIRECTORY_ENTRY_BYTES: usize = 32;
+/// The most bytes a column takes, stored or decompressed.
+pub const COLUMN_BYTES_MAX: usize = 32 * 1024 * 1024;
+/// The most values a column holds.
+pub const COLUMN_VALUES_MAX: usize = 2_097_152;
+/// The most bytes a minute or hour file takes, so every offset fits a `u32`.
+pub const FILE_BYTES_MAX: usize = 1024 * 1024 * 1024;
+/// The bytes of a column below which it is stored raw rather than compressed.
+pub const COLUMN_RAW_BELOW: usize = 64;
+/// The bytes a reader takes at a file's start in its first read: the prefix and a header the
+/// size this Mac's minute files have.
+pub const FIRST_READ_BYTES: usize = 64 * 1024;
+
 const _: () = assert!(RECORD_LENGTH_MAX < 0xFFFF_FFFF);
+const _: () = assert!(FILE_BYTES_MAX < 0xFFFF_FFFF);
+const _: () = assert!(PREFIX_BYTES + HEADER_BYTES_MAX < FILE_BYTES_MAX);
+const _: () = assert!(COLUMNS_MAX * DIRECTORY_ENTRY_BYTES < HEADER_BYTES_MAX);
+const _: () = assert!(FIRST_READ_BYTES >= PREFIX_BYTES);
 const _: () = assert!(SECOND_PROCESSES_MAX <= PROCESS_ROWS_MAX);
 const _: () = assert!(SECOND_COALITIONS_MAX <= COALITION_ROWS_MAX);
 const _: () = assert!(SECOND_EVENTS_MAX <= EVENTS_MAX);

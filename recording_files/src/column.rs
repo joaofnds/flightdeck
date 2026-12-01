@@ -1,0 +1,445 @@
+//! The container of a minute or hour file (docs/recording-format.md, The minute file): a 64-byte
+//! prefix, a header of the file's fields and its column directory, then the columns, each a
+//! zstd frame, or raw where it is under 64 bytes, with its own CRC32C. A reader takes the prefix
+//! and the header in one read, checks every entry against the file before it reads a column, and
+//! reads only the columns it needs.
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+
+use crate::Refusal;
+use crate::bounds::{
+    COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, COLUMNS_MAX, DIRECTORY_ENTRY_BYTES,
+    FILE_BYTES_MAX, FIRST_READ_BYTES, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
+};
+use crate::compression::{Compressor, Decompressor};
+use crate::crc::crc32c;
+use crate::read_at::ReadAt;
+use crate::varint::{VARINT_BYTES_MAX, Writer};
+
+#[cfg(test)]
+mod tests;
+
+pub const CONTAINER_VERSION: u32 = 1;
+
+/// `O_NONBLOCK` and `O_NOFOLLOW` of macOS's `sys/fcntl.h`, so opening a FIFO cannot hang a
+/// reader and a symbolic link is refused.
+const O_NONBLOCK: i32 = 0x0004;
+const O_NOFOLLOW: i32 = 0x0100;
+
+/// How a column's bytes are stored.
+pub const STORED_RAW: u8 = 0;
+pub const STORED_ZSTD: u8 = 1;
+/// What a column's decompressed bytes hold: signed varints, unsigned varints, or items of
+/// names, whose layout the column's reader knows.
+pub const FORM_SIGNED: u8 = 0;
+pub const FORM_UNSIGNED: u8 = 1;
+pub const FORM_NAMES: u8 = 2;
+
+/// One entry of a column directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: u64,
+    pub stored: u8,
+    pub form: u8,
+    pub value_count: u32,
+    pub offset: u32,
+    pub stored_bytes: u32,
+    pub decompressed_bytes: u32,
+    pub crc: u32,
+}
+
+impl Entry {
+    fn encode(&self) -> [u8; DIRECTORY_ENTRY_BYTES] {
+        let mut bytes = [0; DIRECTORY_ENTRY_BYTES];
+        bytes[0..8].copy_from_slice(&self.id.to_le_bytes());
+        bytes[8] = self.stored;
+        bytes[9] = self.form;
+        bytes[12..16].copy_from_slice(&self.value_count.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.offset.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.stored_bytes.to_le_bytes());
+        bytes[24..28].copy_from_slice(&self.decompressed_bytes.to_le_bytes());
+        bytes[28..32].copy_from_slice(&self.crc.to_le_bytes());
+        bytes
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let word = |start: usize| -> Result<u32, Refusal> {
+            let field = bytes.get(start..start + 4).ok_or(Refusal)?;
+            Ok(u32::from_le_bytes([field[0], field[1], field[2], field[3]]))
+        };
+        let id = bytes.first_chunk::<8>().ok_or(Refusal)?;
+        if bytes.get(10..12) != Some(&[0, 0]) {
+            return Err(Refusal);
+        }
+        Ok(Self {
+            id: u64::from_le_bytes(*id),
+            stored: bytes[8],
+            form: bytes[9],
+            value_count: word(12)?,
+            offset: word(16)?,
+            stored_bytes: word(20)?,
+            decompressed_bytes: word(24)?,
+            crc: word(28)?,
+        })
+    }
+
+    /// The most decompressed bytes `value_count` values of the entry's form take, so a column
+    /// cannot state a length its values could not fill.
+    fn widest(&self) -> Option<usize> {
+        let per_value = match self.form {
+            FORM_SIGNED | FORM_UNSIGNED => VARINT_BYTES_MAX,
+            FORM_NAMES => 1 + 2 * (2 + NAME_BYTES_MAX) + 4 * VARINT_BYTES_MAX,
+            _ => return None,
+        };
+        usize::try_from(self.value_count)
+            .ok()?
+            .checked_mul(per_value)
+    }
+}
+
+/// Opens a file of the recording for reading: never through a symbolic link, never blocking on a
+/// FIFO, and only where it is a regular file.
+pub fn open_checked(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .open(path)?;
+    if file.metadata()?.file_type().is_file() {
+        Ok(file)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
+/// Writes at an offset, to a file or to bytes in memory.
+pub trait WriteAt {
+    fn write_all_at(&mut self, bytes: &[u8], offset: u64) -> io::Result<()>;
+}
+
+impl WriteAt for File {
+    fn write_all_at(&mut self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        FileExt::write_all_at(self, bytes, offset)
+    }
+}
+
+impl WriteAt for Vec<u8> {
+    fn write_all_at(&mut self, bytes: &[u8], offset: u64) -> io::Result<()> {
+        let start = usize::try_from(offset).map_err(|_| io::ErrorKind::InvalidInput)?;
+        if self.len() < start + bytes.len() {
+            self.resize(start + bytes.len(), 0);
+        }
+        self.get_mut(start..start + bytes.len())
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// Writes a minute or hour file: the columns in the order of their ids after room left for the
+/// header, then the prefix and the header at the start. Its buffers are taken once.
+pub struct ColumnFileWriter {
+    compressor: Compressor,
+    raw: Vec<u8>,
+    frame: Vec<u8>,
+    header: Vec<u8>,
+    entries: Vec<Entry>,
+    column_count: usize,
+    fields_length: usize,
+    next_offset: u64,
+}
+
+impl Default for ColumnFile {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ColumnFileWriter {
+    /// A writer that compresses its columns at `level`.
+    #[must_use]
+    pub fn new(level: i32) -> Self {
+        Self {
+            compressor: Compressor::new(level, COLUMN_BYTES_MAX),
+            raw: vec![0; COLUMN_BYTES_MAX],
+            frame: vec![0; Compressor::output_bound(COLUMN_BYTES_MAX)],
+            header: vec![0; HEADER_BYTES_MAX],
+            entries: Vec::with_capacity(COLUMNS_MAX),
+            column_count: 0,
+            fields_length: 0,
+            next_offset: 0,
+        }
+    }
+
+    /// Starts a file of `column_count` columns, whose header's fields `fields` writes.
+    pub fn begin(
+        &mut self,
+        column_count: usize,
+        fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        if column_count > COLUMNS_MAX {
+            return Err(Refusal);
+        }
+        let mut writer = Writer::new(&mut self.header[4..]);
+        fields(&mut writer)?;
+        self.fields_length = writer.length();
+        let header = self.header_length(column_count);
+        if header > HEADER_BYTES_MAX {
+            return Err(Refusal);
+        }
+        self.entries.clear();
+        self.column_count = column_count;
+        self.next_offset = u64::try_from(PREFIX_BYTES + header).map_err(|_| Refusal)?;
+        Ok(())
+    }
+
+    fn header_length(&self, column_count: usize) -> usize {
+        4 + self.fields_length + column_count * DIRECTORY_ENTRY_BYTES
+    }
+
+    /// Writes the next column, whose id must be greater than the last's, with the values
+    /// `values` encodes, and returns nothing on success. `values` returns how many it wrote.
+    pub fn column(
+        &mut self,
+        file: &mut impl WriteAt,
+        id: u64,
+        form: u8,
+        values: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
+    ) -> io::Result<()> {
+        let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
+        assert!(self.entries.len() < self.column_count);
+        if let Some(last) = self.entries.last() {
+            assert!(
+                id > last.id,
+                "columns are written in the order of their ids"
+            );
+        }
+        let mut writer = Writer::new(&mut self.raw);
+        let value_count = values(&mut writer).map_err(refused)?;
+        let raw_length = writer.length();
+        let (stored, bytes) = if raw_length < COLUMN_RAW_BELOW {
+            (STORED_RAW, &self.raw[..raw_length])
+        } else {
+            let length = self
+                .compressor
+                .compress(&self.raw[..raw_length], &mut self.frame)
+                .map_err(refused)?;
+            (STORED_ZSTD, &self.frame[..length])
+        };
+        if value_count > COLUMN_VALUES_MAX
+            || bytes.len() > COLUMN_BYTES_MAX
+            || self.next_offset + u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+                > u64::try_from(FILE_BYTES_MAX).unwrap_or(u64::MAX)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        file.write_all_at(bytes, self.next_offset)?;
+        let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        self.entries.push(Entry {
+            id,
+            stored,
+            form,
+            value_count: narrow(value_count),
+            offset: u32::try_from(self.next_offset).unwrap_or(u32::MAX),
+            stored_bytes: narrow(bytes.len()),
+            decompressed_bytes: narrow(raw_length),
+            crc: crc32c(bytes),
+        });
+        self.next_offset += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    /// Writes the prefix and the header, now that every column is written, and returns the
+    /// file's length.
+    pub fn finish(&mut self, file: &mut impl WriteAt, magic: [u8; 8]) -> io::Result<u64> {
+        assert_eq!(self.entries.len(), self.column_count);
+        let fields = u32::try_from(self.fields_length).unwrap_or(u32::MAX);
+        self.header[0..4].copy_from_slice(&fields.to_le_bytes());
+        let mut position = 4 + self.fields_length;
+        for entry in &self.entries {
+            self.header[position..position + DIRECTORY_ENTRY_BYTES]
+                .copy_from_slice(&entry.encode());
+            position += DIRECTORY_ENTRY_BYTES;
+        }
+        let header = &self.header[..position];
+        let mut prefix = [0_u8; PREFIX_BYTES];
+        prefix[0..8].copy_from_slice(&magic);
+        prefix[8..12].copy_from_slice(&CONTAINER_VERSION.to_le_bytes());
+        let length = u32::try_from(position).unwrap_or(u32::MAX);
+        prefix[12..16].copy_from_slice(&length.to_le_bytes());
+        prefix[16..20].copy_from_slice(&crc32c(header).to_le_bytes());
+        file.write_all_at(&prefix, 0)?;
+        file.write_all_at(header, u64::try_from(PREFIX_BYTES).unwrap_or(0))?;
+        Ok(self.next_offset)
+    }
+}
+
+/// A minute or hour file's fields and directory, every entry checked against the file. Its
+/// buffers are taken once, so a seal that reads minute files to build an hour reads them all
+/// through one, and allocates nothing.
+#[derive(Debug)]
+pub struct ColumnFile {
+    pub fields: Vec<u8>,
+    pub entries: Vec<Entry>,
+    pub length: u64,
+    header: Vec<u8>,
+}
+
+impl ColumnFile {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            fields: Vec::with_capacity(HEADER_BYTES_MAX),
+            entries: Vec::with_capacity(COLUMNS_MAX),
+            length: 0,
+            header: vec![0; PREFIX_BYTES + HEADER_BYTES_MAX],
+        }
+    }
+
+    /// Reads and checks the prefix and header of `source`, which must start with `magic`: one
+    /// read of its first 64 KiB, and a second where the header is longer.
+    pub fn read(&mut self, source: &(impl ReadAt + ?Sized), magic: [u8; 8]) -> Result<(), Refusal> {
+        self.fields.clear();
+        self.entries.clear();
+        let length = source.length().map_err(|_| Refusal)?;
+        let length_bytes = usize::try_from(length).map_err(|_| Refusal)?;
+        if !(PREFIX_BYTES..=FILE_BYTES_MAX).contains(&length_bytes) {
+            return Err(Refusal);
+        }
+        let first_length = FIRST_READ_BYTES.min(length_bytes);
+        source
+            .read_exact_at(&mut self.header[..first_length], 0)
+            .map_err(|_| Refusal)?;
+        let prefix = &self.header[..PREFIX_BYTES];
+        let word = |start: usize| {
+            u32::from_le_bytes([
+                prefix[start],
+                prefix[start + 1],
+                prefix[start + 2],
+                prefix[start + 3],
+            ])
+        };
+        if prefix[0..8] != magic || word(8) != CONTAINER_VERSION {
+            return Err(Refusal);
+        }
+        let header_length = usize::try_from(word(12)).map_err(|_| Refusal)?;
+        let crc = word(16);
+        let header_end = PREFIX_BYTES + header_length;
+        if !(4..=HEADER_BYTES_MAX).contains(&header_length) || header_end > length_bytes {
+            return Err(Refusal);
+        }
+        if header_end > first_length {
+            let rest = &mut self.header[first_length..header_end];
+            let offset = u64::try_from(first_length).map_err(|_| Refusal)?;
+            source.read_exact_at(rest, offset).map_err(|_| Refusal)?;
+        }
+        if crc32c(&self.header[PREFIX_BYTES..header_end]) != crc {
+            return Err(Refusal);
+        }
+        self.length = length;
+        self.parse(header_end)
+    }
+
+    fn parse(&mut self, header_end: usize) -> Result<(), Refusal> {
+        let header = &self.header[PREFIX_BYTES..header_end];
+        let fields_length = header.first_chunk::<4>().ok_or(Refusal)?;
+        let fields_length =
+            usize::try_from(u32::from_le_bytes(*fields_length)).map_err(|_| Refusal)?;
+        let directory = header.get(4 + fields_length..).ok_or(Refusal)?;
+        if directory.len() % DIRECTORY_ENTRY_BYTES != 0
+            || directory.len() / DIRECTORY_ENTRY_BYTES > COLUMNS_MAX
+        {
+            return Err(Refusal);
+        }
+        let mut end = u64::try_from(header_end).map_err(|_| Refusal)?;
+        for bytes in directory.as_chunks::<DIRECTORY_ENTRY_BYTES>().0 {
+            let entry = Entry::decode(bytes)?;
+            if let Some(last) = self.entries.last() {
+                if entry.id <= last.id {
+                    return Err(Refusal);
+                }
+            }
+            entry_check(&entry, end, self.length)?;
+            end = u64::from(entry.offset) + u64::from(entry.stored_bytes);
+            self.entries.push(entry);
+        }
+        self.fields.extend_from_slice(&header[4..4 + fields_length]);
+        Ok(())
+    }
+
+    /// The entry of column `id`, if the file has one.
+    #[must_use]
+    pub fn entry(&self, id: u64) -> Option<&Entry> {
+        let index = self
+            .entries
+            .binary_search_by_key(&id, |entry| entry.id)
+            .ok()?;
+        self.entries.get(index)
+    }
+
+    /// Reads the column of `entry` from `source`, checks its CRC32C, and decompresses it into
+    /// `output`, which ends up the column's decompressed length.
+    pub fn column(
+        source: &(impl ReadAt + ?Sized),
+        entry: &Entry,
+        decompressor: &mut Decompressor,
+        stored: &mut Vec<u8>,
+        output: &mut Vec<u8>,
+    ) -> Result<(), Refusal> {
+        let stored_length = usize::try_from(entry.stored_bytes).map_err(|_| Refusal)?;
+        stored.clear();
+        stored.resize(stored_length, 0);
+        source
+            .read_exact_at(stored, u64::from(entry.offset))
+            .map_err(|_| Refusal)?;
+        Self::column_from(stored, entry, decompressor, output)
+    }
+
+    /// Checks and decompresses a column whose stored bytes are `stored`, as read from the file.
+    pub fn column_from(
+        stored: &[u8],
+        entry: &Entry,
+        decompressor: &mut Decompressor,
+        output: &mut Vec<u8>,
+    ) -> Result<(), Refusal> {
+        if crc32c(stored) != entry.crc {
+            return Err(Refusal);
+        }
+        output.clear();
+        output.resize(
+            usize::try_from(entry.decompressed_bytes).map_err(|_| Refusal)?,
+            0,
+        );
+        if entry.stored == STORED_RAW {
+            output.copy_from_slice(stored);
+            Ok(())
+        } else {
+            decompressor.decompress(stored, output)
+        }
+    }
+}
+
+/// Checks one entry against the bounds, against the end of the column before it, and against
+/// the file's length.
+fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refusal> {
+    let stored = usize::try_from(entry.stored_bytes).map_err(|_| Refusal)?;
+    let decompressed = usize::try_from(entry.decompressed_bytes).map_err(|_| Refusal)?;
+    let widest = entry.widest().ok_or(Refusal)?;
+    let fits = match entry.stored {
+        STORED_RAW => stored == decompressed && stored < COLUMN_RAW_BELOW,
+        STORED_ZSTD => stored >= 4,
+        _ => false,
+    };
+    if !fits
+        || usize::try_from(entry.value_count).map_err(|_| Refusal)? > COLUMN_VALUES_MAX
+        || stored > COLUMN_BYTES_MAX
+        || decompressed > COLUMN_BYTES_MAX
+        || decompressed > widest
+        || u64::from(entry.offset) < previous_end
+        || u64::from(entry.offset) + u64::from(entry.stored_bytes) > length
+    {
+        return Err(Refusal);
+    }
+    Ok(())
+}

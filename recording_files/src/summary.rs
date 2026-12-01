@@ -1,0 +1,351 @@
+//! The summaries a seal writes once (docs/recording-format.md, Summaries): for each whole-Mac
+//! series, its first and its highest reading and the name of the highest; for each App and
+//! process group, its sums and its highest. They keep integers in each counter's own unit, so two
+//! files' summaries merge to the same value in any order, and a reader makes the f64 it draws.
+use std::cmp::Ordering;
+
+use crate::Refusal;
+use crate::machine::Kind;
+use crate::varint::{Cursor, Writer};
+
+#[cfg(test)]
+mod tests;
+
+/// A reading as a summary compares it: a counter's change over its second's elapsed time, or a
+/// gauge's or a float's value, whose elapsed time is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub value: i64,
+    pub elapsed: u64,
+}
+
+impl Reading {
+    /// Orders two readings of a series of `kind`: rates by multiplying across in 128 bits, so
+    /// no rounding decides it, and floats by their value.
+    #[must_use]
+    pub fn compare(kind: Kind, left: Self, right: Self) -> Ordering {
+        match kind {
+            Kind::Counter => {
+                let left_side = i128::from(left.value) * i128::from(right.elapsed);
+                let right_side = i128::from(right.value) * i128::from(left.elapsed);
+                left_side.cmp(&right_side)
+            }
+            Kind::Gauge => left.value.cmp(&right.value),
+            Kind::Float => {
+                let (left, right) = (float(left.value), float(right.value));
+                left.total_cmp(&right)
+            }
+        }
+    }
+}
+
+fn float(bits: i64) -> f64 {
+    f64::from_bits(bits.cast_unsigned())
+}
+
+/// What names a reading: its wall second's offset in the file's minute or hour, its run's index
+/// in the file's run table, its part and its tick number. Ties anywhere in the format break in
+/// that order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Name {
+    pub offset: u32,
+    pub run: u32,
+    pub part: u32,
+    pub tick: u64,
+}
+
+/// A reading and its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub reading: Reading,
+    pub name: Name,
+}
+
+/// The summary of one whole-Mac series over one span.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeriesSummary {
+    pub first: Option<Named>,
+    pub high: Option<Named>,
+}
+
+impl SeriesSummary {
+    /// Takes in one reading. A counter's reading of a second with no elapsed time has no rate,
+    /// so it is neither first nor highest.
+    pub fn add(&mut self, kind: Kind, reading: Named) {
+        if kind == Kind::Counter && reading.reading.elapsed == 0 {
+            return;
+        }
+        self.merge(
+            kind,
+            &Self {
+                first: Some(reading),
+                high: Some(reading),
+            },
+        );
+    }
+
+    /// Takes in another file's summary of the same series and span.
+    pub fn merge(&mut self, kind: Kind, other: &Self) {
+        if let Some(first) = other.first {
+            if self.first.is_none_or(|mine| first.name < mine.name) {
+                self.first = Some(first);
+            }
+        }
+        if let Some(high) = other.high {
+            let replaces = self.high.is_none_or(|mine| {
+                match Reading::compare(kind, high.reading, mine.reading) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => high.name < mine.name,
+                    Ordering::Less => false,
+                }
+            });
+            if replaces {
+                self.high = Some(high);
+            }
+        }
+    }
+}
+
+/// The values a span's summary of one series takes in a column: a flag, then, where it holds a
+/// reading, the first and the highest, each a value, an elapsed time and a name.
+pub const SERIES_SUMMARY_VALUES_MAX: usize = 1 + 2 * 6;
+
+pub fn series_summary_encode(
+    summary: &SeriesSummary,
+    writer: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    if let (Some(first), Some(high)) = (summary.first, summary.high) {
+        writer.unsigned(1)?;
+        named_encode(first, writer)?;
+        named_encode(high, writer)?;
+        Ok(SERIES_SUMMARY_VALUES_MAX)
+    } else {
+        writer.unsigned(0)?;
+        Ok(1)
+    }
+}
+
+pub fn series_summary_decode(cursor: &mut Cursor<'_>) -> Result<(SeriesSummary, usize), Refusal> {
+    match cursor.unsigned()? {
+        0 => Ok((SeriesSummary::default(), 1)),
+        1 => {
+            let first = named_decode(cursor)?;
+            let high = named_decode(cursor)?;
+            Ok((
+                SeriesSummary {
+                    first: Some(first),
+                    high: Some(high),
+                },
+                SERIES_SUMMARY_VALUES_MAX,
+            ))
+        }
+        _ => Err(Refusal),
+    }
+}
+
+fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+    writer.signed(named.reading.value)?;
+    writer.unsigned(named.reading.elapsed)?;
+    writer.unsigned(u64::from(named.name.offset))?;
+    writer.unsigned(u64::from(named.name.run))?;
+    writer.unsigned(u64::from(named.name.part))?;
+    writer.unsigned(named.name.tick)
+}
+
+fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
+    Ok(Named {
+        reading: Reading {
+            value: cursor.signed()?,
+            elapsed: cursor.unsigned()?,
+        },
+        name: Name {
+            offset: cursor.unsigned_u32()?,
+            run: cursor.unsigned_u32()?,
+            part: cursor.unsigned_u32()?,
+            tick: cursor.unsigned()?,
+        },
+    })
+}
+
+/// A measure of an App or a process group: what it sums of each member's readings, and whether
+/// it is drawn as a rate or as a value.
+#[derive(Clone, Copy, Debug)]
+pub struct Measure {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub readings: &'static [usize],
+}
+
+use crate::second::{
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
+    RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
+};
+
+/// The measures, the Overview's four first (CPU, memory, disk, power), so a page that draws them
+/// reads their columns in one read.
+pub const MEASURES: [Measure; 10] = [
+    Measure {
+        name: "cpu_ns",
+        kind: Kind::Counter,
+        readings: &[USER_NS, SYSTEM_NS],
+    },
+    Measure {
+        name: "resident_bytes",
+        kind: Kind::Gauge,
+        readings: &[RESIDENT_BYTES],
+    },
+    Measure {
+        name: "disk_bytes",
+        kind: Kind::Counter,
+        readings: &[DISK_READ_BYTES, DISK_WRITTEN_BYTES],
+    },
+    Measure {
+        name: "energy_nj",
+        kind: Kind::Counter,
+        readings: &[ENERGY_NJ],
+    },
+    Measure {
+        name: "disk_read_bytes",
+        kind: Kind::Counter,
+        readings: &[DISK_READ_BYTES],
+    },
+    Measure {
+        name: "disk_written_bytes",
+        kind: Kind::Counter,
+        readings: &[DISK_WRITTEN_BYTES],
+    },
+    Measure {
+        name: "idle_wakeups",
+        kind: Kind::Counter,
+        readings: &[IDLE_WAKEUPS],
+    },
+    Measure {
+        name: "pageins",
+        kind: Kind::Counter,
+        readings: &[PAGEINS],
+    },
+    Measure {
+        name: "footprint_bytes",
+        kind: Kind::Gauge,
+        readings: &[FOOTPRINT_BYTES],
+    },
+    Measure {
+        name: "threads",
+        kind: Kind::Gauge,
+        readings: &[THREADS],
+    },
+];
+
+/// One second of an App or a process group under one measure: the sum of its members whose
+/// value is known, and how many members it had of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppSecond {
+    pub known_sum: i64,
+    pub known: u32,
+    pub unknown: u32,
+}
+
+/// The summary of an App or a process group under one measure over one span. The mean is `sum`
+/// over the span's elapsed time, or its second count for a gauge, less `withheld`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppSummary {
+    pub sum: i64,
+    /// A counter's elapsed nanoseconds, or a gauge's seconds, in which every member's value was
+    /// withheld.
+    pub withheld: u64,
+    /// The members whose value was not known, over the span's seconds.
+    pub partial: u64,
+    pub high: Option<Named>,
+}
+
+impl AppSummary {
+    /// Takes in one second of the App, whose elapsed time is `elapsed`, none for a run's first
+    /// tick and after a missed tick, where a counter has no change.
+    pub fn add(&mut self, kind: Kind, second: AppSecond, elapsed: Option<u64>, name: Name) {
+        let elapsed = match (kind, elapsed) {
+            (Kind::Counter, None) => return,
+            (Kind::Counter, Some(elapsed)) => elapsed,
+            (Kind::Gauge | Kind::Float, _) => 1,
+        };
+        self.partial += u64::from(second.unknown);
+        if second.known > 0 {
+            self.sum += second.known_sum;
+            let reading = Reading {
+                value: second.known_sum,
+                elapsed,
+            };
+            let mut high = SeriesSummary {
+                first: None,
+                high: self.high,
+            };
+            high.merge(
+                kind,
+                &SeriesSummary {
+                    first: None,
+                    high: Some(Named { reading, name }),
+                },
+            );
+            self.high = high.high;
+        } else if second.unknown > 0 {
+            self.withheld += elapsed;
+        }
+    }
+
+    /// Takes in another file's summary of the same App or group, measure and span. Sums of
+    /// integers merge to the same value in any order.
+    pub fn merge(&mut self, kind: Kind, other: &Self) -> Result<(), Refusal> {
+        self.sum = self.sum.checked_add(other.sum).ok_or(Refusal)?;
+        self.withheld = self.withheld.checked_add(other.withheld).ok_or(Refusal)?;
+        self.partial = self.partial.checked_add(other.partial).ok_or(Refusal)?;
+        let mut high = SeriesSummary {
+            first: None,
+            high: self.high,
+        };
+        high.merge(
+            kind,
+            &SeriesSummary {
+                first: None,
+                high: other.high,
+            },
+        );
+        self.high = high.high;
+        Ok(())
+    }
+}
+
+/// The most values a span's App summary takes in a column.
+pub const APP_SUMMARY_VALUES_MAX: usize = 5 + 6;
+
+pub fn app_summary_encode(summary: &AppSummary, writer: &mut Writer<'_>) -> Result<usize, Refusal> {
+    writer.signed(summary.sum)?;
+    writer.unsigned(summary.withheld)?;
+    writer.unsigned(summary.partial)?;
+    if let Some(high) = summary.high {
+        writer.unsigned(1)?;
+        named_encode(high, writer)?;
+        Ok(APP_SUMMARY_VALUES_MAX - 1)
+    } else {
+        writer.unsigned(0)?;
+        Ok(4)
+    }
+}
+
+pub fn app_summary_decode(cursor: &mut Cursor<'_>) -> Result<(AppSummary, usize), Refusal> {
+    let sum = cursor.signed()?;
+    let withheld = cursor.unsigned()?;
+    let partial = cursor.unsigned()?;
+    let (high, count) = match cursor.unsigned()? {
+        0 => (None, 4),
+        1 => (Some(named_decode(cursor)?), APP_SUMMARY_VALUES_MAX - 1),
+        _ => return Err(Refusal),
+    };
+    Ok((
+        AppSummary {
+            sum,
+            withheld,
+            partial,
+            high,
+        },
+        count,
+    ))
+}

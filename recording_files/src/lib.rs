@@ -3,13 +3,18 @@
 //! and the checks every reader makes before it uses a byte of them.
 #[cfg(test)]
 mod allocator_count;
+pub mod apps;
 pub mod bounds;
+pub mod column;
 pub mod compression;
 mod crc;
 mod interner;
+pub mod machine;
+pub mod minute;
 pub mod open_file;
 mod read_at;
 pub mod second;
+pub mod summary;
 pub mod varint;
 
 pub use crc::{crc32c, crc32c_append};

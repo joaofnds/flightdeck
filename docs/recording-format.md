@@ -225,12 +225,15 @@ columns one page reads next to each other, so a reader merges them into one read
 - **Per process:** a presence column holding, for each process in table order, a bitmap over the
   file's seconds (at most 120 bits), so each value lands at its second; then one column per
   reading, with each process's values for the minute together, sorted by process and then by
-  second; then a presence bitmap and a reason column for each reading's absent values. *Measured*
+  second, a gauge as its change from the process's value before it in the column; then, for
+  each reading, a column of its absent values' places in that order and their reasons. *Measured*
   in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
   better than data sorted by time first.
 - The same for coalitions.
 - The events, each with the index of its second.
-- The six ten-second summaries, under Summaries.
+- The six ten-second summaries, under Summaries: one column for each whole-Mac reading, holding
+  every instance of it, since a page draws a reading's instances together, such as every CPU,
+  and one column for each App measure and each process group measure.
 
 *Computed* on this Mac's 18 CPUs and 42 interfaces: about 550 whole-Mac columns, about 60 process,
 coalition, event and identity columns, and about 270 summary columns, a directory of about 28 KB.
@@ -339,8 +342,8 @@ give the same value.
   above. For a counter that is the earliest second with an elapsed time, since a second without
   one has no rate. A span with no such second has no first reading;
 - the highest reading, the earliest by that order where two are equal;
-- the name of the highest reading: its wall second's offset in the span, its run, part and tick
-  number.
+- the name of the highest reading: its wall second's offset in the file's minute or hour, its
+  run, part and tick number.
 
 **Each span's denominators belong to the file.** Each file keeps, for each ten-second span and
 each minute, the count of seconds it holds and the sum of their elapsed times, for the seconds that
