@@ -523,14 +523,14 @@ fn without_own_reaches(panels: Vec<std::rc::Rc<Panel>>) -> Vec<std::rc::Rc<Panel
         .collect()
 }
 
-/// Asserts that every line of `panels` draws a value, except the `unrecorded` lines, which draw
-/// none.
-fn assert_lines_drawn(panels: &[std::rc::Rc<Panel>], unrecorded: &[(&str, &str)]) {
+/// Asserts that every line of `panels` draws a value, except the `undrawn` lines, those of the
+/// page's charts whose readings the seconds read hold none of, which draw none.
+fn assert_lines_drawn(panels: &[std::rc::Rc<Panel>], undrawn: &[(&str, &str)]) {
     for panel in panels {
         for line in &panel.lines {
-            let recorded_nowhere = unrecorded.contains(&(panel.id.as_str(), line.name.as_str()));
+            let held_by_none = undrawn.contains(&(panel.id.as_str(), line.name.as_str()));
             let drawn = line.values.iter().filter(|value| value.is_some()).count();
-            if recorded_nowhere {
+            if held_by_none {
                 assert_eq!(drawn, 0, "{} {}", panel.id, line.name);
             } else {
                 assert!(drawn > 0, "{} {}", panel.id, line.name);

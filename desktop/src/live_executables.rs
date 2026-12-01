@@ -568,25 +568,49 @@ mod tests {
     null_captured_amount!(rejects_null_pageins_amount, "pageins");
     null_captured_amount!(rejects_null_threads_amount, "threads");
 
-    #[test]
-    fn writes_a_groups_power_in_the_cards_units() {
-        // Goal: a group drawing under a watt reads in milliwatts, as the App's Process power card
-        // does, instead of rounding to 0.00 W. Method: group processes spending 380 µJ, 2.5 J
-        // and nothing over one second, and read each row's power cell.
-        let power_column = COLUMNS
-            .iter()
-            .position(|column| *column == "Power")
-            .unwrap();
-        for (energy_nj, expected) in [(380_000, "0.38 mW"), (2_500_000_000_u64, "2.5 W")] {
-            let mut row = process("61");
-            row["energy_nj"]["known"] = json!(energy_nj);
-            let detail = json!({"processes":[row],"elapsed_ns":1_000_000_000});
+    macro_rules! power_cell_case {
+        ($name:ident, $energy_nj:expr, $expected:literal) => {
+            #[test]
+            fn $name() {
+                // Goal: a group's power cell writes power as the App's Process power card does,
+                // so a group under a watt reads in milliwatts instead of 0.00 W, and a group
+                // whose energy is missing reads as a gap. Method: group one process with the
+                // given energy over one second and read the row's power cell.
+                let power_column = COLUMNS
+                    .iter()
+                    .position(|column| *column == "Power")
+                    .unwrap();
+                let mut row = process("61");
+                row["energy_nj"] = $energy_nj;
+                let detail = json!({"processes":[row],"elapsed_ns":1_000_000_000});
 
-            let groups = groups(Some(&detail)).unwrap();
+                let groups = groups(Some(&detail)).unwrap();
 
-            assert_eq!(groups[0].metrics()[power_column], expected);
-        }
+                assert_eq!(groups[0].metrics()[power_column], $expected);
+            }
+        };
     }
+
+    power_cell_case!(
+        writes_a_groups_power_under_a_watt_in_milliwatts,
+        json!({"known":380_000,"unavailable":null}),
+        "0.38 mW"
+    );
+    power_cell_case!(
+        writes_a_groups_power_from_a_watt_in_watts,
+        json!({"known":2_500_000_000_u64,"unavailable":null}),
+        "2.5 W"
+    );
+    power_cell_case!(
+        writes_a_group_that_spent_nothing_as_zero_watts,
+        json!({"known":0,"unavailable":null}),
+        "0 W"
+    );
+    power_cell_case!(
+        writes_a_group_whose_energy_is_missing_as_a_marked_gap,
+        json!({"known":null,"unavailable":"interval"}),
+        "— *"
+    );
 
     #[test]
     fn keeps_exact_known_subtotals_beside_unavailable_members() {

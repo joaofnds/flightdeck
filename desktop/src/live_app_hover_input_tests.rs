@@ -180,7 +180,9 @@ fn the_app_picker_counts_one_process_group_in_the_singular(cx: &mut TestAppConte
     // Goal: an App whose processes form one group reads "1 process group", not "1 process groups".
     // Method: accept the fixture App with its helper removed, so its two workers form one group.
     let mut harness = AppHoverHarness::setup(cx);
+
     harness.driver.seed_one_process_group();
+
     let context: &'static str = format!(
         "app-context:1 process group at {}",
         crate::live_presentation::clock(1000, true)

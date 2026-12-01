@@ -84,3 +84,24 @@ fn unrecorded_line_readings(route: &str) -> &'static [Unrecorded] {
         _ => &[],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::unrecorded_line;
+
+    macro_rules! records_everything_case {
+        ($name:ident, $route:literal) => {
+            #[test]
+            fn $name() {
+                // Goal: a page that records every reading it shows carries no line naming what
+                // it does not record. Method: ask for the line of the page's route.
+                assert_eq!(unrecorded_line($route), None);
+            }
+        };
+    }
+
+    records_everything_case!(the_cpu_page_names_nothing_unrecorded, "cpu");
+    records_everything_case!(the_battery_page_names_nothing_unrecorded, "battery");
+    records_everything_case!(the_computer_page_names_nothing_unrecorded, "computer");
+    records_everything_case!(the_self_monitoring_page_names_nothing_unrecorded, "self");
+}

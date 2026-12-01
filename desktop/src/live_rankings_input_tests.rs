@@ -325,7 +325,7 @@ fn memory_rankings_show_the_selected_app_resident_memory(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn overview_rankings_show_current_measurements_and_explicit_source_limits(cx: &mut TestAppContext) {
+fn overview_rankings_show_each_measures_current_reading(cx: &mut TestAppContext) {
     // Read real production rank nodes after providing one exact shared-response page.
     let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.seed_ranked_overview();
