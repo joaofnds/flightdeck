@@ -51,7 +51,7 @@ pub use object::{
 use object::{
     LockedName, Mapping, NUMBER_MAX, PROT_READ, PROT_WRITE, RingNames, create_lock, create_object,
     create_previous, create_unlink, create_unlink_older, open_lock_file, open_ring,
-    open_ring_object, place_for_user, place_in_directory, place_user_directory, ring_name,
+    open_ring_object, place_for_user, place_in_directory, ring_name,
 };
 pub use system::{GPU_NS_MAX, SystemPublication, SystemSnapshot};
 pub use tick::{Dropped, Readings, Tick};
@@ -130,12 +130,6 @@ impl Place {
     /// that directory is another user's or one the group or others may write.
     pub fn for_user() -> io::Result<Self> {
         place_for_user()
-    }
-
-    /// The directory of this user's Application Support that holds the lock file of the user's
-    /// own ring, made for this user alone where it is missing.
-    pub fn user_directory() -> io::Result<PathBuf> {
-        place_user_directory()
     }
 
     /// The place of the ring `name` whose lock file is in `directory`, which is made for this

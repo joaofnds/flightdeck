@@ -66,6 +66,26 @@ fn a_window_on_a_named_recording_is_not_the_users_own() {
 }
 
 #[test]
+fn a_window_on_a_named_recording_keeps_its_rings_lock_in_the_temporary_directory() {
+    // Goal: a window on a recording the launch names leaves no lock file beside the user's
+    // when its collector outlives it, since macOS clears its own temporary directory.
+    // Method: build the collector configuration of a launch with --recording.
+    let configuration = run_configuration_of(&["--recording", "/tmp/unused"]);
+
+    assert_eq!(
+        configuration.isolated_ring_directory,
+        Some(std::env::temp_dir())
+    );
+}
+
+#[test]
+fn a_default_window_records_the_users_own_ring() {
+    // Goal: a plain launch records the user's own ring, whose lock file stays in its place.
+    // Method: build the collector configuration of a launch with no argument.
+    assert_eq!(run_configuration_of(&[]).isolated_ring_directory, None);
+}
+
+#[test]
 fn a_live_check_that_starts_a_collector_is_not_the_users_own_window() {
     // Goal: a headless check of a development build never stops the user's recording or
     // replaces its helpers.

@@ -465,9 +465,11 @@ fn collector_configuration(
     Ok(lifecycle::Configuration {
         root: root.to_owned(),
         binary: lifecycle::binary(&std::env::current_exe()?)?,
-        // A session on a recording of its own keeps its ring's lock file beside the user's.
+        // A session on a recording of its own keeps its ring's lock file in the user's temporary
+        // directory, which macOS clears, since only the app removes the file and a collector
+        // that outlives the app leaves it behind.
         isolated_ring_directory: if options.source.recording.is_some() {
-            Some(collector::ring::Place::user_directory()?)
+            Some(std::env::temp_dir())
         } else {
             None
         },
