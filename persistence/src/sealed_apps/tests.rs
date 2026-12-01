@@ -385,14 +385,23 @@ fn seals_each_window_of_a_run_into_the_bytes_of_a_derivation_that_puts_nothing_a
 fn puts_the_processes_of_a_window_away_until_the_next_window_starts() {
     // Goal: a window's processes leave the memory footprint once it seals and come back before
     // the next window holds any.
-    // Method: derive a window of processes over many pages, ask the kernel about a page of them,
-    // then start the next window and ask again.
+    // Method: derive two windows of processes over many pages, the second into the rows the
+    // first left, ask the kernel about a page of them, then start the next window and ask
+    // again. The second window's start has the kernel charge the page, since `malloc` can hand
+    // the first a block whose pages it marked reusable itself, which no footprint counts.
     let mut run = Run::new();
-    let window = run.window(0, 400);
+    let first = run.window(0, 400);
+    let second = run.window(1, 400);
     let derive = SealedApps::default();
-    run.seal(&window, |derivation| derive.derive(derivation));
+    run.seal(&first, |derivation| derive.derive(derivation));
+    let first_page =
+        super::reusable::tests::first_whole_page(&derive.state.borrow().window.processes);
+
+    run.seal(&second, |derivation| derive.derive(derivation));
+
     let mut state = derive.state.borrow_mut();
     let page = super::reusable::tests::first_whole_page(&state.window.processes);
+    assert_eq!(page, first_page);
     assert!(state.window.ticks.is_empty());
     assert!(!super::reusable::tests::page_is_charged(page));
 
