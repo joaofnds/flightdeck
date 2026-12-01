@@ -547,6 +547,7 @@ pub(crate) fn app_cards(app: Option<&Value>) -> Vec<summary::Card> {
         reading,
         note: note.into(),
         color,
+        source: summary::Source::Built,
     };
     vec![
         card(

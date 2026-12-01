@@ -266,22 +266,26 @@ impl LiveDashboard {
         self.summary_cards_with_process_power(cards)
     }
 
-    /// `cards` with the Process power card reading the power the Apps spent at the shown second,
-    /// the total of the chart by App, where the page has that chart's history.
+    /// `cards` with each card the Apps' power fills reading the power the Apps spent at the
+    /// shown second, the total of the chart by App, where the page has that chart's history.
     fn summary_cards_with_process_power(
         &self,
         mut cards: Vec<summary::Card>,
     ) -> Vec<summary::Card> {
-        if let Some(card) = cards.iter_mut().find(|card| card.label == "Process power") {
-            if let Some(history) =
-                self.attribution_history(crate::live_app_attribution_history::Metric::Power)
-            {
-                card.reading = history.total_rate(history.index(self.reading_target()));
-                card.note = "Attributed processes; separate scope".into();
-                if card.reading != "Unavailable" {
-                    card.color = crate::charts::TEXT;
-                }
+        let history = self.attribution_history(crate::live_app_attribution_history::Metric::Power);
+        for card in &mut cards {
+            if card.source != summary::Source::AppsPower {
+                continue;
             }
+            let Some(history) = history else {
+                continue;
+            };
+            card.reading = history.total_rate(history.index(self.reading_target()));
+            card.color = if card.reading == "Unavailable" {
+                crate::charts::MUTED
+            } else {
+                crate::charts::TEXT
+            };
         }
         cards
     }

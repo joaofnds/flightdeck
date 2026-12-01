@@ -829,6 +829,37 @@ fn the_energy_page_s_process_power_card_reads_the_apps_power_of_the_store_s_view
     harness.teardown();
 }
 
+#[gpui::test]
+fn the_energy_page_s_process_power_card_waits_for_its_apps_without_calling_them_uncaptured(
+    cx: &mut TestAppContext,
+) {
+    // Goal: before the Energy page has the history of power by App, its Process power card says
+    // it is still loading, not that Flightdeck never captures a reading it records.
+    // Method: open Energy on an accepted second that carries no history by App, and read the
+    // card's reading and note.
+    let harness = InputHarness::setup_route(cx, "energy");
+
+    let card = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |dashboard, _| {
+            dashboard
+                .summary_cards()
+                .into_iter()
+                .find(|card| card.label == "Process power")
+                .map(|card| (card.reading, card.note))
+        });
+
+    assert_eq!(
+        card,
+        Some((
+            crate::live_dashboard::LOADING.to_owned(),
+            "Attributed processes; separate scope".to_owned()
+        ))
+    );
+    harness.teardown();
+}
+
 /// The View of seconds 9,999 and 10,000, at each of which the executables A and B spend 1.5 J
 /// and 1.3 J.
 fn view_of_apps_spending_energy() -> viewer::store::View {

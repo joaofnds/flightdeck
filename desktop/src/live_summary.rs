@@ -9,6 +9,17 @@ pub struct Card {
     pub reading: String,
     pub note: String,
     pub color: u32,
+    pub source: Source,
+}
+
+/// Who gives a card its reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The card read it where it was built.
+    Built,
+    /// The page gives it the power its Apps spent, the total of its chart of power by App, and
+    /// until the page has that chart's history the card says it is loading.
+    AppsPower,
 }
 
 #[derive(Clone, Copy)]
@@ -27,10 +38,11 @@ enum Reading {
     /// The one-minute load average of the selected second.
     LoadAverage,
     MemoryInUse,
+    /// The power the Apps spent, which the page fills in from its chart of power by App.
+    AppsPower,
     Pressure,
     /// macOS's thermal pressure level at the selected second.
     Thermal,
-    Uncaptured,
 }
 
 type Specification = (&'static str, Reading, &'static str, u32);
@@ -133,8 +145,8 @@ const SWAP: Specification = (
 );
 const PROCESS_POWER: Specification = (
     "Process power",
-    Reading::Uncaptured,
-    "Whole-process total not captured",
+    Reading::AppsPower,
+    "Attributed processes; separate scope",
     YELLOW,
 );
 const THERMAL: Specification = ("Thermal state", Reading::Thermal, "macOS verdict", MUTED);
@@ -260,7 +272,9 @@ fn card(summary: &Value, definition: &Specification) -> Card {
     let mut label = label.to_owned();
     let mut color = color;
     let mut note = note.to_owned();
-    let reading = match source {
+    let reading_source = source;
+    let mut source = Source::Built;
+    let reading = match reading_source {
         Reading::AllCores => {
             if let Some(levels) = crate::live_inventory::performance_levels(summary) {
                 let cores = levels[0].logical_cpus + levels[1].logical_cpus;
@@ -311,7 +325,11 @@ fn card(summary: &Value, definition: &Specification) -> Card {
             color = thermal_color(summary);
             crate::live_thermal_pressure::thermal_pressure_text(summary).into()
         }
-        Reading::Uncaptured => "Unavailable".into(),
+        Reading::AppsPower => {
+            source = Source::AppsPower;
+            color = MUTED;
+            crate::live_dashboard::LOADING.into()
+        }
     };
     if reading == "Unavailable" {
         color = MUTED;
@@ -322,6 +340,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         reading,
         note,
         color,
+        source,
     }
 }
 
