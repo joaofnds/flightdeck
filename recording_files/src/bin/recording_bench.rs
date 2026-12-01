@@ -534,7 +534,7 @@ fn minute_seconds_read(file: &File) -> usize {
             .entries
             .iter()
             .map(|entry| entry.id)
-            .filter(|id| id >> 56 == 3)
+            .filter(|id| id >> 56 == ids::MACHINE >> 56)
             .filter(|id| {
                 OVERVIEW_READINGS.contains(&u16::try_from((id >> 32) & 0xFFFF).unwrap_or(0))
             }),

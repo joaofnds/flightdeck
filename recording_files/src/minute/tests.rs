@@ -301,3 +301,27 @@ float_summary_cases! {
     a_power_summary_of_a_negative_infinite_float_is_refused:
         f64::NEG_INFINITY.to_bits().cast_signed() => false;
 }
+
+#[test]
+fn a_minute_s_summaries_and_app_tables_lie_before_its_seconds() {
+    // Goal: a page of an hour or more reads a minute's App tables and summaries in one read
+    // after its header, without reading past the seconds it does not draw.
+    // Method: seal a minute and compare where each column lies with where its seconds start.
+    use super::ids;
+    let bytes = sealed(&open_minute(60, 3));
+    let minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let start = |id: u64| minute.columns.entry(id).unwrap().offset;
+
+    let seconds = start(ids::SECONDS);
+    let summaries = [
+        ids::APPS,
+        ids::GROUPS,
+        ids::app_summary(ids::TEN_SECONDS, 0),
+        ids::group_summary(ids::TEN_SECONDS, 0),
+        ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading),
+    ];
+
+    for id in summaries {
+        assert!(start(id) < seconds, "{id:#x}");
+    }
+}

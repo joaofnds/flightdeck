@@ -242,7 +242,7 @@ impl MinuteFile {
             .entries
             .iter()
             .map(|entry| entry.id)
-            .filter(|id| id >> 56 == 3)
+            .filter(|id| id >> 56 == ids::MACHINE >> 56)
             .collect();
         let mut values = Vec::new();
         for id in entries {

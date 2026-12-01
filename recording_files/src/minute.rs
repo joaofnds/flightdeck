@@ -31,63 +31,67 @@ pub const SPANS: usize = 6;
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The ids of a file's columns. The top byte is the column's group and the rest its place in
-/// it, so the columns one page reads lie next to each other.
+/// it, so the columns one page reads lie next to each other. The App tables and the summaries
+/// come first, right after the header, so a page of an hour or more reads them in one read and
+/// never reads past them into seconds it does not draw.
 pub mod ids {
     use crate::second::Series;
 
-    pub const SECONDS: u64 = 1 << 56;
-    pub const PROGRAMS: u64 = 2 << 56;
-    pub const PROCESSES: u64 = (2 << 56) | 1;
-    pub const COALITIONS: u64 = (2 << 56) | 2;
-    pub const LABELS: u64 = (2 << 56) | 3;
-    pub const APPS: u64 = (2 << 56) | 4;
-    pub const GROUPS: u64 = (2 << 56) | 5;
-    pub const PROCESS_PRESENCE: u64 = 4 << 56;
-    pub const PROCESS_ATTRIBUTION: u64 = (4 << 56) | (3 << 16);
-    pub const COALITION_PRESENCE: u64 = 5 << 56;
-    pub const EVENTS: u64 = 6 << 56;
+    pub const APPS: u64 = 1 << 56;
+    pub const GROUPS: u64 = (1 << 56) | 1;
+    pub const SECONDS: u64 = 5 << 56;
+    pub const PROGRAMS: u64 = 6 << 56;
+    pub const PROCESSES: u64 = (6 << 56) | 1;
+    pub const COALITIONS: u64 = (6 << 56) | 2;
+    pub const LABELS: u64 = (6 << 56) | 3;
+    /// The group of the whole-Mac series' columns.
+    pub const MACHINE: u64 = 7 << 56;
+    pub const PROCESS_PRESENCE: u64 = 8 << 56;
+    pub const PROCESS_ATTRIBUTION: u64 = (8 << 56) | (3 << 16);
+    pub const COALITION_PRESENCE: u64 = 9 << 56;
+    pub const EVENTS: u64 = 10 << 56;
     /// The resolutions of summaries: a minute's, then ten seconds'.
     pub const MINUTES: u64 = 0;
     pub const TEN_SECONDS: u64 = 1;
 
     #[must_use]
-    pub fn machine(series: Series) -> u64 {
-        (3 << 56) | (u64::from(series.reading) << 32) | u64::from(series.instance)
-    }
-
-    #[must_use]
-    pub fn process_values(reading: usize) -> u64 {
-        (4 << 56) | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
-    }
-
-    #[must_use]
-    pub fn process_absences(reading: usize) -> u64 {
-        (4 << 56) | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
-    }
-
-    #[must_use]
-    pub fn coalition_values(reading: usize) -> u64 {
-        (5 << 56) | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
-    }
-
-    #[must_use]
-    pub fn coalition_absences(reading: usize) -> u64 {
-        (5 << 56) | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
-    }
-
-    #[must_use]
-    pub fn machine_summary(resolution: u64, reading: u16) -> u64 {
-        (7 << 56) | (resolution << 32) | u64::from(reading)
-    }
-
-    #[must_use]
     pub fn app_summary(resolution: u64, measure: usize) -> u64 {
-        (8 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
+        (2 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
     }
 
     #[must_use]
     pub fn group_summary(resolution: u64, measure: usize) -> u64 {
-        (9 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
+        (3 << 56) | (resolution << 32) | u64::try_from(measure).unwrap_or(0xFFFF)
+    }
+
+    #[must_use]
+    pub fn machine_summary(resolution: u64, reading: u16) -> u64 {
+        (4 << 56) | (resolution << 32) | u64::from(reading)
+    }
+
+    #[must_use]
+    pub fn machine(series: Series) -> u64 {
+        MACHINE | (u64::from(series.reading) << 32) | u64::from(series.instance)
+    }
+
+    #[must_use]
+    pub fn process_values(reading: usize) -> u64 {
+        PROCESS_PRESENCE | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+    }
+
+    #[must_use]
+    pub fn process_absences(reading: usize) -> u64 {
+        PROCESS_PRESENCE | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+    }
+
+    #[must_use]
+    pub fn coalition_values(reading: usize) -> u64 {
+        COALITION_PRESENCE | (1 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
+    }
+
+    #[must_use]
+    pub fn coalition_absences(reading: usize) -> u64 {
+        COALITION_PRESENCE | (2 << 16) | u64::try_from(reading).unwrap_or(0xFFFF)
     }
 }
 
@@ -206,17 +210,18 @@ impl MinuteEncoder {
                 header_encode(file, stamp, &spans, fields)
             })
             .map_err(refused)?;
-        self.columns_seconds_and_tables(file, out)?;
-        self.columns_machine(file, out)?;
-        self.columns_processes(file, out)?;
-        self.columns_coalitions(file, out)?;
-        self.columns_events(file, out)?;
-        self.columns_machine_summaries(file, out)?;
+        self.columns_app_tables(file, out)?;
         for groups in [false, true] {
             for measure in 0..MEASURES.len() {
                 self.column_app_summary(file, measure, groups, out)?;
             }
         }
+        self.columns_machine_summaries(file, out)?;
+        self.columns_seconds_and_tables(file, out)?;
+        self.columns_machine(file, out)?;
+        self.columns_processes(file, out)?;
+        self.columns_coalitions(file, out)?;
+        self.columns_events(file, out)?;
         self.writer.finish(out, MINUTE_MAGIC)
     }
 
@@ -382,8 +387,7 @@ impl MinuteEncoder {
                 name_encode(DecodedFile::text(&file.label_text, &label.text), values)?;
             }
             Ok(file.labels.len())
-        })?;
-        self.columns_app_tables(file, out)
+        })
     }
 
     fn columns_app_tables(&mut self, file: &DecodedFile, out: &mut impl WriteAt) -> io::Result<()> {
