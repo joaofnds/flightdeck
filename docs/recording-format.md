@@ -431,17 +431,22 @@ through one reader:
    past a bound keeps the same keys whatever order its inputs come in;
 2. it merges each input's Apps and process groups into bounded unions sorted by key, maps each
    input's rows onto the unions', and cuts the unions to the file's bound where they pass it;
-3. for each column, it reads that column of every input, a chunk of 512 Apps or 256 whole-Mac
+3. it checks each App and process group column of every input whole, once;
+4. for each column, it reads that column of every input, a chunk of Apps or 256 whole-Mac
    instances at a time, merges it into the period's spans, renaming each kept reading to the
-   period, and writes the period's column.
+   period, and writes the period's column. A chunk is 512 Apps at the period's level of the most
+   spans, and as many more as fill the same room at a level of fewer, and the merge of a chunk
+   reads only the rows of each input that fall in it: their frames, and the ranking up to them.
 
-Each input decoder checks a whole column before it hands over a value, so a column of an input that
-fails its checks adds nothing to the period, while its spans' totals stay counted.
+Since the build checks a column whole before it merges any of it, a column of an input that fails
+its checks adds nothing to the period, while its spans' totals stay counted.
 
 *Measured* on generated files, 1,000 processes (recording-research.md, The recording's files
 measured): the builder process took about 1.5 s for an hour and 3.1 s for a day, which now also
 merges its hours, most of it reading each input's header again for each column. That is about
-0.05% of a core, against an estimate of 50 ms that left out the headers.
+0.05% of a core, against an estimate of 50 ms that left out the headers. At 18,500 processes, a
+day took 64 s while each chunk read every input's whole column again, and 12.5 s once it read only
+the chunk's rows.
 
 ### The tables' rows are capped
 

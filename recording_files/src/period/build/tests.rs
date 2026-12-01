@@ -9,13 +9,13 @@ use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::period::{LeftOut, OWNERS_TOP, Period, PeriodFile};
+use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, ids};
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use crate::summary::Name;
-use crate::test_files::{columns_of, columns_written};
+use crate::test_files::{CountingSource, columns_of, columns_written};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
@@ -482,6 +482,74 @@ fn building_a_day_allocates_nothing() {
     assert!(PeriodFile::read(bytes.as_slice(), Period::Day).is_ok());
 }
 
+#[test]
+fn a_day_reads_each_hour_s_frames_once_to_check_them_and_once_for_each_level_it_merges() {
+    // Goal: a day of more Apps than it merges at once reads the frames of each hour once to
+    // check them and once for each of its levels, rather than twice for each chunk of Apps at
+    // each level, which took a day of 4,100 Apps 64 s of CPU.
+    // Method: build a day from two hours of four chunks of tools each, through sources that
+    // count the bytes read within the frames of the hours' level a day merges.
+    let owners = u32::try_from(4 * super::CHUNK_OWNERS).unwrap();
+    let hours: Vec<Vec<u8>> = (0..2)
+        .map(|hour| {
+            let minute = minute_file_of((1, (HOUR + hour) * 60), 0..1, |_| {
+                (0..owners).map(|program| tool(program, 1, 1)).collect()
+            });
+            hour_built(HOUR + hour, &[minute]).0
+        })
+        .collect();
+    let sources: Vec<CountingSource<'_>> = hours
+        .iter()
+        .map(|bytes| CountingSource {
+            bytes,
+            counted: merged_frames(bytes),
+            read: std::cell::Cell::new(0),
+        })
+        .collect();
+    let sources: Vec<&CountingSource<'_>> = sources.iter().collect();
+    let mut bytes = Vec::new();
+
+    DayBuilder::day()
+        .build(&sources, (DAY, 199), &mut bytes)
+        .unwrap();
+
+    let reads = 1 + u64::try_from(Period::Day.levels().len()).unwrap();
+    for source in sources {
+        let frames: u64 = source.counted.iter().map(|(start, end)| end - start).sum();
+        assert!(
+            source.read.get() <= reads * frames,
+            "{} bytes read of {frames}",
+            source.read.get()
+        );
+    }
+}
+
+/// The places in hour file `bytes` of the frames of the level a day merges, each a start and an
+/// end.
+fn merged_frames(bytes: &[u8]) -> Vec<(u64, u64)> {
+    let mut file = crate::column::ColumnFile::new();
+    file.read(bytes, Period::Hour.magic()).unwrap();
+    let level = Period::Day.input_level();
+    let ids: Vec<u64> = [false, true]
+        .into_iter()
+        .flat_map(|groups| {
+            (0..crate::summary::MEASURES.len())
+                .map(move |measure| ids::owner(level, groups, measure, Part::Frames))
+        })
+        .collect();
+    let counted: Vec<(u64, u64)> = file
+        .entries
+        .iter()
+        .filter(|entry| ids.contains(&entry.id))
+        .map(|entry| {
+            let start = u64::from(entry.offset);
+            (start, start + u64::from(entry.stored_bytes))
+        })
+        .collect();
+    assert_eq!(counted.len(), ids.len());
+    counted
+}
+
 mod when_the_hour_names_more_apps_than_it_keeps {
     use super::*;
 
@@ -804,7 +872,7 @@ fn a_day_keeps_the_older_file_of_an_hour_whose_newer_file_s_runs_do_not_read() {
     let (mut columns, fields) = columns_of(&hour_of_run(2, 200), Period::Hour.magic());
     let runs = columns
         .iter_mut()
-        .find(|column| column.id == crate::period::ids::RUNS)
+        .find(|column| column.id == ids::RUNS)
         .unwrap();
     runs.bytes.truncate(8);
     let newer = columns_written(&(columns, fields), Period::Hour.magic()).unwrap();

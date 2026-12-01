@@ -36,9 +36,14 @@ use crate::{ReadError, Refusal};
 #[cfg(test)]
 mod tests;
 
-/// The Apps or process groups a build merges at once, which bound its room for a level's spans.
-/// It merges the whole-Mac instances of one column at once.
+/// The Apps or process groups a build merges at once at the period's level of the most spans,
+/// which bound its room for a level's spans. At a level of fewer spans it merges as many more as
+/// fill the same room, since each chunk reads every input's ranking again. It merges the
+/// whole-Mac instances of one column at once.
 const CHUNK_OWNERS: usize = 512;
+/// The owner columns of an input a build merges: each measure of its Apps and of its process
+/// groups.
+const OWNER_COLUMNS: usize = MEASURES.len() * 2;
 /// The row of an input's App or process group that the period does not keep.
 const NONE: u32 = u32::MAX;
 /// The most bytes of one input's App keys the build holds while it maps its process groups: a
@@ -82,11 +87,22 @@ pub trait Input {
         apps: usize,
         each: impl FnMut(u32, &[u8]),
     ) -> Result<usize, ReadError>;
-    fn owners_each<S: ReadAt + ?Sized>(
+    /// Checks `measure` of its `owners` Apps, or process groups, the whole column a build
+    /// merges.
+    fn owners_check<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
+    ) -> Result<(), ReadError>;
+    /// Hands `each` the summaries of `measure` of the rows `rows` of its `owners` Apps, or
+    /// process groups, reading as little of the column as it can, from a column `owners_check`
+    /// passed.
+    fn owners_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        owners_and_rows: (usize, Range<usize>),
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError>;
     fn codes(&self, each: impl FnMut(u16));
@@ -153,14 +169,23 @@ impl Input for MinuteFile {
         MinuteFile::groups_each(self, source, apps, each)
     }
 
-    fn owners_each<S: ReadAt + ?Sized>(
+    fn owners_check<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
+    ) -> Result<(), ReadError> {
+        self.app_summaries_check(source, measure, owners)
+    }
+
+    fn owners_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        (owners, rows): (usize, Range<usize>),
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
-        self.app_summaries_each(source, measure, owners, each)
+        self.app_summaries_rows(source, measure, owners, rows, each)
     }
 
     fn codes(&self, each: impl FnMut(u16)) {
@@ -234,22 +259,29 @@ impl Input for PeriodFile {
         PeriodFile::groups_each(self, source, each)
     }
 
-    fn owners_each<S: ReadAt + ?Sized>(
+    fn owners_check<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
-        each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
-        let kept = if measure.1 {
-            self.header.groups
-        } else {
-            self.header.apps
-        };
-        if owners != kept {
+        if owners != self.owners_kept(measure.1) {
             return Err(ReadError::Refused);
         }
-        self.owner_summaries_each(source, Period::Day.input_level(), measure, each)
+        self.owner_summaries_check(source, Period::Day.input_level(), measure)
+    }
+
+    fn owners_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        (owners, rows): (usize, Range<usize>),
+        each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), ReadError> {
+        if owners != self.owners_kept(measure.1) {
+            return Err(ReadError::Refused);
+        }
+        self.owner_summaries_rows(source, Period::Day.input_level(), measure, rows, each)
     }
 
     fn codes(&self, each: impl FnMut(u16)) {
@@ -333,14 +365,26 @@ impl<I: Input> Inputs<I> {
         self.noted(read)
     }
 
-    fn owners_each<S: ReadAt + ?Sized>(
+    fn owners_check<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
         measure: (usize, bool),
         owners: usize,
+    ) -> Result<(), Refusal> {
+        let read = self.reader.owners_check(source, measure, owners);
+        self.noted(read)
+    }
+
+    fn owners_each<S: ReadAt + ?Sized>(
+        &mut self,
+        source: &S,
+        measure: (usize, bool),
+        owners_and_rows: (usize, Range<usize>),
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), Refusal> {
-        let read = self.reader.owners_each(source, measure, owners, each);
+        let read = self
+            .reader
+            .owners_each(source, measure, owners_and_rows, each);
         self.noted(read)
     }
 
@@ -408,6 +452,9 @@ pub struct PeriodBuilder<I: Input> {
     code_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
     series: Vec<SeriesSummary>,
+    /// For each kept input, whether each of its owner columns passed its checks, a measure of
+    /// its Apps and then of its process groups each, in the order `owner_column` gives.
+    owners_read: Vec<bool>,
     owners: Vec<OwnerSpan>,
     details: Vec<Detail>,
     /// The columns of kept inputs that failed their checks while the build wrote the period's.
@@ -445,14 +492,7 @@ impl<I: Input> PeriodBuilder<I> {
     pub fn new() -> Self {
         let period = I::OUTPUT;
         let inputs = period.inputs_max();
-        let Some(spans) = period
-            .levels()
-            .iter()
-            .map(|&level| period.spans(level))
-            .max()
-        else {
-            unreachable!("a period keeps at least one level");
-        };
+        let spans = spans_most(period);
         let maps = inputs.strict_mul(I::OWNERS_MAX);
         Self {
             period,
@@ -484,6 +524,7 @@ impl<I: Input> PeriodBuilder<I> {
             code_instances: Vec::with_capacity(MACHINE_READINGS.len()),
             instances_read: Vec::with_capacity(MACHINE_READINGS.len().strict_mul(inputs)),
             series: Vec::with_capacity(MACHINE_CHUNK_INSTANCES.strict_mul(spans)),
+            owners_read: Vec::with_capacity(inputs.strict_mul(OWNER_COLUMNS)),
             owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
             details: Vec::with_capacity(spans),
             columns_failed: 0,
@@ -508,6 +549,7 @@ impl<I: Input> PeriodBuilder<I> {
         let places = self.inputs_read(sources, &mut left_out);
         left_out.columns = self.keys_merge(sources);
         self.keys_map(sources);
+        left_out.columns = left_out.columns.strict_add(self.owners_gather(sources));
         left_out.apps = self.apps.left_out;
         left_out.groups = self.groups.left_out;
         self.keys_cut(sources, &mut left_out);
@@ -851,25 +893,33 @@ impl<I: Input> PeriodBuilder<I> {
             kept,
             app_map,
             group_map,
+            owners_read,
             scores,
             ..
         } = self;
         let mut failed = 0_u64;
-        for kept in kept.iter().filter(|kept| kept.live) {
+        for (at, kept) in kept.iter().enumerate() {
             let source = sources[kept.source];
-            if input.reread(source).is_err() {
-                failed = failed.strict_add(4);
-                continue;
-            }
             let map = if groups {
                 &group_map[kept.groups.clone()]
             } else {
                 &app_map[kept.apps.clone()]
             };
+            let owners = (map.len(), 0..map.len());
             for (slot, measure) in [0, 1, 2, 3].into_iter().enumerate() {
+                if !owners_read[owner_column_at(at, (measure, groups))] {
+                    continue;
+                }
+                if input.reread(source).is_err() {
+                    failed = failed.strict_add(1);
+                    continue;
+                }
                 let gauge = MEASURES[measure].kind == Kind::Gauge;
-                let read =
-                    input.owners_each(source, (measure, groups), map.len(), |owner, _, summary| {
+                let read = input.owners_each(
+                    source,
+                    (measure, groups),
+                    owners.clone(),
+                    |owner, _, summary| {
                         let row = map[owner];
                         if row == NONE {
                             return;
@@ -880,7 +930,8 @@ impl<I: Input> PeriodBuilder<I> {
                         } else {
                             score.saturating_add(summary.sum)
                         };
-                    });
+                    },
+                );
                 failed = failed.strict_add(u64::from(read.is_err()));
             }
         }
@@ -949,6 +1000,38 @@ impl<I: Input> PeriodBuilder<I> {
             }
             Ok(groups.len())
         })
+    }
+
+    /// Checks each owner column of each kept input once, the whole column, so the merges that
+    /// read it again a chunk of rows at a time read only those rows. Returns how many failed.
+    fn owners_gather<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
+        let Self {
+            input,
+            kept,
+            owners_read,
+            ..
+        } = self;
+        owners_read.clear();
+        let mut failed = 0_u64;
+        for kept in kept.iter() {
+            let source = sources[kept.source];
+            let reread = kept.live && input.reread(source).is_ok();
+            for column in 0..OWNER_COLUMNS {
+                let (measure, groups) = owner_column(column);
+                let owners = if groups {
+                    kept.groups.len()
+                } else {
+                    kept.apps.len()
+                };
+                let passed = reread
+                    && input
+                        .owners_check(source, (measure, groups), owners)
+                        .is_ok();
+                owners_read.push(passed);
+                failed = failed.strict_add(u64::from(kept.live && !passed));
+            }
+        }
+        failed
     }
 
     /// Gathers, for each whole-Mac reading the kept inputs summarize, its instances, sorted,
@@ -1069,6 +1152,9 @@ impl<I: Input> PeriodBuilder<I> {
         } else {
             self.apps.len()
         };
+        let chunk_owners = CHUNK_OWNERS
+            .strict_mul(spans_most(self.period))
+            .strict_div(spans);
         let Self {
             input,
             writer,
@@ -1077,6 +1163,7 @@ impl<I: Input> PeriodBuilder<I> {
             run_map,
             app_map,
             group_map,
+            owners_read,
             owners: merged,
             details,
             ..
@@ -1085,32 +1172,26 @@ impl<I: Input> PeriodBuilder<I> {
         let mut failed = 0_u64;
         let rank = ids::owner(level, groups, measure, Part::Rank);
         writer.column(out, rank, FORM_SIGNED, |values| {
-            for chunk_start in (0..owners).step_by(CHUNK_OWNERS) {
-                let chunk = chunk_start..owners.min(chunk_start.strict_add(CHUNK_OWNERS));
+            for chunk_start in (0..owners).step_by(chunk_owners) {
+                let chunk = chunk_start..owners.min(chunk_start.strict_add(chunk_owners));
                 merged.clear();
                 merged.resize(chunk.len().strict_mul(spans), OwnerSpan::default());
-                for kept in kept.iter().filter(|kept| kept.live) {
-                    let source = sources[kept.source];
-                    if input.reread(source).is_err() {
-                        failed = failed.strict_add(1);
-                        continue;
-                    }
+                for (at, kept) in kept.iter().enumerate() {
                     let map = if groups {
                         &group_map[kept.groups.clone()]
                     } else {
                         &app_map[kept.apps.clone()]
                     };
-                    if map.is_empty() {
+                    let rows = input_rows(map, &chunk);
+                    if !owners_read[owner_column_at(at, (measure, groups))] || rows.is_empty() {
                         continue;
                     }
-                    let runs = &run_map[kept.runs.clone()];
-                    let into = (chunk.clone(), &mut **merged);
                     let read = owners_write_merge(
                         input,
-                        source,
-                        (kept, map, runs),
+                        sources[kept.source],
+                        (kept, map, &run_map[kept.runs.clone()], rows),
                         (level, measure, groups),
-                        into,
+                        (chunk.clone(), &mut **merged),
                     );
                     failed = failed.strict_add(u64::from(read.is_err()));
                 }
@@ -1196,23 +1277,24 @@ fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
     })
 }
 
-/// Merges `measure` of one kept input's Apps, or process groups, that fall in `chunk` of the
-/// period's rows into `merged`, renamed to the period. A column of the input that fails its
-/// checks adds nothing and is refused.
+/// Merges `measure` of one kept input's Apps, or process groups, of its rows `rows`, which
+/// cover those that fall in `chunk` of the period's rows, into `merged`, renamed to the period.
+/// The build checked the input's whole column before, and a column that failed adds nothing.
 fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     input: &mut Inputs<I>,
     source: &S,
-    (kept, map, runs): (&Kept, &[u32], &[u32]),
+    (kept, map, runs, rows): (&Kept, &[u32], &[u32], Range<usize>),
     (level, measure, groups): (Level, usize, bool),
     (chunk, merged): (Range<usize>, &mut [OwnerSpan]),
 ) -> Result<(), Refusal> {
     let period = I::OUTPUT;
     let spans = period.spans(level);
     let kind = MEASURES[measure].kind;
+    input.reread(source)?;
     input.owners_each(
         source,
         (measure, groups),
-        map.len(),
+        (map.len(), rows),
         |owner, span, summary| {
             let row = map[owner];
             if row == NONE {
@@ -1305,6 +1387,44 @@ fn key_kept(text: &mut Vec<u8>, key: &[u8]) -> Option<Range<u32>> {
     }
     text.extend_from_slice(key);
     Some(u32_from_usize(start)..u32_from_usize(text.len()))
+}
+
+/// The spans of the period's level of the most spans.
+fn spans_most(period: Period) -> usize {
+    let Some(spans) = period
+        .levels()
+        .iter()
+        .map(|&level| period.spans(level))
+        .max()
+    else {
+        unreachable!("a period keeps at least one level");
+    };
+    spans
+}
+
+/// The measure, and whether of the process groups, of owner column `column` of an input.
+fn owner_column(column: usize) -> (usize, bool) {
+    assert!(column < OWNER_COLUMNS);
+    (column.strict_rem(MEASURES.len()), column >= MEASURES.len())
+}
+
+/// Where in `owners_read` the owner column of `measure` of the Apps, or process groups, of kept
+/// input `kept` lies.
+fn owner_column_at(kept: usize, (measure, groups): (usize, bool)) -> usize {
+    assert!(measure < MEASURES.len());
+    kept.strict_mul(OWNER_COLUMNS)
+        .strict_add(usize::from(groups).strict_mul(MEASURES.len()))
+        .strict_add(measure)
+}
+
+/// The rows of an input whose `map` sends them into the period's rows `chunk`: from the first
+/// to the last, none where it sends none there.
+fn input_rows(map: &[u32], chunk: &Range<usize>) -> Range<usize> {
+    let within = |row: &u32| *row != NONE && chunk.contains(&usize_from_u32(*row));
+    match (map.iter().position(within), map.iter().rposition(within)) {
+        (Some(first), Some(last)) => first..last.strict_add(1),
+        _ => 0..0,
+    }
 }
 
 /// A union's row as a map holds it, `NONE` where the union does not hold the key.

@@ -7,6 +7,8 @@
 //! span's sum and withheld time, which is all a chart line of an App needs, and a frames column
 //! whose row for each App holds each span's presence, partial count and highest, so a page ranks
 //! every App from the ranking column and then decodes the rows of only the Apps it draws.
+use std::ops::{Range, RangeTo};
+
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, COLUMN_VALUES_MAX, DAY_INPUTS_MAX, DAY_SUM_MAX, FRAME_RAW_BYTES_MAX,
@@ -799,11 +801,21 @@ impl PeriodFile {
         level: Level,
         (measure, groups): (usize, bool),
     ) -> Result<&[Rank], ReadError> {
-        let owners = if groups {
-            self.header.groups
-        } else {
-            self.header.apps
-        };
+        let owners = self.owners_kept(groups);
+        self.ranks_read(source, level, (measure, groups), ..owners)?;
+        Ok(&self.ranks)
+    }
+
+    /// Reads the ranking of `measure` at `level` into the reader's ranks, decoding the rows up
+    /// to `rows` and checking the column whole where they are all of them.
+    fn ranks_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        level: Level,
+        (measure, groups): (usize, bool),
+        rows: RangeTo<usize>,
+    ) -> Result<(), ReadError> {
+        let owners = self.owners_kept(groups);
         let spans = self.period.spans(level);
         let id = ids::owner(level, groups, measure, Part::Rank);
         let entry = *self.columns.entry(id).ok_or(Refusal)?;
@@ -814,14 +826,13 @@ impl PeriodFile {
             &mut self.stored,
             &mut self.output,
         )?;
-        let sum_max = self.period.sum_max();
-        ranks_decode(
-            &self.output,
-            &entry,
-            (owners, spans, sum_max),
-            &mut self.ranks,
-        )?;
-        Ok(&self.ranks)
+        let shape = RanksShape {
+            owners,
+            spans,
+            sum_max: self.period.sum_max(),
+        };
+        ranks_decode(&self.output, &entry, shape, rows, &mut self.ranks)?;
+        Ok(())
     }
 
     /// Reads and checks the frames index of `measure` of the Apps, or process groups, at
@@ -832,11 +843,7 @@ impl PeriodFile {
         level: Level,
         (measure, groups): (usize, bool),
     ) -> Result<Frames, ReadError> {
-        let owners = if groups {
-            self.header.groups
-        } else {
-            self.header.apps
-        };
+        let owners = self.owners_kept(groups);
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames = ids::owner(level, groups, measure, Part::Frames);
         self.indexed = None;
@@ -949,60 +956,93 @@ impl PeriodFile {
         measure: (usize, bool),
     ) -> Result<Vec<Vec<Option<AppSummary>>>, ReadError> {
         let spans = self.period.spans(level);
-        let owners = if measure.1 {
-            self.header.groups
-        } else {
-            self.header.apps
-        };
+        let owners = self.owners_kept(measure.1);
         let mut summaries = vec![vec![None; spans]; owners];
-        self.owner_summaries_decoded(source, level, measure, &mut |owner, span, summary| {
-            summaries[owner][span] = Some(*summary);
-        })?;
+        self.owner_summaries_decoded(
+            source,
+            level,
+            measure,
+            0..owners,
+            &mut |owner, span, summary| {
+                summaries[owner][span] = Some(*summary);
+            },
+        )?;
         Ok(summaries)
     }
 
-    /// Hands `each` the summary of `measure` of each App, or process group, at `level` over
-    /// each span it had a member in, once the ranking and every frame have passed their checks.
-    pub fn owner_summaries_each(
+    /// Checks `measure` of every App, or process group, at `level`: its ranking and every row
+    /// of its frames.
+    pub fn owner_summaries_check(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
         measure: (usize, bool),
-        mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
-        self.owner_summaries_decoded(source, level, measure, &mut |_, _, _| {})?;
-        self.owner_summaries_decoded(source, level, measure, &mut each)
+        let owners = self.owners_kept(measure.1);
+        self.owner_summaries_decoded(source, level, measure, 0..owners, &mut |_, _, _| {})
     }
 
-    /// Decodes the ranking of `measure` at `level` and then each row of its frames, read whole
-    /// into the reader's buffer, and hands `each` each owner's summary over each span.
+    /// Hands `each` the summary of `measure` of each App, or process group, of the rows `rows`
+    /// at `level` over each span it had a member in, as it reads each. It reads only those rows'
+    /// frames and the ranking up to them, and checks no row past them, so a build hands it only
+    /// a column `owner_summaries_check` passed, and merges a chunk of the period's rows without
+    /// reading the rest of the column again.
+    pub fn owner_summaries_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        level: Level,
+        measure: (usize, bool),
+        rows: Range<usize>,
+        mut each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), ReadError> {
+        self.owner_summaries_decoded(source, level, measure, rows, &mut each)
+    }
+
+    /// The Apps, or where `groups` the process groups, the file keeps.
+    pub(crate) fn owners_kept(&self, groups: bool) -> usize {
+        if groups {
+            self.header.groups
+        } else {
+            self.header.apps
+        }
+    }
+
+    /// Decodes the ranking of `measure` at `level` up to the rows `rows` and then those rows of
+    /// its frames, read into the reader's buffer in one read, and hands `each` each of their
+    /// owners' summaries over each span. Rows from the first are the whole column, which it
+    /// checks whole.
     fn owner_summaries_decoded(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
         (measure, groups): (usize, bool),
+        rows: Range<usize>,
         each: &mut impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
+        if rows.start > rows.end || rows.end > self.owners_kept(groups) {
+            return Err(ReadError::Refused);
+        }
         let shape = Shape {
             period: self.period,
             level,
             runs: self.header.runs,
         };
         let spans = shape.spans();
-        self.ranks(source, level, (measure, groups))?;
+        self.ranks_read(source, level, (measure, groups), ..rows.end)?;
         self.frames_index(source, level, (measure, groups))?;
-        let frames = *self
-            .columns
-            .entry(ids::owner(level, groups, measure, Part::Frames))
-            .ok_or(Refusal)?;
-        let length = usize::try_from(frames.stored_bytes).map_err(|_| Refusal)?;
+        let mut places = self
+            .frame_index
+            .ranges([rows.start, rows.end.saturating_sub(1)].into_iter());
+        let (Some((start, _)), Some((_, end))) = (places.next(), places.next()) else {
+            return Ok(());
+        };
+        let length = usize::try_from(end.strict_sub(start)).map_err(|_| Refusal)?;
         self.stored.clear();
         self.stored.resize(length, 0);
-        let start = u64::from(frames.offset);
         source
             .read_exact_at(&mut self.stored, start)
             .map_err(|error| ReadError::of(&error))?;
-        for owner in 0..self.frame_index.rows() {
+        for owner in rows {
             let count = self.frame_index.frame_from_column(
                 (&self.stored, start),
                 owner,
@@ -1177,24 +1217,47 @@ fn machine_decode(
 /// Decodes a ranking column of `owners` owners of `spans` spans into `ranks`, which it clears
 /// first: for each owner its spans' sums and then their withheld times, so the zeros of an idle
 /// App lie together. Each sum and withheld time lies within `sum_max`, the period's bound.
+/// The shape of a ranking column: its owners, each owner's spans, and the largest sum a span's
+/// value may take.
+#[derive(Clone, Copy)]
+struct RanksShape {
+    owners: usize,
+    spans: usize,
+    sum_max: u64,
+}
+
+/// Decodes the rows up to `rows` of a ranking column of `shape` into `ranks`, and where they are
+/// all of its rows, checks that they fill the column.
 fn ranks_decode(
     bytes: &[u8],
     entry: &Entry,
-    (owners, spans, sum_max): (usize, usize, u64),
+    shape: RanksShape,
+    rows: RangeTo<usize>,
     ranks: &mut Vec<Rank>,
 ) -> Result<(), Refusal> {
+    let RanksShape {
+        owners,
+        spans,
+        sum_max,
+    } = shape;
     ranks.clear();
     if entry.form != FORM_SIGNED || owners > OWNERS_MAX || spans > ROW_SPANS_MAX {
         return Err(Refusal);
     }
-    ranks.resize(owners.strict_mul(spans), Rank::default());
+    assert!(rows.end <= owners, "a ranking's rows lie within its owners");
+    ranks.resize(rows.end.strict_mul(spans), Rank::default());
     let mut cursor = Cursor::new(bytes);
     let decoded = ranks_fill(&mut cursor, spans, sum_max, ranks);
-    if decoded.is_err() || !cursor.is_empty() {
+    let whole = rows.end == owners;
+    if decoded.is_err() || (whole && !cursor.is_empty()) {
         ranks.clear();
         return Err(Refusal);
     }
-    counted(owners.strict_mul(spans).strict_mul(2), entry)
+    if whole {
+        counted(owners.strict_mul(spans).strict_mul(2), entry)
+    } else {
+        Ok(())
+    }
 }
 
 fn ranks_fill(

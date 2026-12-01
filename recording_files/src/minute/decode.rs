@@ -4,8 +4,10 @@
 //!
 //! Each table and summary column has one decoder over its bytes, which a page's reader calls to
 //! gather what it draws and a build calls to merge a minute into an hour without allocating. A
-//! build's call checks the whole column before it hands over a value, so a column that fails
-//! its checks adds nothing.
+//! build checks a whole column before it merges any of it, so a column that fails its checks
+//! adds nothing.
+use std::ops::Range;
+
 use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
 use crate::apps::KeyKind;
 use crate::bounds::{
@@ -173,6 +175,7 @@ impl MinuteFile {
             bytes,
             &entry,
             (owners, seconds),
+            0..owners,
             &mut |owner, span, summary| {
                 summaries[owner][span] = Some(*summary);
             },
@@ -180,19 +183,40 @@ impl MinuteFile {
         Ok(summaries)
     }
 
-    /// Hands `each` the summary of measure `measure` of each of the `owners` Apps, or process
-    /// groups, over each span it had a member in, once the whole column has passed its checks.
-    pub fn app_summaries_each(
+    /// Checks measure `measure` of the `owners` Apps, or process groups, the whole column.
+    pub fn app_summaries_check(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         (measure, groups): (usize, bool),
         owners: usize,
+    ) -> Result<(), ReadError> {
+        let seconds = self.header.seconds;
+        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
+        owners_decode(
+            bytes,
+            &entry,
+            (owners, seconds),
+            0..owners,
+            &mut |_, _, _| {},
+        )
+        .map_err(ReadError::from)
+    }
+
+    /// Hands `each` the summary of measure `measure` of each App, or process group, of the rows
+    /// `rows` of the `owners` there are, over each span it had a member in, as it decodes each.
+    /// It decodes no row past them, so it checks only the column's CRC32C and those rows, and a
+    /// build hands it only a column `app_summaries_check` passed.
+    pub fn app_summaries_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        (measure, groups): (usize, bool),
+        owners: usize,
+        rows: Range<usize>,
         mut each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
-        owners_decode(bytes, &entry, (owners, seconds), &mut |_, _, _| {})?;
-        owners_decode(bytes, &entry, (owners, seconds), &mut each).map_err(ReadError::from)
+        owners_decode(bytes, &entry, (owners, seconds), rows, &mut each).map_err(ReadError::from)
     }
 
     /// The file's Apps, each its key's kind and bytes, in table order.
@@ -299,14 +323,15 @@ fn owners_decode(
     bytes: &[u8],
     entry: &Entry,
     (owners, seconds): (usize, usize),
+    rows: Range<usize>,
     each: &mut impl FnMut(usize, usize, &AppSummary),
 ) -> Result<(), Refusal> {
-    if owners > PROGRAMS_MAX + 1 {
+    if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
         return Err(Refusal);
     }
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
-    for owner in 0..owners {
+    for owner in 0..rows.end {
         for span in 0..SPANS {
             read = read.strict_add(1);
             match cursor.unsigned()? {
@@ -317,12 +342,17 @@ fn owners_decode(
                     if let Some(high) = summary.high {
                         name_check(high.name, span, seconds)?;
                     }
-                    each(owner, span, &summary);
+                    if owner >= rows.start {
+                        each(owner, span, &summary);
+                    }
                     read = read.strict_add(count);
                 }
                 _ => return Err(Refusal),
             }
         }
+    }
+    if rows.end < owners {
+        return Ok(());
     }
     if !cursor.is_empty() {
         return Err(Refusal);

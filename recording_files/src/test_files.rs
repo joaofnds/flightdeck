@@ -217,3 +217,33 @@ impl crate::read_at::ReadAt for FailingSource<'_> {
         self.bytes.read_at(buffer, offset)
     }
 }
+
+/// Bytes that count how many of the bytes read from them lie within `counted`, ranges of the
+/// file each a start and an end, in every read but those from the file's start, which a reader
+/// takes for the header each time it opens or reads the file again.
+pub(crate) struct CountingSource<'bytes> {
+    pub bytes: &'bytes [u8],
+    pub counted: Vec<(u64, u64)>,
+    pub read: std::cell::Cell<u64>,
+}
+
+impl crate::read_at::ReadAt for CountingSource<'_> {
+    fn length(&self) -> std::io::Result<u64> {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        let count = self.bytes.read_at(buffer, offset)?;
+        if offset == 0 {
+            return Ok(count);
+        }
+        let end = offset + u64::try_from(count).unwrap();
+        let within: u64 = self
+            .counted
+            .iter()
+            .map(|&(start, stop)| stop.min(end).saturating_sub(start.max(offset)))
+            .sum();
+        self.read.set(self.read.get() + within);
+        Ok(count)
+    }
+}
