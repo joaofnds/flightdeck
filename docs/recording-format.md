@@ -158,6 +158,9 @@ rule. A file may hold two seconds of one wall second, kept in tick order, and th
 them apart. A run opens a new file, with the next part, when the wall clock goes back to an earlier
 wall second than its last second's, and at every bound under Bounds and what the writer does.
 
+A run's tick numbers only grow, and the writer asserts it, since a reader refuses a file whose tick
+numbers do not increase, so a second out of order would cost every second after it in its file.
+
 A reading is named by its wall second, run, part and tick number, and every tie in this document
 is broken in that order: earliest wall second, then the run whose 128 bits sort first, then the
 lowest part, then the lowest tick number.
@@ -390,6 +393,12 @@ holds no open file.
 - No hour file is written for the current hour. When the wall clock goes back into an hour that
   has a file, the first minute sealed there deletes it, and it is written again once that hour has
   ended.
+- Each pass also keeps waiting the hour the pass before it ran in, once it has ended, and its day,
+  since a run may seal no minute of an hour after its start, as when the Mac sleeps from the
+  hour's start to past its end.
+- An open file's name gives only its minute of the day, so an unsealed open file of the run, or
+  the file it appends to, in the same hour of any day holds an hour from ending, and a closed open
+  file of the run holds a day from ending.
 - A wall clock that went back can leave an ended hour in an older day directory that the start's
   newest-first search does not reach. Readers then read that hour from its minute files until they
   expire.
@@ -404,7 +413,8 @@ A day file exists only for an ended day: one whose wall day is before the curren
   without it. The header's bits name the hours the day file holds, and readers read any other hour
   of the day from its hour file or its minute files.
 - An hour file written for an ended day that already has a day file, such as an hour rebuilt after
-  a recovered minute, deletes the day file, and the next seal writes it again.
+  a recovered minute, deletes the day file before it is renamed in, so a crash between them leaves
+  no day file without that hour, and the next seal writes it again.
 - No day file is written for the current day. When the wall clock goes back into a day that has a
   file, the first hour file written there deletes it, and it is written again once that day has
   ended.
@@ -663,7 +673,12 @@ names and valid names with one character changed.
    directory where the day is new;
 4. sync the day directory: `F_FULLFSYNC` on its descriptor where the file system takes it, and
    `fsync` where it refuses, which is reported;
-5. only then delete the open file, and sync `open/`.
+5. where the minute's hour has an hour file, delete it and its day's day file and sync the day
+   directory, since neither holds the new minute;
+6. only then delete the open file, and sync `open/`.
+
+A crash after the rename leaves the open file beside its minute file, and the next start finishes
+the seal from step 5, so no hour or day file outlives a crash without a minute it should hold.
 
 **When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
 rename keeps the open file, deletes the temporary file and reports the failure. The open file is
@@ -924,10 +939,18 @@ desktop both link it.
   may allocate within the bounds above.
 - Its modules: `open_file`, `minute`, `period` for hour and day files and their builder,
   `frames`, `column` for the container and its loads, `level` for the rule a chart reads by,
-  `names` for the files' names, `summary`, `apps` and `bounds`.
-- It does no I/O beyond `open`, `getdirentries`, `pread`, `write`, `ftruncate`, `rename`,
-  `unlink` and the syncs on paths its caller gives, so the collector decides when to seal and the
-  desktop decides what to read.
+  `names` for the files' names, `directory` for the descriptors and listings, `retention` for the
+  clock and the period, `lifecycle`, `summary`, `apps` and `bounds`.
+- It does no I/O beyond `open`, `mkdir`, `flock`, `getdirentries`, `pread`, `write`,
+  `ftruncate`, `rename`, `unlink`, the syncs, and `posix_spawn` and `waitpid` of the builder
+  process, on paths its caller gives, so the collector decides when to seal and the desktop
+  decides what to read.
+- `lifecycle` holds the process's part: an `Appender` for the acquisition thread and a `Sealer`
+  for the seal thread, which take every clock reading as an argument, and `ChildBuild`, which
+  starts the builder. A model-based test drives them from fixed seeds through clock steps both
+  ways, sleeps, reboots, crashes between each step of a seal or a build and in the middle of a
+  record, period changes and readers whose listings a seal falls between, and checks that a
+  reader takes every second the period keeps once.
 
 The name avoids `recording`, which names the collector's module for today's registry and recorder
 control, `collector/src/recording`, until the switch deletes that module.
