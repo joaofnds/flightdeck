@@ -806,3 +806,47 @@ fn attribution_snapshot(generation: u64) -> Box<Snapshot> {
 
     snapshot
 }
+
+#[gpui::test]
+fn the_energy_page_s_process_power_card_reads_the_apps_power_of_the_store_s_view(
+    cx: &mut TestAppContext,
+) {
+    // Goal: following the newest second, the Energy page draws from the store's View and its
+    // Process power card reads the power the Apps spent at that second, the total of the chart
+    // by App beside it, and not Unavailable.
+    // Method: open Energy, hand it a View whose two seconds hold A spending 1.5 J and B 1.3 J,
+    // and read the card.
+    let mut harness = InputHarness::open_route(cx, "energy");
+    let view = view_of_apps_spending_energy();
+
+    harness.driver.show_store_view(view);
+
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("summary-card:Process power:2.8 W")
+    );
+    harness.teardown();
+}
+
+/// The View of seconds 9,999 and 10,000, at each of which the executables A and B spend 1.5 J
+/// and 1.3 J.
+fn view_of_apps_spending_energy() -> viewer::store::View {
+    use crate::live_store_app_fixtures::apps_with_energy_at;
+    use crate::live_store_fixtures::{reading_at, view};
+
+    let seconds = [reading_at(9_999, 0), reading_at(10_000, 0)];
+    let mut view = view(1, &[], &seconds);
+    view.apps_loaded = true;
+    view.apps = seconds
+        .iter()
+        .map(|second| {
+            let spent = [
+                ("A", 500_000_000, 1_500_000_000),
+                ("B", 250_000_000, 1_300_000_000),
+            ];
+            std::sync::Arc::new(apps_with_energy_at(second, &spent))
+        })
+        .collect();
+    view
+}

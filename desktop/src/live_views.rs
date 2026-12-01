@@ -236,7 +236,8 @@ impl LiveDashboard {
     pub(crate) fn summary_cards(&self) -> Vec<summary::Card> {
         // At launch the store's View draws Overview before the worker's first reading.
         if let Some(summary) = self.store_view_summary() {
-            return summary::cards_of_summary(&self.request.route, &summary);
+            let cards = summary::cards_of_summary(&self.request.route, &summary);
+            return self.summary_cards_with_process_power(cards);
         }
         if !self.is_opening() {
             return self.summary_cards_read();
@@ -261,7 +262,16 @@ impl LiveDashboard {
             return crate::self_monitoring::cards(&self.self_reports);
         }
 
-        let mut cards = summary::cards_of_summary(&self.request.route, &self.shown_summary());
+        let cards = summary::cards_of_summary(&self.request.route, &self.shown_summary());
+        self.summary_cards_with_process_power(cards)
+    }
+
+    /// `cards` with the Process power card reading the power the Apps spent at the shown second,
+    /// the total of the chart by App, where the page has that chart's history.
+    fn summary_cards_with_process_power(
+        &self,
+        mut cards: Vec<summary::Card>,
+    ) -> Vec<summary::Card> {
         if let Some(card) = cards.iter_mut().find(|card| card.label == "Process power") {
             if let Some(history) =
                 self.attribution_history(crate::live_app_attribution_history::Metric::Power)

@@ -211,6 +211,21 @@ fn apps_at_app(name: &str, cpu_ns: u64, disk_bytes: u64) -> App {
     }
 }
 
+/// The Apps of `second` as `apps_at` gives them, each of `apps` also spending that many
+/// nanojoules of energy in the second. `apps` is in key order.
+pub fn apps_with_energy_at(second: &MachineSecond, apps: &[(&str, u64, u64)]) -> AppsSecond {
+    let rows: Vec<AppRow> = apps
+        .iter()
+        .map(|(name, cpu_ns, energy_nj)| {
+            let mut app = apps_at_app(name, *cpu_ns, 0);
+            app.energy_nj.known = *energy_nj;
+            apps_at_row_of(&app)
+        })
+        .collect();
+
+    apps_at_rows(second, rows)
+}
+
 /// The row of `app`, named as the store names it.
 fn apps_at_row_of(app: &App) -> AppRow {
     let ranked = Arc::new(RankedApp::named(
