@@ -1626,18 +1626,19 @@ fn startup_staged_refused_wait(held: &Held, ring: &Ring, shared: &Shared) {
         thread::park_timeout(STEADY_WAIT);
         return;
     }
-    if shared.stop.load(Ordering::Acquire) {
-        return;
-    }
-    if !shared
-        .queries
-        .steady_wait_begins(Instant::now(), Duration::ZERO, ring.waker())
+    // A question waiting in the mailbox, as a page that follows live keeps one, or a stop, leaves
+    // the long wait to a wait of `WAIT` on the ring, as a started store's turn does.
+    let waited = if shared.stop.load(Ordering::Acquire)
+        || !shared
+            .queries
+            .steady_wait_begins(Instant::now(), Duration::ZERO, ring.waker())
     {
-        return;
-    }
-
-    let waited = ring.wait(STEADY_WAIT);
-    shared.queries.steady_wait_ends();
+        run_wait(ring, shared, WAIT)
+    } else {
+        let waited = ring.wait(STEADY_WAIT);
+        shared.queries.steady_wait_ends();
+        waited
+    };
     if let Err(failure) = waited {
         eprintln!("flightdeck store startup wait: {failure:?}");
     }

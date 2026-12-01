@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
+use std::time::Instant;
 
 use super::*;
 use crate::cancellation::Cancellation;
@@ -267,4 +268,30 @@ fn a_new_runs_ring_the_budget_refused_to_open_waits_for_the_bytes_it_asked_for()
     assert!(!held.refusals.refused(Attempt::Follow));
     assert_ne!(ring.identity(), Some(old));
     drop(later);
+}
+
+#[test]
+fn a_refused_launch_past_its_first_view_waits_while_a_page_waits_on_its_question() {
+    // Goal: a launch whose step the budget refused once it handed over a View rests between
+    // turns while a page that follows live keeps a question waiting, as a started store does,
+    // rather than turning again at once.
+    // Method: leave a question in the Store's mailbox, which the launch's wait finds, and time the
+    // wait of a refused turn with nothing published.
+    let launch = Launch::primary();
+    assert!(launch.ring.wakes_on_publication());
+    launch
+        .shared
+        .queries
+        .handle(thread::current())
+        .submit(QueryRequest {
+            epoch: 0,
+            source: None,
+            selection: QuerySelection::FollowLatest,
+        })
+        .unwrap();
+    let started = Instant::now();
+
+    startup_staged_refused_wait(&launch.held, &launch.ring, &launch.shared);
+
+    assert!(started.elapsed() >= WAIT, "{:?}", started.elapsed());
 }
