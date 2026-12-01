@@ -789,20 +789,7 @@ impl<I: Input> PeriodBuilder<I> {
             series,
             ..
         } = self;
-        instances.clear();
-        for kept in kept.iter().filter(|kept| kept.live) {
-            let source = sources[kept.source];
-            if input.reread(source).is_err() {
-                continue;
-            }
-            let _read = input.machine_each(source, code, |instance, _, _| {
-                if let Err(at) = instances.binary_search(&instance) {
-                    if instances.len() < MACHINE_SERIES_MAX {
-                        instances.insert(at, instance);
-                    }
-                }
-            });
-        }
+        machine_write_instances(input, sources, (kept, code), instances);
         writer.column(out, ids::machine(level, code), FORM_SIGNED, |values| {
             let mut written = 0;
             for chunk_start in (0..instances.len()).step_by(CHUNK_INSTANCES) {
@@ -907,6 +894,30 @@ impl<I: Input> PeriodBuilder<I> {
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames_id = ids::owner(level, groups, measure, Part::Frames);
         writer.frames(out, index, frames_id, frames)
+    }
+}
+
+/// Gathers into `instances`, sorted, every instance of whole-Mac reading `code` that a kept input
+/// summarizes, up to the bound of a file's series.
+fn machine_write_instances<I: Input, S: ReadAt + ?Sized>(
+    input: &mut I,
+    sources: &[&S],
+    (kept, code): (&[Kept], u16),
+    instances: &mut Vec<u32>,
+) {
+    instances.clear();
+    for kept in kept.iter().filter(|kept| kept.live) {
+        let source = sources[kept.source];
+        if input.reread(source).is_err() {
+            continue;
+        }
+        let _read = input.machine_each(source, code, |instance, _, _| {
+            if let Err(at) = instances.binary_search(&instance) {
+                if instances.len() < MACHINE_SERIES_MAX {
+                    instances.insert(at, instance);
+                }
+            }
+        });
     }
 }
 
