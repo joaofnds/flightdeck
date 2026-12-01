@@ -134,8 +134,10 @@ impl Registered {
     /// Lists the windows of the readings `span` holds: those of `needed`, and those of the margin
     /// either side of it. A reading takes its rates only from one a second before it, so the
     /// margin around what a read needs holds every window those rates come from. Only the windows
-    /// of `needed` are what a read asks for, so a margin whose lookup does not read is left out and
-    /// stops nothing, and a read that goes on to reach it lists it again and finds out then.
+    /// of `needed` are what a read asks for, so a margin whose lookup does not read is reported and
+    /// left out rather than failing the read. A read that goes on to reach that margin lists it
+    /// again and finds out then, but a rate looks up no window: the first needed reading whose
+    /// reading before it lies in the left-out margin has no rate, as after a missed tick.
     fn windows(
         &self,
         needed: ContextRange,
