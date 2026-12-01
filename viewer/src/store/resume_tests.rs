@@ -67,14 +67,30 @@ fn a_return_that_ran_short_of_memory_reads_the_hour_one_minute_at_a_time_at_once
     for _ in 0..2 {
         roomy.left_out = Some(super::Failure::Budget);
         assert!(
-            super::refresh_load(&fixture.root, &mut roomy, &mut ring, &shared, &operation).unwrap()
+            super::refresh_load(
+                &fixture.root,
+                &mut roomy,
+                &mut ring,
+                &shared,
+                &operation,
+                false
+            )
+            .unwrap()
         );
         assert_eq!(roomy.left_out, None);
     }
     let bytes = roomy.payload_budget.used_peak();
     let (mut grouped, mut ring) = short_of_memory_held(&fixture, bytes);
     assert!(
-        super::refresh_load(&fixture.root, &mut grouped, &mut ring, &shared, &operation).unwrap()
+        super::refresh_load(
+            &fixture.root,
+            &mut grouped,
+            &mut ring,
+            &shared,
+            &operation,
+            false
+        )
+        .unwrap()
     );
     assert_eq!(grouped.left_out, Some(super::Failure::Budget));
     let (mut held, mut ring) = short_of_memory_held(&fixture, bytes);

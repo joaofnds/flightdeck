@@ -60,6 +60,12 @@ mod stretch_tests;
 #[cfg(test)]
 mod launch_view_tests;
 
+#[cfg(test)]
+mod catch_up_refusal_tests;
+
+#[cfg(test)]
+mod refused_turn_tests;
+
 use std::io;
 use std::mem;
 use std::ops::ControlFlow;
@@ -1793,14 +1799,22 @@ fn run_turn(
         shared.catching_up.store(true, Ordering::Release);
     }
     if shared.catch_up.swap(false, Ordering::AcqRel) {
-        match refresh(root, held, ring, shared, operation) {
+        match run_catch_up(root, held, ring, shared, operation) {
             Ok(true) => {
                 *waited = Ok(());
             }
             Ok(false) => {
                 shared.catch_up.store(true, Ordering::Release);
                 run_answers(held, ring, shared);
-                thread::park_timeout(WAIT);
+                // A refused catch-up waits for the bytes it asked for, which nothing wakes the
+                // thread for, so it rests as a steady store does until a request, a show or a
+                // stop unparks it. A hide during the load parks at the next turn.
+                if held.refusals.refused(Attempt::CatchUp) {
+                    thread::park_timeout(STEADY_WAIT);
+                } else {
+                    thread::park_timeout(WAIT);
+                }
+                held.refusals.assert_shown();
                 return ControlFlow::Continue(());
             }
             Err(error) => {
@@ -1835,6 +1849,13 @@ fn run_turn(
 /// The wait that ends a turn: a sleep of `WAIT` after a failure, the long wait of a steady store
 /// that no request has asked of for `QUIET_BEFORE_STEADY`, and otherwise `WAIT` on the ring.
 fn run_turn_wait(held: &Held, ring: &mut Ring, shared: &Shared) -> Result<(), Failure> {
+    // A store whose next read the budget refused takes nothing in until the bytes it asked for
+    // come free, which nothing wakes the thread for, so it rests until a request, a show or a
+    // stop unparks it, and looks at the budget at least once in `STEADY_WAIT`.
+    if run_turn_wait_refused(held) {
+        thread::park_timeout(STEADY_WAIT);
+        return Ok(());
+    }
     if held.failure.is_some() {
         // A ring that failed may fail again at once, so the thread sleeps instead.
         thread::sleep(WAIT);
@@ -1869,6 +1890,20 @@ fn run_turn_wait(held: &Held, ring: &mut Ring, shared: &Shared) -> Result<(), Fa
         ring.look_at_registry_next();
     }
     waited
+}
+
+/// Whether the budget refused the store's next read of the ring, or its opening of a new run's
+/// ring, and the bytes that read asked for have not come free.
+fn run_turn_wait_refused(held: &Held) -> bool {
+    let budget = &held.payload_budget;
+    if held.refusals.waits(Attempt::LiveAdmission, budget) {
+        return true;
+    }
+    if held.refusals.waits(Attempt::LiveTake, budget) {
+        return true;
+    }
+
+    held.refusals.waits(Attempt::Follow, budget)
 }
 
 /// Whether the store has nothing to do until its ring publishes: it follows a ring whose
@@ -2011,29 +2046,72 @@ fn refresh(
 ) -> persistence::Result<bool> {
     drop(shared.mailbox.take());
     held.unpublished = true;
-    if held.resumes_from_newest {
+    let budget = Arc::clone(&held.payload_budget);
+    let leaves_out = refresh_leaves_out(held, &budget);
+    if held.resumes_from_newest || leaves_out {
         if let Some(checkpoint) = &held.newest {
             match ring.covers(checkpoint) {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
                 Err(failure) => {
                     held.failure = Some(failure);
-                    *ring = make_ring(root, &held.payload_budget);
+                    ring_replace(held, ring, make_ring(root, &budget));
                     return Ok(true);
                 }
             }
         }
     }
+    if held.left_out == Some(Failure::Budget) {
+        if !leaves_out {
+            let attempted = held.refusals.attempt(Attempt::LeftOut, &budget);
+            assert!(attempted);
+        }
+    }
 
     let retries = held.left_out.is_none();
-    let accepted = refresh_load(root, held, ring, shared, operation)?;
+    let accepted = refresh_load(root, held, ring, shared, operation, leaves_out)?;
     // A load in groups that ran short of memory left a minute out, which the load one minute at a
     // time reads now, before the window is shown the hole.
     if accepted && retries && held.left_out == Some(Failure::Budget) {
-        return refresh_load(root, held, ring, shared, operation);
+        return refresh_load(root, held, ring, shared, operation, false);
     }
 
     Ok(accepted)
+}
+
+/// Whether the minute a load left out for the budget waits for the bytes its refusal asked for,
+/// while which a catch-up goes on from the newest second rather than read the hour again.
+fn refresh_leaves_out(held: &Held, budget: &ByteBudget) -> bool {
+    if held.left_out != Some(Failure::Budget) {
+        return false;
+    }
+
+    held.refusals.waits(Attempt::LeftOut, budget)
+}
+
+/// Catches up with what the recording sealed, unless the budget refused the catch-up before and
+/// the bytes it asked for have not come free. Says whether the store caught up.
+fn run_catch_up(
+    root: &Path,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    operation: &Operation,
+) -> persistence::Result<bool> {
+    let budget = Arc::clone(&held.payload_budget);
+    if !held.refusals.attempt(Attempt::CatchUp, &budget) {
+        return Ok(false);
+    }
+
+    refresh(root, held, ring, shared, operation)
+}
+
+/// Puts `next` in place of the ring the store follows. The candidate of the old ring the budget
+/// refused goes with it, so its refusal does too.
+fn ring_replace(held: &mut Held, ring: &mut Ring, next: Ring) {
+    *ring = next;
+    held.refusals.clear(Attempt::LiveAdmission);
+    held.refusals.clear(Attempt::LiveTake);
 }
 
 /// Takes in what the recording sealed after the newest second the store holds, and follows a new
@@ -2048,11 +2126,13 @@ fn refresh_load(
     ring: &mut Ring,
     shared: &Shared,
     operation: &Operation,
+    leaves_out: bool,
 ) -> persistence::Result<bool> {
     let budget = Arc::clone(&held.payload_budget);
     let since = held.newest;
-    let reads_hour = held.left_out.is_some() || ring.reload_required();
+    let reads_hour = (held.left_out.is_some() && !leaves_out) || ring.reload_required();
     let mut accepted = true;
+    let mut refused = false;
     let mut loaded = false;
     let mut checked_catalog = None;
     let mut next_ring = make_ring(root, &budget);
@@ -2068,6 +2148,7 @@ fn refresh_load(
                 loaded = true;
             }
             accepted = held.take(run, second, apps);
+            refused = !accepted;
         }
     };
     let outcome = if reads_hour {
@@ -2089,11 +2170,17 @@ fn refresh_load(
         // holds, as it holds the seconds it follows from a ring past its catalog.
         checked_catalog = outcome.checked_catalog.or(outcome.continued_catalog);
     }
-    let left_out = outcome.left_out;
+    // A load that went on from the newest second leaves the minute it left out owed.
+    let left_out = if leaves_out {
+        outcome.left_out.or(held.left_out)
+    } else {
+        outcome.left_out
+    };
     if held.left_out != left_out {
         held.left_out = left_out;
         held.unpublished = true;
     }
+    refresh_load_refusals(held, &budget, accepted, refused, leaves_out);
     if accepted {
         coverage::accept_catalog(held, checked_catalog)?;
         held.resumes_from_newest = resumes_from_newest_leaving_out(left_out);
@@ -2102,12 +2189,36 @@ fn refresh_load(
     Ok(accepted)
 }
 
+/// Records what the budget refused of a catch-up's load: its take of a second, `refused`, where
+/// it was not `accepted`, and the minute it left out. A load that went on from the newest second, `leaves_out`, read no minute
+/// left out before, so only a minute it left out itself is refused again.
+fn refresh_load_refusals(
+    held: &mut Held,
+    budget: &ByteBudget,
+    accepted: bool,
+    refused: bool,
+    leaves_out: bool,
+) {
+    if refused {
+        held.refusals.refuse(Attempt::CatchUp, budget);
+    } else if accepted {
+        held.refusals.clear(Attempt::CatchUp);
+    }
+    if held.left_out == Some(Failure::Budget) {
+        if !leaves_out {
+            held.refusals.refuse(Attempt::LeftOut, budget);
+        }
+    } else {
+        held.refusals.clear(Attempt::LeftOut);
+    }
+}
+
 fn refresh_load_finish(held: &mut Held, ring: &mut Ring, next: Ring, loaded: bool) {
     if loaded {
-        *ring = next;
+        ring_replace(held, ring, next);
     } else {
         if held.left_out.is_some() {
-            *ring = next;
+            ring_replace(held, ring, next);
         }
         if let Err(failure) = ring.resume() {
             held.failure = Some(failure);
