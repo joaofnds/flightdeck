@@ -13,14 +13,12 @@ pub struct OverviewAppHistories {
 }
 
 impl OverviewAppHistories {
-    /// The Overview's history of `metric`. Flightdeck records no GPU time per App, so the
-    /// Overview loads no GPU history.
-    pub fn history(&self, metric: Metric) -> Option<&AppAttributionHistory> {
+    /// The Overview's history of `metric`.
+    pub fn history(&self, metric: Metric) -> &AppAttributionHistory {
         match metric {
-            Metric::Cpu => Some(self.cpu.as_ref()),
-            Metric::Power => Some(self.power.as_ref()),
-            Metric::Disk => Some(self.disk.as_ref()),
-            Metric::Gpu => None,
+            Metric::Cpu => self.cpu.as_ref(),
+            Metric::Power => self.power.as_ref(),
+            Metric::Disk => self.disk.as_ref(),
         }
     }
 }
@@ -28,7 +26,7 @@ impl OverviewAppHistories {
 impl Snapshot {
     pub(crate) fn attribution_history(&self, metric: Metric) -> Option<&AppAttributionHistory> {
         if let Some(histories) = &self.overview_app_histories {
-            return histories.history(metric);
+            return Some(histories.history(metric));
         }
 
         self.app_attribution_history
@@ -96,11 +94,12 @@ impl LiveDashboard {
     }
 }
 
-/// The prototype's histories in its order, each as the panel that draws it and the title it
-/// carries. The prototype's Network and GPU histories are left out, since Flightdeck records
-/// neither per app.
+/// The number of the Overview's App histories. The prototype's Network and GPU histories are
+/// left out, since Flightdeck records neither per app.
 pub(crate) const OVERVIEW_APP_HISTORY_SLOTS: usize = 4;
 
+/// The prototype's history in place `slot` of its order, as the panel that draws it and the
+/// title it carries.
 pub(crate) fn overview_app_history_slot(slot: usize) -> (&'static str, &'static str) {
     match slot {
         0 => (Metric::Cpu.panel_id(), Metric::Cpu.title()),

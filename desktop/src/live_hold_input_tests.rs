@@ -3307,7 +3307,6 @@ fn app_panels(panels: &[crate::data::Panel]) -> Vec<crate::data::Panel> {
         Metric::Cpu.panel_id(),
         Metric::Power.panel_id(),
         Metric::Disk.panel_id(),
-        Metric::Gpu.panel_id(),
     ];
     panels
         .iter()

@@ -305,23 +305,6 @@ pub(crate) fn fixture(metric: Metric) -> Value {
                 "energy_nj":measure("250000000"),"energy_watts":0.25});
         }
     }
-    if metric == Metric::Gpu {
-        value["metric"] = json!("gpu");
-        for (index, point) in value["points"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .enumerate()
-        {
-            let gpu_ns = ["200000000", "350000000"][index];
-            let gpu_percent = [20.0, 35.0][index];
-            point["apps"][0] = json!({"members":1,"membership_complete":true,
-                "gpu_ns":measure(gpu_ns),"gpu_percent":gpu_percent});
-            point["other"] = json!({"app_count":1,"membership_complete":true,
-                "gpu_ns":measure("50000000"),"gpu_percent":5.0});
-        }
-    }
-
     value
 }
 

@@ -44,28 +44,6 @@ fn cpu_reference_is_independent_unstacked_and_excluded_from_captured_totals() {
 }
 
 #[test]
-fn gpu_reference_is_the_gpus_own_busy_share_over_each_apps_gpu_time() {
-    // Goal: the GPU page draws each App's GPU time stacked under the GPU's own busy share, which
-    // work from several Apps at once can sit under. Method: one App at 20% and 35% of two
-    // intervals beside a GPU busy for 30% and 45% of them.
-    let history = AppAttributionHistory::prepare(
-        Metric::Gpu,
-        &tests::fixture(Metric::Gpu),
-        &crate::live_store_fixtures::selection_of_json(&scalar_selection()),
-    );
-
-    let panel = history.panel().unwrap();
-
-    assert_eq!(panel.id, "live-gpu-apps");
-    assert_eq!(panel.title, "GPU time by app");
-    assert_eq!(panel.lines[1].values, [Some(20.0), Some(35.0)]);
-    assert_eq!(panel.lines[2].name, "GPU busy");
-    assert_eq!(panel.lines[2].values, [Some(30.0), Some(45.0)]);
-    assert_eq!(panel.lines[2].dashed, Some(true));
-    assert_eq!(history.reading(2, Some(1)), "45% · GPU active time");
-}
-
-#[test]
 fn disk_reference_keeps_whole_device_scope_and_exact_app_bytes() {
     // Keep the reference outside App byte accounting even above f32 integer precision.
     let mut apps = tests::disk_fixture();

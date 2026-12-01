@@ -716,7 +716,6 @@ fn assert_real_rate_attribution(
         crate::live_app_attribution_history::Metric::Cpu => "cpu",
         crate::live_app_attribution_history::Metric::Power => "energy",
         crate::live_app_attribution_history::Metric::Disk => "storage",
-        crate::live_app_attribution_history::Metric::Gpu => "gpu",
     };
     let recording = SealedRecording::with_ranked_apps();
     let request = exact_ranked_request(route);

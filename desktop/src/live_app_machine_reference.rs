@@ -41,7 +41,6 @@ impl MachineReference {
                     .zip(decode_rate(&storage["write_bps"]))
                     .map(|(read, write)| read + write)
             }
-            Metric::Gpu => decode_rate(&value["gpu_active_percent"]),
             Metric::Power => unreachable!("Process power has no machine reference"),
         };
 
@@ -56,7 +55,6 @@ impl MachineReference {
                 .disk_read_bps
                 .zip(second.disk_written_bps)
                 .map(|(read, written)| read + written),
-            Metric::Gpu => second.gpu_active_percent,
             // Process power draws no reference, so its points keep the reason they have none.
             Metric::Power => return Self::Unavailable("machine observation unavailable"),
         };
@@ -95,7 +93,6 @@ impl History {
         match self.metric {
             Metric::Cpu => Some("All CPU"),
             Metric::Disk => Some("All disk I/O"),
-            Metric::Gpu => Some("GPU busy"),
             Metric::Power => None,
         }
     }
@@ -111,7 +108,6 @@ impl History {
                 let scope = match self.metric {
                     Metric::Cpu => "all recorded logical CPUs",
                     Metric::Disk => "whole-device read + write",
-                    Metric::Gpu => "GPU active time",
                     Metric::Power => unreachable!("Process power has no machine reference"),
                 };
                 format!("{} · {scope}", self.metric.rate_text(rate))

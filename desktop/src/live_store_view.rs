@@ -42,8 +42,7 @@ const STORE_VIEW_LOGICAL_CPUS: &str = "the logical CPUs from the store's View";
 
 /// What the page reports it could not draw where it could not draw a View at all.
 const STORE_VIEW_WHOLE: &str = "the store's View";
-/// The charts by App of a rate the pages draw from the store's View. Flightdeck records no GPU
-/// time per App, so no page draws a GPU chart by App.
+/// The charts by App of a rate the pages draw from the store's View, one of each measure.
 const APP_METRICS: [Metric; 3] = [Metric::Cpu, Metric::Power, Metric::Disk];
 
 /// The live buffers kept across window hides; ingestion parks until the window shows again.
@@ -216,7 +215,6 @@ impl AppHistories {
             Metric::Cpu => self.cpu.as_ref(),
             Metric::Power => self.power.as_ref(),
             Metric::Disk => self.disk.as_ref(),
-            Metric::Gpu => None,
         }
     }
 }
@@ -264,7 +262,6 @@ impl AppCharts {
             Metric::Cpu => self.cpu,
             Metric::Power => self.power,
             Metric::Disk => self.disk,
-            Metric::Gpu => ChartShown::Hidden,
         };
 
         chart == ChartShown::Shown
@@ -1554,9 +1551,6 @@ fn store_view_draws_app_chart(route: &str, id: &str) -> bool {
     let Some(metric) = Metric::from_panel(id) else {
         return false;
     };
-    if !APP_METRICS.contains(&metric) {
-        return false;
-    }
     if route == "overview" {
         return true;
     }

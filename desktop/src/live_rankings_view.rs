@@ -45,10 +45,6 @@ const _: () = {
         RANKED_METRICS[Attribution::Disk.ranking_index()],
         Metric::Disk
     ));
-    assert!(matches!(
-        RANKED_METRICS[Attribution::Gpu.ranking_index()],
-        Metric::Gpu
-    ));
 };
 
 /// The number of cards in the Overview's top-app grid.

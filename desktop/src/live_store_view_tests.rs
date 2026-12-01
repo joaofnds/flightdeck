@@ -2842,13 +2842,12 @@ mod when_the_page_has_a_chart_by_app {
     }
 
     /// The ids of every chart by App a page draws from the store's View.
-    fn by_app_ids() -> [&'static str; 5] {
+    fn by_app_ids() -> [&'static str; 4] {
         [
             crate::live_resident_history::PANEL_ID,
             Metric::Cpu.panel_id(),
             Metric::Power.panel_id(),
             Metric::Disk.panel_id(),
-            Metric::Gpu.panel_id(),
         ]
     }
 
@@ -3495,7 +3494,6 @@ fn is_by_app(id: &str) -> bool {
         Metric::Cpu.panel_id(),
         Metric::Power.panel_id(),
         Metric::Disk.panel_id(),
-        Metric::Gpu.panel_id(),
     ];
 
     ids.contains(&id)

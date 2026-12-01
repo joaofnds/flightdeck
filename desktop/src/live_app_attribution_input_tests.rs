@@ -749,12 +749,6 @@ impl InputDriver {
                 "chart-card:live-disk-apps",
                 "attribution-ranking:live-disk-apps",
             ),
-            Metric::Gpu => (
-                "live-gpu-apps-plot",
-                "ranking:GPU time:Current:25.0%",
-                "chart-card:live-gpu-apps",
-                "attribution-ranking:live-gpu-apps",
-            ),
         };
         let plot = self.chart_bounds(plot);
         let ranking = self.context.debug_bounds(ranking).unwrap();
