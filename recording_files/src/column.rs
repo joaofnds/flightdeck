@@ -503,7 +503,8 @@ impl ColumnFile {
 
     /// Reads the stored bytes of the columns `ids` names that the first read did not take, in
     /// as few reads as the gaps between them allow, so the columns a page draws cost one read
-    /// where they lie together. An id the file has no column for is left out.
+    /// where they lie together. An id the file has no column for is left out. What a load reads
+    /// stays until the file is read again.
     pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
         self.wanted.clear();
         for &id in ids {
@@ -527,21 +528,22 @@ impl ColumnFile {
         self.load_wanted(source)
     }
 
+    /// Reads the ranges `wanted` names, merged where little lies between them, and keeps them
+    /// beside those of earlier loads until the file is read again.
     fn load_wanted(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
-        self.loaded.clear();
-        self.loaded_ranges.clear();
+        let earlier = self.loaded_ranges.len();
         let first = u64::try_from(self.first_length).map_err(|_| Refusal)?;
         self.wanted
             .retain(|&(start, end)| start <= end && end <= self.length && end > first);
         self.wanted.sort_unstable();
         for index in 0..self.wanted.len() {
             let (start, end) = self.wanted[index];
-            match self.loaded_ranges.last_mut() {
+            match self.loaded_ranges[earlier..].last_mut() {
                 Some(last) if start <= last.end + LOAD_GAP_BYTES => last.end = last.end.max(end),
                 _ => self.loaded_ranges.push(Loaded { start, end, at: 0 }),
             }
         }
-        for range in &mut self.loaded_ranges {
+        for range in &mut self.loaded_ranges[earlier..] {
             let at = self.loaded.len();
             let length = usize::try_from(range.end - range.start).map_err(|_| Refusal)?;
             self.loaded.resize(at + length, 0);

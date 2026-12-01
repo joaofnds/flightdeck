@@ -165,7 +165,7 @@ pub fn series_summary_decode(cursor: &mut Cursor<'_>) -> Result<(SeriesSummary, 
     }
 }
 
-fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
+pub(crate) fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
     writer.signed(named.reading.value)?;
     writer.unsigned(named.reading.elapsed)?;
     writer.unsigned(u64::from(named.name.offset))?;
@@ -174,7 +174,7 @@ fn named_encode(named: Named, writer: &mut Writer<'_>) -> Result<(), Refusal> {
     writer.unsigned(named.name.tick)
 }
 
-fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
+pub(crate) fn named_decode(cursor: &mut Cursor<'_>) -> Result<Named, Refusal> {
     Ok(Named {
         reading: Reading {
             value: cursor.signed()?,

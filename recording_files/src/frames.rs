@@ -160,6 +160,15 @@ impl FrameIndex {
         Self { rows: Vec::new() }
     }
 
+    /// An index with room for the most rows a frames column holds, so a build that reads index
+    /// after index allocates nothing.
+    #[must_use]
+    pub fn with_room() -> Self {
+        Self {
+            rows: Vec::with_capacity(FRAME_ROWS_MAX),
+        }
+    }
+
     /// Reads and checks the index column `index_id` of frames column `frames_id`: every row's
     /// lengths within their bounds, and the rows filling the frames column exactly.
     pub fn read(
@@ -215,6 +224,23 @@ impl FrameIndex {
             .map(|(start, row)| (*start, start + u64::from(row.stored_bytes)))
     }
 
+    /// Checks and decompresses row `row` into `output` from `column`, the whole frames column's
+    /// stored bytes, which start at `column_start` in the file, and returns its value count.
+    pub fn frame_from_column(
+        &self,
+        (column, column_start): (&[u8], u64),
+        row: usize,
+        decompressor: &mut Decompressor,
+        output: &mut Vec<u8>,
+    ) -> Result<usize, Refusal> {
+        let &(start, frame) = self.rows.get(row).ok_or(Refusal)?;
+        let at = usize::try_from(start.checked_sub(column_start).ok_or(Refusal)?)
+            .map_err(|_| Refusal)?;
+        let length = usize::try_from(frame.stored_bytes).map_err(|_| Refusal)?;
+        let stored = column.get(at..at + length).ok_or(Refusal)?;
+        frame_decompressed(stored, frame, decompressor, output)
+    }
+
     /// Reads row `row`, checks its CRC32C and decompresses it into `output`, from the bytes the
     /// file's first read or last load took or else from one read into `scratch`, and returns its
     /// value count.
@@ -235,21 +261,32 @@ impl FrameIndex {
             source.read_exact_at(scratch, start).map_err(|_| Refusal)?;
             scratch.as_slice()
         };
-        if crc32c(stored) != frame.crc {
-            return Err(Refusal);
-        }
-        output.clear();
-        output.resize(
-            usize::try_from(frame.decompressed_bytes).map_err(|_| Refusal)?,
-            0,
-        );
-        if frame.stored == STORED_RAW {
-            output.copy_from_slice(stored);
-        } else {
-            decompressor.decompress(stored, output)?;
-        }
-        usize::try_from(frame.value_count).map_err(|_| Refusal)
+        frame_decompressed(stored, frame, decompressor, output)
     }
+}
+
+/// Checks a row's stored bytes against its CRC32C and decompresses them into `output`, and
+/// returns its value count.
+fn frame_decompressed(
+    stored: &[u8],
+    frame: FrameRow,
+    decompressor: &mut Decompressor,
+    output: &mut Vec<u8>,
+) -> Result<usize, Refusal> {
+    if crc32c(stored) != frame.crc {
+        return Err(Refusal);
+    }
+    output.clear();
+    output.resize(
+        usize::try_from(frame.decompressed_bytes).map_err(|_| Refusal)?,
+        0,
+    );
+    if frame.stored == STORED_RAW {
+        output.copy_from_slice(stored);
+    } else {
+        decompressor.decompress(stored, output)?;
+    }
+    usize::try_from(frame.value_count).map_err(|_| Refusal)
 }
 
 impl Default for FrameIndex {

@@ -9,12 +9,12 @@ pub mod column;
 pub mod compression;
 mod crc;
 pub mod frames;
-pub mod hour;
 mod interner;
 pub mod level;
 pub mod machine;
 pub mod minute;
 pub mod open_file;
+pub mod period;
 #[cfg(test)]
 mod property_tests;
 mod read_at;

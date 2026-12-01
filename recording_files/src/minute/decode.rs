@@ -1,21 +1,27 @@
 //! Reads a minute file back: its header, any one column, its summaries, or the whole minute as
 //! the open file held it. Every count, index and offset taken from the file is checked against
 //! the file and against the other columns before it is used.
+//!
+//! Each table and summary column has one decoder over its bytes, which a page's reader calls to
+//! gather what it draws and a build calls to merge a minute into an hour without allocating. A
+//! build's call checks the whole column before it hands over a value, so a column that fails
+//! its checks adds nothing.
 use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
 use crate::Refusal;
 use crate::apps::KeyKind;
-use crate::bounds::{FACTS_BYTES_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX};
+use crate::bounds::{COLUMN_BYTES_MAX, FACTS_BYTES_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX};
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
 use crate::machine::machine_reading;
 use crate::read_at::ReadAt;
 use crate::summary::{
-    AppSummary, SeriesSummary, app_summary_decode, series_summary_check, series_summary_decode,
+    AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
+    series_summary_decode,
 };
 use crate::varint::Cursor;
 
 /// A minute file's header fields.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MinuteHeader {
     pub run: [u8; 16],
     pub part: u32,
@@ -41,16 +47,37 @@ pub struct MinuteFile {
 impl MinuteFile {
     /// Reads and checks the prefix and header of a minute file.
     pub fn read(source: &(impl ReadAt + ?Sized)) -> Result<Self, Refusal> {
-        let mut columns = ColumnFile::new();
-        columns.read(source, MINUTE_MAGIC)?;
-        let header = header_decode(&columns.fields)?;
-        Ok(Self {
-            columns,
-            header,
+        let mut file = Self {
+            columns: ColumnFile::new(),
+            header: MinuteHeader::default(),
             decompressor: Decompressor::new(),
             stored: Vec::new(),
             output: Vec::new(),
-        })
+        };
+        file.reread(source)?;
+        Ok(file)
+    }
+
+    /// A reader whose buffers hold any minute file within the format's bounds, so a build
+    /// that reads minute file after minute file through it allocates nothing.
+    #[must_use]
+    pub fn with_room() -> Self {
+        Self {
+            columns: ColumnFile::new(),
+            header: MinuteHeader {
+                facts: Vec::with_capacity(FACTS_BYTES_MAX),
+                ..MinuteHeader::default()
+            },
+            decompressor: Decompressor::new(),
+            stored: Vec::with_capacity(COLUMN_BYTES_MAX),
+            output: Vec::with_capacity(COLUMN_BYTES_MAX),
+        }
+    }
+
+    /// Reads and checks the prefix and header of another minute file into this reader.
+    pub fn reread(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
+        self.columns.read(source, MINUTE_MAGIC)?;
+        header_decode(&self.columns.fields, &mut self.header)
     }
 
     /// Reads the columns `ids` names in as few reads as lie between them, so the columns read
@@ -76,6 +103,18 @@ impl MinuteFile {
         Ok((entry, &self.output))
     }
 
+    /// The whole-Mac readings the file summarizes that this build knows, in the order of their
+    /// codes.
+    pub fn machine_codes(&self) -> impl Iterator<Item = u16> + '_ {
+        let summaries = ids::machine_summary(ids::TEN_SECONDS, 0);
+        self.columns
+            .entries
+            .iter()
+            .filter(move |entry| entry.id & !0xFFFF == summaries)
+            .filter_map(|entry| u16::try_from(entry.id & 0xFFFF).ok())
+            .filter(|&code| machine_reading(code).is_some())
+    }
+
     /// The summaries of each instance of whole-Mac reading `code`: its instance and its six
     /// spans.
     pub fn machine_summaries(
@@ -84,31 +123,36 @@ impl MinuteFile {
         code: u16,
     ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, Refusal> {
         let seconds = self.header.seconds;
-        let kind = machine_reading(code).ok_or(Refusal)?.kind;
         let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
-        let mut cursor = Cursor::new(bytes);
-        let mut read = 0;
-        let mut summaries = Vec::new();
-        let mut last = None;
-        while !cursor.is_empty() {
-            let instance = cursor.unsigned_u32()?;
-            if last.is_some_and(|last| instance <= last) {
-                return Err(Refusal);
-            }
-            last = Some(instance);
-            read += 1;
-            let mut spans = [SeriesSummary::default(); SPANS];
-            for span in &mut spans {
-                let (summary, count) = series_summary_decode(&mut cursor)?;
-                summary_check(&summary, seconds)?;
-                series_summary_check(kind, &summary)?;
-                *span = summary;
-                read += count;
-            }
-            summaries.push((instance, spans));
-        }
-        values_counted(read, &entry)?;
+        let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
+        machine_decode(
+            bytes,
+            &entry,
+            (code, seconds),
+            &mut |instance, span, summary| {
+                if summaries.last().is_none_or(|last| last.0 != instance) {
+                    summaries.push((instance, [SeriesSummary::default(); SPANS]));
+                }
+                if let Some(last) = summaries.last_mut() {
+                    last.1[span] = *summary;
+                }
+            },
+        )?;
         Ok(summaries)
+    }
+
+    /// Hands `each` the summary of each instance of whole-Mac reading `code` over each span,
+    /// once the whole column has passed its checks.
+    pub fn machine_summaries_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        code: u16,
+        mut each: impl FnMut(u32, usize, &SeriesSummary),
+    ) -> Result<(), Refusal> {
+        let seconds = self.header.seconds;
+        let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
+        machine_decode(bytes, &entry, (code, seconds), &mut |_, _, _| {})?;
+        machine_decode(bytes, &entry, (code, seconds), &mut each)
     }
 
     /// The summaries of measure `measure` for each App of the file, or each process group, in
@@ -121,39 +165,32 @@ impl MinuteFile {
         owners: usize,
     ) -> Result<Vec<[Option<AppSummary>; SPANS]>, Refusal> {
         let seconds = self.header.seconds;
-        let id = if groups {
-            ids::group_summary(ids::TEN_SECONDS, measure)
-        } else {
-            ids::app_summary(ids::TEN_SECONDS, measure)
-        };
-        let (entry, bytes) = self.column(source, id)?;
-        let mut cursor = Cursor::new(bytes);
-        let mut read = 0;
-        let mut summaries = Vec::with_capacity(owners);
-        for _owner in 0..owners {
-            let mut spans = [None; SPANS];
-            for span in &mut spans {
-                read += 1;
-                match cursor.unsigned()? {
-                    0 => {}
-                    1 => {
-                        let (summary, count) = app_summary_decode(&mut cursor)?;
-                        if let Some(high) = summary.high {
-                            name_check(high.name, seconds)?;
-                        }
-                        *span = Some(summary);
-                        read += count;
-                    }
-                    _ => return Err(Refusal),
-                }
-            }
-            summaries.push(spans);
-        }
-        if !cursor.is_empty() {
-            return Err(Refusal);
-        }
-        values_counted(read, &entry)?;
+        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
+        let mut summaries = vec![[None; SPANS]; owners.min(PROGRAMS_MAX + 1)];
+        owners_decode(
+            bytes,
+            &entry,
+            (owners, seconds),
+            &mut |owner, span, summary| {
+                summaries[owner][span] = Some(*summary);
+            },
+        )?;
         Ok(summaries)
+    }
+
+    /// Hands `each` the summary of measure `measure` of each of the `owners` Apps, or process
+    /// groups, over each span it had a member in, once the whole column has passed its checks.
+    pub fn app_summaries_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        (measure, groups): (usize, bool),
+        owners: usize,
+        mut each: impl FnMut(usize, usize, &AppSummary),
+    ) -> Result<(), Refusal> {
+        let seconds = self.header.seconds;
+        let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
+        owners_decode(bytes, &entry, (owners, seconds), &mut |_, _, _| {})?;
+        owners_decode(bytes, &entry, (owners, seconds), &mut each)
     }
 
     /// The file's Apps, each its key's kind and bytes, in table order.
@@ -162,25 +199,25 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
     ) -> Result<Vec<(KeyKind, Vec<u8>)>, Refusal> {
         let (entry, bytes) = self.column(source, ids::APPS)?;
-        let mut cursor = Cursor::new(bytes);
         let mut apps = Vec::new();
-        for _app in 0..entry.value_count {
-            let kind = KeyKind::from_code(u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?)
-                .ok_or(Refusal)?;
-            let length = cursor.index(NAME_BYTES_MAX + 1)?;
-            apps.push((kind, cursor.take(length)?.to_vec()));
-            if apps.len() > PROGRAMS_MAX + 1 {
-                return Err(Refusal);
-            }
-        }
-        if !cursor.is_empty() || !keys_sorted(&apps) {
-            return Err(Refusal);
-        }
+        apps_decode(bytes, &entry, &mut |kind, key| {
+            apps.push((kind, key.to_vec()));
+        })?;
         Ok(apps)
     }
-}
 
-impl MinuteFile {
+    /// Hands `each` the file's Apps in table order, once the whole table has passed its checks,
+    /// and returns how many there are.
+    pub fn apps_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        mut each: impl FnMut(KeyKind, &[u8]),
+    ) -> Result<usize, Refusal> {
+        let (entry, bytes) = self.column(source, ids::APPS)?;
+        apps_decode(bytes, &entry, &mut |_, _| {})?;
+        apps_decode(bytes, &entry, &mut each)
+    }
+
     /// The file's process groups, each its App's index and its executable's name, in table
     /// order.
     pub fn groups(
@@ -189,33 +226,160 @@ impl MinuteFile {
         apps: usize,
     ) -> Result<Vec<(u32, Vec<u8>)>, Refusal> {
         let (entry, bytes) = self.column(source, ids::GROUPS)?;
-        let mut cursor = Cursor::new(bytes);
-        let mut groups: Vec<(u32, Vec<u8>)> = Vec::new();
-        for _group in 0..entry.value_count {
-            let app = u32::try_from(cursor.index(apps)?).map_err(|_| Refusal)?;
-            let length = cursor.index(NAME_BYTES_MAX + 1)?;
-            let name = cursor.take(length)?.to_vec();
-            if groups
-                .last()
-                .is_some_and(|last| (last.0, &last.1) >= (app, &name))
-            {
-                return Err(Refusal);
-            }
-            groups.push((app, name));
-            if groups.len() > PROGRAMS_MAX + 1 {
-                return Err(Refusal);
-            }
-        }
-        if cursor.is_empty() {
-            Ok(groups)
-        } else {
-            Err(Refusal)
-        }
+        let mut groups = Vec::new();
+        groups_decode(bytes, &entry, apps, &mut |app, name| {
+            groups.push((app, name.to_vec()));
+        })?;
+        Ok(groups)
+    }
+
+    /// Hands `each` the file's process groups in table order, once the whole table has passed
+    /// its checks, and returns how many there are.
+    pub fn groups_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        apps: usize,
+        mut each: impl FnMut(u32, &[u8]),
+    ) -> Result<usize, Refusal> {
+        let (entry, bytes) = self.column(source, ids::GROUPS)?;
+        groups_decode(bytes, &entry, apps, &mut |_, _| {})?;
+        groups_decode(bytes, &entry, apps, &mut each)
     }
 }
 
-fn keys_sorted(apps: &[(KeyKind, Vec<u8>)]) -> bool {
-    apps.windows(2).all(|pair| pair[0] < pair[1])
+fn app_summary_id(measure: usize, groups: bool) -> u64 {
+    if groups {
+        ids::group_summary(ids::TEN_SECONDS, measure)
+    } else {
+        ids::app_summary(ids::TEN_SECONDS, measure)
+    }
+}
+
+/// Decodes a column of whole-Mac summaries of reading `code` in a file of `seconds` seconds:
+/// each instance, in increasing order, and its six spans.
+fn machine_decode(
+    bytes: &[u8],
+    entry: &Entry,
+    (code, seconds): (u16, usize),
+    each: &mut impl FnMut(u32, usize, &SeriesSummary),
+) -> Result<(), Refusal> {
+    let kind = machine_reading(code).ok_or(Refusal)?.kind;
+    let mut cursor = Cursor::new(bytes);
+    let mut read = 0;
+    let mut last = None;
+    while !cursor.is_empty() {
+        let instance = cursor.unsigned_u32()?;
+        if last.is_some_and(|last| instance <= last) {
+            return Err(Refusal);
+        }
+        last = Some(instance);
+        read += 1;
+        for span in 0..SPANS {
+            let (summary, count) = series_summary_decode(&mut cursor)?;
+            summary_check(&summary, seconds)?;
+            series_summary_check(kind, &summary)?;
+            each(instance, span, &summary);
+            read += count;
+        }
+    }
+    values_counted(read, entry)
+}
+
+/// Decodes a column of App or process group summaries of `owners` owners in a file of `seconds`
+/// seconds: for each owner and span a flag and, where set, its summary.
+fn owners_decode(
+    bytes: &[u8],
+    entry: &Entry,
+    (owners, seconds): (usize, usize),
+    each: &mut impl FnMut(usize, usize, &AppSummary),
+) -> Result<(), Refusal> {
+    if owners > PROGRAMS_MAX + 1 {
+        return Err(Refusal);
+    }
+    let mut cursor = Cursor::new(bytes);
+    let mut read = 0;
+    for owner in 0..owners {
+        for span in 0..SPANS {
+            read += 1;
+            match cursor.unsigned()? {
+                0 => {}
+                1 => {
+                    let (summary, count) = app_summary_decode(&mut cursor)?;
+                    if let Some(high) = summary.high {
+                        name_check(high.name, seconds)?;
+                    }
+                    each(owner, span, &summary);
+                    read += count;
+                }
+                _ => return Err(Refusal),
+            }
+        }
+    }
+    if !cursor.is_empty() {
+        return Err(Refusal);
+    }
+    values_counted(read, entry)
+}
+
+/// Decodes an App table: each App's key kind and bytes, the keys strictly increasing.
+fn apps_decode(
+    bytes: &[u8],
+    entry: &Entry,
+    each: &mut impl FnMut(KeyKind, &[u8]),
+) -> Result<usize, Refusal> {
+    let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
+    if count > PROGRAMS_MAX + 1 {
+        return Err(Refusal);
+    }
+    let mut cursor = Cursor::new(bytes);
+    let mut last: Option<(KeyKind, &[u8])> = None;
+    for _app in 0..count {
+        let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
+        let kind = KeyKind::from_code(code).ok_or(Refusal)?;
+        let length = cursor.index(NAME_BYTES_MAX + 1)?;
+        let key = cursor.take(length)?;
+        if last.is_some_and(|last| last >= (kind, key)) {
+            return Err(Refusal);
+        }
+        last = Some((kind, key));
+        each(kind, key);
+    }
+    if cursor.is_empty() {
+        Ok(count)
+    } else {
+        Err(Refusal)
+    }
+}
+
+/// Decodes a process group table of a file of `apps` Apps: each group's App and executable
+/// name, the pairs strictly increasing.
+fn groups_decode(
+    bytes: &[u8],
+    entry: &Entry,
+    apps: usize,
+    each: &mut impl FnMut(u32, &[u8]),
+) -> Result<usize, Refusal> {
+    let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
+    if count > PROGRAMS_MAX + 1 {
+        return Err(Refusal);
+    }
+    let mut cursor = Cursor::new(bytes);
+    let mut last: Option<(u32, &[u8])> = None;
+    for _group in 0..count {
+        let app = u32::try_from(cursor.index(apps)?).map_err(|_| Refusal)?;
+        let length = cursor.index(NAME_BYTES_MAX + 1)?;
+        let name = cursor.take(length)?;
+        if last.is_some_and(|last| last >= (app, name)) {
+            return Err(Refusal);
+        }
+        last = Some((app, name));
+        each(app, name);
+    }
+    if cursor.is_empty() {
+        Ok(count)
+    } else {
+        Err(Refusal)
+    }
 }
 
 /// Checks that a column held exactly the values its entry counts.
@@ -236,7 +400,7 @@ fn summary_check(summary: &SeriesSummary, seconds: usize) -> Result<(), Refusal>
 
 /// Checks a kept reading's name against a minute: its offset within the minute and its run the
 /// file's own.
-fn name_check(name: crate::summary::Name, seconds: usize) -> Result<(), Refusal> {
+fn name_check(name: Name, seconds: usize) -> Result<(), Refusal> {
     if name.offset < 60 && name.run == 0 && seconds > 0 {
         Ok(())
     } else {
@@ -244,7 +408,8 @@ fn name_check(name: crate::summary::Name, seconds: usize) -> Result<(), Refusal>
     }
 }
 
-fn header_decode(fields: &[u8]) -> Result<MinuteHeader, Refusal> {
+/// Decodes and checks a minute file's header fields into `header`, reusing its facts' room.
+fn header_decode(fields: &[u8], header: &mut MinuteHeader) -> Result<(), Refusal> {
     let mut cursor = Cursor::new(fields);
     let mut run = [0; 16];
     run.copy_from_slice(cursor.take(16)?);
@@ -254,7 +419,7 @@ fn header_decode(fields: &[u8]) -> Result<MinuteHeader, Refusal> {
     let retention_offset_ns = cursor.signed()?;
     let stamp = cursor.unsigned()?;
     let facts_length = cursor.index(FACTS_BYTES_MAX + 1)?;
-    let facts = cursor.take(facts_length)?.to_vec();
+    let facts = cursor.take(facts_length)?;
     let seconds = cursor.index(SECONDS_MAX + 1)?;
     let mut spans = [SpanTotals::default(); SPANS + 1];
     for span in &mut spans {
@@ -269,15 +434,15 @@ fn header_decode(fields: &[u8]) -> Result<MinuteHeader, Refusal> {
     if in_spans != spans[SPANS].seconds || wall_minute.checked_mul(60_000_000_000).is_none() {
         return Err(Refusal);
     }
-    Ok(MinuteHeader {
-        run,
-        part,
-        wall_minute,
-        boot,
-        retention_offset_ns,
-        stamp,
-        facts,
-        seconds,
-        spans,
-    })
+    header.run = run;
+    header.part = part;
+    header.wall_minute = wall_minute;
+    header.boot = boot;
+    header.retention_offset_ns = retention_offset_ns;
+    header.stamp = stamp;
+    header.facts.clear();
+    header.facts.extend_from_slice(facts);
+    header.seconds = seconds;
+    header.spans = spans;
+    Ok(())
 }

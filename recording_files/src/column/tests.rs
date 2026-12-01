@@ -338,6 +338,36 @@ mod when_a_page_loads_its_columns {
     }
 
     #[test]
+    fn a_second_load_keeps_what_the_first_read() {
+        // Goal: a page that loads its indexes and then its frames reads neither twice.
+        // Method: load column 20, then column 50, and read column 20 again.
+        let bytes = spread();
+        let source = Counted {
+            bytes: &bytes,
+            reads: Cell::new(0),
+        };
+        let mut file = ColumnFile::new();
+        file.read(&source, MAGIC).unwrap();
+        let (mut decompressor, mut scratch, mut output) =
+            (Decompressor::new(), Vec::new(), Vec::new());
+        file.load(&source, &[20]).unwrap();
+        file.load(&source, &[50]).unwrap();
+        source.reads.set(0);
+
+        let entry = *file.entry(20).unwrap();
+        let read = file.column_read(
+            &source,
+            &entry,
+            &mut decompressor,
+            &mut scratch,
+            &mut output,
+        );
+
+        assert!(read.is_ok());
+        assert_eq!(source.reads.get(), 0);
+    }
+
+    #[test]
     fn a_loaded_column_that_differs_from_its_crc_is_refused() {
         // Goal: a column taken from a load is checked as one read on its own is.
         // Method: flip a byte of column 20 and load it.

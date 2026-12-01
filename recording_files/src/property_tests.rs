@@ -13,9 +13,10 @@ use crate::bounds::{PREFIX_BYTES, RECORD_FIELDS_BYTES, RECORD_HEAD_BYTES};
 use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
-use crate::hour::{HourFile, Resolution, hour_build};
+use crate::frames::FramesWriter;
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile};
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
@@ -141,7 +142,18 @@ fn minute_file() -> Vec<u8> {
 fn hour_file() -> Vec<u8> {
     let minute = minute_file();
     let mut bytes = Vec::new();
-    hour_build(&[minute.as_slice()], MINUTE / 60, 5, &mut bytes).unwrap();
+    HourBuilder::hour()
+        .build(&[minute.as_slice()], (MINUTE / 60, 5), &mut bytes)
+        .unwrap();
+    bytes
+}
+
+fn day_file() -> Vec<u8> {
+    let hour = hour_file();
+    let mut bytes = Vec::new();
+    DayBuilder::day()
+        .build(&[hour.as_slice()], (MINUTE / 60 / 24, 6), &mut bytes)
+        .unwrap();
     bytes
 }
 
@@ -267,22 +279,24 @@ fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec
 }
 
 /// Every file made from `valid` by setting one of the first bytes of one column to a value at a
-/// field's edge, or its value count one off, for a sweep that reaches every column's decoder.
-fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<Vec<u8>> {
+/// field's edge, or its value count one off, for a sweep that reaches every column's decoder,
+/// each with the id of the column it changed.
+fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<(u64, Vec<u8>)> {
     let columns = columns_of(valid, magic);
     let mut files = Vec::new();
     for column in 0..columns.0.len() {
+        let id = columns.0[column].id;
         for place in 0..columns.0[column].bytes.len().min(12) {
             for value in [0x00, 0x01, 0x7F, 0x80, 0xFF] {
                 let mut changed = columns.clone();
                 changed.0[column].bytes[place] = value;
-                files.extend(columns_written(&changed, magic));
+                files.extend(columns_written(&changed, magic).map(|bytes| (id, bytes)));
             }
         }
         for count in [1, -1] {
             let mut changed = columns.clone();
             changed.0[column].count = changed.0[column].count.wrapping_add_signed(count);
-            files.extend(columns_written(&changed, magic));
+            files.extend(columns_written(&changed, magic).map(|bytes| (id, bytes)));
         }
     }
     files
@@ -365,37 +379,207 @@ fn minute_readers(bytes: &[u8]) {
     }
 }
 
-/// Checks that a kept reading's name falls in the hour and in its run table.
-fn name_in_hour(name: crate::summary::Name, runs: usize) {
-    assert!(name.offset < 3_600);
+/// Checks that a kept reading's name falls in the period and in its run table.
+fn name_in_period(period: Period, name: crate::summary::Name, runs: usize) {
+    assert!(u64::from(name.offset) < period.seconds());
     assert!(usize::try_from(name.run).unwrap() < runs);
 }
 
-fn hour_readers(bytes: &[u8]) {
-    let Ok(mut hour) = HourFile::read(bytes) else {
+/// Reads an hour or a day file through every reader: each level's whole-Mac summaries, its
+/// tables, every measure's summaries whole, and the first rows of each measure's frames alone.
+fn period_readers(period: Period, bytes: &[u8]) {
+    let Ok(mut file) = PeriodFile::read(bytes, period) else {
         return;
     };
-    let runs = hour.runs(bytes).map_or(0, |runs| runs.len());
-    for resolution in [Resolution::Minute, Resolution::TenSeconds] {
-        if let Ok(summaries) = hour.machine_summaries(bytes, resolution, 30, runs) {
-            for (_, spans) in &summaries {
-                assert_eq!(spans.len(), resolution.spans());
-                for summary in spans {
-                    for named in [summary.first, summary.high].into_iter().flatten() {
-                        name_in_hour(named.name, runs);
+    let runs = file.header.runs;
+    tables_read(&mut file, bytes);
+    for &level in period.levels() {
+        let spans = period.spans(level);
+        for code in [30, 2] {
+            if let Ok(summaries) = file.machine_summaries(bytes, level, code) {
+                for (_, summaries) in &summaries {
+                    assert_eq!(summaries.len(), spans);
+                    for summary in summaries {
+                        for named in [summary.first, summary.high].into_iter().flatten() {
+                            name_in_period(period, named.name, runs);
+                        }
                     }
                 }
             }
         }
-        let apps = hour.apps(bytes, resolution).map_or(0, |apps| apps.len());
         for measure in 0..MEASURES.len() {
-            let measure = (measure, false);
-            if let Ok(owners) = hour.owner_summaries(bytes, resolution, measure, apps, runs) {
-                assert_eq!(owners.len(), apps);
-                for summary in owners.iter().flatten().flatten() {
-                    if let Some(high) = summary.high {
-                        name_in_hour(high.name, runs);
+            for groups in [false, true] {
+                let owners = if groups {
+                    file.header.groups
+                } else {
+                    file.header.apps
+                };
+                if let Ok(summaries) = file.owner_summaries(bytes, level, (measure, groups)) {
+                    assert_eq!(summaries.len(), owners);
+                    for summary in summaries.iter().flatten().flatten() {
+                        if let Some(high) = summary.high {
+                            name_in_period(period, high.name, runs);
+                        }
                     }
+                }
+                if file.frames_index(bytes, level, (measure, groups)).is_ok()
+                    && file.frames_load(bytes, [0, 1].into_iter()).is_ok()
+                {
+                    if let Ok(details) = file.details(bytes, level, 0) {
+                        assert_eq!(details.len(), spans);
+                        for high in details.iter().filter_map(|detail| detail.high) {
+                            name_in_period(period, high.name, runs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `valid`, an hour or day file, with one byte of one row of one frames column changed, every
+/// row framed again and the index and every CRC made to match, so the change reaches the row's
+/// decoder.
+fn frames_row_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec<u8> {
+    let (mut columns, fields) = columns_of(valid, magic);
+    let frames_columns: Vec<usize> = (0..columns.len())
+        .filter(|&place| columns[place].frames.is_some())
+        .collect();
+    let chosen = frames_columns[random.below(frames_columns.len())];
+    let mut cursor = crate::varint::Cursor::new(&columns[chosen - 1].bytes);
+    let index: Vec<u64> = (0..columns[chosen - 1].count)
+        .map(|_| cursor.unsigned().unwrap())
+        .collect();
+    let mut rows: Vec<(Vec<u8>, usize)> = Vec::new();
+    let mut at = 0;
+    for row in index.chunks(5) {
+        let stored = &columns[chosen].bytes[at..at + usize::try_from(row[1]).unwrap()];
+        at += stored.len();
+        let mut raw = vec![0; usize::try_from(row[2]).unwrap()];
+        if row[0] == 0 {
+            raw.copy_from_slice(stored);
+        } else {
+            Decompressor::new().decompress(stored, &mut raw).unwrap();
+        }
+        rows.push((raw, usize::try_from(row[3]).unwrap()));
+    }
+    if rows.is_empty() {
+        return valid.to_vec();
+    }
+    let row = random.below(rows.len());
+    mutate(&mut rows[row].0, random);
+    let mut frames = FramesWriter::new();
+    for (raw, count) in &rows {
+        frames
+            .frame(|values| {
+                values.bytes(raw)?;
+                Ok(*count)
+            })
+            .unwrap();
+    }
+    let mut raw_index = vec![0_u8; 64 * frames.rows().len() + 16];
+    let mut writer = crate::varint::Writer::new(&mut raw_index);
+    for row in frames.rows() {
+        for value in [
+            u64::from(row.stored),
+            u64::from(row.stored_bytes),
+            u64::from(row.decompressed_bytes),
+            u64::from(row.value_count),
+            u64::from(row.crc),
+        ] {
+            writer.unsigned(value).unwrap();
+        }
+    }
+    let length = writer.length();
+    raw_index.truncate(length);
+    columns[chosen - 1].bytes = raw_index;
+    columns[chosen].bytes = frames.stored().to_vec();
+    columns[chosen].count = u32::try_from(frames.value_count()).unwrap();
+    columns[chosen].frames = Some(u32::try_from(frames.decompressed_bytes()).unwrap());
+    columns_written(&(columns, fields), magic).unwrap_or_else(|| valid.to_vec())
+}
+
+/// Reads a period's run, App and process group tables, and checks each against its header and
+/// each group against the App table.
+fn tables_read(file: &mut PeriodFile, bytes: &[u8]) {
+    if let Ok(runs) = file.runs(bytes) {
+        assert_eq!(runs.len(), file.header.runs);
+    }
+    if let Ok(apps) = file.apps(bytes) {
+        assert_eq!(apps.len(), file.header.apps);
+    }
+    if let Ok(groups) = file.groups(bytes) {
+        assert_eq!(groups.len(), file.header.groups);
+        for (app, _) in &groups {
+            assert!(usize::try_from(*app).unwrap() < file.header.apps);
+        }
+    }
+}
+
+/// Random, cut and flipped files, files with a column or a frame rewritten, and the sweep of
+/// every column's edge values, of `valid`, an hour or day file, each read through every reader.
+fn period_files_survive(period: Period, valid: &[u8], seed: u64) {
+    let mut random = Random(seed);
+    let magic = period.magic();
+
+    for case in 0..CASES {
+        let bytes = match random.below(3) {
+            0 => damaged(valid, &mut random),
+            1 => column_file_mutated(valid, magic, &mut random),
+            _ => frames_row_mutated(valid, magic, &mut random),
+        };
+
+        survives(case, &bytes, |bytes| period_readers(period, bytes));
+    }
+    for (case, (id, bytes)) in column_files_swept(valid, magic).iter().enumerate() {
+        survives(u64::try_from(case).unwrap(), bytes, |bytes| {
+            period_column_reader(period, bytes, *id);
+        });
+    }
+}
+
+/// Reads an hour or day file through the reader of column `id` alone, and its header.
+fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
+    use crate::level::Level;
+    use crate::period::ids;
+
+    let Ok(mut file) = PeriodFile::read(bytes, period) else {
+        return;
+    };
+    let runs = file.header.runs;
+    match id {
+        ids::RUNS | ids::APPS | ids::GROUPS => tables_read(&mut file, bytes),
+        _ => {
+            let level = match id >> 56 {
+                0x10 => Level::TenMinutes,
+                0x11 => Level::Minute,
+                _ => Level::TenSeconds,
+            };
+            let section = (id >> 48) & 0xFF;
+            if section == 1 {
+                let code = u16::try_from(id & 0xFFFF).unwrap();
+                if let Ok(summaries) = file.machine_summaries(bytes, level, code) {
+                    for summary in summaries.iter().flat_map(|(_, spans)| spans) {
+                        for named in [summary.first, summary.high].into_iter().flatten() {
+                            name_in_period(period, named.name, runs);
+                        }
+                    }
+                }
+                return;
+            }
+            let measure = (usize::try_from((id >> 8) & 0xFF).unwrap(), section == 3);
+            if let Ok(summaries) = file.owner_summaries(bytes, level, measure) {
+                for summary in summaries.iter().flatten().flatten() {
+                    if let Some(high) = summary.high {
+                        name_in_period(period, high.name, runs);
+                    }
+                }
+            }
+            if file.frames_index(bytes, level, measure).is_ok()
+                && file.frames_load(bytes, [0].into_iter()).is_ok()
+            {
+                if let Ok(details) = file.details(bytes, level, 0) {
+                    assert_eq!(details.len(), period.spans(level));
                 }
             }
         }
@@ -483,7 +667,7 @@ fn the_minute_file_readers_survive_every_column_s_edge_values() {
     // one off, and read each file through every reader.
     let files = column_files_swept(&minute_file(), MINUTE_MAGIC);
 
-    for (case, bytes) in files.iter().enumerate() {
+    for (case, (_, bytes)) in files.iter().enumerate() {
         survives(u64::try_from(case).unwrap(), bytes, minute_readers);
     }
 }
@@ -491,26 +675,16 @@ fn the_minute_file_readers_survive_every_column_s_edge_values() {
 #[test]
 fn the_hour_file_readers_survive_any_bytes() {
     // Goal: an hour file, however crafted, gives a gap or its summaries, never a panic.
-    // Method: read random, cut, flipped and rewritten mutated files through every reader, then
-    // the sweep of every column's edge values.
-    let valid = hour_file();
-    let mut random = Random(0x40C5);
+    // Method: read random, cut, flipped and rewritten mutated files, files with one frame's row
+    // mutated behind its CRC, and the sweep of every column's edge values through every reader.
+    period_files_survive(Period::Hour, &hour_file(), 0x40C5);
+}
 
-    for case in 0..CASES {
-        let bytes = if random.below(2) == 0 {
-            damaged(&valid, &mut random)
-        } else {
-            column_file_mutated(&valid, crate::hour::HOUR_MAGIC, &mut random)
-        };
-
-        survives(case, &bytes, hour_readers);
-    }
-    for (case, bytes) in column_files_swept(&valid, crate::hour::HOUR_MAGIC)
-        .iter()
-        .enumerate()
-    {
-        survives(u64::try_from(case).unwrap(), bytes, hour_readers);
-    }
+#[test]
+fn the_day_file_readers_survive_any_bytes() {
+    // Goal: a day file, however crafted, gives a gap or its summaries, never a panic.
+    // Method: as for an hour file.
+    period_files_survive(Period::Day, &day_file(), 0xDA7E);
 }
 
 #[test]

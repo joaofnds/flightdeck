@@ -1,0 +1,452 @@
+use std::sync::LazyLock;
+
+use model::programs::Program;
+
+use super::{DayBuilder, HourBuilder};
+use crate::allocator_count::allocator_calls_in;
+use crate::apps::KeyKind;
+use crate::bounds::OWNERS_MAX;
+use crate::level::Level;
+use crate::minute::MinuteEncoder;
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::period::{LeftOut, OWNERS_TOP, Period, PeriodFile};
+use crate::second::{
+    Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
+    SecondProcess, Series, Tick, USER_NS, Usage,
+};
+use crate::summary::Name;
+
+/// Wall hour 483,000, the first hour of wall day 20,125.
+const DAY: u64 = 20_125;
+const HOUR: u64 = DAY * 24;
+const CPU_USER: Series = Series {
+    reading: 30,
+    instance: 0,
+};
+
+static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..40_000)
+        .map(|entry| format!("tool-{entry:05}"))
+        .collect()
+});
+static BUNDLES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    (0..4_200)
+        .map(|bundle| format!("/Applications/App-{bundle:04}.app"))
+        .collect()
+});
+/// The first program entry of the bundles' executables: entry `BUNDLED + 2 n` is executable
+/// `a` of bundle `n`, and the next its executable `b`.
+const BUNDLED: u32 = 50_000;
+
+fn programs(entry: u32) -> Program<'static> {
+    if entry >= BUNDLED {
+        let bundled = usize::try_from(entry - BUNDLED).unwrap();
+        let executable: &[u8] = if bundled % 2 == 0 { b"a" } else { b"b" };
+        return Program {
+            executable_name: executable,
+            app_path: Some(BUNDLES[bundled / 2].as_bytes()),
+        };
+    }
+    Program {
+        executable_name: NAMES[usize::try_from(entry).unwrap()].as_bytes(),
+        app_path: None,
+    }
+}
+
+/// One process of program `program`, spending `cpu_ms` ms of CPU with `resident_mb` MB
+/// resident.
+fn tool(program: u32, cpu_ms: i64, resident_mb: i64) -> SecondProcess {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = cpu_ms * 1_000_000;
+    values[RESIDENT_BYTES] = resident_mb << 20;
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 10,
+            unique_id: u64::from(program),
+            pid_version: 0,
+        },
+        program,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
+    }
+}
+
+/// The minute file of run `run`'s seconds `seconds` of wall minute `wall_minute`, each second's
+/// processes made by `processes` from its offset.
+fn minute_file_of(
+    (run, wall_minute): (u8, u64),
+    seconds: std::ops::Range<u64>,
+    processes: impl Fn(u64) -> Vec<SecondProcess>,
+) -> Vec<u8> {
+    let header = OpenHeader {
+        run: [run; 16],
+        part: 0,
+        wall_minute,
+        boot: 1,
+        retention_offset_ns: 0,
+        facts: b"",
+    };
+    let mut writer = OpenFileWriter::new();
+    let mut open = Vec::new();
+    writer.begin(&header, &mut open).unwrap();
+    let mut second = Second::new();
+    for offset in seconds {
+        second.clear();
+        second.tick = Tick {
+            tick: 1_000 + offset,
+            wall_ns: (wall_minute * 60 + offset) * 1_000_000_000,
+            continuous_ns: offset,
+            awake_ns: offset,
+            elapsed_ns: Some(1_000_000_000),
+            sources: 0,
+        };
+        let spike = if offset == 45 { 50 } else { 0 };
+        second.machine.push(MachineValue {
+            series: CPU_USER,
+            value: 10 + spike,
+        });
+        second.processes.extend(processes(offset));
+        writer.append(&second, programs, &mut open).unwrap();
+    }
+    let mut file = DecodedFile::new();
+    OpenFileReader::new().read(open.as_slice(), &mut file);
+    let mut sealed = Vec::new();
+    MinuteEncoder::new().encode(&file, 7, &mut sealed).unwrap();
+    sealed
+}
+
+/// The minute file of run `run`'s seconds of minute `minute` of hour `hour`, with `tools` tools
+/// of a millisecond of CPU each, tool 0 spending `spike` ms more at second 45.
+fn minute_file(
+    (run, hour, minute): (u8, u64, u64),
+    seconds: std::ops::Range<u64>,
+    tools: u32,
+    spike: i64,
+) -> Vec<u8> {
+    minute_file_of((run, hour * 60 + minute), seconds, |offset| {
+        (0..tools)
+            .map(|program| {
+                let extra = if offset == 45 && program == 0 {
+                    spike
+                } else {
+                    0
+                };
+                tool(program, 1 + extra, 1)
+            })
+            .collect()
+    })
+}
+
+/// Run 1 reads minute 4 of `hour` from 0 to 29 s with two tools, run 2 reads it from 30 to
+/// 59 s with tool 0 alone, spiking at second 45, and run 1 reads minute 5 whole.
+fn minutes(hour: u64) -> Vec<Vec<u8>> {
+    vec![
+        minute_file((1, hour, 4), 0..30, 2, 0),
+        minute_file((2, hour, 4), 30..60, 1, 50),
+        minute_file((1, hour, 5), 0..60, 2, 0),
+    ]
+}
+
+fn hour_built(hour: u64, minutes: &[Vec<u8>]) -> (Vec<u8>, LeftOut) {
+    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let mut bytes = Vec::new();
+    let left_out = HourBuilder::hour()
+        .build(&sources, (hour, 99), &mut bytes)
+        .unwrap();
+    (bytes, left_out)
+}
+
+fn day_built(hours: &[Vec<u8>]) -> (Vec<u8>, LeftOut) {
+    let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
+    let mut bytes = Vec::new();
+    let left_out = DayBuilder::day()
+        .build(&sources, (DAY, 199), &mut bytes)
+        .unwrap();
+    (bytes, left_out)
+}
+
+fn app_row(file: &mut PeriodFile, bytes: &[u8], name: &[u8]) -> usize {
+    file.apps(bytes)
+        .unwrap()
+        .iter()
+        .position(|(kind, key)| *kind == KeyKind::Executable && key == name)
+        .unwrap()
+}
+
+#[test]
+fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
+    // Goal: an hour's minute summary covers every run that read the minute: its sums add, its
+    // highest names the run and second that read it, and an App one run did not see takes the
+    // other run's sums with the whole minute's time beneath them.
+    // Method: build an hour from two runs that split minute 4, the second without tool 1 and
+    // with tool 0 spiking at second 45, and read minute 4 back.
+    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let runs = hour.runs(bytes.as_slice()).unwrap();
+    let owners = hour
+        .owner_summaries(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap();
+
+    let zero = owners[app_row(&mut hour, &bytes, b"tool-00000")][4].unwrap();
+    let one = owners[app_row(&mut hour, &bytes, b"tool-00001")][4].unwrap();
+    let totals = hour.header.totals(Period::Hour, Level::Minute)[4];
+    assert_eq!(runs, [[1; 16], [2; 16]]);
+    assert_eq!(zero.sum, 60 * 1_000_000 + 50 * 1_000_000);
+    assert_eq!(
+        zero.high.unwrap().name,
+        Name {
+            offset: 4 * 60 + 45,
+            run: 1,
+            part: 0,
+            tick: 1_045
+        }
+    );
+    assert_eq!(one.sum, 30 * 1_000_000);
+    assert_eq!(totals.seconds, 60);
+    assert_eq!(totals.elapsed_ns, 60 * 1_000_000_000);
+}
+
+#[test]
+fn a_whole_mac_series_keeps_its_hour_s_highest_and_its_run() {
+    // Goal: an hour's ten-second summary of a whole-Mac series keeps the exact highest and
+    // names its second and run, so a hold reaches it.
+    // Method: build the hour and read CPU 0's span holding second 4:45.
+    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .unwrap();
+
+    let high = summaries[0].1[4 * 6 + 4].high.unwrap();
+    assert_eq!(high.reading.value, 60);
+    assert_eq!(high.name.run, 1);
+    assert_eq!(high.name.offset, 4 * 60 + 45);
+    assert!(summaries[0].1[3 * 6].high.is_none());
+}
+
+#[test]
+fn the_order_of_the_minute_files_changes_nothing() {
+    // Goal: an hour's file is the same whichever order the seal lists its minute files in, so a
+    // rebuild after a recovered minute gives the same summaries.
+    // Method: build the hour from its minute files in two orders and compare the bytes.
+    let mut minutes = minutes(HOUR);
+    let (forward, _) = hour_built(HOUR, &minutes);
+    minutes.reverse();
+
+    assert_eq!(hour_built(HOUR, &minutes).0, forward);
+}
+
+#[test]
+fn a_minute_file_of_another_hour_is_left_out_and_counted() {
+    // Goal: a build never mixes another hour's readings into this one, and says so.
+    // Method: add a minute file of the next hour to the build.
+    let mut minutes = minutes(HOUR);
+    minutes.push(minute_file((1, HOUR + 1, 0), 0..10, 1, 0));
+
+    let (bytes, left_out) = hour_built(HOUR, &minutes);
+
+    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    assert_eq!(left_out.inputs, 1);
+    assert_eq!(hour.header.left_out.inputs, 1);
+    assert_eq!(hour.header.places, (1 << 4) | (1 << 5));
+}
+
+#[test]
+fn a_day_merges_its_hours_into_ten_minute_spans() {
+    // Goal: a day's ten-minute summary adds every hour's minutes within it, and its highest
+    // names the second of the day and the run that read it.
+    // Method: build hours 0 and 2 of the day from the same minutes and read the day's span of
+    // minutes 0 to 9 of hour 2.
+    let hours: Vec<Vec<u8>> = [0, 2]
+        .iter()
+        .map(|&hour| hour_built(HOUR + hour, &minutes(HOUR + hour)).0)
+        .collect();
+
+    let (bytes, left_out) = day_built(&hours);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let owners = day
+        .owner_summaries(bytes.as_slice(), Level::TenMinutes, (0, false))
+        .unwrap();
+    let zero = owners[app_row(&mut day, &bytes, b"tool-00000")][2 * 6].unwrap();
+    let totals = day.header.totals(Period::Day, Level::TenMinutes)[2 * 6];
+    assert_eq!(left_out, LeftOut::default());
+    assert_eq!(day.header.places, (1 << 0) | (1 << 2));
+    assert_eq!(zero.sum, 2 * 60 * 1_000_000 + 50 * 1_000_000);
+    assert_eq!(zero.high.unwrap().name.offset, 2 * 3_600 + 4 * 60 + 45);
+    assert_eq!(zero.high.unwrap().name.run, 1);
+    assert_eq!(totals.seconds, 120);
+    assert!(owners[0][6].is_none());
+}
+
+#[test]
+fn a_day_takes_the_later_of_two_files_of_one_hour() {
+    // Goal: an hour rebuilt after a recovered minute counts once in its day, as its newer file.
+    // Method: build hour 3 twice, the newer with one more minute, and build the day from both.
+    let mut later = minutes(HOUR + 3);
+    let (older, _) = hour_built(HOUR + 3, &later);
+    later.push(minute_file((1, HOUR + 3, 6), 0..60, 2, 0));
+    let sources: Vec<&[u8]> = later.iter().map(Vec::as_slice).collect();
+    let mut newer = Vec::new();
+    HourBuilder::hour()
+        .build(&sources, (HOUR + 3, 150), &mut newer)
+        .unwrap();
+
+    let (bytes, left_out) = day_built(&[newer, older]);
+
+    let day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let totals = day.header.totals(Period::Day, Level::TenMinutes)[3 * 6];
+    assert_eq!(left_out.inputs, 1);
+    assert_eq!(totals.seconds, 180);
+}
+
+#[test]
+fn building_an_hour_allocates_nothing() {
+    // Goal: the collector's seal thread builds every ended hour, so a build may not allocate
+    // (coding-style.md, Memory).
+    // Method: make the builder and an output with room for the file, then count the allocator's
+    // calls over two builds of an hour of three minute files.
+    let minutes = minutes(HOUR);
+    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let mut builder = HourBuilder::hour();
+    let mut bytes = Vec::with_capacity(8 << 20);
+
+    let calls = allocator_calls_in(|| {
+        for _build in 0..2 {
+            bytes.clear();
+            builder.build(&sources, (HOUR, 99), &mut bytes).unwrap();
+        }
+    });
+
+    assert_eq!(calls, 0);
+    assert!(PeriodFile::read(bytes.as_slice(), Period::Hour).is_ok());
+}
+
+#[test]
+fn building_a_day_allocates_nothing() {
+    // Goal: the seal thread builds every ended day too, so that build may not allocate either.
+    // Method: make the builder and an output with room, then count the allocator's calls over
+    // two builds of a day of two hour files.
+    let hours: Vec<Vec<u8>> = [0, 1]
+        .iter()
+        .map(|&hour| hour_built(HOUR + hour, &minutes(HOUR + hour)).0)
+        .collect();
+    let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
+    let mut builder = DayBuilder::day();
+    let mut bytes = Vec::with_capacity(8 << 20);
+
+    let calls = allocator_calls_in(|| {
+        for _build in 0..2 {
+            bytes.clear();
+            builder.build(&sources, (DAY, 99), &mut bytes).unwrap();
+        }
+    });
+
+    assert_eq!(calls, 0);
+    assert!(PeriodFile::read(bytes.as_slice(), Period::Day).is_ok());
+}
+
+mod when_the_hour_names_more_apps_than_it_keeps {
+    use super::*;
+
+    /// A minute of 4,200 tools, tool `n` spending 4,200 less `n` ms of CPU with `n` MB
+    /// resident, so the first tools lead CPU and the last lead memory.
+    fn crowded_minute() -> Vec<u8> {
+        minute_file_of((1, HOUR * 60), 0..2, |_| {
+            (0..4_200)
+                .map(|program| tool(program, 4_200 - i64::from(program), i64::from(program)))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn it_keeps_the_top_of_each_measure_and_counts_the_rest() {
+        // Goal: an hour that names more Apps than it may keep keeps the top 1,024 of each
+        // ranked measure, so an App among the top by memory stays though its CPU is low.
+        // Method: build an hour of a minute of 4,200 tools and look for the leaders of CPU and
+        // of memory and for one that leads neither.
+        let (bytes, left_out) = hour_built(HOUR, &[crowded_minute()]);
+
+        let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+        let apps: Vec<Vec<u8>> = hour
+            .apps(bytes.as_slice())
+            .unwrap()
+            .into_iter()
+            .map(|(_, key)| key)
+            .collect();
+        let kept = |name: &str| apps.iter().any(|key| key == name.as_bytes());
+        assert_eq!(apps.len(), 2_048);
+        assert!(apps.len() <= OWNERS_MAX);
+        assert_eq!(left_out.apps, 4_200 - 2_048);
+        assert_eq!(left_out.groups, 4_200 - 2_048);
+        assert!(kept("tool-00000"));
+        assert!(kept("tool-01023"));
+        assert!(!kept("tool-01024"));
+        assert!(!kept("tool-03175"));
+        assert!(kept("tool-03176"));
+        assert!(kept("tool-04199"));
+    }
+
+    /// A minute of 4,200 bundles of two executables each. The first 1,024 bundles spend
+    /// 1,200 ms of CPU a second, 600 ms in each executable, and every other bundle 1,000 ms,
+    /// all in executable `a`, so the leading process groups are of bundles the cut leaves out.
+    fn bundled_minute() -> Vec<u8> {
+        minute_file_of((1, HOUR * 60), 0..2, |_| {
+            (0..4_200_u32)
+                .flat_map(|bundle| {
+                    let (a, b) = if bundle < 1_024 {
+                        (600, 600)
+                    } else {
+                        (1_000, 0)
+                    };
+                    [
+                        tool(BUNDLED + 2 * bundle, a, 0),
+                        tool(BUNDLED + 2 * bundle + 1, b, 0),
+                    ]
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn its_process_groups_are_those_of_the_apps_it_keeps() {
+        // Goal: a process group whose App the cut left out goes with its App, though it leads
+        // the groups, so every group names an App of the file.
+        // Method: build an hour of 4,200 bundles whose leading groups belong to bundles the cut
+        // leaves out, and read its Apps and groups.
+        let (bytes, left_out) = hour_built(HOUR, &[bundled_minute()]);
+
+        let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+        let apps = hour.apps(bytes.as_slice()).unwrap();
+        let groups = hour.groups(bytes.as_slice()).unwrap();
+        assert_eq!(apps.len(), 1_024);
+        assert_eq!(groups.len(), 2 * 1_024);
+        assert_eq!(left_out.groups, 8_400 - 2 * 1_024);
+        assert_eq!(apps[1_023].1, b"/Applications/App-1023.app");
+    }
+}
+
+#[test]
+fn an_hour_naming_more_keys_than_the_union_holds_keeps_what_fits_and_counts_the_rest() {
+    // Goal: a build whose minute files name more Apps than its union holds still writes its
+    // file, and counts every App it left out, past the union or past the cut.
+    // Method: build an hour of three minute files of 12,000 tools each, 36,000 in all, every
+    // tool alike, so each measure's top is its first 1,024.
+    let minutes: Vec<Vec<u8>> = (0..3_u32)
+        .map(|minute| {
+            minute_file_of((1, HOUR * 60 + u64::from(minute)), 0..1, |_| {
+                (0..12_000)
+                    .map(|tool_index| tool(minute * 12_000 + tool_index, 1, 1))
+                    .collect()
+            })
+        })
+        .collect();
+
+    let (bytes, left_out) = hour_built(HOUR, &minutes);
+
+    let hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    assert_eq!(hour.header.apps, OWNERS_TOP);
+    assert_eq!(left_out.apps, 36_000 - u64::try_from(OWNERS_TOP).unwrap());
+}
