@@ -10,7 +10,7 @@ use collector::recording::{
     control::{self, Control, Failure, Health, Reporter, Role, State},
     private::{self, FileLock},
 };
-use collector::ring::{Identity, Place, RunIdentity};
+use collector::ring::{DEFAULT_RING, Identity, Place, RunIdentity};
 
 #[path = "../owner.rs"]
 mod owner;
@@ -38,6 +38,8 @@ fn main() {
 struct Options {
     root: PathBuf,
     ring: String,
+    /// The directory of the ring's lock file, which a ring other than the user's own names.
+    ring_directory: Option<PathBuf>,
     seconds: Option<u64>,
     rescan: u64,
     memory: u64,
@@ -638,6 +640,9 @@ impl Worker {
                 .arg(&options.ring)
                 .arg("--rescan-ms")
                 .arg(options.rescan.to_string());
+            if let Some(directory) = &options.ring_directory {
+                command.arg("--ring-directory").arg(directory);
+            }
             if let Some(seconds) = options.seconds {
                 command.arg("--seconds").arg(seconds.to_string());
             }
@@ -698,7 +703,8 @@ impl Ending {
 
 fn options() -> io::Result<Options> {
     let arguments = collector::arguments("recorder").map_err(io::Error::other)?;
-    let mut ring = "flightdeck".to_owned();
+    let mut ring = DEFAULT_RING.to_owned();
+    let mut ring_directory = None;
     let mut root = None;
     let mut seconds = None;
     let mut rescan = 0;
@@ -709,6 +715,9 @@ fn options() -> io::Result<Options> {
         match pair {
             [flag, value] if flag == "--recording" => root = Some(PathBuf::from(value)),
             [flag, value] if flag == "--ring" => ring.clone_from(value),
+            [flag, value] if flag == "--ring-directory" => {
+                ring_directory = Some(PathBuf::from(value));
+            }
             [flag, value] if flag == "--seconds" => {
                 seconds = Some(
                     value
@@ -732,21 +741,22 @@ fn options() -> io::Result<Options> {
             }
             _ => {
                 return Err(io::Error::other(
-                    "usage: recorder --recording PATH [--ring NAME] [--seconds N] \
-                     [--rescan-ms N] [--memory-bytes N] [--stop yes]",
+                    "usage: recorder --recording PATH [--ring NAME] [--ring-directory PATH] \
+                     [--seconds N] [--rescan-ms N] [--memory-bytes N] [--stop yes]",
                 ));
             }
         }
     }
     let root = match root {
         Some(root) => root,
-        None => Place::for_user(&ring)?
+        None => Place::named(&ring, ring_directory.as_deref())?
             .lock_path
             .with_extension("recording"),
     };
     Ok(Options {
         root,
         ring,
+        ring_directory,
         seconds,
         rescan,
         memory,

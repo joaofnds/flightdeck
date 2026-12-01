@@ -48,7 +48,7 @@ fn options_from(arguments: &[String]) -> Result<Options, String> {
             [flag, path] if flag == "--lock" => lock_path = Some(PathBuf::from(path)),
             [flag, name] if flag == "--ring" => {
                 lock_path = Some(
-                    Place::for_user(name)
+                    Place::named(name, None)
                         .map_err(|error| error.to_string())?
                         .lock_path,
                 );

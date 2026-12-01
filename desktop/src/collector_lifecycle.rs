@@ -34,7 +34,9 @@ pub(super) const STARTUP_LIMIT: Duration = policy::STARTUP_LIMIT;
 pub(super) struct Configuration {
     pub root: PathBuf,
     pub binary: PathBuf,
-    pub isolated: bool,
+    /// The directory of the lock file of this session's own ring, where it records on a
+    /// recording of its own, or `None` where it records the user's own ring.
+    pub isolated_ring_directory: Option<PathBuf>,
     pub mode: Mode,
     /// Whether the window is the user's own on the default recording, whose launch replaces
     /// another build's helpers and whose quit stops the recording.
@@ -305,10 +307,10 @@ impl CollectorSession {
             self.failed(OLDER_RECORDING_FAILURE);
             return Ok(());
         }
-        let ring = if self.0.configuration.isolated {
+        let ring = if self.0.configuration.isolated_ring_directory.is_some() {
             isolated_ring()
         } else {
-            "flightdeck".into()
+            collector::ring::DEFAULT_RING.into()
         };
         let standard = Output::new()?;
         let diagnostic = Output::new()?;
@@ -369,8 +371,8 @@ impl CollectorSession {
                 &format!("Collector exited ({status}). {diagnostic} {standard}"),
                 status.success(),
             );
-            if self.0.configuration.isolated {
-                self.remove_isolated_ring();
+            if let Some(directory) = &self.0.configuration.isolated_ring_directory {
+                self.remove_isolated_ring(directory);
             }
             return drained.and(final_drained);
         }
@@ -379,8 +381,8 @@ impl CollectorSession {
     }
 
     /// Reports a failed removal and goes on, since the run it follows has ended either way.
-    fn remove_isolated_ring(&self) {
-        let removed = Place::for_user(&isolated_ring())
+    fn remove_isolated_ring(&self, directory: &Path) {
+        let removed = Place::in_directory(directory, &isolated_ring())
             .and_then(|place| remove_finished_ring(&self.0.configuration.root, &place));
         if let Err(error) = removed {
             eprintln!("Flightdeck isolated ring cleanup: {error}");
@@ -445,9 +447,11 @@ pub(super) fn binary(executable: &Path) -> io::Result<PathBuf> {
 /// leaves the Mac's cores to the programs it records.
 fn spawn_command(configuration: &Configuration, ring: &str) -> Command {
     let mut command = Command::new(&configuration.binary);
+    command.arg("--ring").arg(ring);
+    if let Some(directory) = &configuration.isolated_ring_directory {
+        command.arg("--ring-directory").arg(directory);
+    }
     command
-        .arg("--ring")
-        .arg(ring)
         .arg("--recording")
         .arg(&configuration.root)
         .envs(persistence::engine::THREAD_DEFAULTS.environment());

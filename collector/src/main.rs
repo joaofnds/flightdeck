@@ -21,7 +21,7 @@ use collector::cost::{Cost, Meter, Snapshot, Source};
 use collector::diagnostics::{self, Group, Role};
 use collector::processes::{self, Unreadable, Usage};
 use collector::recording::{self, Registration};
-use collector::ring::{DictionaryCapacity, ObservationTimes, Place, Shape, Writer};
+use collector::ring::{DEFAULT_RING, DictionaryCapacity, ObservationTimes, Place, Shape, Writer};
 use collector::schedule::Schedule;
 use collector::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, Noticed};
 use collector::u64_from_usize;
@@ -34,8 +34,6 @@ const TICKS_PER_WINDOW: u64 = 10;
 const TICKS_PER_MINUTE: u64 = 60;
 const BUDGET_SHARE_OF_A_CORE: f64 = 0.05;
 const DEFAULT_RESCAN_INTERVAL: Duration = Duration::ZERO;
-/// The ring readers find unless the collector is told another.
-const DEFAULT_RING: &str = "flightdeck";
 /// The ticks the ring holds, two minutes of them, so a reader that stops for less loses none.
 const RING_SLOTS: u64 = 120;
 /// The most events 121 ticks in a row held across the user's recording, measured on 2026-10-30
@@ -99,6 +97,8 @@ struct Options {
     seconds: Option<NonZeroU64>,
     rescan_interval: Duration,
     ring_name: String,
+    /// The directory of the ring's lock file, which a ring other than the user's own names.
+    ring_directory: Option<PathBuf>,
     recording: Option<PathBuf>,
     parent_pid: Option<i32>,
     recorder_authority: Option<collector::ring::Identity>,
@@ -107,13 +107,14 @@ struct Options {
 fn options_from(arguments: &[String]) -> Result<Options, String> {
     let usage = || {
         "usage: collector [--seconds N] [--rescan-ms N] [--ring NAME] \
-        [--recording PATH] [--parent-pid PID]"
+        [--ring-directory PATH] [--recording PATH] [--parent-pid PID]"
             .to_owned()
     };
     let mut options = Options {
         seconds: None,
         rescan_interval: DEFAULT_RESCAN_INTERVAL,
         ring_name: DEFAULT_RING.to_owned(),
+        ring_directory: None,
         recording: None,
         parent_pid: None,
         recorder_authority: None,
@@ -129,6 +130,9 @@ fn options_from(arguments: &[String]) -> Result<Options, String> {
                     Duration::from_millis(milliseconds.parse().map_err(|_| usage())?);
             }
             [flag, ring] if flag == "--ring" => options.ring_name.clone_from(ring),
+            [flag, path] if flag == "--ring-directory" => {
+                options.ring_directory = Some(PathBuf::from(path));
+            }
             [flag, path] if flag == "--recording" => options.recording = Some(PathBuf::from(path)),
             [flag, authority] if flag == "--recorder-authority" => {
                 options.recorder_authority =
@@ -154,7 +158,7 @@ fn run(options: &Options) -> io::Result<()> {
     let timebase = Timebase::read()?;
     let first_marker_pid = run_throwaway_child();
     let mut out = diagnostics::stdout_group();
-    let place = Place::for_user(&options.ring_name)?;
+    let place = Place::named(&options.ring_name, options.ring_directory.as_deref())?;
     let recording = options
         .recording
         .clone()
@@ -1057,10 +1061,12 @@ mod tests {
         fn shm_unlink(name: *const std::ffi::c_char) -> c_int;
     }
 
-    /// A ring only one test uses, whose lock file and ring are removed when the test
-    /// ends, since a shared-memory object outlives the process that made it.
+    /// A ring only one test uses, whose lock file is in a directory of the test's own, and
+    /// whose ring, lock file and directory are removed when the test ends, since a shared-memory
+    /// object outlives the process that made it.
     struct TestRing {
         place: Place,
+        directory: PathBuf,
     }
 
     struct TestRecording {
@@ -1093,8 +1099,11 @@ mod tests {
     impl TestRing {
         fn new(test: &str) -> Self {
             let name = format!("fdm{}{test}", std::process::id());
+            let directory = std::env::temp_dir().join(format!("{name}.ring"));
+            assert!(!directory.exists());
             Self {
-                place: Place::for_user(&name).unwrap(),
+                place: Place::in_directory(&directory, &name).unwrap(),
+                directory,
             }
         }
     }
@@ -1107,6 +1116,7 @@ mod tests {
                 Ok(name) => name,
                 Err(error) => {
                     assert_eq!(io::ErrorKind::NotFound, error.kind());
+                    std::fs::remove_dir(&self.directory).unwrap();
                     return;
                 }
             };
@@ -1115,6 +1125,7 @@ mod tests {
                 assert_eq!(0, unsafe { shm_unlink(ring.as_ptr()) }, "unlink {ring:?}");
             }
             std::fs::remove_file(&self.place.lock_path).unwrap();
+            std::fs::remove_dir(&self.directory).unwrap();
         }
     }
 
@@ -1253,6 +1264,7 @@ mod tests {
             seconds: NonZeroU64::new(TICKS_PER_MINUTE),
             rescan_interval: DEFAULT_RESCAN_INTERVAL,
             ring_name: "managedalloc".into(),
+            ring_directory: Some(recording.ring.directory.clone()),
             recording: Some(recording.root.clone()),
             parent_pid: None,
             recorder_authority: Some(control.authority()),
@@ -1749,6 +1761,7 @@ mod tests {
                 seconds: NonZeroU64::new(5),
                 rescan_interval: Duration::from_millis(20),
                 ring_name: DEFAULT_RING.to_owned(),
+                ring_directory: None,
                 recording: None,
                 parent_pid: None,
                 recorder_authority: None,

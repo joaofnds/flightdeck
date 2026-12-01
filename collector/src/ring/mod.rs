@@ -51,7 +51,7 @@ pub use object::{
 use object::{
     LockedName, Mapping, NUMBER_MAX, PROT_READ, PROT_WRITE, RingNames, create_lock, create_object,
     create_previous, create_unlink, create_unlink_older, open_lock_file, open_ring,
-    open_ring_object, place_for_user, ring_name,
+    open_ring_object, place_for_user, place_in_directory, place_user_directory, ring_name,
 };
 pub use system::{GPU_NS_MAX, SystemPublication, SystemSnapshot};
 pub use tick::{Dropped, Readings, Tick};
@@ -120,13 +120,44 @@ pub struct Place {
     pub name_prefix: String,
 }
 
+/// The name of the user's own ring, the one ring whose lock file is in the user's Application
+/// Support.
+pub const DEFAULT_RING: &str = "flightdeck";
+
 impl Place {
-    /// The place of the ring `name` of this user, whose lock file is in a directory of this
-    /// user's Application Support that only this user may enter. Returns an error where `name`
-    /// is no file name, or where that directory is another user's or one the group or others
-    /// may write.
-    pub fn for_user(name: &str) -> io::Result<Self> {
-        place_for_user(name)
+    /// The place of the user's own ring, `DEFAULT_RING`, whose lock file is in a directory of
+    /// this user's Application Support that only this user may enter. Returns an error where
+    /// that directory is another user's or one the group or others may write.
+    pub fn for_user() -> io::Result<Self> {
+        place_for_user()
+    }
+
+    /// The directory of this user's Application Support that holds the lock file of the user's
+    /// own ring, made for this user alone where it is missing.
+    pub fn user_directory() -> io::Result<PathBuf> {
+        place_user_directory()
+    }
+
+    /// The place of the ring `name` whose lock file is in `directory`, which is made for this
+    /// user alone where it is missing. Returns an error where `name` is no file name, or where
+    /// `directory` is another user's or one the group or others may write.
+    pub fn in_directory(directory: &Path, name: &str) -> io::Result<Self> {
+        place_in_directory(directory, name)
+    }
+
+    /// The place a binary's `--ring` and `--ring-directory` name. A ring other than the user's
+    /// own names its directory, so that a run on a ring of its own, a test's or a scratch
+    /// recording's, leaves no lock file in the user's Application Support, where nothing would
+    /// remove it.
+    pub fn named(name: &str, directory: Option<&Path>) -> io::Result<Self> {
+        match directory {
+            Some(directory) => place_in_directory(directory, name),
+            None if name == DEFAULT_RING => place_for_user(),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("ring {name:?} is not the user's own, so --ring-directory names its place"),
+            )),
+        }
     }
 }
 

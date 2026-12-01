@@ -465,7 +465,12 @@ fn collector_configuration(
     Ok(lifecycle::Configuration {
         root: root.to_owned(),
         binary: lifecycle::binary(&std::env::current_exe()?)?,
-        isolated: options.source.recording.is_some(),
+        // A session on a recording of its own keeps its ring's lock file beside the user's.
+        isolated_ring_directory: if options.source.recording.is_some() {
+            Some(collector::ring::Place::user_directory()?)
+        } else {
+            None
+        },
         mode,
         own_default_recording,
     })

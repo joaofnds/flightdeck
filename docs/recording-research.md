@@ -767,9 +767,11 @@ whether the lock is held, without taking it, and reads which run and build hold 
 
 Every user shares the names of shared-memory objects, so each ring's name carries 60
 random bits that the collector writes nowhere but its lock file. The lock file is
-`NAME.lock`, where NAME is the ring name `--ring` gives, in
+`NAME.lock`, where NAME is the ring name `--ring` gives. The user's own ring keeps it in
 `Library/Application Support/Flightdeck` under the home the user database gives for the
-user's uid, whatever HOME says. The collector keeps its lock files in that directory only
+user's uid, whatever HOME says, and any other ring in the directory `--ring-directory`
+names, so runs on rings of their own leave no lock files there. The collector keeps its lock
+files in a directory only
 once its mode lets the user alone enter it. It refuses a directory the group or others may
 write, where another user could have put a lock file. It sets to that mode one of the user's
 that neither the group nor others may write, as the app up to version 0.3.13 left it by saving

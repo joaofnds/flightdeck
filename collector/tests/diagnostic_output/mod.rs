@@ -51,7 +51,7 @@ impl Harness {
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let instance = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("fdout{}n{instance}", std::process::id());
-        let place = Place::for_user(&name).unwrap();
+        let place = Place::in_directory(&root.join("ring"), &name).unwrap();
         assert!(
             !place.lock_path.exists(),
             "private fixture name already exists"
@@ -116,6 +116,8 @@ impl Harness {
         command
             .args(["--seconds", "12", "--ring"])
             .arg(&self.name)
+            .arg("--ring-directory")
+            .arg(self.place.lock_path.parent().unwrap())
             .arg("--recording")
             .arg(self.root.join("recording"))
             .stderr(stderr);
@@ -226,6 +228,9 @@ impl Harness {
             collector::ring::unlink_generation(reader.name())?;
             drop(reader);
             fs::remove_file(&self.place.lock_path)?;
+        }
+        if let Some(directory) = self.place.lock_path.parent() {
+            fs::remove_dir(directory)?;
         }
         self.reader = None;
         self.cleaned = true;

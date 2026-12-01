@@ -69,7 +69,9 @@ impl Recorder {
             .file_name()
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         let ring = format!("managed-{}", leaf.to_string_lossy());
-        let place = Place::for_user(&ring)?;
+        // The lock file is in a directory beside the recording, so the test leaves none in the
+        // user's Application Support, and the recording holds only its own files.
+        let place = Place::in_directory(&root.with_extension("ring"), &ring)?;
         if place.lock_path.exists() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -102,6 +104,8 @@ impl Recorder {
             .arg(&self.root)
             .arg("--ring")
             .arg(&self.ring)
+            .arg("--ring-directory")
+            .arg(self.root.with_extension("ring"))
             .args(["--seconds", "1", "--memory-bytes", "268435456"])
             .stdout(log.try_clone()?)
             .stderr(log);
@@ -452,6 +456,7 @@ impl Recorder {
             unlink(name.trim())?;
             fs::remove_file(&self.place.lock_path)?;
         }
+        fs::remove_dir(self.root.with_extension("ring"))?;
         Ok(())
     }
 

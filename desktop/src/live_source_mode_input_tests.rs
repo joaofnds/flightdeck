@@ -349,7 +349,9 @@ impl LiveRecording {
 
     pub(crate) fn with_process_capacity(process_capacity: u64) -> Self {
         let root = unique_root("live");
-        let place = Place::for_user(root.file_name().unwrap().to_str().unwrap()).unwrap();
+        // The lock file is in a directory beside the recording, which the drop removes with it.
+        let name = root.file_name().unwrap().to_str().unwrap();
+        let place = Place::in_directory(&root.with_extension("ring"), name).unwrap();
         let shape = Shape {
             slot_count: 4,
             cpu_capacity: 1,
@@ -520,8 +522,7 @@ impl Drop for LiveRecording {
         self.writer.finish();
         collector::ring::unlink_generation(self.writer.name()).unwrap();
         std::fs::remove_dir_all(&self.root).unwrap();
-        // The ring is new to the test, so its lock file in Application Support would stay.
-        std::fs::remove_file(&self.lock_path).unwrap();
+        std::fs::remove_dir_all(self.root.with_extension("ring")).unwrap();
     }
 }
 

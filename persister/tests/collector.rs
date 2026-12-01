@@ -51,7 +51,6 @@ mod tests {
     impl TestRing {
         fn new(test: &str) -> Self {
             let name = format!("fdc{}{test}", std::process::id());
-            let place = Place::for_user(&name).unwrap();
             let recording =
                 std::env::temp_dir().join(format!("fdc-recording-{}{test}", std::process::id()));
             assert!(!recording.exists());
@@ -62,6 +61,7 @@ mod tests {
                 .mode(0o700)
                 .create(&directory)
                 .unwrap();
+            let place = Place::in_directory(&directory.join("ring"), &name).unwrap();
             copy_executable(built_collector_executable(), &directory.join("collector"));
             copy_executable(
                 &built_collector_executable().with_file_name("recorder"),
@@ -84,6 +84,11 @@ mod tests {
         fn collector_executable(&self) -> PathBuf {
             self.directory.join("collector")
         }
+
+        /// The directory of the ring's lock file, inside the test's own directory.
+        fn ring_directory(&self) -> &Path {
+            self.place.lock_path.parent().unwrap()
+        }
     }
 
     impl Drop for TestRing {
@@ -99,21 +104,18 @@ mod tests {
                 );
                 return;
             }
-            fs::remove_dir_all(&self.directory).unwrap();
             // The lock file names the ring, as the writer recorded it, so a change to how rings
             // are named cannot leave one behind unseen.
-            let name = match fs::read(&self.place.lock_path) {
-                Ok(name) => name,
-                Err(error) => {
-                    assert_eq!(std::io::ErrorKind::NotFound, error.kind());
-                    return;
+            match fs::read(&self.place.lock_path) {
+                Ok(name) if !name.is_empty() => {
+                    let ring = CString::new(name).unwrap();
+                    assert_eq!(0, unsafe { shm_unlink(ring.as_ptr()) }, "unlink {ring:?}");
                 }
-            };
-            if !name.is_empty() {
-                let ring = CString::new(name).unwrap();
-                assert_eq!(0, unsafe { shm_unlink(ring.as_ptr()) }, "unlink {ring:?}");
+                Ok(_) => {}
+                Err(error) => assert_eq!(std::io::ErrorKind::NotFound, error.kind()),
             }
-            fs::remove_file(&self.place.lock_path).unwrap();
+            // The lock file is in the ring directory, inside the test's own.
+            fs::remove_dir_all(&self.directory).unwrap();
             if self.recording.exists() {
                 fs::remove_dir_all(&self.recording).unwrap();
             }
@@ -209,6 +211,8 @@ mod tests {
                 Command::new(ring.collector_executable())
                     .arg("--ring")
                     .arg(&ring.name)
+                    .arg("--ring-directory")
+                    .arg(ring.ring_directory())
                     .arg("--recording")
                     .arg(&ring.recording),
             )
@@ -452,6 +456,8 @@ mod tests {
             &ring,
             Command::new(ring.collector_executable())
                 .args(["--seconds", "2", "--ring", &ring.name])
+                .arg("--ring-directory")
+                .arg(ring.ring_directory())
                 .arg("--recording")
                 .arg(&ring.recording),
         );
@@ -514,6 +520,8 @@ mod tests {
             &ring,
             Command::new(collector)
                 .args(["--seconds", "1", "--ring", &ring.name])
+                .arg("--ring-directory")
+                .arg(ring.ring_directory())
                 .arg("--recording")
                 .arg(&ring.recording),
         );

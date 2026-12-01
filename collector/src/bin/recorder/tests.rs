@@ -724,6 +724,7 @@ impl DrainRoot {
             options: Options {
                 root: self.0.clone(),
                 ring: "unused".to_owned(),
+                ring_directory: None,
                 seconds: None,
                 rescan: 0,
                 memory: 256 * 1024 * 1024,

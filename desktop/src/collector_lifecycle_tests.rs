@@ -395,7 +395,7 @@ fn a_retry_on_a_recording_older_than_this_version_starts_nothing_and_says_how_to
         mode: Mode::Auto,
         own_default_recording: false,
         binary: std::env::current_exe().unwrap(),
-        isolated: false,
+        isolated_ring_directory: None,
     });
 
     session.tick();
@@ -971,7 +971,7 @@ fn the_collector_starts_with_the_library_thread_defaults() {
     let configuration = Configuration {
         root: PathBuf::from("/recording"),
         binary: PathBuf::from("/collector"),
-        isolated: true,
+        isolated_ring_directory: Some(PathBuf::from("/rings")),
         mode: Mode::Explicit,
         own_default_recording: false,
     };
@@ -998,6 +998,42 @@ fn the_collector_starts_with_the_library_thread_defaults() {
 }
 
 #[test]
+fn an_isolated_session_names_its_rings_directory() {
+    // Goal: the collector of a session on a recording of its own starts, since a ring other
+    // than the user's own must name the directory of its lock file, and the user's own ring
+    // keeps its place.
+    // Method: build the collector's command for an isolated session and for the user's own
+    // recording, and read the ring directory each names.
+    let isolated = Configuration {
+        root: PathBuf::from("/recording"),
+        binary: PathBuf::from("/collector"),
+        isolated_ring_directory: Some(PathBuf::from("/rings")),
+        mode: Mode::Explicit,
+        own_default_recording: false,
+    };
+    let own = Configuration {
+        root: PathBuf::from("/recording"),
+        binary: PathBuf::from("/collector"),
+        isolated_ring_directory: None,
+        mode: Mode::Auto,
+        own_default_recording: true,
+    };
+
+    let isolated_command = spawn_command(&isolated, "ring");
+    let own_command = spawn_command(&own, "flightdeck");
+
+    let isolated_arguments: Vec<_> = isolated_command.get_args().collect();
+    let own_arguments: Vec<_> = own_command.get_args().collect();
+
+    let directory = isolated_arguments
+        .iter()
+        .position(|argument| *argument == "--ring-directory")
+        .map(|index| isolated_arguments[index + 1]);
+    assert_eq!(Some(std::ffi::OsStr::new("/rings")), directory);
+    assert!(!own_arguments.contains(&std::ffi::OsStr::new("--ring-directory")));
+}
+
+#[test]
 fn a_collector_that_cannot_start_is_named_in_the_failure() {
     // Goal: the failure the window shows names the collector binary the app could not start,
     // so a build that lacks its collector reads as that and not as a missing recording.
@@ -1009,7 +1045,7 @@ fn a_collector_that_cannot_start_is_named_in_the_failure() {
     let mut session = CollectorSession::new(Configuration {
         root,
         binary: binary.clone(),
-        isolated: true,
+        isolated_ring_directory: Some(PathBuf::from("/rings")),
         mode: Mode::Explicit,
         own_default_recording: false,
     });
@@ -1020,10 +1056,11 @@ fn a_collector_that_cannot_start_is_named_in_the_failure() {
     assert!(failure.contains(binary.to_str().unwrap()));
 }
 
+/// A recording of the test's own, whose rings' lock files are in a directory beside it, as an
+/// isolated session names one, so the test leaves nothing in Application Support.
 struct Recording {
     root: PathBuf,
     ring: String,
-    lock_paths: Vec<PathBuf>,
     writer: Option<Writer>,
     publication: u64,
 }
@@ -1050,7 +1087,7 @@ impl Recording {
             collector::recording::private::create_private_dir(&root).unwrap();
             Control::create(&root).unwrap();
         }
-        let place = Place::for_user(ring).unwrap();
+        let place = Place::in_directory(&Self::ring_directory_of(&root), ring).unwrap();
         let (writer, registered) = Registration::start(&root, &place, Self::shape(), 1)
             .unwrap()
             .into_parts();
@@ -1058,7 +1095,6 @@ impl Recording {
         Self {
             root,
             ring: ring.to_owned(),
-            lock_paths: vec![place.lock_path],
             writer: Some(writer),
             publication: 0,
         }
@@ -1134,14 +1170,19 @@ impl Recording {
         CollectorSession::new(Configuration {
             root: self.root.clone(),
             binary: std::env::current_exe().unwrap(),
-            isolated: true,
+            isolated_ring_directory: Some(Self::ring_directory_of(&self.root)),
             mode,
             own_default_recording: false,
         })
     }
 
     fn place(&self) -> Place {
-        Place::for_user(&self.ring).unwrap()
+        Place::in_directory(&Self::ring_directory_of(&self.root), &self.ring).unwrap()
+    }
+
+    /// The directory of the rings' lock files, beside the recording `root`.
+    fn ring_directory_of(root: &std::path::Path) -> PathBuf {
+        root.with_extension("ring")
     }
 
     /// Ends the ring's run and returns the ring's name, as its collector does at exit.
@@ -1199,12 +1240,11 @@ impl Recording {
         drop(previous);
         let token = identity_text(random_identity().unwrap());
         self.ring = format!("gpui-health-{token}");
-        let place = Place::for_user(&self.ring).unwrap();
+        let place = self.place();
         let (writer, registered) = Registration::start(&self.root, &place, Self::shape(), 1)
             .unwrap()
             .into_parts();
         registered.unwrap();
-        self.lock_paths.push(place.lock_path);
         self.writer = Some(writer);
         self.publication = 0;
     }
@@ -1224,14 +1264,6 @@ impl Drop for Recording {
             }
         }
         std::fs::remove_dir_all(&self.root).unwrap();
-        // Each ring is new to the test, so its lock file in Application Support would stay,
-        // unless the test removed it as the app does.
-        for lock_path in &self.lock_paths {
-            match std::fs::remove_file(lock_path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => panic!("Fixture lock file cleanup failed: {error}"),
-            }
-        }
+        std::fs::remove_dir_all(Self::ring_directory_of(&self.root)).unwrap();
     }
 }

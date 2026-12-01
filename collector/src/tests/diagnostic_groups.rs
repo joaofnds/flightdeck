@@ -93,6 +93,7 @@ fn minute_child(root: &Path, overdue: bool) -> ! {
         seconds: NonZeroU64::new(TICKS_PER_MINUTE),
         rescan_interval: DEFAULT_RESCAN_INTERVAL,
         ring_name: name.to_owned(),
+        ring_directory: Some(lock.parent().unwrap().to_owned()),
         recording: Some(root.join("recording")),
         recorder_authority: None,
         parent_pid: None,
@@ -100,7 +101,7 @@ fn minute_child(root: &Path, overdue: bool) -> ! {
     let owner = owner::Owner::bind(None).unwrap();
     let mut out = diagnostics::stdout_group();
     {
-        let place = Place::for_user(name).unwrap();
+        let place = Place::in_directory(lock.parent().unwrap(), name).unwrap();
         let mut run = Run::start(
             Timebase::read().unwrap(),
             TEST_TICK_PERIOD_NS,

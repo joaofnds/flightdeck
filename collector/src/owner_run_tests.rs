@@ -134,6 +134,7 @@ fn collect(root: &Path, bound: bool) {
         seconds: std::num::NonZeroU64::new(u64::from(RUN_SECONDS)),
         rescan_interval: super::DEFAULT_RESCAN_INTERVAL,
         ring_name: std::env::var(RING).unwrap(),
+        ring_directory: Some(root.join("ring")),
         recording: Some(root.join("recording")),
         recorder_authority: None,
         parent_pid: if bound {
@@ -168,9 +169,10 @@ impl Fixture {
         let ring = format!("fdownerrun{}{suffix}", std::process::id());
         let root = std::env::temp_dir().join(format!("flightdeck-owner-run-{ring}"));
         collector::recording::private::create_private_dir(&root).unwrap();
+        let place = Place::in_directory(&root.join("ring"), &ring).unwrap();
         *output = Some(Box::new(Self {
             root,
-            place: Place::for_user(&ring).unwrap(),
+            place,
             parent: None,
             peer: None,
             finished: false,

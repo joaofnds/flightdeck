@@ -876,11 +876,24 @@ fn open_ring_check(object: &File) -> io::Result<usize> {
     usize::try_from(metadata.len()).map_err(io::Error::other)
 }
 
-/// The place of the ring `name` of this user: its lock file in a directory of this user's
-/// Application Support that no other user may enter, and which macOS never cleans as it
-/// cleans the temporary directories. Its rings' names hold a token only that lock file
-/// holds, since every user shares the names of shared-memory objects.
-pub(super) fn place_for_user(name: &str) -> io::Result<super::Place> {
+/// The place of the user's own ring: its lock file in a directory of this user's Application
+/// Support that no other user may enter, and which macOS never cleans as it cleans the
+/// temporary directories. Its rings' names hold a token only that lock file holds, since every
+/// user shares the names of shared-memory objects.
+pub(super) fn place_for_user() -> io::Result<super::Place> {
+    place_in_directory(&place_user_directory()?, super::DEFAULT_RING)
+}
+
+/// The directory of this user's Application Support that holds the user's own lock file, made
+/// for this user alone where it is missing.
+pub(super) fn place_user_directory() -> io::Result<PathBuf> {
+    let directory = place_for_user_home()?.join("Library/Application Support/Flightdeck");
+    place_for_user_directory(&directory)?;
+    Ok(directory)
+}
+
+/// The place of the ring `name` whose lock file is in `directory`.
+pub(super) fn place_in_directory(directory: &Path, name: &str) -> io::Result<super::Place> {
     // The name becomes a file name in the directory, so it holds no slash and no step out of it.
     let named = name
         .bytes()
@@ -899,8 +912,7 @@ pub(super) fn place_for_user(name: &str) -> io::Result<super::Place> {
         ));
     }
 
-    let directory = place_for_user_home()?.join("Library/Application Support/Flightdeck");
-    place_for_user_directory(&directory)?;
+    place_for_user_directory(directory)?;
 
     Ok(super::Place {
         lock_path: directory.join(format!("{name}.lock")),

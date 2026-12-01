@@ -126,6 +126,8 @@ mod tests {
             .arg(&recording.root)
             .arg("--ring")
             .arg(&recording.ring)
+            .arg("--ring-directory")
+            .arg(recording.ring_directory())
             .arg("--recorder-authority")
             .arg(identity_text(control.authority()).to_string())
             .stdout(Stdio::null())
@@ -218,6 +220,8 @@ mod tests {
                 .arg("--recording")
                 .arg(&recording.root)
                 .args(["--ring", &recording.ring])
+                .arg("--ring-directory")
+                .arg(recording.ring_directory())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -1039,6 +1043,12 @@ mod tests {
         }
         /// A private directory beside the recording, since a recording's root admits no name a
         /// writer does not put there.
+        /// The directory of the ring's lock file, beside the recording, so the test leaves none
+        /// in the user's Application Support.
+        fn ring_directory(&self) -> &std::path::Path {
+            self.place.lock_path.parent().unwrap()
+        }
+
         fn beside_root(&self) -> PathBuf {
             let beside = self.root.with_extension("beside");
             match fs::DirBuilder::new().mode(0o700).create(&beside) {
@@ -1076,7 +1086,7 @@ mod tests {
             assert!(!root.exists());
             fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
             let ring = format!("fd-recorder-{}-{name}", std::process::id());
-            let place = Place::for_user(&ring).unwrap();
+            let place = Place::in_directory(&root.with_extension("ring"), &ring).unwrap();
             Self {
                 root,
                 place,
@@ -1096,12 +1106,14 @@ mod tests {
             PathBuf::from(env!("CARGO_BIN_EXE_persister")).with_file_name("recorder")
         }
 
-        fn recorder_arguments(&self) -> [String; 8] {
+        fn recorder_arguments(&self) -> [String; 10] {
             [
                 "--recording".into(),
                 self.root.to_str().unwrap().into(),
                 "--ring".into(),
                 self.ring.clone(),
+                "--ring-directory".into(),
+                self.ring_directory().to_str().unwrap().into(),
                 "--seconds".into(),
                 self.seconds.to_string(),
                 "--memory-bytes".into(),
@@ -1368,6 +1380,18 @@ mod tests {
                 );
                 return;
             }
+            self.drop_rings();
+            fs::remove_dir_all(&self.root).unwrap();
+            if self.root.with_extension("beside").exists() {
+                fs::remove_dir_all(self.root.with_extension("beside")).unwrap();
+            }
+        }
+    }
+
+    impl Recording {
+        /// Removes every ring the recording registered, the ring its lock file names, the lock
+        /// file and the directory that holds it, once the workers have stopped.
+        fn drop_rings(&self) {
             if let Ok(registry) = collector::recording::Registry::read(&self.root) {
                 for run in registry.runs {
                     assert!(run.ring_name.starts_with(&self.place.name_prefix));
@@ -1385,10 +1409,7 @@ mod tests {
                 }
                 fs::remove_file(&self.place.lock_path).unwrap();
             }
-            fs::remove_dir_all(&self.root).unwrap();
-            if self.root.with_extension("beside").exists() {
-                fs::remove_dir_all(self.root.with_extension("beside")).unwrap();
-            }
+            fs::remove_dir(self.ring_directory()).unwrap();
         }
     }
 }

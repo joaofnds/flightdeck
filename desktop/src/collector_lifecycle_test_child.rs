@@ -51,7 +51,7 @@ pub(crate) fn session(own_default_recording: bool) -> (CollectorSession, PathBuf
     let mut session = CollectorSession::new(Configuration {
         root: root.clone(),
         binary: std::env::current_exe().unwrap(),
-        isolated: true,
+        isolated_ring_directory: Some(root.clone()),
         mode: Mode::Explicit,
         own_default_recording,
     });
@@ -117,7 +117,7 @@ impl Controlled {
         CollectorSession::new(Configuration {
             root: self.root.clone(),
             binary: std::env::current_exe().unwrap(),
-            isolated: true,
+            isolated_ring_directory: Some(self.root.clone()),
             mode: Mode::Auto,
             own_default_recording,
         })

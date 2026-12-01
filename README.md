@@ -44,10 +44,12 @@ the same resources. See [timing](docs/collector.md#one-tick) and
 [failure handling](docs/collector.md#stopping-and-failing) for the recovery rules and limits.
 
 It hands each tick to a shared-memory ring that only its user can read. `--ring NAME`
-(default `flightdeck`) names the lock file that holds the ring's name,
-`~/Library/Application Support/Flightdeck/NAME.lock`, and the collector exits with an error
-while another collector holds that lock. The home directory is resolved from the user's
-uid. The default private recording is beside that lock at `NAME.recording`;
+(default `flightdeck`) names the lock file that holds the ring's name, `NAME.lock`, and the
+collector exits with an error while another collector holds that lock. The user's own ring,
+`flightdeck`, keeps its lock file in `~/Library/Application Support/Flightdeck`, with the home
+directory resolved from the user's uid. Any other ring names the directory of its lock file
+with `--ring-directory PATH`, so a run on a ring of its own leaves nothing in Application
+Support. The default private recording is beside that lock at `NAME.recording`;
 `--recording PATH` selects an isolated recording destination independently of `--ring`.
 One recorder controls that recording at a time. A competing start refuses the held
 controller lock. Acquisition and persistence retain their own lifetime locks, so a

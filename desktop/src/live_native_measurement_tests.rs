@@ -299,10 +299,7 @@ fn derives_a_populated_store_second_without_adapter_allocations() {
     let mut recording = crate::live_dashboard::input_tests::source_mode::LiveRecording::new();
     recording.publish_resources();
     recording.publish_resources();
-    let place =
-        collector::ring::Place::for_user(recording.root.file_name().unwrap().to_str().unwrap())
-            .unwrap();
-    let mut reader = collector::ring::Reader::open(&place.lock_path).unwrap();
+    let mut reader = collector::ring::Reader::open(recording.lock_path()).unwrap();
     let mut minute = viewer::recording::MachineMinute::default();
     for publication in 1..=2 {
         assert!(matches!(

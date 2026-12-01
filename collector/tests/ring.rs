@@ -18,11 +18,11 @@ mod tests {
     use collector::machine::Memory;
     use collector::processes::{Process, Task, Usage};
     use collector::ring::{
-        DictionaryCapacity, Dropped, Found, FoundEvent, Identity, IdentityAvailability,
-        IdentityObservation, IdentityPublication, IdentityUnavailable, ObservationTimes, Place,
-        ProcessCreation, ProcessIdentity, ProgramBuffers, ProgramBytes, ProgramLengths,
-        ProgramReference, Reader, Readings, RingReader, RunIdentity, Shape, Tick, TickBuffers,
-        UsageAvailability, Writer,
+        DEFAULT_RING, DictionaryCapacity, Dropped, Found, FoundEvent, Identity,
+        IdentityAvailability, IdentityObservation, IdentityPublication, IdentityUnavailable,
+        ObservationTimes, Place, ProcessCreation, ProcessIdentity, ProgramBuffers, ProgramBytes,
+        ProgramLengths, ProgramReference, Reader, Readings, RingReader, RunIdentity, Shape, Tick,
+        TickBuffers, UsageAvailability, Writer,
     };
     use collector::tracker::{Event, Noticed};
 
@@ -2479,40 +2479,80 @@ mod tests {
         // Method: ask for the place of names with a slash, a parent step, a dot and nothing.
         let names = ["../x", "a/b", ".x", ""];
 
+        let directory = std::env::temp_dir();
+
         for name in names {
-            assert!(Place::for_user(name).is_err(), "{name:?}");
+            assert!(Place::in_directory(&directory, name).is_err(), "{name:?}");
         }
-        assert!(Place::for_user("flight-deck_2").is_ok());
+        assert!(Place::in_directory(&directory, "flight-deck_2").is_ok());
     }
 
     #[test]
-    fn a_reader_with_another_home_finds_its_users_ring() {
+    fn a_ring_other_than_the_users_own_names_its_directory() {
+        // Goal: only the user's own ring keeps its lock file in Application Support, so a run
+        // on a ring of its own, a test's or a scratch recording's, leaves nothing there.
+        // Method: ask for the place of another ring without a directory, of that ring in a
+        // directory of this test's own, and of the user's own ring without a directory.
+        let directory = std::env::temp_dir().join(format!("fdnamed{}", std::process::id()));
+
+        let refused = Place::named("fdnamed", None);
+        let placed = Place::named("fdnamed", Some(&directory)).unwrap();
+        let own = Place::named(DEFAULT_RING, None).unwrap();
+
+        std::fs::remove_dir(&directory).unwrap();
+        assert_eq!(
+            std::io::ErrorKind::InvalidInput,
+            refused.err().unwrap().kind()
+        );
+        assert_eq!(directory.join("fdnamed.lock"), placed.lock_path);
+        assert_eq!(Place::for_user().unwrap().lock_path, own.lock_path);
+        assert_eq!(
+            Some(std::ffi::OsStr::new("flightdeck.lock")),
+            own.lock_path.file_name()
+        );
+    }
+
+    #[test]
+    fn a_process_with_another_home_finds_its_users_lock_file() {
         // Goal: a user's place follows the user, not the environment, so a reader or a second
         // writer started with another HOME meets the same lock file.
-        // Method: publish in a user's place, then read it with ring_reader run under a HOME
-        // that holds no Library.
-        let name = format!("fdh{}", std::process::id());
-        // Its drop removes the user's ring and lock file whether the test passes or not.
-        let place = TestPlace {
-            place: Place::for_user(&name).unwrap(),
-            tokens_spoiled: Mutex::new(Vec::new()),
-        };
+        // Method: run this test again as a child under a HOME that holds no Library, have it
+        // print the lock file of the user's own ring, and compare that with this process's.
+        if std::env::var_os(HOME_CHILD).is_some() {
+            println!(
+                "{HOME_CHILD} {}",
+                Place::for_user().unwrap().lock_path.display()
+            );
+            return;
+        }
         let spawns = spawns();
-        let mut writer = Writer::create(&place.place, SHAPE).unwrap();
-        publish(&mut writer, 4);
 
-        let output = Command::new(env!("CARGO_BIN_EXE_ring_reader"))
-            .args(["--ring", &name, "--publications", "1"])
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::a_process_with_another_home_finds_its_users_lock_file",
+                "--nocapture",
+            ])
+            .env(HOME_CHILD, "1")
             .env("HOME", "/var/empty")
             .output()
             .unwrap();
         drop(spawns);
 
+        let printed = stdout(&output)
+            .lines()
+            .find_map(|line| line.strip_prefix(HOME_CHILD))
+            .unwrap()
+            .trim();
         assert_eq!(
-            "publication 1 tick 4 processes 0 coalitions 0\n",
-            stdout(&output)
+            Place::for_user().unwrap().lock_path,
+            std::path::Path::new(printed)
         );
     }
+
+    /// Set in the child of `a_process_with_another_home_finds_its_users_lock_file`, which prints
+    /// its lock file after this marker.
+    const HOME_CHILD: &str = "FLIGHTDECK_HOME_CHILD";
 
     #[test]
     fn a_users_lock_file_lives_in_an_owner_only_directory_macos_never_cleans() {
@@ -2535,7 +2575,7 @@ mod tests {
                 .unwrap(),
         );
 
-        let place = Place::for_user("flightdeck").unwrap();
+        let place = Place::for_user().unwrap();
 
         let directory = place.lock_path.parent().unwrap();
         let metadata = std::fs::metadata(directory).unwrap();
