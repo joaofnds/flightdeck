@@ -496,7 +496,7 @@ fn minute_readers(bytes: &[u8]) {
     let groups = minute.groups(bytes, apps).map_or(0, |groups| groups.len());
     for measure in 0..MEASURES.len() {
         for (owners, by_group) in [(apps, false), (groups, true)] {
-            if let Ok(summaries) = minute.app_summaries(bytes, measure, by_group, owners) {
+            if let Ok(summaries) = minute.app_summaries(bytes, (measure, by_group), owners) {
                 assert_eq!(summaries.len(), owners);
             }
         }

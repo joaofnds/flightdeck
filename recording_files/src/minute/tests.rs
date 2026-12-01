@@ -210,7 +210,7 @@ fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
 
     let apps = minute.apps(bytes.as_slice()).unwrap();
     let summaries = minute
-        .app_summaries(bytes.as_slice(), 0, false, apps.len())
+        .app_summaries(bytes.as_slice(), (0, false), apps.len())
         .unwrap();
 
     let tool = apps.iter().position(|(_, key)| key == b"tool-2").unwrap();

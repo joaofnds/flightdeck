@@ -1154,7 +1154,7 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
     };
     let mut whole = true;
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        if let Ok(owners) = minute.app_summaries(file, measure, false, apps.len()) {
+        if let Ok(owners) = minute.app_summaries(file, (measure, false), apps.len()) {
             for (key, spans) in apps.iter().zip(&owners) {
                 let sum: i64 = spans.iter().flatten().map(|summary| summary.sum).sum();
                 gathered.sums.entry(key.clone()).or_insert([0; 4])[slot] += sum;

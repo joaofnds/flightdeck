@@ -176,8 +176,7 @@ impl MinuteFile {
     pub fn app_summaries(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        measure: usize,
-        groups: bool,
+        (measure, groups): (usize, bool),
         owners: usize,
     ) -> Result<Vec<[Option<AppSummary>; SPANS]>, ReadError> {
         let seconds = self.header.seconds;
