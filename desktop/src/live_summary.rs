@@ -22,6 +22,16 @@ pub enum Source {
     AppsPower,
 }
 
+impl Source {
+    /// Who gives a card whose reading comes from `reading` its reading.
+    fn of(reading: Reading) -> Self {
+        match reading {
+            Reading::AppsPower => Self::AppsPower,
+            _ => Self::Built,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Reading {
     /// The busy share of every core, noted with the count of cores macOS reports.
@@ -272,9 +282,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
     let mut label = label.to_owned();
     let mut color = color;
     let mut note = note.to_owned();
-    let reading_source = source;
-    let mut source = Source::Built;
-    let reading = match reading_source {
+    let reading = match source {
         Reading::AllCores => {
             if let Some(levels) = crate::live_inventory::performance_levels(summary) {
                 let cores = levels[0].logical_cpus + levels[1].logical_cpus;
@@ -325,13 +333,9 @@ fn card(summary: &Value, definition: &Specification) -> Card {
             color = thermal_color(summary);
             crate::live_thermal_pressure::thermal_pressure_text(summary).into()
         }
-        Reading::AppsPower => {
-            source = Source::AppsPower;
-            color = MUTED;
-            crate::live_dashboard::LOADING.into()
-        }
+        Reading::AppsPower => crate::live_dashboard::LOADING.into(),
     };
-    if reading == "Unavailable" {
+    if reading == "Unavailable" || reading == crate::live_dashboard::LOADING {
         color = MUTED;
     }
 
@@ -340,7 +344,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
         reading,
         note,
         color,
-        source,
+        source: Source::of(source),
     }
 }
 
