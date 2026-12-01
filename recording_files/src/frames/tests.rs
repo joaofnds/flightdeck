@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io;
 
-use super::{FrameIndex, FramesWriter};
+use super::{Buffers, FrameIndex, FramesWriter};
 use crate::ReadError;
 use crate::allocator_count::allocator_calls_in;
 use crate::column::{ColumnFile, ColumnFileWriter, FORM_UNSIGNED, FramesIds};
@@ -87,8 +87,15 @@ fn row_read(bytes: &[u8], row: usize) -> (Result<Vec<u64>, ReadError>, u64) {
         .read(
             &file,
             &source,
-            (INDEX, FRAMES),
-            (&mut decompressor, &mut scratch, &mut output),
+            FramesIds {
+                index: INDEX,
+                frames: FRAMES,
+            },
+            Buffers {
+                decompressor: &mut decompressor,
+                scratch: &mut scratch,
+                output: &mut output,
+            },
         )
         .and_then(|()| {
             source.read.set(0);
@@ -97,7 +104,11 @@ fn row_read(bytes: &[u8], row: usize) -> (Result<Vec<u64>, ReadError>, u64) {
                 &file,
                 &source,
                 row,
-                (&mut decompressor, &mut scratch, &mut output),
+                Buffers {
+                    decompressor: &mut decompressor,
+                    scratch: &mut scratch,
+                    output: &mut output,
+                },
             )?;
             let mut cursor = Cursor::new(&output);
             (0..count)
@@ -153,8 +164,15 @@ fn a_row_that_differs_from_its_crc_is_refused() {
         .read(
             &file,
             bytes.as_slice(),
-            (INDEX, FRAMES),
-            (&mut Decompressor::new(), &mut Vec::new(), &mut Vec::new()),
+            FramesIds {
+                index: INDEX,
+                frames: FRAMES,
+            },
+            Buffers {
+                decompressor: &mut Decompressor::new(),
+                scratch: &mut Vec::new(),
+                output: &mut Vec::new(),
+            },
         )
         .unwrap();
     let (start, _) = index.ranges([0].into_iter()).next().unwrap();

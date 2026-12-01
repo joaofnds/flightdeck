@@ -8,7 +8,7 @@ use crate::bounds::{
     FRAME_STORED_BYTES_MAX, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
     FRAMES_VALUES_MAX,
 };
-use crate::column::{ColumnFile, FORM_UNSIGNED, STORED_FRAMES, STORED_RAW, STORED_ZSTD};
+use crate::column::{ColumnFile, FORM_UNSIGNED, FramesIds, STORED_FRAMES, STORED_RAW, STORED_ZSTD};
 use crate::compression::{Compressor, Decompressor};
 use crate::convert::u32_from_usize;
 use crate::crc::crc32c;
@@ -149,12 +149,13 @@ pub struct FrameIndex {
     rows: Vec<(u64, FrameRow)>,
 }
 
-/// The buffers a column is read and decompressed through.
-pub type Buffers<'buffers> = (
-    &'buffers mut Decompressor,
-    &'buffers mut Vec<u8>,
-    &'buffers mut Vec<u8>,
-);
+/// The buffers a column is read and decompressed through: the stored bytes of a read into
+/// `scratch`, and the decompressed bytes into `output`.
+pub struct Buffers<'buffers> {
+    pub decompressor: &'buffers mut Decompressor,
+    pub scratch: &'buffers mut Vec<u8>,
+    pub output: &'buffers mut Vec<u8>,
+}
 
 impl FrameIndex {
     #[must_use]
@@ -177,12 +178,17 @@ impl FrameIndex {
         &mut self,
         file: &ColumnFile,
         source: &(impl ReadAt + ?Sized),
-        (index_id, frames_id): (u64, u64),
-        (decompressor, scratch, output): Buffers<'_>,
+        ids: FramesIds,
+        buffers: Buffers<'_>,
     ) -> Result<(), ReadError> {
         self.rows.clear();
-        let index = *file.entry(index_id).ok_or(Refusal)?;
-        let frames = *file.entry(frames_id).ok_or(Refusal)?;
+        let Buffers {
+            decompressor,
+            scratch,
+            output,
+        } = buffers;
+        let index = *file.entry(ids.index).ok_or(Refusal)?;
+        let frames = *file.entry(ids.frames).ok_or(Refusal)?;
         if index.form != FORM_UNSIGNED || frames.stored != STORED_FRAMES {
             return Err(ReadError::Refused);
         }
@@ -255,8 +261,13 @@ impl FrameIndex {
         file: &ColumnFile,
         source: &(impl ReadAt + ?Sized),
         row: usize,
-        (decompressor, scratch, output): Buffers<'_>,
+        buffers: Buffers<'_>,
     ) -> Result<usize, ReadError> {
+        let Buffers {
+            decompressor,
+            scratch,
+            output,
+        } = buffers;
         let &(start, frame) = self.rows.get(row).ok_or(Refusal)?;
         let end = start.strict_add(u64::from(frame.stored_bytes));
         let stored = if let Some(stored) = file.stored_range(start, end) {

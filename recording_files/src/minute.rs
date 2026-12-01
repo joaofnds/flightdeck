@@ -151,6 +151,26 @@ struct AppSpans {
     present: [bool; SPANS],
 }
 
+/// A file's rows of one kind, process or coalition, in the order of their owner and, within an
+/// owner, of their second: `order` lists row indices, `starts` each owner's first place in it,
+/// with one more for the end, and `second_of` each row's second.
+struct RowsByOwner {
+    order: Vec<u32>,
+    starts: Vec<u32>,
+    second_of: Vec<u32>,
+}
+
+impl RowsByOwner {
+    /// Orders with room for `rows_max` rows and as many owners.
+    fn with_room(rows_max: usize) -> Self {
+        Self {
+            order: Vec::with_capacity(rows_max),
+            starts: Vec::with_capacity(rows_max.strict_add(1)),
+            second_of: Vec::with_capacity(rows_max),
+        }
+    }
+}
+
 /// Seals decoded open files into minute files, through buffers taken once (coding-style.md,
 /// Memory).
 pub struct MinuteEncoder {
@@ -158,12 +178,8 @@ pub struct MinuteEncoder {
     grouping: AppGrouping,
     series: Vec<Series>,
     series_spans: Vec<SeriesSpans>,
-    row_order: Vec<u32>,
-    row_starts: Vec<u32>,
-    row_second: Vec<u32>,
-    coalition_order: Vec<u32>,
-    coalition_starts: Vec<u32>,
-    coalition_second: Vec<u32>,
+    process_rows: RowsByOwner,
+    coalition_rows: RowsByOwner,
     app_seconds: Vec<AppSecond>,
     app_spans: Vec<AppSpans>,
 }
@@ -177,12 +193,8 @@ impl MinuteEncoder {
             grouping: AppGrouping::new(),
             series: Vec::with_capacity(MACHINE_SERIES_MAX),
             series_spans: Vec::with_capacity(MACHINE_SERIES_MAX),
-            row_order: Vec::with_capacity(PROCESS_ROWS_MAX),
-            row_starts: Vec::with_capacity(PROCESS_ROWS_MAX + 1),
-            row_second: Vec::with_capacity(PROCESS_ROWS_MAX),
-            coalition_order: Vec::with_capacity(COALITION_ROWS_MAX),
-            coalition_starts: Vec::with_capacity(COALITION_ROWS_MAX + 1),
-            coalition_second: Vec::with_capacity(COALITION_ROWS_MAX),
+            process_rows: RowsByOwner::with_room(PROCESS_ROWS_MAX),
+            coalition_rows: RowsByOwner::with_room(COALITION_ROWS_MAX),
             app_seconds: Vec::with_capacity(PROGRAMS_MAX + 1),
             app_spans: Vec::with_capacity(PROGRAMS_MAX + 1),
         }
@@ -204,22 +216,14 @@ impl MinuteEncoder {
             file.processes.len(),
             &file.seconds,
             |second| second.processes.clone(),
-            (
-                &mut self.row_order,
-                &mut self.row_starts,
-                &mut self.row_second,
-            ),
+            &mut self.process_rows,
         );
         rows_by_owner(
             file.coalition_rows.iter().map(|row| row.coalition),
             file.coalitions.len(),
             &file.seconds,
             |second| second.coalitions.clone(),
-            (
-                &mut self.coalition_order,
-                &mut self.coalition_starts,
-                &mut self.coalition_second,
-            ),
+            &mut self.coalition_rows,
         );
         let readings = self.summary_readings();
         let column_count = FIXED_COLUMNS
@@ -391,11 +395,12 @@ impl MinuteEncoder {
     /// value before, then a column a reading of the absent values' places and reasons, then the
     /// rows whose App takes none of their changes.
     fn columns_processes(&mut self, file: &DecodedFile, out: &mut impl WriteAt) -> io::Result<()> {
-        let (order, starts, second_of) = (&self.row_order, &self.row_starts, &self.row_second);
+        let by_owner = &self.process_rows;
+        let order = &by_owner.order;
         let rows = &file.process_rows;
         self.writer
             .column(out, ids::PROCESS_PRESENCE, FORM_UNSIGNED, |values| {
-                owner_bitmaps(starts, order, second_of, values)
+                owner_bitmaps(by_owner, values)
             })?;
         for reading in 0..PROCESS_READINGS {
             let gauge = reading >= PROCESS_GAUGE_FIRST;
@@ -403,7 +408,7 @@ impl MinuteEncoder {
                 out,
                 ids::process_values(reading),
                 if gauge { FORM_SIGNED } else { FORM_UNSIGNED },
-                |values| usage_values(starts, order, |row| rows[row].usage, reading, gauge, values),
+                |values| usage_values(by_owner, |row| rows[row].usage, reading, gauge, values),
             )?;
         }
         for reading in 0..PROCESS_READINGS {
@@ -430,22 +435,19 @@ impl MinuteEncoder {
     }
 
     fn columns_coalitions(&mut self, file: &DecodedFile, out: &mut impl WriteAt) -> io::Result<()> {
-        let (order, starts, second_of) = (
-            &self.coalition_order,
-            &self.coalition_starts,
-            &self.coalition_second,
-        );
+        let by_owner = &self.coalition_rows;
+        let order = &by_owner.order;
         let rows = &file.coalition_rows;
         self.writer
             .column(out, ids::COALITION_PRESENCE, FORM_UNSIGNED, |values| {
-                owner_bitmaps(starts, order, second_of, values)
+                owner_bitmaps(by_owner, values)
             })?;
         for reading in 0..COALITION_READINGS {
             self.writer.column(
                 out,
                 ids::coalition_values(reading),
                 FORM_UNSIGNED,
-                |values| usage_values(starts, order, |row| rows[row].usage, reading, false, values),
+                |values| usage_values(by_owner, |row| rows[row].usage, reading, false, values),
             )?;
         }
         for reading in 0..COALITION_READINGS {
@@ -623,15 +625,19 @@ impl Default for MinuteEncoder {
 }
 
 /// Orders the rows of a file by their owner, a process or a coalition, and within an owner by
-/// second, by counting: `order` lists row indices, `starts` each owner's first place in it,
-/// and `second` each row's second.
+/// second, by counting, into `by_owner`.
 fn rows_by_owner(
     owners: impl Iterator<Item = u32> + Clone,
     owner_count: usize,
     seconds: &[crate::open_file::DecodedSecond],
     rows_of: impl Fn(&crate::open_file::DecodedSecond) -> std::ops::Range<u32>,
-    (order, starts, second_of): (&mut Vec<u32>, &mut Vec<u32>, &mut Vec<u32>),
+    by_owner: &mut RowsByOwner,
 ) {
+    let RowsByOwner {
+        order,
+        starts,
+        second_of,
+    } = by_owner;
     starts.clear();
     starts.resize(owner_count.strict_add(1), 0);
     for owner in owners.clone() {
@@ -720,12 +726,12 @@ fn bitmap_encode(bitmap: u128, values: &mut Writer<'_>) -> Result<(), Refusal> {
 }
 
 /// Each owner's bitmap of the file's seconds it has a row in.
-fn owner_bitmaps(
-    starts: &[u32],
-    order: &[u32],
-    second_of: &[u32],
-    values: &mut Writer<'_>,
-) -> Result<usize, Refusal> {
+fn owner_bitmaps(by_owner: &RowsByOwner, values: &mut Writer<'_>) -> Result<usize, Refusal> {
+    let RowsByOwner {
+        order,
+        starts,
+        second_of,
+    } = by_owner;
     let owners = starts.len().strict_sub(1);
     for owner in 0..owners {
         let mut bitmap = 0_u128;
@@ -741,13 +747,13 @@ fn owner_bitmaps(
 /// The present values of one reading, by owner and second, a gauge as its change from the
 /// owner's value before it in the column.
 fn usage_values<const READINGS: usize>(
-    starts: &[u32],
-    order: &[u32],
+    by_owner: &RowsByOwner,
     usage_of: impl Fn(usize) -> Usage<READINGS>,
     reading: usize,
     gauge: bool,
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
+    let RowsByOwner { order, starts, .. } = by_owner;
     let mut written = 0_usize;
     for owner in 0..starts.len().strict_sub(1) {
         let mut before = 0_i64;

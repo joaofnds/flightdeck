@@ -15,10 +15,10 @@ use crate::bounds::{
     FRAME_ROW_VALUES_MAX, HOUR_INPUTS_MAX, HOUR_SUM_MAX, MACHINE_SERIES_MAX, NAME_BYTES_MAX,
     OWNERS_MAX,
 };
-use crate::column::{ColumnFile, Entry, FORM_SIGNED};
+use crate::column::{ColumnFile, Entry, FORM_SIGNED, FramesIds};
 use crate::compression::Decompressor;
 use crate::convert::{u64_from_usize, usize_from_u64};
-use crate::frames::FrameIndex;
+use crate::frames::{Buffers, FrameIndex};
 use crate::level::Level;
 use crate::machine::{MachineReading, instances_max, machine_reading};
 use crate::minute::SpanTotals;
@@ -746,14 +746,17 @@ impl PeriodFile {
         source: &(impl ReadAt + ?Sized),
         mut each: impl FnMut(u32, &[u8]),
     ) -> Result<usize, ReadError> {
-        let (apps, groups) = (self.header.apps, self.header.groups);
+        let table = GroupTable {
+            apps: self.header.apps,
+            groups: self.header.groups,
+        };
         let (entry, bytes) = self.column(source, ids::GROUPS)?;
-        if usize::try_from(entry.value_count) != Ok(groups) {
+        if usize::try_from(entry.value_count) != Ok(table.groups) {
             return Err(ReadError::Refused);
         }
-        groups_decode(bytes, (apps, groups), &mut |_, _| {})?;
-        groups_decode(bytes, (apps, groups), &mut each)?;
-        Ok(groups)
+        groups_decode(bytes, table, &mut |_, _| {})?;
+        groups_decode(bytes, table, &mut each)?;
+        Ok(table.groups)
     }
 
     /// The whole-Mac readings the file summarizes at `level` that this build knows.
@@ -883,9 +886,13 @@ impl PeriodFile {
         let index = ids::owner(level, groups, measure, Part::Index);
         let frames = ids::owner(level, groups, measure, Part::Frames);
         self.indexed = None;
-        let buffers = (&mut self.decompressor, &mut self.stored, &mut self.output);
-        self.frame_index
-            .read(&self.columns, source, (index, frames), buffers)?;
+        let buffers = Buffers {
+            decompressor: &mut self.decompressor,
+            scratch: &mut self.stored,
+            output: &mut self.output,
+        };
+        let ids = FramesIds { index, frames };
+        self.frame_index.read(&self.columns, source, ids, buffers)?;
         if self.frame_index.rows() != owners {
             return Err(ReadError::Refused);
         }
@@ -958,11 +965,11 @@ impl PeriodFile {
             runs: self.header.runs,
         };
         assert_eq!(ranks.len(), shape.spans(), "a ranking of the row's spans");
-        let buffers = (
-            &mut self.decompressor,
-            &mut self.stored,
-            &mut self.frame_output,
-        );
+        let buffers = Buffers {
+            decompressor: &mut self.decompressor,
+            scratch: &mut self.stored,
+            output: &mut self.frame_output,
+        };
         let count = self
             .frame_index
             .frame_read(&self.columns, source, row, buffers)?;
@@ -1150,13 +1157,21 @@ fn apps_decode(
     }
 }
 
-/// Decodes a process group table of `groups` groups of `apps` Apps: each group's App row and
-/// executable name, the pairs strictly increasing.
+/// The size of a process group table: its `groups` groups, of the file's `apps` Apps.
+#[derive(Clone, Copy)]
+struct GroupTable {
+    apps: usize,
+    groups: usize,
+}
+
+/// Decodes a process group table of the size `table` gives: each group's App row and executable
+/// name, the pairs strictly increasing.
 fn groups_decode(
     bytes: &[u8],
-    (apps, groups): (usize, usize),
+    table: GroupTable,
     each: &mut impl FnMut(u32, &[u8]),
 ) -> Result<(), Refusal> {
+    let GroupTable { apps, groups } = table;
     let mut cursor = Cursor::new(bytes);
     let mut last: Option<(u32, &[u8])> = None;
     for _group in 0..groups {

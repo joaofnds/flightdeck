@@ -183,15 +183,14 @@ impl MinuteFile {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
         let mut summaries = vec![[None; SPANS]; owners.min(PROGRAMS_MAX + 1)];
-        owners_decode(
-            bytes,
-            &entry,
-            (owners, seconds),
-            0..owners,
-            &mut |owner, span, summary| {
-                summaries[owner][span] = Some(*summary);
-            },
-        )?;
+        let read = OwnerRows {
+            owners,
+            rows: 0..owners,
+            seconds,
+        };
+        owners_decode(bytes, &entry, read, &mut |owner, span, summary| {
+            summaries[owner][span] = Some(*summary);
+        })?;
         Ok(summaries)
     }
 
@@ -204,14 +203,12 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
-        owners_decode(
-            bytes,
-            &entry,
-            (owners, seconds),
-            0..owners,
-            &mut |_, _, _| {},
-        )
-        .map_err(ReadError::from)
+        let read = OwnerRows {
+            owners,
+            rows: 0..owners,
+            seconds,
+        };
+        owners_decode(bytes, &entry, read, &mut |_, _, _| {}).map_err(ReadError::from)
     }
 
     /// Hands `each` the summary of measure `measure` of each App, or process group, of the rows
@@ -228,7 +225,12 @@ impl MinuteFile {
     ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, app_summary_id(measure, groups))?;
-        owners_decode(bytes, &entry, (owners, seconds), rows, &mut each).map_err(ReadError::from)
+        let read = OwnerRows {
+            owners,
+            rows,
+            seconds,
+        };
+        owners_decode(bytes, &entry, read, &mut each).map_err(ReadError::from)
     }
 
     /// The file's Apps, each its key's kind and bytes, in table order.
@@ -329,15 +331,27 @@ fn machine_decode(
     values_counted(read, entry)
 }
 
+/// The rows `rows` a decode of a column of `owners` App or process group summaries hands on, in a
+/// file of `seconds` seconds.
+struct OwnerRows {
+    owners: usize,
+    rows: Range<usize>,
+    seconds: usize,
+}
+
 /// Decodes a column of App or process group summaries of `owners` owners in a file of `seconds`
 /// seconds: for each owner and span a flag and, where set, its summary.
 fn owners_decode(
     bytes: &[u8],
     entry: &Entry,
-    (owners, seconds): (usize, usize),
-    rows: Range<usize>,
+    read: OwnerRows,
     each: &mut impl FnMut(usize, usize, &AppSummary),
 ) -> Result<(), Refusal> {
+    let OwnerRows {
+        owners,
+        rows,
+        seconds,
+    } = read;
     if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
         return Err(Refusal);
     }

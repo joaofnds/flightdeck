@@ -577,12 +577,16 @@ impl<I: Input> PeriodBuilder<I> {
             return Err(kind.into());
         }
         let column_count = self.column_count();
-        let counts = (
-            self.runs.len(),
-            self.keys.apps.len(),
-            self.keys.groups.len(),
-        );
-        let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
+        let fields = HeaderParts {
+            start,
+            stamp,
+            left_out,
+            places,
+            runs: self.runs.len(),
+            apps: self.keys.apps.len(),
+            groups: self.keys.groups.len(),
+            totals: &self.totals,
+        };
         self.writer
             .begin(column_count, |writer| header_encode(&fields, writer))
             .map_err(refused)?;
@@ -591,12 +595,16 @@ impl<I: Input> PeriodBuilder<I> {
             return Err(kind.into());
         }
         left_out.columns = left_out.columns.strict_add(self.columns_failed);
-        let counts = (
-            self.runs.len(),
-            self.keys.apps.len(),
-            self.keys.groups.len(),
-        );
-        let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
+        let fields = HeaderParts {
+            start,
+            stamp,
+            left_out,
+            places,
+            runs: self.runs.len(),
+            apps: self.keys.apps.len(),
+            groups: self.keys.groups.len(),
+            totals: &self.totals,
+        };
         self.writer
             .fields_rewrite(|writer| header_encode(&fields, writer))
             .map_err(refused)?;
@@ -949,11 +957,7 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let spans = self.period.spans(level);
-        let owners = if groups {
-            self.keys.groups.len()
-        } else {
-            self.keys.apps.len()
-        };
+        let owners = self.keys.owners(groups);
         let chunk_owners = CHUNK_OWNERS
             .strict_mul(spans_most(self.period))
             .strict_div(spans);
@@ -989,10 +993,16 @@ impl<I: Input> PeriodBuilder<I> {
                     if !owners_read[owner_column_at(at, (measure, groups))] || rows.is_empty() {
                         continue;
                     }
+                    let input_rows = InputRows {
+                        kept,
+                        owner_map: map,
+                        run_map: &run_map[kept.runs.clone()],
+                        rows,
+                    };
                     let read = owners_write_merge(
                         input,
                         sources[kept.source],
-                        (kept, map, &run_map[kept.runs.clone()], rows),
+                        input_rows,
                         (level, measure, groups),
                         (chunk.clone(), &mut **merged),
                     );
@@ -1003,11 +1013,9 @@ impl<I: Input> PeriodBuilder<I> {
             Ok(owners.strict_mul(spans).strict_mul(2))
         })?;
         self.columns_failed = self.columns_failed.strict_add(failed);
-        let index = ids::owner(level, groups, measure, Part::Index);
-        let frames_id = ids::owner(level, groups, measure, Part::Frames);
         let ids = FramesIds {
-            index,
-            frames: frames_id,
+            index: ids::owner(level, groups, measure, Part::Index),
+            frames: ids::owner(level, groups, measure, Part::Frames),
         };
         self.writer.frames(out, ids, &self.frames)
     }
@@ -1022,6 +1030,15 @@ struct KeptInputs<'build, I: Input> {
 }
 
 impl PeriodKeys {
+    /// How many process groups the period keeps, or Apps.
+    fn owners(&self, groups: bool) -> usize {
+        if groups {
+            self.groups.len()
+        } else {
+            self.apps.len()
+        }
+    }
+
     /// Merges every kept input's Apps and process groups into the unions, and returns how
     /// many of their tables failed their checks. A process group of an App the union left out
     /// is left out with it.
@@ -1176,11 +1193,7 @@ impl PeriodKeys {
         sources: &[&S],
         groups: bool,
     ) -> u64 {
-        let keys = if groups {
-            self.groups.len()
-        } else {
-            self.apps.len()
-        };
+        let keys = self.owners(groups);
         self.scores.clear();
         self.scores.resize(keys, [0; 4]);
         let Self {
@@ -1267,26 +1280,6 @@ impl PeriodKeys {
     }
 }
 
-/// A header's fields: the period's start, stamp and filled places, what the build left out, its
-/// run, App and process group counts, and each level's spans' totals.
-fn header_parts(
-    (start, stamp, places): (u64, u64, u64),
-    left_out: LeftOut,
-    (runs, apps, groups): (usize, usize, usize),
-    totals: &[Vec<SpanTotals>],
-) -> HeaderParts<'_> {
-    HeaderParts {
-        start,
-        stamp,
-        left_out,
-        places,
-        runs,
-        apps,
-        groups,
-        totals,
-    }
-}
-
 /// Writes a chunk of whole-Mac instances `chunk` and their summaries over `spans` spans, each
 /// instance and then its spans.
 fn machine_write_encode(
@@ -1338,16 +1331,32 @@ fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
     })
 }
 
+/// A kept input's owners as a merge reads them: the map of each of its Apps, or process groups,
+/// onto the period's, the map of each of its runs onto the period's, and the rows of its owners
+/// the merge reads.
+struct InputRows<'build> {
+    kept: &'build Kept,
+    owner_map: &'build [u32],
+    run_map: &'build [u32],
+    rows: Range<usize>,
+}
+
 /// Merges `measure` of one kept input's Apps, or process groups, of its rows `rows`, which
 /// cover those that fall in `chunk` of the period's rows, into `merged`, renamed to the period.
 /// The build checked the input's whole column before, and a column that failed adds nothing.
 fn owners_write_merge<I: Input, S: ReadAt + ?Sized>(
     input: &mut Inputs<I>,
     source: &S,
-    (kept, map, runs, rows): (&Kept, &[u32], &[u32], Range<usize>),
+    input_rows: InputRows<'_>,
     (level, measure, groups): (Level, usize, bool),
     (chunk, merged): (Range<usize>, &mut [OwnerSpan]),
 ) -> Result<(), Refusal> {
+    let InputRows {
+        kept,
+        owner_map: map,
+        run_map: runs,
+        rows,
+    } = input_rows;
     let period = I::OUTPUT;
     let spans = period.spans(level);
     let kind = MEASURES[measure].kind;
