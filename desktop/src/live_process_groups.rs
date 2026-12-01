@@ -72,19 +72,17 @@ struct PanelDefinition {
     /// the App's total. Disk draws read above the axis and written below it, so it does not
     /// stack.
     stacked: bool,
-    /// The names, after each group's, of the readings the collector does not record per
-    /// process, which the chart lists with no values. Empty for a recorded metric.
-    missing: &'static [&'static str],
 }
 
-const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
+/// The App's charts by process group. The prototype's Network, GPU, Open files and Sockets
+/// charts are left out, since Flightdeck records none of them per process.
+const PANEL_DEFINITIONS: [PanelDefinition; 8] = [
     PanelDefinition {
         suffix: "cpu",
         title: "CPU by process",
         unit: "%",
         metrics: &[ProcessGroupMetric::Cpu],
         stacked: true,
-        missing: &[],
     },
     PanelDefinition {
         suffix: "resident",
@@ -92,7 +90,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "GiB",
         metrics: &[ProcessGroupMetric::Resident],
         stacked: true,
-        missing: &[],
     },
     PanelDefinition {
         suffix: "footprint",
@@ -100,15 +97,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "GiB",
         metrics: &[ProcessGroupMetric::Footprint],
         stacked: true,
-        missing: &[],
-    },
-    PanelDefinition {
-        suffix: "network",
-        title: "Network by process",
-        unit: "MB/s",
-        metrics: &[],
-        stacked: false,
-        missing: &[" received", " sent"],
     },
     PanelDefinition {
         suffix: "disk",
@@ -119,15 +107,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
             ProcessGroupMetric::DiskWritten,
         ],
         stacked: false,
-        missing: &[],
-    },
-    PanelDefinition {
-        suffix: "gpu",
-        title: "GPU by process",
-        unit: "%",
-        metrics: &[],
-        stacked: true,
-        missing: &[""],
     },
     PanelDefinition {
         suffix: "power",
@@ -135,7 +114,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "W",
         metrics: &[ProcessGroupMetric::Power],
         stacked: true,
-        missing: &[],
     },
     PanelDefinition {
         suffix: "wakeups",
@@ -143,7 +121,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "/s",
         metrics: &[ProcessGroupMetric::Wakeups],
         stacked: true,
-        missing: &[],
     },
     PanelDefinition {
         suffix: "pageins",
@@ -151,7 +128,6 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "pages/s",
         metrics: &[ProcessGroupMetric::Pageins],
         stacked: true,
-        missing: &[],
     },
     PanelDefinition {
         suffix: "threads",
@@ -159,25 +135,17 @@ const PANEL_DEFINITIONS: [PanelDefinition; 12] = [
         unit: "threads",
         metrics: &[ProcessGroupMetric::Threads],
         stacked: true,
-        missing: &[],
-    },
-    PanelDefinition {
-        suffix: "files",
-        title: "Open files by process",
-        unit: "files",
-        metrics: &[],
-        stacked: true,
-        missing: &[""],
-    },
-    PanelDefinition {
-        suffix: "sockets",
-        title: "Sockets by process",
-        unit: "sockets",
-        metrics: &[],
-        stacked: true,
-        missing: &[""],
     },
 ];
+
+// Every chart draws a reading Flightdeck records, so none stands empty.
+const _: () = {
+    let mut index = 0;
+    while index < PANEL_DEFINITIONS.len() {
+        assert!(!PANEL_DEFINITIONS[index].metrics.is_empty());
+        index += 1;
+    }
+};
 
 pub fn panels(
     payload: &AppProcessGroupsHistory,
@@ -336,27 +304,17 @@ fn group_name(identity: &ProcessGroup) -> String {
     }
 }
 
-/// A line for each group under each of the panel's metrics, then each group's missing-reading
-/// line.
+/// A line for each group under each of the panel's metrics.
 fn panels_panel_lines(
     payload: &AppProcessGroupsHistory,
     definition: &PanelDefinition,
 ) -> Vec<Line> {
     let order = group_order(payload);
-    let mut lines = Vec::with_capacity(order.len() * definition.metrics.len().max(2));
+    let mut lines = Vec::with_capacity(order.len() * definition.metrics.len());
 
     for metric in definition.metrics {
         for (position, group) in order.iter().enumerate() {
             lines.push(panels_panel_line(payload, (position, *group), *metric));
-        }
-    }
-    for suffix in definition.missing {
-        for (position, group) in order.iter().enumerate() {
-            lines.push(panels_panel_line_missing(
-                payload,
-                (position, *group),
-                suffix,
-            ));
         }
     }
 
@@ -391,30 +349,6 @@ fn panels_panel_line(
             .collect(),
         stack: None,
         negative: Some(matches!(metric, ProcessGroupMetric::DiskWritten)),
-        dashed: Some(false),
-        axis: None,
-        follows: None,
-        unit: None,
-        fill: None,
-        extremes: None,
-    }
-}
-
-/// A line of a reading the collector does not record per process, so every second is a gap.
-fn panels_panel_line_missing(
-    payload: &AppProcessGroupsHistory,
-    group: (usize, usize),
-    suffix: &str,
-) -> Line {
-    let (position, group) = group;
-    let identity = &payload.groups[group];
-
-    Line {
-        name: format!("{}{suffix}", group_name(identity)),
-        color: panels_panel_line_color(position, identity).into(),
-        values: vec![None; payload.points.len()],
-        stack: None,
-        negative: Some(suffix == " sent"),
         dashed: Some(false),
         axis: None,
         follows: None,

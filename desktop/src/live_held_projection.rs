@@ -444,8 +444,6 @@ fn stretch_reach(reading: &Reading, stretch: &MachineStretch) -> Result<Option<L
             stretch_reach_measured(&stretch.gpu_memory_allocated_bytes)
         }
         (None, "gpu_celsius", None) => stretch_reach_measured(&stretch.gpu_celsius),
-        // No reading records the GPU's frequency, so its chart draws none.
-        (None, "gpu_frequency_ghz", None) => None,
         (None, "memory_app_bytes", None) => stretch_reach_measured(&stretch.memory_app_bytes),
         (None, "memory_wired_bytes", None) => stretch_reach_measured(&stretch.memory_wired_bytes),
         (None, "memory_compressed_bytes", None) => {
@@ -458,15 +456,11 @@ fn stretch_reach(reading: &Reading, stretch: &MachineStretch) -> Result<Option<L
         (None, key, None) if let Some(rate) = rate_named::<MemoryRate>(key) => {
             stretch_reach_measured(stretch.memory_rate(rate))
         }
-        (None, "pageout_bytes_per_second" | "memory_area_celsius", None) => None,
         (None, "network_rx_bps", None) => stretch_reach_measured(&stretch.network_received_bps),
         (None, "network_tx_bps", None) => stretch_reach_measured(&stretch.network_sent_bps),
         (None, key, None) if let Some(rate) = rate_named::<NetworkRate>(key) => {
             stretch_reach_measured(stretch.network_rate(rate))
         }
-        // No reading records traffic by App or the storage area's temperature, so their charts
-        // draw none.
-        (None, "network_apps_bytes_per_second" | "storage_area_celsius", None) => None,
         (Some("storage"), "read_bps", None) => stretch_reach_measured(&stretch.disk_read_bps),
         (Some("storage"), "write_bps", None) => stretch_reach_measured(&stretch.disk_written_bps),
         (Some("storage"), key, None) if let Some(rate) = rate_named::<StorageRate>(key) => {
@@ -501,8 +495,6 @@ fn stretch_reach_power_and_cooling(
         // The stacked power chart reaches the system power, which its GPU line names, so the
         // remainder's own line reaches nothing of its own.
         ("power_remainder_watts", None) => None,
-        // The collector records no area's hottest sensor, so their chart reaches none.
-        (key, None) if super::area_maximum_key(key) => None,
         ("thermal_pressure", None) => {
             stretch_reach_category(stretch.thermal_pressure.highest(), identity)
         }
@@ -577,9 +569,6 @@ fn second_value(reading: &Reading, second: &MachineSecond) -> Result<Option<f32>
         (None, "gpu_memory_in_use_bytes", None) => bytes(second.gpu_memory_in_use_bytes()),
         (None, "gpu_memory_allocated_bytes", None) => bytes(second.gpu_memory_allocated_bytes()),
         (None, "gpu_celsius", None) => second.gpu_celsius,
-        // The collector does not record the GPU's frequency, so its chart draws no reading
-        // wherever it is drawn.
-        (None, "gpu_frequency_ghz", None) => None,
         (None, "memory_app_bytes", None) => bytes(memory.and_then(|memory| memory.app_bytes)),
         (None, "memory_wired_bytes", None) => bytes(memory.map(|memory| memory.wired_bytes)),
         (None, "memory_compressed_bytes", None) => {
@@ -593,15 +582,11 @@ fn second_value(reading: &Reading, second: &MachineSecond) -> Result<Option<f32>
             narrow(second.memory_rate(rate))
         }
         // The collector records neither, so their charts draw no reading wherever they are drawn.
-        (None, "pageout_bytes_per_second" | "memory_area_celsius", None) => None,
         (None, "network_rx_bps", None) => narrow(network.map(|traffic| traffic.received_bps)),
         (None, "network_tx_bps", None) => narrow(network.map(|traffic| traffic.sent_bps)),
         (None, key, None) if let Some(rate) = rate_named::<NetworkRate>(key) => {
             narrow(second.network_rate(rate))
         }
-        // No reading records traffic by App or the storage area's temperature, so their charts
-        // draw none wherever they are drawn.
-        (None, "network_apps_bytes_per_second" | "storage_area_celsius", None) => None,
         (Some("storage"), "read_bps", None) => narrow(second.disk_read_bps),
         (Some("storage"), "write_bps", None) => narrow(second.disk_written_bps),
         (Some("storage"), key, None) if let Some(rate) = rate_named::<StorageRate>(key) => {
@@ -639,9 +624,6 @@ fn second_value_power_and_cooling(
                 .and_then(|fans| fans.get(channel).copied().flatten()),
         ),
         ("thermal_pressure", None) => second.thermal_pressure.map(f32::from),
-        // The collector records no area's hottest sensor, so their chart draws no reading
-        // wherever it is drawn.
-        (key, None) if super::area_maximum_key(key) => None,
         _ => return Err(format!("The store holds no reading {key}")),
     };
 

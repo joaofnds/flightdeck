@@ -13,8 +13,8 @@ pub struct OverviewAppHistories {
 }
 
 impl OverviewAppHistories {
-    /// The Overview's history of `metric`. The Overview loads no GPU history, so its GPU slot
-    /// names the GPU page, which draws it.
+    /// The Overview's history of `metric`. Flightdeck records no GPU time per App, so the
+    /// Overview loads no GPU history.
     pub fn history(&self, metric: Metric) -> Option<&AppAttributionHistory> {
         match metric {
             Metric::Cpu => Some(self.cpu.as_ref()),
@@ -74,15 +74,7 @@ impl LiveDashboard {
             return self.live_chart(panel, cx).into_any_element();
         }
 
-        let reading = if id == NETWORK_APPS_ID {
-            "Not recorded per app".to_owned()
-        } else {
-            if id == Metric::Gpu.panel_id() {
-                "Drawn on the GPU page".to_owned()
-            } else {
-                self.overview_app_histories_unavailable(id)
-            }
-        };
+        let reading = self.overview_app_histories_unavailable(id);
         crate::live_chart_view::absent_chart(&AbsentChart { id, title }, reading)
             .debug_selector(move || format!("overview-app-history-unavailable:{id}"))
             .into_any_element()
@@ -104,19 +96,18 @@ impl LiveDashboard {
     }
 }
 
-/// The prototype's six histories in its order, each as the panel that draws it and the title
-/// it carries.
-pub(crate) const OVERVIEW_APP_HISTORY_SLOTS: usize = 6;
+/// The prototype's histories in its order, each as the panel that draws it and the title it
+/// carries. The prototype's Network and GPU histories are left out, since Flightdeck records
+/// neither per app.
+pub(crate) const OVERVIEW_APP_HISTORY_SLOTS: usize = 4;
 
 pub(crate) fn overview_app_history_slot(slot: usize) -> (&'static str, &'static str) {
     match slot {
         0 => (Metric::Cpu.panel_id(), Metric::Cpu.title()),
         1 => (crate::live_resident_history::PANEL_ID, "Memory by app"),
-        2 => (NETWORK_APPS_ID, "Network by app"),
-        3 => (Metric::Disk.panel_id(), "Disk by app"),
-        4 => (Metric::Gpu.panel_id(), "GPU by app"),
-        5 => (Metric::Power.panel_id(), "Energy by app"),
-        _ => unreachable!("Overview App history has six fixed resource slots"),
+        2 => (Metric::Disk.panel_id(), "Disk by app"),
+        3 => (Metric::Power.panel_id(), "Energy by app"),
+        _ => unreachable!("Overview App history has four fixed resource slots"),
     }
 }
 
@@ -128,6 +119,3 @@ pub(crate) fn overview_app_history_title(id: &str) -> Option<&'static str> {
         .find(|(slot, _)| *slot == id)
         .map(|(_, title)| title)
 }
-
-/// The collector does not record network traffic per app, so no panel carries this id.
-const NETWORK_APPS_ID: &str = "live-network-apps";

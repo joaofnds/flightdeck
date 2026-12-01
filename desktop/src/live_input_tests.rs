@@ -56,6 +56,8 @@ pub(crate) mod source_mode;
 mod store_view_hover;
 #[path = "live_summary_input_tests.rs"]
 mod summary;
+#[path = "live_unrecorded_input_tests.rs"]
+mod unrecorded;
 
 #[gpui::test]
 fn hovering_history_keeps_the_cursor_within_the_plot(cx: &mut TestAppContext) {

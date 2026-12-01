@@ -143,39 +143,26 @@ fn chart_cards_use_reference_padding_and_eight_pixel_column_gaps(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn overview_top_apps_are_a_three_by_two_grid_in_the_prototype_order(cx: &mut TestAppContext) {
-    // Goal: the Overview lists top apps as the prototype's six compact cards.
-    // Method: read the installed card bounds at the wide layout, then the uncaptured notices.
+fn overview_top_apps_are_a_two_by_two_grid_in_the_prototype_order(cx: &mut TestAppContext) {
+    // Goal: the Overview lists top apps as four compact cards, two to a row, in the
+    // prototype's order without the Network and GPU cards Flightdeck records no readings for.
+    // Method: read the installed card bounds at the wide layout, then their readings.
     let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.seed_overview_context();
 
     let cards = [
         "ranking-card:CPU",
         "ranking-card:Memory",
-        "ranking-card:Network",
         "ranking-card:Disk",
-        "ranking-card:GPU",
         "ranking-card:Energy",
     ]
     .map(|selector| harness.driver.chart_bounds(selector));
 
-    for row in cards.chunks(3) {
+    for row in cards.chunks(2) {
         assert_eq!(row[0].top(), row[1].top());
-        assert_eq!(row[1].top(), row[2].top());
         assert_eq!(row[1].left() - row[0].right(), px(12.0));
-        assert_eq!(row[2].left() - row[1].right(), px(12.0));
     }
-    assert_eq!(cards[3].top() - cards[0].bottom(), px(12.0));
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking-uncaptured:Network")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:GPU time:Current:25.0%")
-    );
+    assert_eq!(cards[2].top() - cards[0].bottom(), px(12.0));
     assert!(
         harness
             .driver
@@ -446,27 +433,6 @@ fn cpu_temperature_card_refuses_a_sibling_observations_sensor(cx: &mut TestAppCo
     harness
         .driver
         .seed_temperature_sensors(&["cpu_celsius"], [40.5, 61.5], SummaryOwner::Sibling);
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("overview-context:temperature:Unavailable")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn memory_temperature_card_reads_no_recorded_sensor(cx: &mut TestAppContext) {
-    // Goal: the Memory page's temperature card stays Unavailable, since the collector records
-    // no memory sensor, even when the selected second has the CPU and GPU sensors.
-    // Method: record both sensors at the selected second and look for the Memory card.
-    let mut harness = InputHarness::setup_route(cx, "memory");
-
-    harness.driver.seed_temperature_sensors(
-        &["cpu_celsius", "gpu_celsius"],
-        [40.5, 61.5],
-        SummaryOwner::Selected,
-    );
 
     assert!(
         harness

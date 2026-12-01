@@ -143,7 +143,6 @@ impl Metric {
             "cpu" => Some(Self::Cpu),
             "energy" => Some(Self::Power),
             "storage" => Some(Self::Disk),
-            "gpu" => Some(Self::Gpu),
             _ => None,
         }
     }

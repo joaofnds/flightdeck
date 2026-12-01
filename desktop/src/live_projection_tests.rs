@@ -103,7 +103,7 @@ fn sends_are_mirrored_without_negating_readouts_or_errors() {
         None,
     )
     .unwrap();
-    assert_eq!(panels.len(), 4);
+    assert_eq!(panels.len(), 3);
     assert_eq!(panels[0].unit, "MB/s");
     assert_eq!(panels[0].lines[0].values[1], Some(2.0));
     assert_eq!(panels[0].lines[1].values[1], Some(1.0));
@@ -163,7 +163,7 @@ fn memory_stacks_captured_categories_below_an_independent_installed_guide() {
     )
     .unwrap();
 
-    assert_eq!(memory.len(), 6);
+    assert_eq!(memory.len(), 5);
     assert_memory_composition(&memory[0]);
     assert_eq!(memory[2].lines[1].dashed, Some(true));
 }
@@ -274,8 +274,7 @@ fn energy_power_panels_preserve_independent_sources_and_missing_intervals() {
             "live-power-breakdown",
             "live-soc-temperature",
             "live-fans",
-            "live-thermal",
-            "live-area-maxima"
+            "live-thermal"
         ]
     );
     assert_eq!(energy[0].title, "System power");
@@ -534,21 +533,12 @@ fn history_projection_reads_decimal_stamps_and_partial_measurements() {
     let titles: Vec<&str> = apps.iter().map(|panel| panel.title.as_str()).collect();
     assert_eq!(
         titles,
-        [
-            "CPU",
-            "Resident memory",
-            "Network",
-            "Disk I/O",
-            "GPU time",
-            "Process power"
-        ]
+        ["CPU", "Resident memory", "Disk I/O", "Process power"]
     );
     assert_eq!(apps[0].lines[0].values, [None]);
     assert_eq!(apps[1].lines[0].values, [Some(0.5)]);
     assert_eq!(apps[2].lines[0].values, [None]);
-    assert_eq!(apps[3].lines[0].values, [None]);
-    assert_eq!(apps[4].lines[0].values, [None]);
-    assert_eq!(apps[5].lines[0].values, [Some(0.25)]);
+    assert_eq!(apps[3].lines[0].values, [Some(0.25)]);
 }
 
 #[test]
@@ -783,7 +773,7 @@ fn energy_exposes_temperature_and_channel_indexed_fan_history() {
     )
     .unwrap();
 
-    assert_eq!(energy.len(), 7);
+    assert_eq!(energy.len(), 6);
     let temperature = energy
         .iter()
         .find(|panel| panel.id == "live-soc-temperature")
@@ -864,31 +854,7 @@ fn storage_draws_disk_reads_in_the_prototypes_yellow() {
         "#fade2a"
     );
     assert_eq!(line_color(&storage, "live-storage-mean", "Read"), "#fade2a");
-    assert_eq!(
-        line_color(&storage, "live-storage-temperature", "Storage"),
-        "#fade2a"
-    );
     assert_eq!(line_color(&apps, "live-app-disk", "Disk I/O"), "#fade2a");
-}
-
-#[test]
-fn energy_draws_system_area_maxima_in_the_prototypes_colors() {
-    // Goal: the System area maxima chart colors its sensors as the prototype does.
-    // Method: project the Energy route and read each line's color back by name.
-    let energy = panels(
-        "energy",
-        &crate::live_store_fixtures::selection_of_json(&selection()),
-        None,
-    )
-    .unwrap();
-    let id = "live-area-maxima";
-
-    assert_eq!(line_color(&energy, id, "Source SoC group max"), "#5794f2");
-    assert_eq!(line_color(&energy, id, "Voltage regulators"), "#ff9830");
-    assert_eq!(line_color(&energy, id, "Display"), "#8ab8ff");
-    assert_eq!(line_color(&energy, id, "Board"), "#37872d");
-    assert_eq!(line_color(&energy, id, "Wireless"), "#ca95e5");
-    assert_eq!(line_color(&energy, id, "Ambient"), "#ccccdc");
 }
 
 #[test]
@@ -922,10 +888,6 @@ fn reference_lines_are_drawn_in_the_prototypes_text_color() {
     );
     assert_eq!(line_color(&memory, "live-memory", "Installed"), "#ccccdc");
     assert_eq!(line_color(&memory, "live-swap", "Allocated"), "#ccccdc");
-    assert_eq!(
-        line_color(&gpu, "live-gpu-frequency", "Frequency"),
-        "#ccccdc"
-    );
     assert_eq!(line_color(&gpu, "live-gpu-memory", "Allocated"), "#ccccdc");
 }
 
@@ -969,13 +931,11 @@ fn memory_exposes_mirrored_swap_flow_without_negating_quantities() {
     assert_eq!(swap.title, "Paging");
     assert_eq!(swap.unit, "MB/s");
     assert_eq!(swap.lines[0].name, "Read from swap");
-    assert_eq!(swap.lines[1].name, "Paged out");
-    assert_eq!(swap.lines[2].name, "Write to swap");
+    assert_eq!(swap.lines[1].name, "Write to swap");
     assert_eq!(swap.lines[0].values, [None, Some(1.0), None]);
-    assert_eq!(swap.lines[1].values, [None, None, None]);
-    assert_eq!(swap.lines[2].values, [None, Some(2.0), None]);
+    assert_eq!(swap.lines[1].values, [None, Some(2.0), None]);
     assert_eq!(swap.lines[0].negative, Some(false));
-    assert_eq!(swap.lines[2].negative, Some(true));
+    assert_eq!(swap.lines[1].negative, Some(true));
 }
 
 #[test]

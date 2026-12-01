@@ -15,6 +15,9 @@ const SIDEBAR_WIDTH: f32 = 164.0;
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;
+/// The narrowest the page title and its lines grow from before the controls beside them wrap
+/// below, so a long line wraps beside the controls on a wide page.
+const TITLE_WIDTH_MIN: f32 = 360.0;
 
 /// The prototype's subtitle under each page title.
 #[must_use]
@@ -22,12 +25,12 @@ pub fn route_subtitle(route: &str) -> &'static str {
     match route {
         "overview" => "System behavior, resource pressure and the apps behind it.",
         "cpu" => "Activity by cluster and core, frequency and scheduling demand.",
-        "apps" => "Follow an app across CPU, memory, I/O, GPU time and energy.",
-        "gpu" => "Busy time, frequency, memory and measured component power.",
+        "apps" => "Follow an app across CPU, memory, disk I/O and energy.",
+        "gpu" => "Busy time, memory and measured component power.",
         "memory" => "Separate memory quantity, pressure, compression and paging.",
         "energy" => "Whole-machine power, process energy, cooling and thermal state.",
         "storage" => "Throughput, operations and reported mean I/O time.",
-        "network" => "Machine traffic and the applications contributing to it.",
+        "network" => "Machine traffic, packets and errors.",
         "battery" => "Charge, power flow, health and cycle count.",
         "computer" => "Hardware and system information for this Mac.",
         "self" => "Recording integrity, collection cost and Flightdeck pipeline diagnostics.",
@@ -210,6 +213,8 @@ impl LiveDashboard {
                 .items_start()
                 .child(
                     div()
+                        .flex_grow(1.0)
+                        .flex_basis(px(TITLE_WIDTH_MIN))
                         .min_w_0()
                         .max_w_full()
                         .child(
@@ -225,7 +230,14 @@ impl LiveDashboard {
                                 .mt(px(3.0))
                                 .text_color(rgb(MUTED))
                                 .child(route_subtitle(route)),
-                        ),
+                        )
+                        .children(crate::live_unrecorded::unrecorded_line(route).map(|line| {
+                            div()
+                                .debug_selector(|| format!("unrecorded:{line}"))
+                                .mt(px(3.0))
+                                .text_color(rgb(MUTED))
+                                .child(line)
+                        })),
                 )
                 .child(self.header_controls(cx)),
         );

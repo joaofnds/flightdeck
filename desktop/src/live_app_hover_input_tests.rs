@@ -108,16 +108,14 @@ fn sub_watt_app_power_reads_in_milliwatts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_selected_app_reads_in_six_summary_cards(cx: &mut TestAppContext) {
-    // Goal: Apps opens on the prototype's six readings of the selected App.
+fn the_selected_app_reads_in_four_summary_cards(cx: &mut TestAppContext) {
+    // Goal: Apps opens on the prototype's readings of the selected App that Flightdeck records.
     // Method: accept the fixture App and find each card's label and reading in the frame.
     let mut harness = AppHoverHarness::setup(cx);
     for card in [
         "summary-card:CPU:87%",
         "summary-card:Resident memory:7 GiB",
-        "summary-card:Network:Unavailable",
         "summary-card:Disk I/O:Unavailable *",
-        "summary-card:GPU time:25%",
         "summary-card:Process power:9 W",
     ] {
         assert!(harness.driver.text_is_visible(card), "{card}");
@@ -127,9 +125,9 @@ fn the_selected_app_reads_in_six_summary_cards(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_selected_app_totals_read_as_the_prototypes_app_named_charts(cx: &mut TestAppContext) {
-    // Goal: the totals chart the selected App's CPU, resident memory, disk, GPU time and power
-    // under its name, one line each, and say why the prototype's network chart is missing.
-    // Method: accept the fixture App and read the installed totals panels and the note.
+    // Goal: the totals chart the selected App's CPU, resident memory, disk and power under its
+    // name, one line each.
+    // Method: accept the fixture App and read the installed totals panels.
     let mut harness = AppHoverHarness::setup(cx);
 
     harness
@@ -147,9 +145,7 @@ fn the_selected_app_totals_read_as_the_prototypes_app_named_charts(cx: &mut Test
                 [
                     "CPU · Example App",
                     "Resident memory · Example App",
-                    "Network · Example App",
                     "Disk I/O · Example App",
-                    "GPU time · Example App",
                     "Process power · Example App",
                 ]
             );
@@ -158,7 +154,7 @@ fn the_selected_app_totals_read_as_the_prototypes_app_named_charts(cx: &mut Test
                 assert_eq!(panel.lines[0].name, "Example App", "{}", panel.id);
             }
         });
-    assert!(harness.driver.text_is_visible("chart-card:live-app-gpu"));
+    assert!(harness.driver.text_is_visible("chart-card:live-app-power"));
     harness.teardown();
 }
 
@@ -701,7 +697,7 @@ impl AppHoverDriver {
         self.context.run_until_parked();
         self.context.simulate_event(gpui::ScrollWheelEvent {
             position: gpui::point(gpui::px(185.0), gpui::px(700.0)),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-700.0))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-500.0))),
             modifiers: Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
         });

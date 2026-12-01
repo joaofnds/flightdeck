@@ -1,0 +1,176 @@
+use gpui::TestAppContext;
+
+use super::InputHarness;
+
+/// What one page shows of the readings Flightdeck never records.
+struct UnrecordedPage {
+    route: &'static str,
+    /// The page's one line naming what it does not record.
+    line: &'static str,
+    /// The charts, cards and rows the page leaves out, by selector.
+    left_out: &'static [&'static str],
+    /// A recorded chart of the page, which still draws.
+    drawn: &'static str,
+}
+
+const OVERVIEW: UnrecordedPage = UnrecordedPage {
+    route: "overview",
+    line: "unrecorded:Not recorded: network traffic by app (Flightdeck does not read it per app \
+        yet), GPU time by app (macOS does not report it per app).",
+    left_out: &["ranking-card:Network", "ranking-card:GPU"],
+    drawn: "ranking-card:CPU",
+};
+
+const APPS: UnrecordedPage = UnrecordedPage {
+    route: "apps",
+    line: "unrecorded:Not recorded: network traffic by app or process (Flightdeck does not read \
+        it per process yet), GPU time by app or process (macOS does not report it per process), \
+        open files and sockets by process (Flightdeck does not read them per process yet).",
+    left_out: &["summary-label:Network", "summary-label:GPU time"],
+    drawn: "summary-label:CPU",
+};
+
+const GPU: UnrecordedPage = UnrecordedPage {
+    route: "gpu",
+    line: "unrecorded:Not recorded: GPU active frequency (Flightdeck does not read it yet), GPU \
+        time by app (macOS does not report it per app).",
+    left_out: &[
+        "chart-card:live-gpu-frequency",
+        "summary-label:Active frequency",
+        "attribution-row:live-gpu-apps",
+    ],
+    drawn: "chart-card:live-gpu-activity",
+};
+
+const NETWORK: UnrecordedPage = UnrecordedPage {
+    route: "network",
+    line: "unrecorded:Not recorded: network traffic by app (Flightdeck does not read it per app \
+        yet).",
+    left_out: &["attribution-row:live-network-apps", "Network by app"],
+    drawn: "chart-card:live-network-errors",
+};
+
+const MEMORY: UnrecordedPage = UnrecordedPage {
+    route: "memory",
+    line: "unrecorded:Not recorded: pages written out (Flightdeck does not read them in bytes \
+        yet), memory temperature (Flightdeck does not read it yet).",
+    left_out: &["chart-card:live-memory-temperature", "Memory temperature"],
+    drawn: "chart-card:live-swap-flow",
+};
+
+const STORAGE: UnrecordedPage = UnrecordedPage {
+    route: "storage",
+    line: "unrecorded:Not recorded: storage temperature (Flightdeck does not read it yet).",
+    left_out: &["chart-card:live-storage-temperature", "Storage temperature"],
+    drawn: "chart-card:live-storage-throughput",
+};
+
+const ENERGY: UnrecordedPage = UnrecordedPage {
+    route: "energy",
+    line: "unrecorded:Not recorded: the hottest sensor of each area (Flightdeck does not read \
+        them yet).",
+    left_out: &["chart-card:live-area-maxima"],
+    drawn: "chart-card:live-fans",
+};
+
+macro_rules! unrecorded_page_cases {
+    ($($names:ident, $page:expr;)*) => {
+        mod names_what_it_does_not_record {
+            use super::*;
+            $(
+                #[gpui::test]
+                fn $names(cx: &mut TestAppContext) {
+                    // Goal: the page says in one line which readings Flightdeck never records.
+                    // Method: open the page on an accepted second and look for the line.
+                    let mut harness = open_page(cx, &$page);
+
+                    assert!(harness.driver.reading_is_visible($page.line), "{}", $page.line);
+                    harness.teardown();
+                }
+            )*
+        }
+
+        mod draws_nothing_for_what_it_does_not_record {
+            use super::*;
+            $(
+                #[gpui::test]
+                fn $names(cx: &mut TestAppContext) {
+                    // Goal: no chart, card or row stands empty for a reading never recorded.
+                    // Method: open the page on an accepted second and look for each of them.
+                    let mut harness = open_page(cx, &$page);
+
+                    let shown: Vec<&str> = $page
+                        .left_out
+                        .iter()
+                        .copied()
+                        .filter(|selector| harness.driver.reading_is_visible(selector))
+                        .collect();
+                    assert_eq!(shown, Vec::<&str>::new());
+                    harness.teardown();
+                }
+            )*
+        }
+
+        mod draws_what_it_records {
+            use super::*;
+            $(
+                #[gpui::test]
+                fn $names(cx: &mut TestAppContext) {
+                    // Goal: leaving out what is never recorded leaves the recorded charts drawn.
+                    // Method: open the page on an accepted second and look for a recorded chart.
+                    let mut harness = open_page(cx, &$page);
+
+                    assert!(harness.driver.reading_is_visible($page.drawn), "{}", $page.drawn);
+                    harness.teardown();
+                }
+            )*
+        }
+    };
+}
+
+unrecorded_page_cases! {
+    the_overview_page, OVERVIEW;
+    the_apps_page, APPS;
+    the_gpu_page, GPU;
+    the_network_page, NETWORK;
+    the_memory_page, MEMORY;
+    the_storage_page, STORAGE;
+    the_energy_page, ENERGY;
+}
+
+#[gpui::test]
+fn the_paging_chart_draws_no_paged_out_line(cx: &mut TestAppContext) {
+    // Goal: the Paging chart draws only the lines Flightdeck records, without Paged out.
+    // Method: open the Memory page on an accepted second and read the chart's line names.
+    let harness = open_page(cx, &MEMORY);
+
+    let lines = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |dashboard, _| {
+            let paging = dashboard
+                .panels
+                .iter()
+                .find(|panel| panel.id == "live-swap-flow")
+                .expect("the Paging chart");
+            paging
+                .lines
+                .iter()
+                .map(|line| line.name.clone())
+                .collect::<Vec<_>>()
+        });
+
+    assert_eq!(lines, ["Read from swap", "Write to swap"]);
+    harness.teardown();
+}
+
+/// Opens `page` on an accepted second, tall enough that every row of the page is drawn.
+fn open_page(cx: &mut TestAppContext, page: &UnrecordedPage) -> InputHarness {
+    let harness = InputHarness::setup_route(cx, page.route);
+    harness
+        .driver
+        .context
+        .simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(6000.0)));
+    harness.driver.context.run_until_parked();
+    harness
+}

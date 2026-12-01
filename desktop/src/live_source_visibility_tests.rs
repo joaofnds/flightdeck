@@ -636,8 +636,9 @@ hover_wakes_a_resting_page_cases! {
         false;
     // Storage: the page ranks Apps, so the hover reads its second.
     a_hover_wakes_a_resting_storage_page_s_reader_and_letting_go_rests_it_again, "storage", true;
-    // GPU: the page ranks Apps, so the hover reads its second.
-    a_hover_wakes_a_resting_gpu_page_s_reader_and_letting_go_rests_it_again, "gpu", true;
+    // GPU: the page ranks no Apps, since Flightdeck records no GPU time by App, so the hover
+    // reads no second of its own.
+    a_hover_wakes_a_resting_gpu_page_s_reader_and_letting_go_rests_it_again, "gpu", false;
 }
 
 /// Asserts that a hover of a second the View lacks wakes the resting reader of the page `route`,

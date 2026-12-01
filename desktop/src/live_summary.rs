@@ -100,12 +100,6 @@ const LOAD: Specification = (
     "1 minute · running or waiting",
     TEXT,
 );
-const GPU_FREQUENCY: Specification = (
-    "Active frequency",
-    Reading::Uncaptured,
-    "Cycles / active time",
-    YELLOW,
-);
 const GPU_MEMORY: Specification = (
     "Memory in use",
     Reading::Quantity("gpu_memory_in_use_bytes", "GiB", 1_073_741_824.0),
@@ -249,7 +243,7 @@ fn cards_definitions(route: &str) -> &'static [Specification] {
             RECEIVE,
         ][..],
         "cpu" => &[CPU, PERFORMANCE, SUPER, LOAD][..],
-        "gpu" => &[GPU, GPU_FREQUENCY, GPU_MEMORY, GPU_PAGE_POWER][..],
+        "gpu" => &[GPU, GPU_MEMORY, GPU_PAGE_POWER][..],
         "memory" => &[PRESSURE, IN_USE, COMPRESSED, SWAP][..],
         "storage" => &[DISK_READ, DISK_WRITE, READ_OPERATIONS, WRITE_OPERATIONS][..],
         "battery" => &[CHARGE, CHARGING, FLOW, HEALTH][..],

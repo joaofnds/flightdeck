@@ -289,7 +289,7 @@ impl AppHoverDriver {
                 .iter()
                 .filter(|panel| panel.id.starts_with("live-process-groups-"))
                 .collect();
-            assert_eq!(panels.len(), 12);
+            assert_eq!(panels.len(), 8);
             for panel in panels {
                 assert_eq!(
                     dashboard.chart_accessibility_reading(panel).0,
@@ -319,8 +319,8 @@ impl AppHoverDriver {
 
 #[gpui::test]
 fn all_groups_stack_as_the_prototypes_areas(cx: &mut TestAppContext) {
-    // Goal: process group histories stack as filled areas, and disk and network keep their two
-    // directions apart as lines, as the prototype draws them.
+    // Goal: process group histories stack as filled areas, and disk keeps its two directions
+    // apart as lines, as the prototype draws them.
     // Method: deliver every group's history and read the installed panels' stacking and fill.
     let mut harness = AppHoverHarness::setup(cx);
     harness.driver.resize_process_history();
@@ -335,11 +335,9 @@ fn all_groups_stack_as_the_prototypes_areas(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|panel| panel.id.starts_with("live-process-groups-"))
                 .collect();
-            assert_eq!(panels.len(), 12);
+            assert_eq!(panels.len(), 8);
             for panel in panels {
-                if ["live-process-groups-disk", "live-process-groups-network"]
-                    .contains(&panel.id.as_str())
-                {
+                if panel.id == "live-process-groups-disk" {
                     assert_eq!(panel.stack, Some(false));
                     assert_eq!(panel.fill, Some(0.1));
                 } else {

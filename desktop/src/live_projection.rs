@@ -1321,13 +1321,7 @@ fn cpu_specifications(levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specificati
 
 /// The GPU page's machine charts, drawn from the worker's readings and the store's View.
 fn gpu_specifications() -> Vec<Specification> {
-    vec![
-        gpu_activity(),
-        gpu_frequency(),
-        gpu_power(),
-        gpu_memory(),
-        gpu_temperature(),
-    ]
+    vec![gpu_activity(), gpu_power(), gpu_memory(), gpu_temperature()]
 }
 
 fn gpu_activity() -> Specification {
@@ -1339,24 +1333,9 @@ fn gpu_activity() -> Specification {
     )
 }
 
-pub const GPU_FREQUENCY_ID: &str = "live-gpu-frequency";
 pub const GPU_TEMPERATURE_ID: &str = "live-gpu-temperature";
 /// The summary key of the GPU sensor the collector records.
 pub const GPU_TEMPERATURE_KEY: &str = "gpu_celsius";
-
-/// The clock the GPU ran at while active. The collector does not record it, so the chart has
-/// the prototype's panel and no readings.
-fn gpu_frequency() -> Specification {
-    let mut specification = specification(
-        GPU_FREQUENCY_ID,
-        "GPU active frequency",
-        "GHz",
-        vec![reading("gpu_frequency_ghz", "Frequency", "#ccccdc", 1.0)],
-    );
-    specification.help = "The GPU's cycles divided by its active time. This collector does \
-        not record it yet, so no readings are shown.";
-    specification
-}
 
 /// The one GPU sensor the collector reads each tick.
 fn gpu_temperature() -> Specification {
@@ -1403,7 +1382,6 @@ fn energy_specifications(fan_channel_count: usize) -> Result<Vec<Specification>,
         soc_temperature(),
         fan_specification(fan_channel_count)?,
         thermal_state(),
-        area_maxima(),
     ])
 }
 
@@ -1422,7 +1400,6 @@ fn soc_temperature() -> Specification {
 
 pub const THERMAL_STATE_ID: &str = "live-thermal";
 pub const FANS_ID: &str = "live-fans";
-pub const AREA_MAXIMA_ID: &str = "live-area-maxima";
 
 fn thermal_state() -> Specification {
     specification(
@@ -1431,36 +1408,6 @@ fn thermal_state() -> Specification {
         "",
         vec![reading("thermal_pressure", "Thermal state", "#73bf69", 1.0)],
     )
-}
-
-/// The hottest sensor of each area, which the collector does not record yet.
-fn area_maxima() -> Specification {
-    let readings = AREA_MAXIMA
-        .iter()
-        .map(|&(key, name, color)| reading(key, name, color, 1.0))
-        .collect();
-    let mut specification = specification(AREA_MAXIMA_ID, "System area maxima", "°C", readings);
-    specification.maximum = Some(125.0);
-    specification.fill = 0.0;
-    specification.help = "The hottest measured sensor in each area of the system. This \
-        collector does not record them yet, so no readings are shown.";
-    specification
-}
-
-/// The key, name and color of each line of the area maxima chart, one for each area's hottest
-/// sensor.
-const AREA_MAXIMA: [(&str, &str, &str); 6] = [
-    ("soc_max_celsius", "Source SoC group max", "#5794f2"),
-    ("voltage_regulator_celsius", "Voltage regulators", "#ff9830"),
-    ("display_celsius", "Display", "#8ab8ff"),
-    ("board_celsius", "Board", "#37872d"),
-    ("wireless_celsius", "Wireless", "#ca95e5"),
-    ("ambient_celsius", "Ambient", "#ccccdc"),
-];
-
-/// Whether `key` names a line of the area maxima chart.
-fn area_maximum_key(key: &str) -> bool {
-    AREA_MAXIMA.iter().any(|&(area, _name, _color)| area == key)
 }
 
 fn power_breakdown() -> Specification {
@@ -1750,45 +1697,12 @@ fn memory_specifications() -> Vec<Specification> {
         memory_swap(),
         memory_swap_flow(),
         memory_paging(),
-        memory_temperature(),
     ]
 }
 
-pub const STORAGE_TEMPERATURE_ID: &str = "live-storage-temperature";
-
 /// The Storage page's machine charts, drawn from the worker's readings and the store's View.
 fn storage_specifications() -> Vec<Specification> {
-    let mut specifications = resource_projection::storage();
-    specifications.push(storage_temperature());
-    specifications
-}
-
-fn storage_temperature() -> Specification {
-    let mut specification = specification(
-        STORAGE_TEMPERATURE_ID,
-        "Storage area maximum",
-        "°C",
-        vec![reading("storage_area_celsius", "Storage", "#fade2a", 1.0)],
-    );
-    specification.maximum = Some(80.0);
-    specification.help = "The hottest measured sensor in the storage area. This collector does \
-        not record it yet, so no readings are shown.";
-    specification
-}
-
-pub const MEMORY_TEMPERATURE_ID: &str = "live-memory-temperature";
-
-fn memory_temperature() -> Specification {
-    let mut specification = specification(
-        MEMORY_TEMPERATURE_ID,
-        "Memory area maximum",
-        "°C",
-        vec![reading("memory_area_celsius", "Memory", "#73bf69", 1.0)],
-    );
-    specification.maximum = Some(125.0);
-    specification.help = "The hottest measured sensor in the memory area. This collector does \
-        not record it yet, so no readings are shown.";
-    specification
+    resource_projection::storage()
 }
 
 fn memory_pressure() -> Specification {
@@ -1867,38 +1781,12 @@ fn memory_swap_flow() -> Specification {
                 "#b877d9",
                 1_000_000.0,
             ),
-            reading(
-                "pageout_bytes_per_second",
-                "Paged out",
-                "#73bf69",
-                1_000_000.0,
-            ),
             swap_out,
         ],
     );
     specification.help = "Bytes read from and written to swap on disk each second. \
         The collector does not record pages written out in bytes, so that line is unavailable.";
 
-    specification
-}
-
-/// Network traffic by App, which the collector does not record per process.
-pub const NETWORK_APPS_ID: &str = "live-network-apps";
-
-fn network_apps() -> Specification {
-    let mut specification = specification(
-        NETWORK_APPS_ID,
-        "Network by app",
-        "MB/s",
-        vec![reading(
-            "network_apps_bytes_per_second",
-            "All traffic",
-            "#ccccdc",
-            1_000_000.0,
-        )],
-    );
-    specification.help = "Traffic each App's processes moved over external interfaces. This \
-        collector does not record it per process, so no readings are shown.";
     specification
 }
 
@@ -1935,7 +1823,6 @@ fn network() -> Vec<Specification> {
                 ),
             ],
         ),
-        network_apps(),
     ]
 }
 
@@ -2026,8 +1913,8 @@ const APP_DISK_HELP: &str = "Process-attributed read and write rates for each se
     observation interval. Unavailable intervals remain gaps. These are separate from \
     device-driver throughput.";
 
-/// The selected App's totals in the prototype's order and colors. The collector records no
-/// network bytes per process, so the prototype's Network chart has no source and is left out.
+/// The selected App's totals in the prototype's order and colors. The prototype's Network and
+/// GPU time charts are left out, since Flightdeck records neither per process.
 fn app_specifications() -> Vec<Specification> {
     let mut disk = specification(
         "live-app-disk",
@@ -2036,22 +1923,6 @@ fn app_specifications() -> Vec<Specification> {
         vec![reading("disk_io_bps", "Disk I/O", "#fade2a", 1_000_000.0)],
     );
     disk.help = APP_DISK_HELP;
-    let mut gpu = specification(
-        "live-app-gpu",
-        "GPU time",
-        "%",
-        vec![reading("gpu_percent", "GPU time", "#b877d9", 1.0)],
-    );
-    gpu.help = "The App's GPU time as a share of each interval, from the GPU driver's own \
-        count. An interval without a GPU reading, or an App with no GPU client, remains a gap.";
-    let mut network = specification(
-        "live-app-network",
-        "Network",
-        "MB/s",
-        vec![reading("network_bps", "Network", "#00ffff", 1_000_000.0)],
-    );
-    network.help = "The App's network bytes per second. This collector does not record network \
-        bytes per process, so no readings are shown.";
     vec![
         specification(
             "live-app-cpu",
@@ -2070,9 +1941,7 @@ fn app_specifications() -> Vec<Specification> {
                 GIBIBYTE,
             )],
         ),
-        network,
         disk,
-        gpu,
         specification(
             "live-app-power",
             "Process power",

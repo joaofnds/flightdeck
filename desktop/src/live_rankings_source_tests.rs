@@ -45,18 +45,15 @@ fn real_saved_cpu_rankings_reach_later_pages_at_the_exact_sibling() {
 }
 
 #[test]
-fn real_saved_gpu_rankings_reach_later_pages_at_the_exact_sibling() {
-    // Read the actual GPU route from 600 sealed Apps after its source ring retires.
+fn the_gpu_page_reads_no_app_rankings() {
+    // Goal: the GPU page, which shows no App ranking since Flightdeck records no GPU time by
+    // App, reads none. Method: read the GPU route at a second whose saved Apps are ranked.
     let recording = SealedRecording::with_ranked_apps();
     let request = exact_ranked_request("gpu");
 
     let snapshot = recording.read(request).unwrap();
 
-    let rankings = assert_exact_ranked_snapshot(&snapshot);
-    assert!(matches!(
-        rankings.metrics[4].metric,
-        crate::live_rankings::Metric::Gpu
-    ));
+    assert!(snapshot.rankings.is_none());
 }
 
 #[test]

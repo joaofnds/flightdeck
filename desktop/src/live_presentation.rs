@@ -98,19 +98,15 @@ impl LiveDashboard {
     }
 }
 
-const TEMPERATURE_HELP: &str = "The hottest measured sensor in this part of the machine. \
-    This collector does not record it yet, so no reading is shown.";
-
 const SENSOR_HELP: &str = "The sensor's temperature at the selected second, as the collector \
     read it from the SMC. A second without a reading shows Unavailable.";
 
 impl LiveDashboard {
-    /// The Energy page's cooling charts: fan speed beside the thermal state, then the area
-    /// maxima beside the readings at the selected time. The prototype leaves no gap between
-    /// the two grids.
+    /// The Energy page's cooling charts: fan speed beside the thermal state, then the fans'
+    /// readings at the selected time. The prototype leaves no gap between the two grids.
     pub fn energy_cooling(
         &self,
-        panels: &[&Option<std::rc::Rc<crate::data::Panel>>; 3],
+        panels: &[&Option<std::rc::Rc<crate::data::Panel>>; 2],
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let summary = self.shown_summary();
@@ -129,12 +125,6 @@ impl LiveDashboard {
             div().flex().min_w_0().children(chart)
         };
         let readings = vec![
-            ("soc-max", "Source SoC group max", "Unavailable".into()),
-            ("regulators", "Voltage regulators", "Unavailable".into()),
-            ("display", "Display", "Unavailable".into()),
-            ("board", "Board", "Unavailable".into()),
-            ("wireless", "Wireless", "Unavailable".into()),
-            ("ambient", "Ambient", "Unavailable".into()),
             (
                 "fan0",
                 "Fan channel 0",
@@ -163,7 +153,6 @@ impl LiveDashboard {
                     .grid()
                     .grid_cols(columns)
                     .gap(px(8.0))
-                    .child(cell(panels[2], cx))
                     .child(quantity_panel(
                         "area-readings",
                         "At the selected time",
@@ -175,27 +164,20 @@ impl LiveDashboard {
     }
 
     /// The prototype's temperature row: the component's chart beside a card with its sensor
-    /// at the selected time, read from the summary key `recorded` where the collector records
-    /// one.
+    /// at the selected time, read from the summary key `recorded`.
     pub fn temperature(
         &self,
-        recorded: Option<&'static str>,
+        recorded: &'static str,
         label: &'static str,
         panel: Option<&std::rc::Rc<crate::data::Panel>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let (help, reading) = match recorded {
-            Some(key) => {
-                let summary = self.shown_summary();
-                let reading = hardware_reading(&summary, key, " °C", 1);
-                (SENSOR_HELP, self.shown_reading(reading))
-            }
-            None => (TEMPERATURE_HELP, "Unavailable".into()),
-        };
+        let summary = self.shown_summary();
+        let reading = self.shown_reading(hardware_reading(&summary, recorded, " °C", 1));
         let details = quantity_panel(
             "temperature-now",
             "At the selected time",
-            help,
+            SENSOR_HELP,
             vec![("temperature", label, reading)],
         );
 
@@ -217,8 +199,7 @@ impl LiveDashboard {
     }
 }
 
-const AREA_HELP: &str = "The hottest measured sensor of each area and each fan channel's speed \
-    at the selected second. Of these the collector records only the fans so far.";
+const AREA_HELP: &str = "Each fan channel's speed at the selected second.";
 
 const BATTERY_HELP: &str = "Health compares the full-charge capacity with the design \
     capacity. The adapter rating is the charger's limit, not a measurement of the power drawn.";

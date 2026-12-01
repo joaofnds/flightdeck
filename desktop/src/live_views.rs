@@ -101,7 +101,6 @@ impl LiveDashboard {
             | Row::BatteryState(_)
             | Row::Temperature { .. }
             | Row::AppAttribution(_, _)
-            | Row::NetworkApps(_)
             | Row::CPUTop(_) => (4.0, 4.0),
             Row::OverviewRankings(_) => (6.0, 6.0),
             Row::Heading(_) => (16.0, 8.0),
@@ -165,16 +164,15 @@ impl LiveDashboard {
                 label,
                 panel,
                 ..
-            } => self.temperature(*recorded, label, panel.as_ref(), cx),
+            } => self.temperature(recorded, label, panel.as_ref(), cx),
             Row::OverviewRankings(slots) => {
-                self.overview_rankings(slots, self.reading_chart_columns(), cx)
+                self.overview_rankings(slots, self.overview_ranking_columns(), cx)
             }
             Row::OverviewAppHistories(slots) => self.overview_app_histories(slots, cx),
             Row::OverviewAnalysis(panel) => self.overview_analysis(panel.as_ref(), cx),
             Row::MemoryAttribution(panel) => self.memory_attribution(panel.as_ref(), cx),
             Row::MemoryQuantities => self.memory_quantities().into_any_element(),
             Row::AppAttribution(metric, panel) => self.app_attribution(*metric, panel.as_ref(), cx),
-            Row::NetworkApps(panel) => self.network_apps(panel.as_ref(), cx),
             Row::AppSelector => self.app_selector(cx).into_any_element(),
             Row::ProcessGroupBar => self.process_group_bar(cx).into_any_element(),
             Row::ProcessGroupingAbout => self.process_grouping_about().into_any_element(),
@@ -190,11 +188,7 @@ impl LiveDashboard {
             Row::Charts { panels, columns } | Row::ContextCharts { panels, columns } => {
                 self.row_content_charts(panels, *columns, cx)
             }
-            Row::EnergyCooling {
-                fans,
-                thermal,
-                maxima,
-            } => self.energy_cooling(&[fans, thermal, maxima], cx),
+            Row::EnergyCooling { fans, thermal } => self.energy_cooling(&[fans, thermal], cx),
             Row::Heading(title) => heading(title).into_any_element(),
             Row::Disclosure(section) => self.disclosure(*section, cx).into_any_element(),
             Row::Hardware => self.live_hardware().into_any_element(),
@@ -475,27 +469,4 @@ fn details_frame(frame: Frame, content: AnyElement) -> AnyElement {
         .when(frame.bottom, |panel| panel.border_b_1().rounded_b(px(12.0)))
         .child(content)
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::live_app_attribution_history::Metric;
-
-    #[test]
-    fn a_heading_sits_as_far_below_an_app_chart_row_as_below_the_network_apps_row() {
-        // Goal: the prototype puts a section heading the same distance below every row of App
-        // charts, so the Storage page's Disk I/O by app has the room Network by app has.
-        // Method: add the padding below each row to the room above a heading.
-        let heading = Row::Heading("Storage temperature".into());
-
-        let below =
-            |row: &Row| LiveDashboard::row_padding(row).1 + LiveDashboard::row_padding(&heading).0;
-
-        assert!(
-            (below(&Row::AppAttribution(Metric::Disk, None)) - below(&Row::NetworkApps(None)))
-                .abs()
-                < f32::EPSILON
-        );
-    }
 }

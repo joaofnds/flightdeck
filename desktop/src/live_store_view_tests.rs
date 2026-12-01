@@ -17,7 +17,7 @@ use crate::live_hover::{Origin, Preview, Target};
 use crate::live_overview_app_histories::OverviewAppHistories;
 use crate::live_resident_history::ResidentHistory;
 use crate::live_source::{Update, Worker};
-use crate::live_store_app_fixtures::{apps_at, apps_with_disk_at, apps_with_gpu_at};
+use crate::live_store_app_fixtures::{apps_at, apps_with_disk_at};
 use crate::live_store_fixtures::overview_panels;
 use crate::live_store_fixtures::{
     battery_reading, fan_rpm, gpu_watts, levels, levels_named, network_rates, reading_at,
@@ -1143,10 +1143,6 @@ ranks_the_apps_of_the_views_newest_second_cases! {
     a_rested_storage_page_ranks_the_apps_of_the_views_newest_second, STORAGE,
         |second| apps_with_disk_at(second, &[("Brave Browser", 1_000_000, 6_000_000)]),
         crate::live_rankings::Metric::Disk, 6_000_000;
-    // GPU: one App that spent 0.4 seconds of GPU time leads its GPU ranking.
-    a_rested_gpu_page_ranks_the_apps_of_the_views_newest_second, GPU,
-        |second| apps_with_gpu_at(second, &[("Brave Browser", 1_000_000, 400_000_000)]),
-        crate::live_rankings::Metric::Gpu, 400_000_000;
 }
 
 /// Asserts that `page`, its reader resting, ranks by `metric` the Apps of a newer View whose
@@ -1397,7 +1393,7 @@ fn a_rested_gpu_page_reads_its_cards_of_a_refused_second_as_its_record_holds_the
     // unavailable, since no reading of that second holds them. Method: rest the GPU page over a
     // refused second the worker read, then the page's cards against the cards of a summary
     // holding only the record's GPU activity, in the order the page's card list holds them:
-    // activity, frequency, memory in use and power.
+    // activity, memory in use and power.
     let (dashboard, refused) = rested_over_a_refused_second("gpu");
 
     let cards = texts(&summary::cards_of_summary(
@@ -1409,14 +1405,11 @@ fn a_rested_gpu_page_reads_its_cards_of_a_refused_second_as_its_record_holds_the
     assert!(refused.gpu_active_percent.is_some());
     assert_eq!(cards, texts(&summary::cards_of_summary("gpu", &record)));
     let labels: Vec<&str> = cards.iter().map(|card| card.0.as_str()).collect();
-    assert_eq!(
-        labels,
-        ["GPU", "Active frequency", "Memory in use", "GPU power"]
-    );
+    assert_eq!(labels, ["GPU", "Memory in use", "GPU power"]);
     let readings: Vec<&str> = cards.iter().map(|card| card.1.as_str()).collect();
     assert_ne!(readings[0], "Unavailable", "{cards:?}");
+    assert_eq!(readings[1], "Unavailable", "{cards:?}");
     assert_eq!(readings[2], "Unavailable", "{cards:?}");
-    assert_eq!(readings[3], "Unavailable", "{cards:?}");
 }
 
 #[test]
@@ -2010,17 +2003,6 @@ mod when_the_page_has_a_chart_by_app {
     }
 
     #[test]
-    fn the_gpu_page_draws_its_chart_by_app_from_the_view() {
-        // Goal: the GPU page draws its chart by App from the store's View, which adds up GPU
-        // time in its stretches too. Method: as for the CPU page.
-        let view = Arc::new(charted_view());
-
-        let drawn = drawn_on_page("gpu", &view);
-
-        assert_eq!(drawn, expected_on_page(&view, Metric::Gpu.panel_id()));
-    }
-
-    #[test]
     fn the_memory_page_draws_its_chart_by_app_from_the_view() {
         // Goal: the Memory page draws its chart of resident memory by App from the store's
         // View. Method: as for the CPU page.
@@ -2030,23 +2012,6 @@ mod when_the_page_has_a_chart_by_app {
 
         let expected = expected_on_page(&view, crate::live_resident_history::PANEL_ID);
         assert_eq!(drawn, expected);
-    }
-
-    #[test]
-    fn a_page_opened_from_another_draws_its_chart_by_app_from_the_same_view() {
-        // Goal: a page opened from another page draws its chart by App from the View that page
-        // drew, before the store hands over a newer one. Method: the CPU page takes a View,
-        // then the GPU page opens and the worker reads it.
-        let view = Arc::new(charted_view());
-        let trends = [reading_at(9_999, 0), reading_at(10_000, 0)];
-        let mut dashboard = dashboard_on("cpu", &trends);
-        assert!(dashboard.take_view(Arc::clone(&view)));
-
-        dashboard.switch_route("gpu");
-        dashboard.accept(readings(&trends));
-
-        let expected = expected_on_page(&view, Metric::Gpu.panel_id());
-        assert_eq!(by_app(&dashboard.panels), expected);
     }
 
     #[test]
@@ -2172,7 +2137,7 @@ mod when_the_page_has_a_chart_by_app {
         the_storage_page_keeps_only_the_history_by_app_it_draws, "storage", [
             Metric::Disk.panel_id()
         ];
-        the_gpu_page_keeps_only_the_history_by_app_it_draws, "gpu", [Metric::Gpu.panel_id()];
+        the_gpu_page_keeps_no_history_by_app, "gpu", [];
         the_cpu_page_keeps_only_the_history_by_app_it_draws, "cpu", [Metric::Cpu.panel_id()];
         the_energy_page_keeps_only_the_history_by_app_it_draws, "energy", [
             Metric::Power.panel_id()
@@ -2204,19 +2169,7 @@ mod when_the_page_has_a_chart_by_app {
         the_overview_page_keeps_no_gpu_history_of_the_view, "overview";
         the_memory_page_keeps_no_gpu_history_of_the_view, "memory";
         the_storage_page_keeps_no_gpu_history_of_the_view, "storage";
-    }
-
-    #[test]
-    fn the_gpu_page_keeps_the_gpu_history_its_chart_by_app_draws() {
-        // Goal: the GPU page keeps the history of GPU time its chart by App draws, so its next
-        // View takes the points both Views hold from it. Method: the page with the worker's
-        // readings takes a View that holds an App in each second.
-        let trends = [reading_at(9_999, 0), reading_at(10_000, 0)];
-        let mut dashboard = dashboard_on("gpu", &trends);
-
-        assert!(dashboard.take_view(Arc::new(charted_view())));
-
-        assert!(dashboard.store_panels.histories.gpu.is_some());
+        the_gpu_page_keeps_no_gpu_history_of_the_view, "gpu";
     }
 
     #[test]
@@ -2421,8 +2374,6 @@ mod when_the_page_has_a_chart_by_app {
                 Metric::Power.panel_id();
             the_memory_page_draws_the_chart_a_reading_left_to_a_hidden_window, "memory",
                 crate::live_resident_history::PANEL_ID;
-            the_gpu_page_draws_the_chart_a_reading_left_to_a_hidden_window, "gpu",
-                Metric::Gpu.panel_id();
             the_storage_page_draws_the_chart_a_reading_left_to_a_hidden_window, "storage",
                 Metric::Disk.panel_id();
         }

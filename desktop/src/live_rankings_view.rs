@@ -8,15 +8,6 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Target;
 use crate::live_source::{AppKey, identity_validate};
 
-/// One card of the Overview's top-app grid, in the prototype's order.
-#[derive(Clone, Copy)]
-enum OverviewSlot {
-    /// A recorded measure, by its index among the rankings' metrics.
-    Ranked(usize),
-    /// A measure the collector does not record per app.
-    Uncaptured(&'static str, &'static str),
-}
-
 /// The title a ranking card carries. Beside an App chart the prototype calls the card Top apps
 /// and names the chart's unit, while on the Overview it names the measure.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,17 +16,10 @@ enum RankingHeading {
     TopApps,
 }
 
-const OVERVIEW_SLOTS: [OverviewSlot; 6] = [
-    OverviewSlot::Ranked(0),
-    OverviewSlot::Ranked(1),
-    OverviewSlot::Uncaptured(
-        "Network",
-        "Per-app network traffic is not recorded by this collector, so no app is ranked.",
-    ),
-    OverviewSlot::Ranked(3),
-    OverviewSlot::Ranked(4),
-    OverviewSlot::Ranked(2),
-];
+/// The Overview's top-app cards in the prototype's order, each by its index among the rankings'
+/// metrics. The prototype's Network and GPU cards are left out, since Flightdeck records neither
+/// per app.
+const OVERVIEW_SLOTS: [usize; 4] = [0, 1, 3, 2];
 
 /// The measures a ranking card shows, by index, in the order the viewer ranks them.
 const RANKED_METRICS: [Metric; 5] = [
@@ -99,12 +83,7 @@ impl LiveDashboard {
             .gap(px(12.0))
             .children(slots.iter().take(3).map(|slot| {
                 assert!(*slot < OVERVIEW_SLOT_COUNT);
-                match OVERVIEW_SLOTS[*slot] {
-                    OverviewSlot::Ranked(index) => {
-                        self.app_ranking(index, RankingHeading::Measure, cx)
-                    }
-                    OverviewSlot::Uncaptured(title, help) => uncaptured_ranking(title, help),
-                }
+                self.app_ranking(OVERVIEW_SLOTS[*slot], RankingHeading::Measure, cx)
             }))
             .children((slots.len()..columns).map(|_| div().flex_1().min_w_0()))
             .into_any_element()
@@ -355,22 +334,6 @@ fn ranking_card(name: &'static str) -> gpui::Div {
         .bg(rgb(PANEL))
 }
 
-/// The Network page's ranking, which has no Apps to list because the collector records no
-/// traffic per process.
-pub(crate) fn network_ranking() -> AnyElement {
-    ranking_card("Network")
-        .child(top_apps_title("ranking-heading:Network".into(), "MB/s"))
-        .child(
-            div()
-                .debug_selector(|| "ranking-uncaptured:Network".into())
-                .py(px(8.0))
-                .text_size(px(12.0))
-                .text_color(rgb(MUTED))
-                .child("Not recorded per app"),
-        )
-        .into_any_element()
-}
-
 fn ranking_title(metric: Metric, heading: RankingHeading) -> gpui::Div {
     if heading == RankingHeading::Measure {
         return ranking_heading(metric, metric_help(metric).into());
@@ -448,25 +411,6 @@ fn ranking_heading_text(
                 .aria_description(description)
                 .tooltip(move |_, cx| cx.new(|_| ChartHelp(help.clone())).into()),
         )
-}
-
-fn uncaptured_ranking(name: &'static str, help: &'static str) -> AnyElement {
-    ranking_card(name)
-        .child(ranking_heading_text(
-            name,
-            format!("ranking-help:{name}"),
-            format!("About {name} App rankings"),
-            help.into(),
-        ))
-        .child(
-            div()
-                .debug_selector(move || format!("ranking-uncaptured:{name}"))
-                .py(px(8.0))
-                .text_size(px(12.0))
-                .text_color(rgb(MUTED))
-                .child("Not recorded per app"),
-        )
-        .into_any_element()
 }
 
 /// The name the prototype gives each ranked measure.

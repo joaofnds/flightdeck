@@ -254,7 +254,7 @@ fn disk_rankings(snapshot: &Snapshot) -> Rankings {
 }
 
 #[gpui::test]
-fn disk_attribution_precedes_temperature_and_keeps_the_responsive_ranking_pair(
+fn disk_attribution_follows_the_machine_charts_and_keeps_the_responsive_ranking_pair(
     cx: &mut TestAppContext,
 ) {
     // Read installed cards and physical-device sections across the exact shared breakpoint.
@@ -496,9 +496,7 @@ impl InputDriver {
         let row = self.chart_bounds("attribution-row:live-disk-apps");
         let history = self.chart_bounds("chart-card:live-disk-apps");
         let ranking = self.chart_bounds("attribution-ranking:live-disk-apps");
-        let temperature = self.chart_bounds("chart-card:live-storage-temperature");
         assert!(machine.bottom() < row.top());
-        assert!(row.bottom() < temperature.top());
         if narrow {
             assert_eq!(ranking.top() - history.bottom(), px(8.0));
         } else {

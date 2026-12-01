@@ -3,7 +3,7 @@ use gpui::{Bounds, Pixels, Point, px};
 
 struct AppsGridBounds {
     named: [Bounds<Pixels>; 8],
-    app: [Bounds<Pixels>; 6],
+    app: [Bounds<Pixels>; 4],
     executable: Option<Bounds<Pixels>>,
     totals: Bounds<Pixels>,
 }
@@ -354,9 +354,7 @@ impl AppHoverDriver {
             app: [
                 "chart-card:live-app-cpu",
                 "chart-card:live-app-resident",
-                "chart-card:live-app-network",
                 "chart-card:live-app-disk",
-                "chart-card:live-app-gpu",
                 "chart-card:live-app-power",
             ]
             .map(|id| self.context.debug_bounds(id).unwrap()),

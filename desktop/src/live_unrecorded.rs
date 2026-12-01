@@ -1,0 +1,82 @@
+//! The readings a page would show that Flightdeck never records, so the page draws no chart or
+//! card for them and names them, with why, in one line under its title.
+
+/// The line under the title of `route`'s page naming each reading it leaves out, or `None` where
+/// the page records everything it shows.
+#[must_use]
+pub fn unrecorded_line(route: &str) -> Option<String> {
+    let readings = unrecorded_readings(route);
+    if readings.is_empty() {
+        return None;
+    }
+
+    let named: Vec<String> = readings
+        .iter()
+        .map(|reading| format!("{} ({})", reading.name, reading.reason))
+        .collect();
+    Some(format!("Not recorded: {}.", named.join(", ")))
+}
+
+/// A reading Flightdeck never records, as the page names it, and why it does not.
+struct Unrecorded {
+    name: &'static str,
+    reason: &'static str,
+}
+
+const GPU_FREQUENCY: Unrecorded = Unrecorded {
+    name: "GPU active frequency",
+    reason: "Flightdeck does not read it yet",
+};
+const GPU_TIME_BY_APP: Unrecorded = Unrecorded {
+    name: "GPU time by app",
+    reason: "macOS does not report it per app",
+};
+const NETWORK_BY_APP: Unrecorded = Unrecorded {
+    name: "network traffic by app",
+    reason: "Flightdeck does not read it per app yet",
+};
+const NETWORK_BY_PROCESS: Unrecorded = Unrecorded {
+    name: "network traffic by app or process",
+    reason: "Flightdeck does not read it per process yet",
+};
+const GPU_TIME_BY_PROCESS: Unrecorded = Unrecorded {
+    name: "GPU time by app or process",
+    reason: "macOS does not report it per process",
+};
+const FILES_AND_SOCKETS_BY_PROCESS: Unrecorded = Unrecorded {
+    name: "open files and sockets by process",
+    reason: "Flightdeck does not read them per process yet",
+};
+const PAGES_WRITTEN_OUT: Unrecorded = Unrecorded {
+    name: "pages written out",
+    reason: "Flightdeck does not read them in bytes yet",
+};
+const MEMORY_TEMPERATURE: Unrecorded = Unrecorded {
+    name: "memory temperature",
+    reason: "Flightdeck does not read it yet",
+};
+const STORAGE_TEMPERATURE: Unrecorded = Unrecorded {
+    name: "storage temperature",
+    reason: "Flightdeck does not read it yet",
+};
+const AREA_TEMPERATURES: Unrecorded = Unrecorded {
+    name: "the hottest sensor of each area",
+    reason: "Flightdeck does not read them yet",
+};
+
+fn unrecorded_readings(route: &str) -> &'static [Unrecorded] {
+    match route {
+        "overview" => &[NETWORK_BY_APP, GPU_TIME_BY_APP],
+        "apps" => &[
+            NETWORK_BY_PROCESS,
+            GPU_TIME_BY_PROCESS,
+            FILES_AND_SOCKETS_BY_PROCESS,
+        ],
+        "gpu" => &[GPU_FREQUENCY, GPU_TIME_BY_APP],
+        "network" => &[NETWORK_BY_APP],
+        "memory" => &[PAGES_WRITTEN_OUT, MEMORY_TEMPERATURE],
+        "storage" => &[STORAGE_TEMPERATURE],
+        "energy" => &[AREA_TEMPERATURES],
+        _ => &[],
+    }
+}

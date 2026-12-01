@@ -69,11 +69,6 @@ impl LiveDashboard {
             "cpu" => self.reading_rows_cpu_sections(&mut rows),
             "memory" => self.reading_rows_memory_sections(&mut rows),
             "storage" => self.reading_rows_storage(&mut rows),
-            "network" => {
-                rows.push(Row::Heading("Network by app".into()));
-                let panel = self.named_panels(&[crate::live_projection::NETWORK_APPS_ID]);
-                rows.push(Row::NetworkApps(panel.into_iter().next()));
-            }
             _ => {}
         }
         if self.request.route == "overview" {
@@ -93,14 +88,13 @@ impl LiveDashboard {
         let panel = self.named_panels(&[crate::live_projection::CPU_TEMPERATURE_ID]);
         rows.push(Row::Temperature {
             area: "cpu",
-            recorded: Some(crate::live_projection::CPU_TEMPERATURE_KEY),
+            recorded: crate::live_projection::CPU_TEMPERATURE_KEY,
             label: "CPU core sensor",
             panel: panel.into_iter().next(),
         });
     }
 
-    /// Memory by app, the memory quantities, then the memory temperature, as the prototype
-    /// orders them.
+    /// Memory by app, then the memory quantities, as the prototype orders them.
     fn reading_rows_memory_sections(&self, rows: &mut Vec<Row>) {
         rows.push(Row::Heading(crate::live_resident_history::TITLE.into()));
         rows.push(Row::MemoryAttribution(
@@ -110,28 +104,12 @@ impl LiveDashboard {
                 .cloned(),
         ));
         self.reading_rows_memory_quantities(rows);
-        rows.push(Row::Heading("Memory temperature".into()));
-        let panel = self.named_panels(&[crate::live_projection::MEMORY_TEMPERATURE_ID]);
-        rows.push(Row::Temperature {
-            area: "memory",
-            recorded: None,
-            label: "Hottest Memory-area sensor",
-            panel: panel.into_iter().next(),
-        });
     }
 
-    /// Disk I/O by app, then the storage temperature, as the prototype orders them.
+    /// Disk I/O by app.
     fn reading_rows_storage(&self, rows: &mut Vec<Row>) {
         let metric = crate::live_app_attribution_history::Metric::Disk;
         self.reading_rows_attribution(metric, rows);
-        rows.push(Row::Heading("Storage temperature".into()));
-        let panel = self.named_panels(&[crate::live_projection::STORAGE_TEMPERATURE_ID]);
-        rows.push(Row::Temperature {
-            area: "storage",
-            recorded: None,
-            label: "Hottest Storage-area sensor",
-            panel: panel.into_iter().next(),
-        });
     }
 
     /// The heading and chart of one resource's attribution to apps.
@@ -180,10 +158,7 @@ impl LiveDashboard {
             .iter()
             .take(16)
             .take_while(|panel| {
-                if panel.id == crate::live_resident_history::PANEL_ID
-                    || panel.id == crate::live_projection::STORAGE_TEMPERATURE_ID
-                    || panel.id == crate::live_projection::NETWORK_APPS_ID
-                {
+                if panel.id == crate::live_resident_history::PANEL_ID {
                     return false;
                 }
                 crate::live_app_attribution_history::Metric::from_panel(&panel.id).is_none()
@@ -227,15 +202,11 @@ impl LiveDashboard {
         }
     }
 
-    /// The GPU's activity and power in the grid, then its memory across the page under its
-    /// own heading, as the prototype lays them out.
+    /// The GPU's activity beside its power, then its memory across the page under its own
+    /// heading, as the prototype lays them out.
     fn reading_rows_charts_gpu(&self, rows: &mut Vec<Row>) {
-        let columns = self.reading_chart_columns();
-        let primary = self.named_panels(&[
-            "live-gpu-activity",
-            crate::live_projection::GPU_FREQUENCY_ID,
-            "live-gpu-power",
-        ]);
+        let primary = self.named_panels(&["live-gpu-activity", "live-gpu-power"]);
+        let columns = self.reading_chart_columns().min(primary.len().max(1));
         for panels in primary.chunks(columns) {
             rows.push(Row::Charts {
                 panels: panels.to_vec(),
@@ -252,12 +223,11 @@ impl LiveDashboard {
             });
         }
 
-        self.reading_rows_attribution(crate::live_app_attribution_history::Metric::Gpu, rows);
         rows.push(Row::Heading("GPU temperature".into()));
         let temperature = self.named_panels(&[crate::live_projection::GPU_TEMPERATURE_ID]);
         rows.push(Row::Temperature {
             area: "gpu",
-            recorded: Some(crate::live_projection::GPU_TEMPERATURE_KEY),
+            recorded: crate::live_projection::GPU_TEMPERATURE_KEY,
             label: "GPU sensor",
             panel: temperature.into_iter().next(),
         });
@@ -375,7 +345,6 @@ impl LiveDashboard {
         rows.push(Row::EnergyCooling {
             fans: find(crate::live_projection::FANS_ID),
             thermal: find(crate::live_projection::THERMAL_STATE_ID),
-            maxima: find(crate::live_projection::AREA_MAXIMA_ID),
         });
     }
 
@@ -426,7 +395,7 @@ impl LiveDashboard {
 
         rows.push(Row::Heading("Top apps at the selected time".into()));
         let slots: Vec<usize> = (0..crate::live_rankings::view::OVERVIEW_SLOT_COUNT).collect();
-        for row in slots.chunks(self.reading_chart_columns()) {
+        for row in slots.chunks(self.overview_ranking_columns()) {
             rows.push(Row::OverviewRankings(row.to_vec()));
         }
         rows.push(Row::Disclosure(Section::OverviewHistories));
@@ -443,6 +412,12 @@ impl LiveDashboard {
         }
         rows.push(Row::Heading("MacBook".into()));
         rows.push(Row::Hardware);
+    }
+
+    /// The columns of the Overview's top-app grid, two at most, so its four cards fill whole
+    /// rows.
+    pub(crate) fn overview_ranking_columns(&self) -> usize {
+        self.reading_chart_columns().min(2)
     }
 
     fn reading_rows_overview_context(&self, rows: &mut Vec<Row>) {

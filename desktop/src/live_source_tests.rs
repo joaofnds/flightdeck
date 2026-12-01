@@ -294,11 +294,11 @@ fn a_page_whose_saved_minutes_cannot_be_checked_leaves_its_app_histories_to_its_
 
 #[test]
 fn pages_of_one_metric_leave_their_app_history_to_their_next_read() {
-    // Goal: the first readings of the CPU, energy, storage and GPU pages never wait on their
-    // App history, since it replays every saved minute of its range, parts kept or not.
+    // Goal: the first readings of the CPU, energy and storage pages never wait on their App
+    // history, since it replays every saved minute of its range, parts kept or not.
     // Method: open each page over a sealed recording whose minute keeps its App parts.
     let recording = SealedRecording::with_kept_parts();
-    for route in ["cpu", "energy", "storage", "gpu"] {
+    for route in ["cpu", "energy", "storage"] {
         let mut reader = SnapshotReader::new();
         reader.command.request.route = route.into();
 

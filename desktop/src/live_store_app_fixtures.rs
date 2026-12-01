@@ -139,21 +139,6 @@ pub fn apps_with_disk_at(second: &MachineSecond, apps: &[(&str, u64, u64)]) -> A
     apps_at_rows(second, rows)
 }
 
-/// The Apps of `second` as `apps_at` gives them, each of `apps` also spending that many
-/// nanoseconds of GPU time in the second. `apps` is in key order.
-pub fn apps_with_gpu_at(second: &MachineSecond, apps: &[(&str, u64, u64)]) -> AppsSecond {
-    let rows: Vec<AppRow> = apps
-        .iter()
-        .map(|(name, cpu_ns, gpu_ns)| {
-            let mut app = apps_at_app(name, *cpu_ns, 0);
-            app.gpu_ns.known = *gpu_ns;
-            apps_at_row_of(&app)
-        })
-        .collect();
-
-    apps_at_rows(second, rows)
-}
-
 /// The Apps of `second` whose rows are `rows`, every process of the second found.
 fn apps_at_rows(second: &MachineSecond, rows: Vec<AppRow>) -> AppsSecond {
     AppsSecond {

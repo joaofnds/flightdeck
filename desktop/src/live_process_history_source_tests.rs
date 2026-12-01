@@ -395,7 +395,7 @@ fn named_process(pid: i32, publication: u64) -> Process {
 }
 
 #[test]
-fn default_all_process_groups_loads_twelve_histories_before_app_totals() {
+fn default_all_process_groups_loads_eight_histories_before_app_totals() {
     // Read a sealed two-name recording through the real worker with the default group selection.
     let recording = named_recording();
     let mut request = named_request();
@@ -422,19 +422,15 @@ fn default_all_process_groups_loads_twelve_histories_before_app_totals() {
             "live-process-groups-cpu",
             "live-process-groups-resident",
             "live-process-groups-footprint",
-            "live-process-groups-network",
             "live-process-groups-disk",
-            "live-process-groups-gpu",
             "live-process-groups-power",
             "live-process-groups-wakeups",
             "live-process-groups-pageins",
             "live-process-groups-threads",
-            "live-process-groups-files",
-            "live-process-groups-sockets"
         ]
     );
     assert_eq!(panels[0].lines.len(), 2);
-    assert_eq!(panels[4].lines.len(), 4);
+    assert_eq!(panels[3].lines.len(), 4);
     assert_eq!(panels[0].selected_index, Some(1));
     assert_eq!(panels[0].lines[1].values[1], Some(240.0));
     assert_eq!(presentation.panels[0].id, "live-process-groups-cpu");
@@ -690,7 +686,7 @@ fn captured_process_sources_project_all_history_cards() {
             .iter()
             .filter(|panel| panel.id.starts_with("live-process-groups-"))
             .count(),
-        12
+        8
     );
     assert!(
         all_view

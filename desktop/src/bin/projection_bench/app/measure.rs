@@ -56,9 +56,9 @@ pub(super) fn preflight(envelope: &super::Envelope) -> io::Result<(Value, viewer
     let selection = viewer::Selection::from_json(value["selection"].clone());
     let panels = crate::live_projection::panels("apps", &selection, Some(&value["history"]))
         .map_err(io::Error::other)?;
-    if panels.len() != 6 {
+    if panels.len() != 4 {
         return Err(io::Error::other(
-            "App projection requires all six App panels",
+            "App projection requires all four App panels",
         ));
     }
 

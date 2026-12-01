@@ -86,15 +86,11 @@ fn record_route_panels(route: &str, presentation: &crate::live_acceptance::Prese
             "live-process-groups-cpu",
             "live-process-groups-resident",
             "live-process-groups-footprint",
-            "live-process-groups-network",
             "live-process-groups-disk",
-            "live-process-groups-gpu",
             "live-process-groups-power",
             "live-process-groups-wakeups",
             "live-process-groups-pageins",
             "live-process-groups-threads",
-            "live-process-groups-files",
-            "live-process-groups-sockets",
         ]
     );
 }

@@ -4,14 +4,12 @@ use gpui::{AnyElement, Context, Focusable, IntoElement, SharedString, div, prelu
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
-use crate::charts::{BLUE, GREEN, MUTED, ORANGE, PURPLE, YELLOW};
+use crate::charts::{BLUE, GREEN, MUTED, ORANGE, YELLOW};
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
 use crate::live_source::{AppKey, PAGE_APPS_MAX};
 use crate::live_views::chrome::select;
 use crate::live_views::{summary, text};
 
-/// The prototype's network cyan.
-const CYAN: u32 = 0x00_ff_ff;
 const SELECTED_APP_INDEX: usize = PAGE_APPS_MAX;
 /// The most Apps the App picker lists, the first in its order of those its search names, so the
 /// list stays short enough to read at a glance.
@@ -540,8 +538,8 @@ pub fn selected_detail<'a>(
     Some(detail)
 }
 
-/// The prototype's six readings of the selected App at the selected second. Network has no
-/// per-App source.
+/// The prototype's readings of the selected App at the selected second, without its Network
+/// and GPU time, which Flightdeck records for no App.
 pub(crate) fn app_cards(app: Option<&Value>) -> Vec<summary::Card> {
     let reading = |read: fn(&Value) -> String| app.map_or_else(|| "Unavailable".into(), read);
     let card = |label: &str, reading, note: &str, color| summary::Card {
@@ -563,18 +561,11 @@ pub(crate) fn app_cards(app: Option<&Value>) -> Vec<summary::Card> {
             "Resident; includes shared pages",
             GREEN,
         ),
-        card("Network", "Unavailable".into(), "Selected app", CYAN),
         card(
             "Disk I/O",
             reading(measure_disk_rate),
             "Selected app",
             YELLOW,
-        ),
-        card(
-            "GPU time",
-            reading(|app| value_rate(&app["gpu_percent"], "%")),
-            "Selected app",
-            PURPLE,
         ),
         card(
             "Process power",

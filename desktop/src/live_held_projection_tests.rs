@@ -10,8 +10,8 @@ use super::super::{JoinedPoints, RecentPoints, empty_panels, overview, panels};
 use super::{Observations, ViewPanelsPoints, overview_point_second, view_panels};
 use crate::data::Panel;
 use crate::live_projection::{
-    AREA_MAXIMA_ID, CPU_TEMPERATURE_ID, FANS_ID, FREQUENCY_ID, GPU_FREQUENCY_ID, GPU_MEMORY_ID,
-    GPU_TEMPERATURE_ID, LOAD_AVERAGE_ID, OPEN_FILES_ID, THERMAL_STATE_ID,
+    CPU_TEMPERATURE_ID, FANS_ID, FREQUENCY_ID, GPU_MEMORY_ID, GPU_TEMPERATURE_ID, LOAD_AVERAGE_ID,
+    OPEN_FILES_ID, THERMAL_STATE_ID,
 };
 use crate::live_store_fixtures::{
     battery_reading, cpu_readings, fan_rpm, gpu_memory_bytes, gpu_watts, levels, memory_rates,
@@ -193,8 +193,6 @@ struct Page {
     with_reading: fn(MachineSecond) -> MachineSecond,
     /// How many charts the page draws.
     chart_count: usize,
-    /// The lines whose readings the collector records nowhere, by chart and line name.
-    unrecorded: &'static [(&'static str, &'static str)],
     /// An hour of the page's complete readings, with peaks at 7,013 and 9,040.
     hour: fn() -> Vec<MachineSecond>,
     /// The lines whose reaches the hour's peaks reach, by chart and line index.
@@ -211,11 +209,7 @@ struct Page {
 const MEMORY: Page = Page {
     route: "memory",
     with_reading: with_memory_reading,
-    chart_count: 6,
-    unrecorded: &[
-        ("live-swap-flow", "Paged out"),
-        ("live-memory-temperature", "Memory"),
-    ],
+    chart_count: 5,
     hour: memory_hour,
     peak_lines: &[("live-swap", 0), ("live-swap-flow", 0), ("live-paging", 0)],
     held_at_a_refused_second: &[
@@ -228,7 +222,7 @@ const MEMORY: Page = Page {
     ],
     missing_at_a_refused_second: &[
         ("live-swap-flow", 0),
-        ("live-swap-flow", 2),
+        ("live-swap-flow", 1),
         ("live-paging", 0),
         ("live-paging", 1),
         ("live-paging", 2),
@@ -239,8 +233,7 @@ const MEMORY: Page = Page {
 const NETWORK: Page = Page {
     route: "network",
     with_reading: with_network_reading,
-    chart_count: 4,
-    unrecorded: &[("live-network-apps", "All traffic")],
+    chart_count: 3,
     hour: network_hour,
     peak_lines: &[
         ("live-network", 0),
@@ -263,8 +256,7 @@ const NETWORK: Page = Page {
 const STORAGE: Page = Page {
     route: "storage",
     with_reading: with_storage_reading,
-    chart_count: 5,
-    unrecorded: &[(crate::live_projection::STORAGE_TEMPERATURE_ID, "Storage")],
+    chart_count: 4,
     hour: storage_hour,
     peak_lines: &[
         ("live-storage-throughput", 0),
@@ -294,8 +286,7 @@ const STORAGE: Page = Page {
 const GPU: Page = Page {
     route: "gpu",
     with_reading: with_gpu_reading,
-    chart_count: 5,
-    unrecorded: &[(GPU_FREQUENCY_ID, "Frequency")],
+    chart_count: 4,
     hour: gpu_hour,
     peak_lines: &[
         ("live-gpu-activity", 0),
@@ -317,7 +308,6 @@ const CPU: Page = Page {
     route: "cpu",
     with_reading: with_cpu_reading,
     chart_count: 5,
-    unrecorded: &[],
     hour: cpu_hour,
     peak_lines: &[
         ("live-cpu", 0),
@@ -352,15 +342,7 @@ const CPU: Page = Page {
 const ENERGY: Page = Page {
     route: "energy",
     with_reading: with_energy_reading,
-    chart_count: 7,
-    unrecorded: &[
-        (AREA_MAXIMA_ID, "Source SoC group max"),
-        (AREA_MAXIMA_ID, "Voltage regulators"),
-        (AREA_MAXIMA_ID, "Display"),
-        (AREA_MAXIMA_ID, "Board"),
-        (AREA_MAXIMA_ID, "Wireless"),
-        (AREA_MAXIMA_ID, "Ambient"),
-    ],
+    chart_count: 6,
     hour: energy_hour,
     peak_lines: &[
         ("live-energy", 0),
@@ -388,7 +370,6 @@ const BATTERY: Page = Page {
     route: "battery",
     with_reading: with_battery_reading,
     chart_count: 3,
-    unrecorded: &[],
     hour: battery_hour,
     peak_lines: &[("live-battery-charge", 0), ("live-battery-flow", 0)],
     held_at_a_refused_second: &[("live-battery-charge", 0), ("live-battery-flow", 0)],
@@ -404,27 +385,25 @@ macro_rules! view_drawn_as_the_readings_draw_it_cases {
             // Goal: the page draws the same charts from the seconds the store holds as from the
             // trend points the viewer writes of their complete readings. Method: seconds whose
             // complete readings hold every reading the page draws, each with its own value,
-            // across older seconds and a break, drawn both ways, with every line but those
-            // recorded nowhere drawing a value.
+            // across older seconds and a break, drawn both ways, with every line drawing a
+            // value.
             assert_view_drawn_as_the_readings_draw_it(&$page);
         }
     )*};
 }
 
 view_drawn_as_the_readings_draw_it_cases! {
-    // Memory: every line draws a value but the two recorded nowhere, Paged out and the memory
-    // temperature.
+    // Memory: every line draws a value.
     the_memory_charts_of_the_view_draw_as_the_readings_draw_them, MEMORY;
-    // Network: every line draws a value but the one recorded nowhere, the Apps' All traffic.
+    // Network: every line draws a value.
     the_network_charts_of_the_view_draw_as_the_readings_draw_them, NETWORK;
-    // Storage: every line draws a value but the one recorded nowhere, the storage temperature.
+    // Storage: every line draws a value.
     the_storage_charts_of_the_view_draw_as_the_readings_draw_them, STORAGE;
-    // GPU: every line draws a value but the one recorded nowhere, the GPU's frequency.
+    // GPU: every line draws a value.
     the_gpu_charts_of_the_view_draw_as_the_readings_draw_them, GPU;
     // CPU: every line draws a value, the Cores line too, which the readings' levels give.
     the_cpu_charts_of_the_view_draw_as_the_readings_draw_them, CPU;
-    // Energy: every line draws a value, each of three fan channels too, but the six area maxima
-    // recorded nowhere.
+    // Energy: every line draws a value, each of three fan channels too.
     the_energy_charts_of_the_view_draw_as_the_readings_draw_them, ENERGY;
     // Battery: every line draws a value, the charging state too, which turns from not charging
     // to charging past 9,000.
@@ -434,7 +413,7 @@ view_drawn_as_the_readings_draw_it_cases! {
 /// Asserts that `page` draws the same charts from a View as from the trend points of the same
 /// complete readings.
 fn assert_view_drawn_as_the_readings_draw_it(page: &Page) {
-    assert_seconds_drawn_as_the_readings_draw_them(page, page.with_reading, page.unrecorded);
+    assert_seconds_drawn_as_the_readings_draw_them(page, page.with_reading, &[]);
 }
 
 /// Asserts that `page` draws the same charts from a View as from the trend points of the seconds
@@ -998,7 +977,7 @@ macro_rules! hour_drawn_as_the_readings_draw_it_cases {
             assert_hour_drawn_as_the_readings_draw_it(
                 &$page,
                 &($page.hour)(),
-                $page.unrecorded,
+                &[],
                 $page.peak_lines,
             );
         }

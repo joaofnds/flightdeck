@@ -345,25 +345,15 @@ fn overview_rankings_show_current_measurements_and_explicit_source_limits(cx: &m
             .driver
             .reading_is_visible("ranking:Process power:Current:500 mW")
     );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking-uncaptured:Network")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:GPU time:Current:25.0%")
-    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mut TestAppContext) {
-    // Goal: Top apps tells unknown readings apart from no activity, so a window sealed before
-    // per-process GPU time reads unavailable rather than idle, and an App whose sum overflowed
-    // counts as one without a reading. Method: rank two Apps with no reading and one whose sum
-    // overflowed on the Overview and read the GPU ranking's empty state.
+    // Goal: Top apps tells unknown readings apart from no activity, so Apps without a reading
+    // read unavailable rather than idle, and an App whose sum overflowed counts as one without
+    // a reading. Method: rank two Apps with no reading and one whose sum overflowed on the
+    // Overview and read the Disk I/O ranking's empty state.
     let mut harness = InputHarness::setup_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 2,
@@ -377,7 +367,7 @@ fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mu
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking-empty:GPU time:Unavailable for 3 apps.")
+            .reading_is_visible("ranking-empty:Disk I/O:Unavailable for 3 apps.")
     );
     harness.teardown();
 }
@@ -385,7 +375,7 @@ fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mu
 #[gpui::test]
 fn a_ranking_names_one_app_without_a_reading_in_the_singular(cx: &mut TestAppContext) {
     // Goal: the unavailable count reads as English for one App. Method: rank one App with no
-    // reading of any metric on the Overview and read the GPU ranking's empty state.
+    // reading of any metric on the Overview and read the Disk I/O ranking's empty state.
     let mut harness = InputHarness::setup_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 1,
@@ -399,7 +389,7 @@ fn a_ranking_names_one_app_without_a_reading_in_the_singular(cx: &mut TestAppCon
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking-empty:GPU time:Unavailable for 1 app.")
+            .reading_is_visible("ranking-empty:Disk I/O:Unavailable for 1 app.")
     );
     harness.teardown();
 }
@@ -408,7 +398,7 @@ fn a_ranking_names_one_app_without_a_reading_in_the_singular(cx: &mut TestAppCon
 fn a_ranking_whose_only_app_overflowed_reads_unavailable_rather_than_idle(cx: &mut TestAppContext) {
     // Goal: an App whose sum overflowed used the resource, so a ranking left with only it never
     // reads as though no App ran. Method: rank one App whose sum overflowed on the Overview and
-    // read the GPU ranking's empty state.
+    // read the Disk I/O ranking's empty state.
     let mut harness = InputHarness::setup_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 0,
@@ -422,7 +412,7 @@ fn a_ranking_whose_only_app_overflowed_reads_unavailable_rather_than_idle(cx: &m
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking-empty:GPU time:Unavailable for 1 app.")
+            .reading_is_visible("ranking-empty:Disk I/O:Unavailable for 1 app.")
     );
     harness.teardown();
 }
@@ -430,7 +420,7 @@ fn a_ranking_whose_only_app_overflowed_reads_unavailable_rather_than_idle(cx: &m
 #[gpui::test]
 fn a_ranking_with_no_apps_says_no_app_has_a_reading(cx: &mut TestAppContext) {
     // Goal: a second at which no App ran keeps its own empty state. Method: rank no Apps on
-    // the Overview and read the GPU ranking's empty state.
+    // the Overview and read the Disk I/O ranking's empty state.
     let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.seed_overview_ranked_by(fixture::empty);
@@ -438,7 +428,7 @@ fn a_ranking_with_no_apps_says_no_app_has_a_reading(cx: &mut TestAppContext) {
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking-empty:GPU time:No active app readings.")
+            .reading_is_visible("ranking-empty:Disk I/O:No active app readings.")
     );
     harness.teardown();
 }

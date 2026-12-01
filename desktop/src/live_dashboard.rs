@@ -295,8 +295,8 @@ pub enum Row {
     Temperature {
         /// The component, which names the row.
         area: &'static str,
-        /// The summary key of the sensor the collector records for the component, if any.
-        recorded: Option<&'static str>,
+        /// The summary key of the sensor the collector records for the component.
+        recorded: &'static str,
         /// The card's label for the reading.
         label: &'static str,
         panel: Option<Rc<Panel>>,
@@ -314,8 +314,6 @@ pub enum Row {
         crate::live_app_attribution_history::Metric,
         Option<Rc<Panel>>,
     ),
-    /// The Network page's chart of network traffic by App beside its ranking.
-    NetworkApps(Option<Rc<Panel>>),
     AppSelector,
     /// The Apps page's process group control above the process histories.
     ProcessGroupBar,
@@ -340,12 +338,11 @@ pub enum Row {
         panels: Vec<Rc<Panel>>,
         columns: usize,
     },
-    /// The Energy page's fan speed beside the thermal state, then the area maxima beside
-    /// the readings at the selected time.
+    /// The Energy page's fan speed beside the thermal state, then the fans' readings at the
+    /// selected time.
     EnergyCooling {
         fans: Option<Rc<Panel>>,
         thermal: Option<Rc<Panel>>,
-        maxima: Option<Rc<Panel>>,
     },
     Heading(String),
     Disclosure(crate::live_sections::Section),

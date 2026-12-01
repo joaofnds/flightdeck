@@ -1560,7 +1560,7 @@ fn store_view_draws_app_chart(route: &str, id: &str) -> bool {
         return false;
     }
     if route == "overview" {
-        // Overview's GPU slot names the GPU page, which draws the chart.
+        // Flightdeck records no GPU time per App, so Overview draws no GPU chart by App.
         return metric != Metric::Gpu;
     }
 

@@ -232,18 +232,6 @@ fn overview_one_unavailable_history_keeps_the_other_three_cards(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn overview_gpu_card_names_the_page_that_draws_gpu_time_by_app(cx: &mut TestAppContext) {
-    // Goal: the Overview, which loads no GPU history, never claims the recording lacks one.
-    // Method: install the Overview's histories and read its GPU card.
-    let mut harness = InputHarness::setup_route(cx, "overview");
-
-    harness.driver.seed_overview_histories(1100.0);
-
-    assert!(harness.driver.reading_is_visible("Drawn on the GPU page"));
-    harness.teardown();
-}
-
-#[gpui::test]
 fn overview_history_data_and_legend_keep_each_resource_reading(cx: &mut TestAppContext) {
     // Installed Data controls and legend toggles must select the Disk adapter in the cohort group.
     let mut harness = InputHarness::setup_route(cx, "overview");
@@ -320,8 +308,8 @@ fn history_card(driver: &mut InputDriver, id: &'static str) -> gpui::Bounds<gpui
         .unwrap_or_else(|| panic!("{id}"))
 }
 
-fn history_cards(driver: &mut InputDriver) -> [gpui::Bounds<gpui::Pixels>; 6] {
-    [0, 1, 2, 3, 4, 5].map(|slot| {
+fn history_cards(driver: &mut InputDriver) -> [gpui::Bounds<gpui::Pixels>; 4] {
+    [0, 1, 2, 3].map(|slot| {
         history_card(
             driver,
             crate::live_overview_app_histories::overview_app_history_slot(slot).0,
@@ -336,7 +324,6 @@ fn assert_overview_histories_paired(driver: &mut InputDriver) {
         assert_eq!(pair[1].left() - pair[0].right(), px(8.0));
     }
     assert!(cards[0].bottom() < cards[2].top());
-    assert!(cards[2].bottom() < cards[4].top());
 }
 
 fn assert_overview_histories_stacked(driver: &mut InputDriver) {
@@ -355,7 +342,7 @@ fn assert_overview_histories_order(driver: &mut InputDriver) {
     let macbook = driver.chart_bounds("MacBook");
     assert!(top.bottom() < heading.top());
     assert!(heading.bottom() < cards[0].top());
-    assert!(cards[5].bottom() < context.top());
+    assert!(cards[3].bottom() < context.top());
     assert!(context.bottom() < macbook.top());
     driver.view.read_with(&driver.context, |dashboard, _| {
         let slots: Vec<_> = dashboard
@@ -371,7 +358,7 @@ fn assert_overview_histories_order(driver: &mut InputDriver) {
             .flatten()
             .copied()
             .collect();
-        assert_eq!(slots, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(slots, [0, 1, 2, 3]);
     });
 }
 

@@ -28,7 +28,6 @@ impl Row {
             Self::MemoryAttribution(_) => "memory-attribution".into(),
             Self::MemoryQuantities => "memory-quantities".into(),
             Self::AppAttribution(metric, _) => format!("app-attribution-{}", metric.panel_id()),
-            Self::NetworkApps(_) => "app-attribution-live-network-apps".into(),
             Self::AppSelector => "app-selector".into(),
             Self::ProcessGroupBar => "process-group-bar".into(),
             Self::ProcessGroupingAbout => "process-grouping-about".into(),
@@ -107,11 +106,7 @@ impl Row {
             Self::Charts { panels, .. } | Self::ContextCharts { panels, .. } => {
                 panels.iter().take(3).any(|panel| panel.id == source)
             }
-            Self::EnergyCooling {
-                fans,
-                thermal,
-                maxima,
-            } => [fans, thermal, maxima]
+            Self::EnergyCooling { fans, thermal } => [fans, thermal]
                 .into_iter()
                 .flatten()
                 .any(|panel| panel.id == source),
