@@ -3,7 +3,8 @@
 This is the format the recording process will write, and every reader will decode, once the
 recording moves to plain files. That move takes away the persister, the shared-memory ring and the
 Store. The recording process is the `collector` binary. It appends each second to the open file,
-turns each minute into a minute file, and builds an hour file for each ended hour. The app and
+turns each minute into a minute file, builds an hour file for each ended hour and a day file for
+each ended day. The app and
 File > Open Recording read the same files. Until the switch, the app records as
 [collector.md](collector.md) describes, and nothing reads these files.
 
@@ -19,6 +20,9 @@ process replace all of them.
   minute file is a different unit, so that glossary entry changes at the switch, when today's
   recording goes.
 - **Hour file:** the summaries of one ended wall hour, across every run that read it.
+- **Day file:** the summaries of one ended wall day, built from its hour files.
+- **Level:** how finely the recording keeps a reading: each second, or a summary of each ten
+  seconds, minute or ten minutes. A chart reads one level, under Which level a chart reads.
 - **Open file:** a file the process appends seconds to, which a seal turns into a minute file.
 - **Run:** one start of the recording process, named by 128 random bits, as today's runs are.
 - **Part:** a number that grows by one with every file a run opens, from 0. A run never uses a
@@ -37,9 +41,11 @@ process replace all of them.
         13-05Z-<run>-7.open                                   an open file
         .13-04Z-<run>-6-<stamp>.minute.tmp                    a seal under way
         .12Z-<stamp>.hour.tmp                                 an hour build under way
+        .2026-11-30-<stamp>.day.tmp                           a day build under way
     2026-12-01/                                               mode 700, one directory a UTC day
         13-04Z-<run>-6-<stamp>.minute                         a minute file, mode 600
         12Z-<stamp>.hour                                      an hour file, mode 600
+        day-<stamp>.day                                       a day file, mode 600
 ```
 
 - **Names use UTC wall time.** A minute named in local time can occur twice at a daylight saving
@@ -235,6 +241,13 @@ columns one page reads next to each other, so a reader merges them into one read
   every instance of it, since a page draws a reading's instances together, such as every CPU,
   and one column for each App measure and each process group measure.
 
+**Column order.** The App and process group tables come first, then the App and process group
+summaries, measure by measure, then the whole-Mac summaries, and only then the seconds, the identity
+tables, the whole-Mac readings, the per-process and per-coalition columns and the events. A page of
+an hour or more reads each minute file of the current hour for its tables and summaries, which then
+lie right after the header, in its first read or one more, and never reads past them into the
+seconds it does not draw.
+
 *Computed* on this Mac's 18 CPUs and 42 interfaces: about 550 whole-Mac columns, about 60 process,
 coalition, event and identity columns, and about 270 summary columns, a directory of about 28 KB.
 
@@ -252,35 +265,102 @@ reader, so the knowledge lives once.
 stored as its IEEE bits. Columns are zstd frames at level 3, made with `ZSTD_compress2`, except one
 under 64 bytes, which is stored raw.
 
-## The hour file
+## Which level a chart reads
+
+The recording keeps four levels. Each reads as the summaries of its spans, under Summaries, but for
+the second, which reads as the readings themselves.
+
+| Level | Span | Kept in |
+|---|---|---|
+| Second | 1 s | open files and minute files |
+| Ten seconds | 10 s | minute files, and hour files |
+| Minute | 60 s | hour files |
+| Ten minutes | 600 s | day files |
+
+**The rule.** A chart reads the coarsest level whose span is no wider than the time one pixel of its
+plot covers, its range over its width in device pixels, and each second where even a second is wider
+(`recording_files::level::level_for`). It so decodes about as many points as it has pixels, and
+never fewer, whatever its range. A span keeps its first and its highest reading, so a peak stays
+exact at every level, and an App's span keeps integer sums with the counts beneath them, so a
+coarser span is the exact merge of the finer spans within it.
+
+*Measured* on 2026-12-01 with a test of the app's input harness, run once and not kept: at the
+default window of 1,320 by 900 points the Overview's plots are 254.5 to 284 points wide, 509 to 568
+device pixels on a Retina display. At 568 pixels:
+
+| Range | Time a pixel covers | Level |
+|---|---|---|
+| 16 minutes | 1.7 s | Second |
+| An hour | 6.3 s | Second |
+| Six hours | 38 s | Ten seconds |
+| A day | 152 s | Minute |
+| A week | 1,065 s | Ten minutes |
+| 30 days | 4,563 s | Ten minutes |
+
+The same ranges at 284 points pick the same levels.
+
+**Today.** A day file exists only for an ended day, and an hour file only for an ended hour, so a
+range that reaches today reads today's ended hours from their hour files and the current hour from
+its minute files and open files, and merges them into its level's spans.
+
+**What changes on a chart.** Today's glossary, under Point, draws every reading of a chart's newest
+sixteen minutes and ten-second points before them. Under this rule a chart of a day draws minute
+points throughout, the newest included, since sixteen minutes are seven pixels of it. The glossary
+changes when the app's reader moves to these files.
+
+## Hour and day files
 
 ```
-prefix      64 bytes: magic FDHOURF1, format version, header length, header CRC32C
-header      wall hour, retained stamp, the record count and interval elapsed sum of each of the
-            360 ten-second spans and 60 minutes, the counts of Apps, process groups and minute
-            files left out, and the column directory
-columns     as in a minute file
+prefix      64 bytes: magic FDHOURF2 or FDDAYFL1, format version, header length, header CRC32C
+header      wall hour or wall day, retained stamp, the counts of inputs, Apps and process groups
+            left out, a bit for each minute of the hour or hour of the day an input filled, the
+            counts of runs, Apps and process groups, the record count and interval elapsed sum
+            of each span of each level, and the column directory
+columns     as in a minute file, and frames columns
 ```
 
-An hour file holds an ended wall hour's 360 ten-second and 60 minute summaries for the whole Mac,
-its Apps and its process groups, across every run that read the hour. Its run table and its App and
-process group tables are columns with their own CRC. The run of a kept reading is an index into
-its run table.
+An hour file holds an ended wall hour's summaries at two levels, its 60 minutes and its 360
+ten-second spans. A day file holds an ended wall day's 144 ten-minute spans. Each covers the whole
+Mac, its Apps and its process groups, across every run that read the period. A kept reading's name
+gives its offset in the period, 0 to 3,599 or 0 to 86,399, and its run's row in the period's run
+table.
 
-**Column order**, so a page's columns lie together and one read takes them:
-1. the run table;
-2. for each resolution, minute first and then ten-second, the whole-Mac series of each page in the
-   pages' order, then the App table, the App measures in the order CPU, memory, disk, power, then
-   the other measures, then the same for process groups.
+**Column order**, so the columns one chart reads lie together:
+1. the run table, then the App table and the process group table, which every level shares;
+2. each level, the coarsest first, so a chart of a day reads an hour file's minute columns, which
+   lie nearest its header:
+   1. a column for each whole-Mac reading, holding every instance's summaries over the level's
+      spans, since a page draws a reading's instances together, such as every CPU;
+   2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
+      ranking, its frames index and its frames;
+   3. the same for process groups.
 
-The Overview's four App measures are the first four of a resolution, so a 30-day Overview reads its
-App table and four measures in one read. A page that draws one measure reads the App table and that
-measure, which lie at most four columns apart. Each App measure is one column per resolution: the
-minute column holds the hour's 60 minute summaries of every App, and the ten-second column its 360
-ten-second summaries, rows sorted by App and then by span.
+**A ranking** holds, for each App in table order, each span's sum of the App's changes or values,
+and then each span's elapsed time, or seconds, in which every member's value was withheld. That is
+all a chart line of an App needs: its mean over a span is its sum over the span's denominator less
+what it withheld. A page ranks every App from the rankings alone, which are small.
 
-**Which hours get a file.** An hour file exists only for an ended hour: one whose wall hour is
-before the current one and that holds no open file.
+**A frames column** holds a row for each App: whether the App had a member in each span, and, for
+each span it had one in, the count of members whose value was not known and its highest, value and
+name. A page reads the rows of the Apps it draws, which the frames index places, and decodes those
+alone. A row holds every span's flag, then each present span's count, then each present span's flag
+for its highest, then each highest's value, elapsed time, offset, run, part and tick, the elapsed
+time, offset and tick as their change from the highest before it, so like values lie together. A
+span whose flag says it had no member has a sum and a withheld time of zero in the ranking.
+
+### Frames columns
+
+A frames column's directory entry says it is stored as frames, the third way a column is stored
+after raw and zstd. Its rows lie back to back, each raw where it is under 64 bytes and otherwise
+one zstd frame, and the index column just before it gives, for each row, how it is stored, its
+stored and decompressed lengths, its value count and its CRC32C. The entry's CRC32C covers the
+whole column, for a reader of every row, and a reader of one row checks that row's own. A row holds
+at most 64 KiB decompressed, 360 spans of at most nine varints.
+
+### Which hours get a file
+
+An hour file exists only for an ended hour: one whose wall hour is before the current one and that
+holds no open file.
 - At start, and at every seal, the process finds ended hours, within the retention period, that
   have minute files and no hour file, and writes them, at most one a seal. The start finds them by
   listing day directories newest first, and stops at the first directory where every hour that has
@@ -297,29 +377,68 @@ before the current one and that holds no open file.
   newest-first search does not reach. Readers then read that hour from its minute files until they
   expire.
 
-**Building one.** The build reads at most 120 minute files of the hour. Each that fails its checks,
-and each past the 120th, is left out, and the hour file counts the minutes left out, so a page can
-say so. A build never stalls the list: a failed build is retried at the next two seals, then
-reported, dropped from the list, and left to the minute files.
+### Which days get a file
 
-It works in two passes, one column of one minute file at a time:
-1. it reads each minute file's App and process group tables and ranking measures, merges them by
-   key into the hour's union, and chooses the rows it keeps;
-2. for each measure and resolution, it reads that column from each minute file, merges it into the
-   kept rows, and writes the hour's column.
+A day file exists only for an ended day: one whose wall day is before the current one.
+- At start, and at every seal after the pending hours, the process finds ended days, within the
+  retention period, that have hour files and no day file and no pending hour, and writes them, at
+  most one a seal, from the same newest-first listing and in a list of at most 64 days.
+- A day whose hour cannot get its file, because its build was dropped after three tries, is built
+  without it. The header's bits name the hours the day file holds, and readers read any other hour
+  of the day from its hour file or its minute files.
+- An hour file written for an ended day that already has a day file, such as an hour rebuilt after
+  a recovered minute, deletes the day file, and the next seal writes it again.
+- No day file is written for the current day. When the wall clock goes back into a day that has a
+  file, the first hour file written there deletes it, and it is written again once that day has
+  ended.
+- The build reads at most 48 hour files. Of two hour files of one hour it takes the one with the
+  larger stamp, and counts the other as left out.
+- It writes the day file under `open/.<date>-<stamp>.day.tmp`, then `F_FULLFSYNC`, rename into the
+  day directory as `day-<stamp>.day`, and a sync of that directory, as a seal does. A rebuilt day
+  file has a new stamp, so a new name, and is renamed in before the old is deleted.
 
-It writes the hour file under `open/.<hour>Z-<stamp>.hour.tmp`, then `F_FULLFSYNC`, rename into the
-day directory, and a sync of that directory, as a seal does. A rebuilt hour file has a new stamp,
-so a new name. The new file is renamed in before the old is deleted.
+### Building one
 
-**The tables' rows are capped.** An hour keeps at most 4,096 Apps and 4,096 process groups. Where
-the hour names more, it keeps the union of the top 1,024 of each by each ranked measure: CPU by
-mean, memory by highest, power by mean and disk by mean, and counts the rest as left out. An App
-among the top by highest memory is never left out for low CPU. The union the build merges from is
-bounded at 32,768 keys and 4 MiB of names. A key past it is left out and counted. The hour's worst
-case, 120 minute files of 16,384 Apps each, could name nearly two million keys and 480 MiB of
-names, which no build within the memory cap could hold. An App running for the hour appears in
-every minute, so the union passes 32,768 only where an hour starts that many distinct programs.
+An hour build reads at most 120 minute files of the hour, and a day build at most 48 hour files of
+the day. An input that fails its checks, belongs to another period, comes past the bound, or names
+runs past the run table's room, is left out and counted, so a page can say so. A build never stalls
+the list: a failed build is retried at the next two seals, then reported, dropped from the list,
+and left to the files it would have read.
+
+Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
+when it is made and allocates nothing after (coding-style.md, Memory). It reads one input at a time
+through one reader:
+1. it reads each input's header, merges the inputs' runs into the run table, and adds their spans'
+   totals;
+2. it merges each input's Apps and process groups into bounded unions sorted by key, maps each
+   input's rows onto the unions', and cuts the unions to the file's bound where they pass it;
+3. for each column, it reads that column of every input, a chunk of 512 Apps or 256 whole-Mac
+   instances at a time, merges it into the period's spans, renaming each kept reading to the
+   period, and writes the period's column.
+
+Each input decoder checks a whole column before it hands over a value, so a column of an input that
+fails its checks adds nothing to the period, while its spans' totals stay counted.
+
+*Measured* on generated files, 1,000 processes (recording-research.md, The recording's files
+measured): an hour build took about 0.58 s and a day build about 1.1 s, most of it reading each
+input's header again for each column. That is about 0.02% of a core, against an estimate of 50 ms
+that left out the headers.
+
+### The tables' rows are capped
+
+An hour or day file keeps at most 4,096 Apps and 4,096 process groups. Where the period names more,
+it keeps the union of the top 1,024 of each by each ranked measure: CPU by its sum, memory by its
+highest, power by its sum and disk by its sum, the earlier key first where two score the same, and
+counts the rest as left out. An App among the top by highest memory is never left out for low CPU.
+A process group whose App the cut leaves out goes with it, so every group names an App of the file,
+and the groups are cut by their own ranking where they still pass the bound.
+
+The unions a build merges into are bounded at 32,768 Apps and 4 MiB of their names, and at 32,768
+process groups and 8 MiB of their keys, each an App's key and an executable's name. A key past
+either is left out, and counted once for each input that names it. The hour's worst case, 120
+minute files of 16,384 Apps each, could name nearly two million keys and 480 MiB of names, which no
+build within the memory cap could hold. An App running for the hour appears in every minute, so the
+union passes 32,768 only where an hour starts that many distinct programs.
 
 ## Summaries
 
@@ -364,10 +483,10 @@ disk read and written, idle wakeups, page-ins, resident memory, memory footprint
   the same tie-break;
 - the count of members whose change was not known, so a page can say a value is partial.
 
-**Across runs.** A minute file holds its own run's part, an hour file merges every file of the
-hour, and a reader of the current hour merges the minute files of one wall minute with the same
-merge. The highest is the highest of every run, and its name gives run, part and tick number, so a
-hold reaches the exact reading, as the glossary's Peak requires.
+**Across runs.** A minute file holds its own run's part, an hour file merges every file of the hour,
+a day file merges the day's hour files, and a reader of the current hour merges the minute files of
+one wall minute with the same merge. The highest is the highest of every run, and its name gives
+run, part and tick number, so a hold reaches the exact reading, as the glossary's Peak requires.
 
 **Keys across files.** An App is keyed by its bundle's path, or by its executable's name outside a
 bundle (`AppKey`, `model/src/programs.rs`). A process group is keyed by its App's key and its
@@ -396,7 +515,14 @@ earlier recordings need not be read (owner, 2026-11-02).
 - **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
   files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
   hour files of one hour, a reader takes the one with the larger stamp.
-- The seconds of the newest sixteen minutes are read from minute files and open files.
+- **Days.** For a range at the ten-minute level, a day file replaces its day's hour and minute
+  files, except an hour its header's bits do not name, which the reader reads from its hour file or
+  its minute files. Of two day files of one day, a reader takes the one with the larger stamp.
+- The seconds a range at the second level reads come from minute files and open files.
+- **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
+  reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
+  a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that
+  draws a few Apps loads the rows of every measure it draws together.
 - A file whose retained stamp is past the retention period is never read, though retention may not
   have deleted it yet.
 
@@ -419,9 +545,13 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
-| Apps and process groups in an hour file | 4,096 each | The top rows kept, the rest counted. |
-| Minute files an hour build reads | 120 | The rest counted as left-out minutes. |
-| Runs in an hour file | 1,024 | The minute files of further runs counted as left-out minutes. |
+| Apps and process groups in an hour or day file | 4,096 each | The top rows kept, the rest counted. |
+| Keys a build's unions hold | 32,768 Apps with 4 MiB of names, and 32,768 groups with 8 MiB | The rest counted, once an input. |
+| Minute files an hour build reads | 120 | The rest counted as left-out inputs. |
+| Hour files a day build reads | 48 | The rest counted as left-out inputs, and of two of one hour the older. |
+| Runs in an hour or day file | 1,024 | The files of further runs counted as left-out inputs. |
+| Rows of a frames column | 4,096 | Held by the Apps' bound. |
+| A frames row, decompressed | 64 KiB | Held by 360 spans of at most nine varints. |
 | CPUs and cores | 1,024 | The system has fewer. |
 | Frequency states of a core or the GPU | 64 | `ACTIVE_STATES_MAX` of the IOReport reader. |
 | Network interfaces | 1,024 | The interfaces past it are left out and counted. |
@@ -450,8 +580,11 @@ It checks, before any value is used:
 - the magic, a format version it knows, and the header's length against the prefix, the file's
   size and its bound;
 - the header's CRC32C, then each column's CRC32C before it is decompressed;
-- the run, part, wall minute or hour, and stamp in the header against the file's name, so a copy
-  under another name is refused rather than counted twice;
+- the run, part, wall minute, hour or day, and stamp in the header against the file's name and its
+  day directory's, so a copy under another name is refused rather than counted twice
+  (`recording_files::names`);
+- an hour or day file's counts against their bounds, its bits against the period's places, and each
+  coarser span's totals against the sum of the finer spans within it;
 - the directory's ids in strictly increasing order, so no id appears twice;
 - every column's offset and length against the header's end and the file's size, with no two
   columns overlapping;
@@ -473,9 +606,15 @@ It checks, before any value is used:
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
-- every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour), the
-  file's seconds and its run table;
-- every float in a summary against NaN and infinity.
+- every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour, 0 to
+  86,399 in a day), the file's seconds and its run table;
+- every float in a summary against NaN and infinity. The seal leaves such a reading out of its
+  span's summaries, as it does a counter's second without elapsed time, so a valid file holds none;
+- a frames index's rows against their column: each row's lengths within their bounds, and the rows
+  filling the column exactly, their decompressed lengths and value counts adding to its entry's;
+  then each row read against its own CRC32C;
+- a ranking against its frames: a span whose row says it had no member has a sum and a withheld
+  time of zero.
 
 A failed check makes that column, or the whole file where the header fails, a gap. The chart draws
 a gap, and a hold of a second in it shows the gap. A decoder never panics on a file's bytes, since
@@ -484,7 +623,9 @@ Assertions).
 
 A property test in the check feeds every decoder random bytes, every truncation of a valid file,
 single-bit flips, and mutated counts, offsets, lengths, indices and kept readings of valid files,
-from a fixed seed, and requires an error or a valid value, never a panic.
+from a fixed seed, and requires an error or a valid value, never a panic. It reaches the rows of
+hour and day files' frames behind their CRCs, by framing a mutated row again, and parses random
+names and valid names with one character changed.
 
 ## Sealing
 
@@ -505,8 +646,8 @@ more as a recovery.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
-first, then writes at most one pending hour file, then runs retention. The acquisition thread only
-appends.
+first, then writes at most one pending hour file, then at most one pending day file, then runs
+retention. The acquisition thread only appends.
 
 **How a seal transposes.** The seal reads the open file back through a 1 MiB buffer, decompressing
 one piece at a time, in three passes: one counts each process's and coalition's seconds and fills
@@ -523,8 +664,8 @@ uncompressed seconds a pass.
   about 90 ms, and compressing about 30 ms more, about 0.2% of a core. One pass for each reading,
   about 30 passes, would take about 0.9 s a minute, 1.5% of a core, beside acquisition's 3 to 4.7%
   under the 5% gate, which is why the seal stages every reading in one pass.
-- `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01), and an hour build about
-  50 ms an hour.
+- `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
+  0.58 s and a day build about 1.1 s on generated files (*measured*, under Building one).
 
 ## Recovery
 
@@ -533,9 +674,11 @@ A start, after it takes the lock:
 2. for each open file, keeps the minute file and deletes the open file where both exist, matching
    minute, run and part, and otherwise seals the open file up to its last whole second. An open file
    with no whole second is deleted, since an empty minute is not saved;
-3. writes the hour files of ended hours, as under The hour file, which covers an hour whose last
-   seal came before a quit or a crash;
-4. keeps, where it finds two hour files of one hour, the one with the larger stamp.
+3. writes the hour files of ended hours and then the day files of ended days, as under Which hours
+   get a file and Which days get a file, which covers an hour or day whose last seal came before a
+   quit or a crash;
+4. keeps, where it finds two hour files of one hour, or two day files of one day, the one with the
+   larger stamp.
 
 ## Retention
 
@@ -559,10 +702,10 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   in the same boot uses the offset. A recovery in another boot can only count the open file's
   newest second as taken now, as today's rule does, so a minute recovered after a reboot outlives
   the period by the time the Mac was off at most. An hour file's stamp is the largest of its
-  minutes' stamps.
-- **Deleting.** At each seal the process deletes each minute and hour file whose stamp is older than
-  the retention period, reading no file to decide, and each day directory left empty. It lists day
-  directories oldest name first and stops at the first that keeps a file, or after 4,096
+  minutes' stamps, and a day file's the largest of its hours'.
+- **Deleting.** At each seal the process deletes each minute, hour and day file whose stamp is
+  older than the retention period, reading no file to decide, and each day directory left empty. It
+  lists day directories oldest name first and stops at the first that keeps a file, or after 4,096
   deletions, so each seal stays bounded. A wall clock that went back can leave a younger file in an
   older day directory, which stops retention there for up to one retention period. Stopping only
   keeps files longer, which errs on the side of the user's readings.
@@ -570,9 +713,9 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   files, about 21.8 hours of seals at 4,096 each. Readers stop reading expired files at once, by
   their stamp, so the user sees the shorter period immediately. Only the disk space comes back
   over those hours.
-- **An hour outlives its minutes** by up to 59 minutes, since its stamp is its newest minute's. A
-  hold of an hour summary's highest whose minute has expired shows the summary's value and a gap
-  for the second's other readings.
+- **An hour outlives its minutes** by up to 59 minutes, since its stamp is its newest minute's, and
+  a day outlives its hours by up to 23 hours. A hold of a summary's highest whose minute has
+  expired shows the summary's value and a gap for the second's other readings.
 - **An opened recording**, through File > Open Recording, uses its own period and its own clock as
   saved, and is read-only: the app never deletes from it. While another process holds its lock,
   its clock is advanced as that process would. Otherwise it stays as saved, so a recording copied
@@ -612,6 +755,10 @@ about 4.5 KB.
 | Hour files | 0.14 GB | 0.14 GB | 0.14 GB |
 | Total | 1.06 GB | 1.65 GB | 3.40 GB |
 
+*Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
+measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings
+and frames for every App and process group, and its day file to 0.72 MB.
+
 The heavy build scales today's process bytes by the share of processes changing, 0.6 against 0.25.
 The upper bound compresses the uncompressed process rows only 1.5 times. The summaries assume about
 300 Apps and 450 process groups, ten measures each, with about 50 Apps active, an active App's row
@@ -635,19 +782,22 @@ process changing. *Measured* on 2026-12-01 over 120 s of this Mac's samples: fix
 
 ## Reading costs
 
-*Estimated*, cold, for measurement, at 0.1 to 0.2 ms a read one at a time:
-- **A day's Overview** reads 24 hour files, up to 59 minute files of the current hour and the
-  newest sixteen minute files, about 100 files and 300 reads. The ten-second App columns dominate:
-  about 0.5 MB a measure an hour, so about 53 MB for four measures over a day, and about 62 MB in
-  all. Reading and decoding that cold takes about 150 to 250 ms, past the 100 ms target.
-- **A 30-day Overview** reads 30 day directories of about 1,464 names each, about 30 ms, and opens
-  720 hour files, about 20 ms. Each hour file takes three reads: its first 64 KiB, its whole-Mac
-  Overview series, and its App table with the four App measures of the minute resolution, about
-  336 KB. That is 2,160 reads and about 315 MB, about a second cold, past the 500 ms target.
-- **The levers.** For 30 days, a day file of hour summaries, about 200 KB a day, takes a 30-day
-  Overview to 30 files and about 6 MB. For a day, the App columns could keep each App's rows in a
-  frame of its own behind a row index, so a page reads only the Apps it draws after ranking them
-  from the minute resolution, about 8 MB a day. The measurements decide whether either is needed.
+*Measured* on generated files of 1,000 processes on this Mac, cold through `F_NOCACHE` and with a
+true cold run still owed (recording-research.md, The recording's files measured), at the Overview's
+568 pixels:
+
+| Range | Level | Files | Cold, p50 | Cold, p95 | Target |
+|---|---|---|---|---|---|
+| A day | Minute | 83 | 85 to 88 ms | 90 to 103 ms | 100 ms |
+| A week | Ten minutes | 79 | 56 to 62 ms | 58 to 69 ms | none set |
+| 30 days | Ten minutes | 102 | 124 to 128 ms | 126 to 132 ms | 500 ms |
+
+The ranges are over 5%, 25% and 60% of processes changing each second, which barely move a read. A
+day's cold read spends about 39 ms on the current hour's 59 minute files, 32 ms on the hour files'
+rankings and whole-Mac readings, and 17 ms on the drawn Apps' frames. Its p95 passed 100 ms in one
+batch of 20. The levers left: a first read of 128 KiB, which would take a minute file's tables and
+summaries with its header, and a summary of the current hour so far, which would make the current
+hour one file.
 
 ## What the recording process allocates
 
@@ -656,8 +806,8 @@ there, and is reused, never freed and allocated again.
 
 **Keeping touched pages from growing.** A buffer reused every tick stays touched, which the table
 counts. The open file's tables are cleared when a new file opens, and after each seal and each hour
-build the seal thread marks its region `madvise(MADV_FREE_REUSABLE)`, and `MADV_FREE_REUSE` before
-it uses it again, so a spike's pages leave the memory footprint instead of staying as its
+or day build the seal thread marks its region `madvise(MADV_FREE_REUSABLE)`, and `MADV_FREE_REUSE`
+before it uses it again, so a spike's pages leave the memory footprint instead of staying as its
 high-water mark. Day seven's footprint then follows the processes running, as day one's does.
 
 | Buffer | Worst case touched |
@@ -667,9 +817,10 @@ high-water mark. Day seven's footprint then follows the processes running, as da
 | The open file's process index | 4.2 MB |
 | The open file's coalition index | 2.1 MB |
 | The open file's program table | 4.5 MB |
-| The seal and the hour build, which run one after the other and share one region | 26.5 MB |
+| The seal | 26.5 MB |
+| The hour and day builds, which run one after the other and take one builder each | see below |
 | zstd's three static contexts | about 3 MB, *estimated* |
-| Total | about 49 MB, 47 MiB |
+| Total without the builds | about 49 MB, 47 MiB |
 
 Where each figure comes from:
 - the process readings: 2 ticks × 28,384 processes × about 150 bytes;
@@ -681,10 +832,17 @@ Where each figure comes from:
   coalition pass reuses; the per-process offsets and App index (131,072 × 4 bytes each); one
   column's varints and its compressed bytes (1.3 MB each); the sums of one measure's spans (16,384
   Apps and 16,384 groups × 40 bytes); and the header it builds (1 MiB);
-- the hour build's share, 26.4 MB: the union's index and names (32,768 × 16 bytes and 4 MiB), the
-  four ranking values of each key (2.1 MB), one minute file's header (1 MiB), its App table stored
-  and decoded (4.2 and 4.5 MB) and one of its App columns stored and decoded (3.9 MB each), one
-  minute's merged rows (1 MB) and the hour's output column stored and decoded (0.5 MB each);
+- a builder's room, *computed* from the types' sizes, about 230 MB of address space for the
+  hour builder: the unions' keys and names (2 × 32,768 × 20 bytes, 4 and 8 MiB), each input's rows
+  onto the period's (2 × 120 × 16,385 × 4 bytes, 15.7 MB, and for a day 2 × 48 × 4,096 × 4), the
+  scores of a cut (32,768 × 32 bytes), a chunk of merged Apps (512 × 360 spans × 80 bytes, 14.7 MB)
+  and of whole-Mac instances (256 × 360 × 96 bytes, 8.8 MB), one input's App keys (4 MiB), the
+  input reader's header and directory (about 3 MB), and, sized to a column's 32 MiB bound, the
+  input reader's stored and decompressed column, the writer's column before and after compression
+  and the frames writer's rows. A build touches what its inputs and its file fill: at 1,000
+  processes its largest column is about 1 MB. Its touched pages at the bound, a column of 32 MiB in
+  each of those five buffers, would pass the 64 MiB cap, so the measurements take the builds'
+  footprint, and the buffers are sized to the largest column a valid input can hold if it passes;
 - zstd: a context at level 1 for 256 KiB pieces, a context at level 3 for columns of 1.3 MB, and a
   decompression context, sized by zstd's estimates and not yet measured.
 
@@ -728,6 +886,9 @@ desktop both link it.
   aarch64 CRC instructions and needs no crate. The persistence crate goes at the switch.
 - Its encoders keep the collector's allocation rule, since the collector calls them. Its decoders
   may allocate within the bounds above.
+- Its modules: `open_file`, `minute`, `period` for hour and day files and their builder,
+  `frames`, `column` for the container and its loads, `level` for the rule a chart reads by,
+  `names` for the files' names, `summary`, `apps` and `bounds`.
 - It does no I/O beyond `open`, `getdirentries`, `pread`, `write`, `ftruncate`, `rename`,
   `unlink` and the syncs on paths its caller gives, so the collector decides when to seal and the
   desktop decides what to read.
@@ -741,11 +902,14 @@ control, `collector/src/recording`, until the switch deletes that module.
    above about 1,090 processes under a heavy build. Recommendation: compress from the start, and
    drop it only if an hour of a heavy build at this Mac's process count measures well under the
    budget without it.
-2. **The sealed size under a heavy build.** It comes to about 1.65 GB a day against 1.5.
-   Recommendation: measure an hour of a heavy build first, and bring the five-minute span to the
-   owner only if that hour is on track past the budget.
+2. **The sealed size under a heavy build.** It comes to about 1.65 GB a day against 1.5, and on
+   generated files of 1,000 processes, 60% of them changing, to 1.81 GB, 1.56 GB of it minute
+   files, whose random values compress worse than real counters. Recommendation: measure an hour of
+   a heavy build first, and bring the five-minute span to the owner only if that hour is on track
+   past the budget.
 3. **The program dictionary against the 64 MiB cap.** Recommendation: measure the acquisition's
    footprint without the ring first, and clear the dictionary with each file if it breaks the cap.
-4. **Cold reads.** A day's Overview and a 30-day Overview both pass their targets as estimated.
-   Recommendation: measure both on generated files, and add the day file for 30 days and per-App
-   frames for a day where the measurement confirms it.
+4. **Cold reads.** Settled on generated files, under Reading costs: with reads at the level the
+   plot's width needs, day files, frames behind rankings and merged reads, a day reads in 85 to 88
+   ms and 30 days in 124 to 128 ms, cold through `F_NOCACHE`. Recommendation: confirm both with a
+   true cold run after `purge`, and on a recording the collector wrote.

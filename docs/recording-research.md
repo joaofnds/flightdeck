@@ -938,8 +938,9 @@ administrator. Both are inert, since nothing named by them exists.
 Measured on 2026-12-01 on a MacBook Pro Mac17,8 (M5 Pro, 48 GB, macOS 27.2.1) with
 `recording_bench` (`recording_files/src/bin/recording_bench.rs`), on generated files of the format
 in [recording-format.md](recording-format.md), not on a recording the collector wrote. The
-installed app's collector ran beside every run, and the load average was 1.8 to 2.3, so every
-figure is an upper bound.
+installed app's collector and another session's work ran beside every run, and each batch started
+only once the one-minute load average was under 4; it was 3.4 to 3.8. Every figure is an upper
+bound.
 
 **What was generated.** 1,000 processes of 333 programs, a third of them in one bundle, so 223 Apps
 and 333 process groups. Each second a share of the processes changes: random CPU time, energy,
@@ -949,50 +950,79 @@ showed on this Mac on 2026-12-01 (23 to 54 of about 990 processes changed in a s
 format document's at-rest assumption, and 60%, its heavy build. The whole Mac is 18 CPUs, 42
 interfaces of which 3 carry traffic, 18 cores of 20 frequency states, 10 GPU states, memory,
 power, temperatures, fans and load: 767 series. One hour of 60 distinct minute files was sealed
-through the open file, and its hour file built from them; the other hours are that file under
-their own names, and the current hour has 59 minute files.
+through the open file, its hour file built from them, and a day file built from 24 copies of that
+hour under each hour's name. The recording holds the current hour's 59 minute files, the hour
+files of the newest two days and the day files of the 31 days before today. Each older day
+directory also holds an empty file under each of the 1,464 names a day of minute and hour files
+takes, so listing it costs what listing a real day does.
 
-**Sizes.** A day is 1,440 minute files and 24 hour files.
+**Sizes.** A day is 1,440 minute files, 24 hour files and a day file.
 
-| Processes changing | Minute file | Hour file | A day |
-|---|---|---|---|
-| 5% | 323 KB | 10.7 MB | 0.72 GB |
-| 25% | 664 KB | 12.8 MB | 1.26 GB |
-| 60% | 1.09 MB | 12.8 MB | 1.87 GB |
+| Processes changing | Minute file | Hour file | Day file | A day |
+|---|---|---|---|---|
+| 5% | 323 KB | 8.7 MB | 0.71 MB | 0.68 GB |
+| 25% | 664 KB | 10.0 MB | 0.72 MB | 1.20 GB |
+| 60% | 1.09 MB | 10.2 MB | 0.72 MB | 1.81 GB |
 
-A day of 60% passes the 1.5 GB budget. The hour file is two to three times the format document's
-estimate, mostly its ten-second App and process group columns, which hold every App in every
-span, since an App's gauges are read in every second it runs.
+A day of 60% passes the 1.5 GB budget, by its minute files alone: 1,440 of 1.09 MB are 1.56 GB. An
+hour file at 25% holds 4.45 MB of ten-second process group rankings and frames, 2.99 MB of
+ten-second App rankings and frames, 1.27 and 0.86 MB of the same at the minute level, and 0.44 MB
+of whole-Mac summaries. Laying each
+frames row and ranking out a field at a time, with each highest's elapsed time, offset and tick as
+their change from the highest before it, took the hour file from 18.8 MB to 10.0 MB and the day
+file from 2.79 MB to 0.72 MB with no value changed.
 
-**Reads.** A day's Overview read 23 hour files at ten-second resolution, the current hour's 59
-minute files' summaries, and the newest 16 minute files' process and whole-Mac columns. A 30-day
-Overview read 720 hour files at minute resolution and the same minute files. Each file was read
-the way a reader does, a 64 KiB first read and one `pread` a column, each column checked and
-decompressed and its values decoded. Cold runs opened every file with `F_NOCACHE`, which the
-generator also wrote them with, since `/usr/sbin/purge` belongs to root and was not run: a
-`purge` run by the owner is still owed. 20 runs each.
+**Builds.** An hour build from 60 minute files took 0.57 to 0.58 s, and a day build from 24 hour
+files 1.08 to 1.09 s, each once. Most of it is reading each input's header again for each column
+it merges, which keeps the build's room bounded.
 
-| Range, 25% changing | p50 | p95 | Target |
-|---|---|---|---|
-| A day, cold | 863 ms | 876 ms | 100 ms |
-| A day, warm | 396 ms | 403 ms | 100 ms |
-| 30 days, cold | 4,548 ms | 4,578 ms | 500 ms |
-| 30 days, warm | 1,947 ms | 1,965 ms | 500 ms |
+**Reads.** Each read is what an Overview needs at the app's default window, whose plots are 284
+points, 568 device pixels, wide, at the level the format's rule picks for it: a day at the minute
+level, a week and 30 days at the ten-minute level.
+- A day read 24 hour files, the newest of yesterday's hours partly, and the current hour's 59
+  minute files' summaries. A week read 7 day files, today's 13 hour files and the same minute
+  files, and 30 days read 30 day files and the same.
+- Each file was read as a reader does: its first 64 KiB, then its App table, the four measures'
+  rankings and the 14 whole-Mac readings the Overview draws in one load, whose reads merge columns
+  with up to 128 KiB between them. The Apps were ranked by their sums over every file, and then,
+  for the top 10 of each measure, each hour or day file's four frames indexes were loaded
+  together, and those Apps' rows of all four measures together, and decoded.
+- Each file's header was checked against its name.
+- Cold runs opened every file with `F_NOCACHE`, which the generator also wrote them with, since
+  `/usr/sbin/purge` belongs to root and was not run. A `purge` run by the owner is still owed:
+  files a warm run of another range had read may have come from memory. 20 runs each.
 
-At 5% changing a day read in 695 ms cold and 364 ms warm. Both targets are missed by four to
-nine times. Of a warm day's 382 ms, the hour files took 337, the current hour's summaries 19 and
-the newest sixteen minutes 26. Leaving out the whole-Mac columns took the hour files to 294 ms,
-and leaving out the App columns to 50 ms, so the hour files' App columns are most of a day's
-read: four measures of 223 Apps over 360 spans in each of 23 files, every one decoded although
-the Overview draws a handful. A 30-day read spends its time in 720 files of about 20 reads each,
-cold, and in decoding the same App columns at minute resolution, warm.
+| Range, 25% changing | Files | p50 | p95 | Target |
+|---|---|---|---|---|
+| A day, cold | 83 | 86.7 ms | 90.6 ms | 100 ms |
+| A day, warm | 83 | 48.6 ms | 50.3 ms | 100 ms |
+| A week, cold | 79 | 56.5 ms | 58.1 ms | none set |
+| A week, warm | 79 | 53.0 ms | 55.6 ms | none set |
+| 30 days, cold | 102 | 124.2 ms | 126.4 ms | 500 ms |
+| 30 days, warm | 102 | 110.2 ms | 115.9 ms | 500 ms |
 
-**The levers** recording-format.md, Reading costs, names apply: for a day, an App's rows of a
-column in a frame of their own behind a row index, so a page reads only the Apps it draws after
-ranking them from the minute resolution; for 30 days, a day file of hour summaries, so a 30-day
-chart reads 30 files rather than 720. Reading a file's adjacent columns in one `pread`, which the
-format allows and these readers do not yet do, cuts the cold reads further. Each lever changes the
-format before any recording is written in it.
+At 5% changing a day read in 84.9 ms cold at p50 and 103.1 ms at p95, a week in 55.5 ms and 30 days
+in 127.8 ms. At 60% a day read in 87.6 ms cold at p50 and 90.3 ms at p95, a week in 62.2 ms and 30
+days in 124.1 ms. The share of processes changing barely moves a read, since a read decodes
+summaries, whose count follows the Apps and the spans, not the processes' changes.
+
+**Where a read's time goes**, means at 25% changing:
+- a day, cold: the hour files' rankings and whole-Mac readings 31.7 ms, the current hour's 59
+  minute files 39.1 ms, the drawn Apps' frames 17.0 ms;
+- 30 days, cold: listing 31 day directories 19.4 ms, the day and hour files' rankings and whole-Mac
+  readings 69.0 ms, the current hour 20.3 ms, the drawn Apps' frames 15.8 ms.
+
+Against the first measurement of this format, the same day read took 863 ms cold and 30 days
+4,548 ms. The difference is the levers recording-format.md names under Reading costs: reading at
+the level the plot's width needs, day files, frames behind rankings, and reads that merge adjacent
+columns.
+
+**What the remaining time would take.** The day read's p95 at 5% passed 100 ms once in 20 runs. The
+current hour costs most of a cold day: 59 minute files of two reads each. A first read of 128 KiB
+rather than 64 would take each minute file's tables and summaries with its header, one read a file,
+and a summary of the current hour so far, rewritten at each seal, would make it one file. The 30-day
+read's listing, 19 ms, lists 1,465 names a day to find one day file; a day file kept in a directory
+of day files would make it one listing. Neither is built.
 
 ## Recommended pipeline
 
