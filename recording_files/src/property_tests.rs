@@ -252,9 +252,9 @@ fn column_file_mutated(valid: &[u8], magic: [u8; 8], random: &mut Random) -> Vec
     let (mut columns, mut fields) = columns_of(valid, magic);
     let chosen = random.below(columns.len());
     match random.below(3) {
-        0 => mutate(&mut columns[chosen].3, random),
+        0 => mutate(&mut columns[chosen].bytes, random),
         1 => {
-            let count = &mut columns[chosen].2;
+            let count = &mut columns[chosen].count;
             *count = match random.below(3) {
                 0 => count.wrapping_add(1),
                 1 => count.wrapping_sub(1),
@@ -272,16 +272,16 @@ fn column_files_swept(valid: &[u8], magic: [u8; 8]) -> Vec<Vec<u8>> {
     let columns = columns_of(valid, magic);
     let mut files = Vec::new();
     for column in 0..columns.0.len() {
-        for place in 0..columns.0[column].3.len().min(12) {
+        for place in 0..columns.0[column].bytes.len().min(12) {
             for value in [0x00, 0x01, 0x7F, 0x80, 0xFF] {
                 let mut changed = columns.clone();
-                changed.0[column].3[place] = value;
+                changed.0[column].bytes[place] = value;
                 files.extend(columns_written(&changed, magic));
             }
         }
         for count in [1, -1] {
             let mut changed = columns.clone();
-            changed.0[column].2 = changed.0[column].2.wrapping_add_signed(count);
+            changed.0[column].count = changed.0[column].count.wrapping_add_signed(count);
             files.extend(columns_written(&changed, magic));
         }
     }

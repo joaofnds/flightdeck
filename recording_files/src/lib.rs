@@ -8,6 +8,7 @@ pub mod bounds;
 pub mod column;
 pub mod compression;
 mod crc;
+pub mod frames;
 pub mod hour;
 mod interner;
 pub mod level;

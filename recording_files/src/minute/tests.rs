@@ -249,8 +249,8 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
 
     let (mut columns, fields) = columns_of(bytes, super::MINUTE_MAGIC);
     let cpu = ids::machine_summary(ids::TEN_SECONDS, CPU_USER.reading);
-    let column = columns.iter_mut().find(|column| column.0 == cpu).unwrap();
-    let mut cursor = Cursor::new(&column.3);
+    let column = columns.iter_mut().find(|column| column.id == cpu).unwrap();
+    let mut cursor = Cursor::new(&column.bytes);
     let instance = cursor.unsigned().unwrap();
     let mut spans: Vec<_> = (0..SPANS)
         .map(|_| series_summary_decode(&mut cursor).unwrap().0)
@@ -266,9 +266,9 @@ fn with_power_high(bytes: &[u8], bits: i64) -> Vec<u8> {
     }
     let length = writer.length();
     raw.truncate(length);
-    column.3 = raw;
-    column.0 = ids::machine_summary(ids::TEN_SECONDS, POWER);
-    columns.sort_by_key(|column| column.0);
+    column.bytes = raw;
+    column.id = ids::machine_summary(ids::TEN_SECONDS, POWER);
+    columns.sort_by_key(|column| column.id);
     columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
 

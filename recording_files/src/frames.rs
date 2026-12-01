@@ -1,0 +1,289 @@
+//! Frames columns (docs/recording-format.md, Frames): a column whose rows, one an App or a
+//! process group, are each stored raw or as a zstd frame of their own, with a CRC32C each, and
+//! an index column before it that gives each row's stored and decompressed lengths, value count
+//! and CRC. A page ranks Apps from a small column, then reads and decodes the rows of only the
+//! Apps it draws.
+use crate::Refusal;
+use crate::bounds::{
+    COLUMN_BYTES_MAX, COLUMN_RAW_BELOW, COLUMN_VALUES_MAX, FRAME_RAW_BYTES_MAX, FRAME_ROWS_MAX,
+};
+use crate::column::{ColumnFile, FORM_UNSIGNED, STORED_FRAMES, STORED_RAW, STORED_ZSTD};
+use crate::compression::{Compressor, Decompressor};
+use crate::crc::crc32c;
+use crate::read_at::ReadAt;
+use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
+
+#[cfg(test)]
+mod tests;
+
+/// The values each row takes in a frames index: how it is stored, its stored and decompressed
+/// lengths, its value count and its CRC32C.
+pub const INDEX_VALUES_PER_ROW: usize = 5;
+
+/// One row of a frames column as its index gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameRow {
+    pub stored: u8,
+    pub stored_bytes: u32,
+    pub decompressed_bytes: u32,
+    pub value_count: u32,
+    pub crc: u32,
+}
+
+/// Gathers the rows of one frames column, each compressed as it is written, through buffers
+/// taken once, so the collector writes an hour's or a day's frames without allocating.
+pub struct FramesWriter {
+    compressor: Compressor,
+    raw: Vec<u8>,
+    stored: Vec<u8>,
+    rows: Vec<FrameRow>,
+    value_count: usize,
+    decompressed_bytes: usize,
+}
+
+impl FramesWriter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            compressor: Compressor::new(3, FRAME_RAW_BYTES_MAX),
+            raw: vec![0; FRAME_RAW_BYTES_MAX],
+            stored: Vec::with_capacity(COLUMN_BYTES_MAX),
+            rows: Vec::with_capacity(FRAME_ROWS_MAX),
+            value_count: 0,
+            decompressed_bytes: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.stored.clear();
+        self.rows.clear();
+        self.value_count = 0;
+        self.decompressed_bytes = 0;
+    }
+
+    /// Adds the next row, whose values `values` writes and counts. It refuses a row past the
+    /// rows' bound or the column's.
+    pub fn frame(
+        &mut self,
+        values: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
+    ) -> Result<(), Refusal> {
+        if self.rows.len() == FRAME_ROWS_MAX {
+            return Err(Refusal);
+        }
+        let mut writer = Writer::new(&mut self.raw);
+        let value_count = values(&mut writer)?;
+        let raw_length = writer.length();
+        let at = self.stored.len();
+        let kind = if raw_length < COLUMN_RAW_BELOW {
+            if at + raw_length > COLUMN_BYTES_MAX {
+                return Err(Refusal);
+            }
+            self.stored.extend_from_slice(&self.raw[..raw_length]);
+            STORED_RAW
+        } else {
+            let bound = Compressor::output_bound(raw_length);
+            if at + bound > COLUMN_BYTES_MAX {
+                return Err(Refusal);
+            }
+            self.stored.resize(at + bound, 0);
+            let compressed = self
+                .compressor
+                .compress(&self.raw[..raw_length], &mut self.stored[at..]);
+            let Ok(length) = compressed else {
+                self.stored.truncate(at);
+                return Err(Refusal);
+            };
+            self.stored.truncate(at + length);
+            STORED_ZSTD
+        };
+        let value_total = self.value_count + value_count;
+        let decompressed_total = self.decompressed_bytes + raw_length;
+        if value_total > COLUMN_VALUES_MAX || decompressed_total > COLUMN_BYTES_MAX {
+            self.stored.truncate(at);
+            return Err(Refusal);
+        }
+        let narrow = |value: usize| u32::try_from(value).map_err(|_| Refusal);
+        self.rows.push(FrameRow {
+            stored: kind,
+            stored_bytes: narrow(self.stored.len() - at)?,
+            decompressed_bytes: narrow(raw_length)?,
+            value_count: narrow(value_count)?,
+            crc: crc32c(&self.stored[at..]),
+        });
+        self.value_count = value_total;
+        self.decompressed_bytes = decompressed_total;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> &[FrameRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn stored(&self) -> &[u8] {
+        &self.stored
+    }
+
+    #[must_use]
+    pub fn value_count(&self) -> usize {
+        self.value_count
+    }
+
+    #[must_use]
+    pub fn decompressed_bytes(&self) -> usize {
+        self.decompressed_bytes
+    }
+}
+
+impl Default for FramesWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A frames column's index as a reader has checked it: each row's place in the file.
+pub struct FrameIndex {
+    rows: Vec<(u64, FrameRow)>,
+}
+
+/// The buffers a column is read and decompressed through.
+pub type Buffers<'buffers> = (
+    &'buffers mut Decompressor,
+    &'buffers mut Vec<u8>,
+    &'buffers mut Vec<u8>,
+);
+
+impl FrameIndex {
+    #[must_use]
+    pub fn new() -> Self {
+        Self { rows: Vec::new() }
+    }
+
+    /// Reads and checks the index column `index_id` of frames column `frames_id`: every row's
+    /// lengths within their bounds, and the rows filling the frames column exactly.
+    pub fn read(
+        &mut self,
+        file: &ColumnFile,
+        source: &(impl ReadAt + ?Sized),
+        (index_id, frames_id): (u64, u64),
+        (decompressor, scratch, output): Buffers<'_>,
+    ) -> Result<(), Refusal> {
+        self.rows.clear();
+        let index = *file.entry(index_id).ok_or(Refusal)?;
+        let frames = *file.entry(frames_id).ok_or(Refusal)?;
+        if index.form != FORM_UNSIGNED || frames.stored != STORED_FRAMES {
+            return Err(Refusal);
+        }
+        file.column_read(source, &index, decompressor, scratch, output)?;
+        let values = usize::try_from(index.value_count).map_err(|_| Refusal)?;
+        let rows = values / INDEX_VALUES_PER_ROW;
+        if values % INDEX_VALUES_PER_ROW != 0 || rows > FRAME_ROWS_MAX {
+            return Err(Refusal);
+        }
+        let mut cursor = Cursor::new(output);
+        let mut start = u64::from(frames.offset);
+        let (mut decompressed, mut value_count) = (0_u64, 0_u64);
+        for _row in 0..rows {
+            let row = row_decode(&mut cursor)?;
+            self.rows.push((start, row));
+            start += u64::from(row.stored_bytes);
+            decompressed += u64::from(row.decompressed_bytes);
+            value_count += u64::from(row.value_count);
+        }
+        let filled = start == u64::from(frames.offset) + u64::from(frames.stored_bytes);
+        if !cursor.is_empty()
+            || !filled
+            || decompressed != u64::from(frames.decompressed_bytes)
+            || value_count != u64::from(frames.value_count)
+        {
+            self.rows.clear();
+            return Err(Refusal);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The places in the file of the rows `rows` names, each a start and an end, for
+    /// `ColumnFile::load_ranges`. A row past the index names nothing.
+    pub fn ranges(&self, rows: impl Iterator<Item = usize>) -> impl Iterator<Item = (u64, u64)> {
+        rows.filter_map(|row| self.rows.get(row))
+            .map(|(start, row)| (*start, start + u64::from(row.stored_bytes)))
+    }
+
+    /// Reads row `row`, checks its CRC32C and decompresses it into `output`, from the bytes the
+    /// file's first read or last load took or else from one read into `scratch`, and returns its
+    /// value count.
+    pub fn frame_read(
+        &self,
+        file: &ColumnFile,
+        source: &(impl ReadAt + ?Sized),
+        row: usize,
+        (decompressor, scratch, output): Buffers<'_>,
+    ) -> Result<usize, Refusal> {
+        let &(start, frame) = self.rows.get(row).ok_or(Refusal)?;
+        let end = start + u64::from(frame.stored_bytes);
+        let stored = if let Some(stored) = file.stored_range(start, end) {
+            stored
+        } else {
+            scratch.clear();
+            scratch.resize(usize::try_from(frame.stored_bytes).map_err(|_| Refusal)?, 0);
+            source.read_exact_at(scratch, start).map_err(|_| Refusal)?;
+            scratch.as_slice()
+        };
+        if crc32c(stored) != frame.crc {
+            return Err(Refusal);
+        }
+        output.clear();
+        output.resize(
+            usize::try_from(frame.decompressed_bytes).map_err(|_| Refusal)?,
+            0,
+        );
+        if frame.stored == STORED_RAW {
+            output.copy_from_slice(stored);
+        } else {
+            decompressor.decompress(stored, output)?;
+        }
+        usize::try_from(frame.value_count).map_err(|_| Refusal)
+    }
+}
+
+impl Default for FrameIndex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Reads and checks one row of an index.
+fn row_decode(cursor: &mut Cursor<'_>) -> Result<FrameRow, Refusal> {
+    let stored = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
+    let row = FrameRow {
+        stored,
+        stored_bytes: cursor.unsigned_u32()?,
+        decompressed_bytes: cursor.unsigned_u32()?,
+        value_count: cursor.unsigned_u32()?,
+        crc: cursor.unsigned_u32()?,
+    };
+    let (stored_bytes, decompressed) = (
+        usize::try_from(row.stored_bytes).map_err(|_| Refusal)?,
+        usize::try_from(row.decompressed_bytes).map_err(|_| Refusal)?,
+    );
+    let values = usize::try_from(row.value_count).map_err(|_| Refusal)?;
+    let fits = match row.stored {
+        STORED_RAW => stored_bytes == decompressed && stored_bytes < COLUMN_RAW_BELOW,
+        STORED_ZSTD => stored_bytes >= 4,
+        _ => false,
+    };
+    if !fits
+        || decompressed > FRAME_RAW_BYTES_MAX
+        || stored_bytes > COLUMN_BYTES_MAX
+        || decompressed > values.saturating_mul(VARINT_BYTES_MAX)
+    {
+        return Err(Refusal);
+    }
+    Ok(row)
+}

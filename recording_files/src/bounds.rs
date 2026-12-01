@@ -63,6 +63,13 @@ pub const COLUMN_VALUES_MAX: usize = 2_097_152;
 pub const FILE_BYTES_MAX: usize = 1024 * 1024 * 1024;
 /// The bytes of a column below which it is stored raw rather than compressed.
 pub const COLUMN_RAW_BELOW: usize = 64;
+/// The most Apps, and process groups, an hour or day file keeps, and so the most rows of a frames
+/// column, one an App or a group.
+pub const OWNERS_MAX: usize = 4_096;
+pub const FRAME_ROWS_MAX: usize = OWNERS_MAX;
+/// The most decompressed bytes of one row of a frames column: an App's spans of one measure at
+/// one level, at most 360 spans of at most 9 varints each.
+pub const FRAME_RAW_BYTES_MAX: usize = 64 * 1024;
 /// The bytes a reader takes at a file's start in its first read: the prefix and a header the
 /// size this Mac's minute files have.
 pub const FIRST_READ_BYTES: usize = 64 * 1024;
@@ -76,3 +83,5 @@ const _: () = assert!(SECOND_PROCESSES_MAX <= PROCESS_ROWS_MAX);
 const _: () = assert!(SECOND_COALITIONS_MAX <= COALITION_ROWS_MAX);
 const _: () = assert!(SECOND_EVENTS_MAX <= EVENTS_MAX);
 const _: () = assert!(SECONDS_MAX <= 128);
+const _: () = assert!(FRAME_RAW_BYTES_MAX >= 360 * 9 * 10);
+const _: () = assert!(FRAME_RAW_BYTES_MAX < COLUMN_BYTES_MAX);

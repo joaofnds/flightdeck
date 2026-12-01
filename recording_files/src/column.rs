@@ -15,6 +15,7 @@ use crate::bounds::{
 };
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
+use crate::frames::{FramesWriter, INDEX_VALUES_PER_ROW};
 use crate::read_at::ReadAt;
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 
@@ -28,9 +29,11 @@ pub const CONTAINER_VERSION: u32 = 1;
 const O_NONBLOCK: i32 = 0x0004;
 const O_NOFOLLOW: i32 = 0x0100;
 
-/// How a column's bytes are stored.
+/// How a column's bytes are stored: raw, as one zstd frame, or as rows each stored raw or as a
+/// zstd frame of its own, which a frames index column places (`crate::frames`).
 pub const STORED_RAW: u8 = 0;
 pub const STORED_ZSTD: u8 = 1;
+pub const STORED_FRAMES: u8 = 2;
 /// What a column's decompressed bytes hold: signed varints, unsigned varints, or items of
 /// names, whose layout the column's reader knows.
 pub const FORM_SIGNED: u8 = 0;
@@ -138,6 +141,15 @@ impl WriteAt for Vec<u8> {
     }
 }
 
+/// How a column about to be written is stored.
+#[derive(Clone, Copy)]
+struct Stored {
+    kind: u8,
+    form: u8,
+    value_count: usize,
+    decompressed_bytes: usize,
+}
+
 /// Writes a minute or hour file: the columns in the order of their ids after room left for the
 /// header, then the prefix and the header at the start. Its buffers are taken once.
 pub struct ColumnFileWriter {
@@ -219,35 +231,117 @@ impl ColumnFileWriter {
         let mut writer = Writer::new(&mut self.raw);
         let value_count = values(&mut writer).map_err(refused)?;
         let raw_length = writer.length();
-        let (stored, bytes) = if raw_length < COLUMN_RAW_BELOW {
-            (STORED_RAW, &self.raw[..raw_length])
+        if raw_length < COLUMN_RAW_BELOW {
+            let stored = Stored {
+                kind: STORED_RAW,
+                form,
+                value_count,
+                decompressed_bytes: raw_length,
+            };
+            let (raw, entries) = (&self.raw[..raw_length], &mut self.entries);
+            Self::column_stored(file, id, stored, raw, (entries, &mut self.next_offset))
         } else {
             let length = self
                 .compressor
                 .compress(&self.raw[..raw_length], &mut self.frame)
                 .map_err(refused)?;
-            (STORED_ZSTD, &self.frame[..length])
+            let stored = Stored {
+                kind: STORED_ZSTD,
+                form,
+                value_count,
+                decompressed_bytes: raw_length,
+            };
+            let (frame, entries) = (&self.frame[..length], &mut self.entries);
+            Self::column_stored(file, id, stored, frame, (entries, &mut self.next_offset))
+        }
+    }
+
+    /// Writes a frames index column `index_id` and the frames column `frames_id` of the rows
+    /// `frames` holds, one after the other.
+    pub fn frames(
+        &mut self,
+        file: &mut impl WriteAt,
+        index_id: u64,
+        frames_id: u64,
+        frames: &FramesWriter,
+    ) -> io::Result<()> {
+        let rows = frames.rows();
+        self.column(file, index_id, FORM_UNSIGNED, |values| {
+            for row in rows {
+                values.unsigned(u64::from(row.stored))?;
+                values.unsigned(u64::from(row.stored_bytes))?;
+                values.unsigned(u64::from(row.decompressed_bytes))?;
+                values.unsigned(u64::from(row.value_count))?;
+                values.unsigned(u64::from(row.crc))?;
+            }
+            Ok(rows.len() * INDEX_VALUES_PER_ROW)
+        })?;
+        let counts = (frames.value_count(), frames.decompressed_bytes());
+        self.frames_stored(file, frames_id, counts, frames.stored())
+    }
+
+    /// Writes frames column `id` from its rows' stored bytes, as they are, with `value_count`
+    /// values and `decompressed_bytes` bytes decompressed: the rows a frames writer gathered, or
+    /// those of a frames column copied whole.
+    pub fn frames_stored(
+        &mut self,
+        file: &mut impl WriteAt,
+        id: u64,
+        (value_count, decompressed_bytes): (usize, usize),
+        stored: &[u8],
+    ) -> io::Result<()> {
+        assert!(self.entries.len() < self.column_count);
+        if let Some(last) = self.entries.last() {
+            assert!(
+                id > last.id,
+                "columns are written in the order of their ids"
+            );
+        }
+        let stored_as = Stored {
+            kind: STORED_FRAMES,
+            form: FORM_SIGNED,
+            value_count,
+            decompressed_bytes,
         };
-        if value_count > COLUMN_VALUES_MAX
+        let entries = &mut self.entries;
+        Self::column_stored(
+            file,
+            id,
+            stored_as,
+            stored,
+            (entries, &mut self.next_offset),
+        )
+    }
+
+    /// Writes a column's stored `bytes` at the next offset and its entry.
+    fn column_stored(
+        file: &mut impl WriteAt,
+        id: u64,
+        stored: Stored,
+        bytes: &[u8],
+        (entries, next_offset): (&mut Vec<Entry>, &mut u64),
+    ) -> io::Result<()> {
+        if stored.value_count > COLUMN_VALUES_MAX
+            || stored.decompressed_bytes > COLUMN_BYTES_MAX
             || bytes.len() > COLUMN_BYTES_MAX
-            || self.next_offset + u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+            || *next_offset + u64::try_from(bytes.len()).unwrap_or(u64::MAX)
                 > u64::try_from(FILE_BYTES_MAX).unwrap_or(u64::MAX)
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        file.write_all_at(bytes, self.next_offset)?;
+        file.write_all_at(bytes, *next_offset)?;
         let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        self.entries.push(Entry {
+        entries.push(Entry {
             id,
-            stored,
-            form,
-            value_count: narrow(value_count),
-            offset: u32::try_from(self.next_offset).unwrap_or(u32::MAX),
+            stored: stored.kind,
+            form: stored.form,
+            value_count: narrow(stored.value_count),
+            offset: u32::try_from(*next_offset).unwrap_or(u32::MAX),
             stored_bytes: narrow(bytes.len()),
-            decompressed_bytes: narrow(raw_length),
+            decompressed_bytes: narrow(stored.decompressed_bytes),
             crc: crc32c(bytes),
         });
-        self.next_offset += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        *next_offset += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         Ok(())
     }
 
@@ -411,19 +505,34 @@ impl ColumnFile {
     /// as few reads as the gaps between them allow, so the columns a page draws cost one read
     /// where they lie together. An id the file has no column for is left out.
     pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
-        self.loaded.clear();
-        self.loaded_ranges.clear();
         self.wanted.clear();
-        let first = u64::try_from(self.first_length).map_err(|_| Refusal)?;
         for &id in ids {
             if let Some(entry) = self.entry(id) {
                 let start = u64::from(entry.offset);
-                let end = start + u64::from(entry.stored_bytes);
-                if end > first {
-                    self.wanted.push((start, end));
-                }
+                self.wanted
+                    .push((start, start + u64::from(entry.stored_bytes)));
             }
         }
+        self.load_wanted(source)
+    }
+
+    /// Reads the ranges of the file `ranges` names, each a start and an end, the same way.
+    pub fn load_ranges(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        ranges: impl Iterator<Item = (u64, u64)>,
+    ) -> Result<(), Refusal> {
+        self.wanted.clear();
+        self.wanted.extend(ranges);
+        self.load_wanted(source)
+    }
+
+    fn load_wanted(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), Refusal> {
+        self.loaded.clear();
+        self.loaded_ranges.clear();
+        let first = u64::try_from(self.first_length).map_err(|_| Refusal)?;
+        self.wanted
+            .retain(|&(start, end)| start <= end && end <= self.length && end > first);
         self.wanted.sort_unstable();
         for index in 0..self.wanted.len() {
             let (start, end) = self.wanted[index];
@@ -448,8 +557,13 @@ impl ColumnFile {
     /// them.
     fn stored(&self, entry: &Entry) -> Option<&[u8]> {
         let start = u64::from(entry.offset);
-        let end = start + u64::from(entry.stored_bytes);
-        let length = usize::try_from(entry.stored_bytes).ok()?;
+        self.stored_range(start, start + u64::from(entry.stored_bytes))
+    }
+
+    /// The bytes of the file from `start` to `end`, where the first read or the last load took
+    /// them.
+    pub(crate) fn stored_range(&self, start: u64, end: u64) -> Option<&[u8]> {
+        let length = usize::try_from(end.checked_sub(start)?).ok()?;
         if end <= u64::try_from(self.first_length).ok()? {
             let at = usize::try_from(start).ok()?;
             return self.header.get(at..at + length);
@@ -511,11 +625,13 @@ impl ColumnFile {
             usize::try_from(entry.decompressed_bytes).map_err(|_| Refusal)?,
             0,
         );
-        if entry.stored == STORED_RAW {
-            output.copy_from_slice(stored);
-            Ok(())
-        } else {
-            decompressor.decompress(stored, output)
+        match entry.stored {
+            STORED_RAW => {
+                output.copy_from_slice(stored);
+                Ok(())
+            }
+            STORED_ZSTD => decompressor.decompress(stored, output),
+            _ => Err(Refusal),
         }
     }
 }
@@ -529,6 +645,7 @@ fn entry_check(entry: &Entry, previous_end: u64, length: u64) -> Result<(), Refu
     let fits = match entry.stored {
         STORED_RAW => stored == decompressed && stored < COLUMN_RAW_BELOW,
         STORED_ZSTD => stored >= 4,
+        STORED_FRAMES => true,
         _ => false,
     };
     if !fits
