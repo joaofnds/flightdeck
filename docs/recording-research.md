@@ -933,8 +933,9 @@ administrator. Both are inert, since nothing named by them exists.
 
 ## Recommended pipeline
 
-1. A Rust collector runs as the user's launch agent, registered with `SMAppService`, so
-   recording goes on while the app is closed. It runs one clock that ticks each second,
+1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
+   writes to `~/Library/LaunchAgents` (Running as a launch agent), so recording goes on while
+   the window is closed. It runs one clock that ticks each second,
    with groups at 10 and 60 seconds, on absolute deadlines at the default quality of
    service, and records its own slips. It reads coalition totals independently of Apps and
    watches every process with kqueue, rescanning the pid list after every wake that
