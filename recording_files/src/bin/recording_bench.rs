@@ -148,7 +148,8 @@ fn usage() -> io::Error {
     io::Error::other(
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
          [--days N] | read --directory PATH --range day|week|month|year [--runs N] \
-         [--cold yes|no] [--pixels N] | seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]",
+         [--cold yes|no] [--pixels N] | seal --directory PATH [--processes N] \
+         [--changing PERCENT] [--minutes N]",
     )
 }
 

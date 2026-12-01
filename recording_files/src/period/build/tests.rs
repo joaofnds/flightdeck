@@ -11,10 +11,11 @@ use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{LeftOut, OWNERS_TOP, Period, PeriodFile};
 use crate::second::{
-    Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
+    Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use crate::summary::Name;
+use crate::test_files::{columns_of, columns_written};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
@@ -221,6 +222,91 @@ fn two_runs_in_one_wall_minute_merge_into_its_summaries() {
     assert_eq!(one.sum, 30 * 1_000_000);
     assert_eq!(totals.seconds, 60);
     assert_eq!(totals.elapsed_ns, 60 * 1_000_000_000);
+}
+
+#[test]
+fn a_whole_mac_series_first_reading_names_the_earlier_run_s_first_second() {
+    // Goal: an hour's minute summary of a whole-Mac series keeps the first reading of the
+    // minute across the runs that split it, with the second and the run that read it, so a
+    // hold on the span's start reaches it (AC #2, review SP12 and T3).
+    // Method: build the hour from two runs that split minute 4 and read CPU 0's minute 4.
+    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .machine_summaries(bytes.as_slice(), Level::Minute, CPU_USER.reading)
+        .unwrap();
+
+    let first = summaries[0].1[4].first.unwrap();
+    assert_eq!(first.reading.value, 10);
+    assert_eq!(
+        first.name,
+        Name {
+            offset: 4 * 60,
+            run: 0,
+            part: 0,
+            tick: 1_000
+        }
+    );
+}
+
+#[test]
+fn a_process_group_s_summary_adds_the_runs_that_split_its_minute() {
+    // Goal: a process group's minute summary covers every run that read the minute, as an
+    // App's does (AC #2, review SP12).
+    // Method: build the hour from two runs that split minute 4, the second with tool 0 spiking
+    // at second 45, and read tool 0's group over minute 4.
+    let (bytes, _) = hour_built(HOUR, &minutes(HOUR));
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let app = app_row(&mut hour, &bytes, b"tool-00000");
+    let group = hour
+        .groups(bytes.as_slice())
+        .unwrap()
+        .iter()
+        .position(|(owner, name)| usize::try_from(*owner).unwrap() == app && name == b"tool-00000")
+        .unwrap();
+
+    let owners = hour
+        .owner_summaries(bytes.as_slice(), Level::Minute, (0, true))
+        .unwrap();
+
+    let summary = owners[group][4].unwrap();
+    assert_eq!(summary.sum, 60 * 1_000_000 + 50 * 1_000_000);
+    assert_eq!(summary.high.unwrap().name.run, 1);
+    assert_eq!(summary.high.unwrap().name.offset, 4 * 60 + 45);
+}
+
+#[test]
+fn withheld_time_adds_across_the_runs_that_split_a_minute() {
+    // Goal: the time in which an App's every member was withheld adds across the runs that
+    // read a minute, so its mean over the minute leaves out both runs' unknown seconds (AC #2,
+    // review SP12).
+    // Method: build an hour from two runs that split minute 4, each withholding tool 0's CPU
+    // for one second, and read tool 0's minute 4.
+    let withheld_at = |withheld: u64| {
+        move |offset: u64| {
+            let mut process = tool(0, 1, 1);
+            if offset == withheld {
+                process.usage.withhold(USER_NS, Absence::Refused);
+            }
+            vec![process]
+        }
+    };
+    let minutes = [
+        minute_file_of((1, HOUR * 60 + 4), 0..30, withheld_at(10)),
+        minute_file_of((2, HOUR * 60 + 4), 30..60, withheld_at(40)),
+    ];
+    let (bytes, _) = hour_built(HOUR, &minutes);
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let owners = hour
+        .owner_summaries(bytes.as_slice(), Level::Minute, (0, false))
+        .unwrap();
+
+    let summary = owners[app_row(&mut hour, &bytes, b"tool-00000")][4].unwrap();
+    assert_eq!(summary.withheld, 2_000_000_000);
+    assert_eq!(summary.partial, 2);
+    assert_eq!(summary.sum, 58 * 1_000_000);
 }
 
 #[test]
@@ -667,4 +753,36 @@ fn a_day_drops_the_runs_of_an_hour_file_it_replaced() {
     let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
     assert_eq!(left_out.inputs, 1);
     assert_eq!(day.runs(bytes.as_slice()).unwrap(), [[2; 16]]);
+}
+
+#[test]
+fn a_day_keeps_the_older_file_of_an_hour_whose_newer_file_s_runs_do_not_read() {
+    // Goal: a newer hour file whose run table fails its checks never pushes out a whole older
+    // file of the same hour, so a damaged rebuild costs the day nothing (review ST14).
+    // Method: build hour 3 from run 1 at stamp 100 and again from run 2 at stamp 200, damage
+    // the newer file's run table, build the day from both, and read its runs and hour 3.
+    let hour_of_run = |run: u8, stamp: u64| {
+        let minute = minute_file((run, HOUR + 3, 0), 0..60, 1, 0);
+        let mut bytes = Vec::new();
+        HourBuilder::hour()
+            .build(&[minute.as_slice()], (HOUR + 3, stamp), &mut bytes)
+            .unwrap();
+        bytes
+    };
+    let older = hour_of_run(1, 100);
+    let (mut columns, fields) = columns_of(&hour_of_run(2, 200), Period::Hour.magic());
+    let runs = columns
+        .iter_mut()
+        .find(|column| column.id == crate::period::ids::RUNS)
+        .unwrap();
+    runs.bytes.truncate(8);
+    let newer = columns_written(&(columns, fields), Period::Hour.magic()).unwrap();
+
+    let (bytes, left_out) = day_built(&[newer, older]);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let totals = day.header.totals(Period::Day, Level::Hour)[3];
+    assert_eq!(left_out.inputs, 1);
+    assert_eq!(day.runs(bytes.as_slice()).unwrap(), [[1; 16]]);
+    assert_eq!(totals.seconds, 60);
 }
