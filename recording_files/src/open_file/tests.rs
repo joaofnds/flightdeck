@@ -253,6 +253,22 @@ fn a_second_larger_than_a_piece_spans_pieces_and_reads_back() {
 }
 
 #[test]
+#[should_panic(expected = "second.processes.len() <= SECOND_PROCESSES_MAX")]
+fn a_second_of_more_processes_than_a_tick_reads_stops_the_writer() {
+    // Goal: a second past the most processes a tick reads stops the writer at its first check,
+    // rather than past the file's process table, which the file's first second always passes.
+    // Method: append a second of one process more than a tick reads to a new file.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    let processes = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX + 1).unwrap();
+    second_at(&mut second, 0, processes);
+
+    writer.append(&second, programs, &mut sink).unwrap();
+}
+
+#[test]
 fn appending_a_second_allocates_nothing() {
     // Goal: the collector appends a second every tick, so an append may not allocate
     // (coding-style.md, Memory).

@@ -234,6 +234,13 @@ impl OpenFileWriter {
         programs: impl Fn(u32) -> Program<'names>,
         sink: &mut impl Write,
     ) -> io::Result<Appended> {
+        // A tick holds at most these, so a file's first second, which `fits` always takes,
+        // stays within the file's tables.
+        assert!(second.processes.len() <= SECOND_PROCESSES_MAX);
+        assert!(second.coalitions.len() <= SECOND_COALITIONS_MAX);
+        assert!(second.events.len() <= SECOND_EVENTS_MAX);
+        assert!(second.machine.len() <= MACHINE_SERIES_MAX);
+        assert!(second.labels.len() <= LABELS_MAX);
         if !self.fits(second, &programs) {
             return Ok(Appended::NewPartNeeded);
         }
