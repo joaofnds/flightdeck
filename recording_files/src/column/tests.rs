@@ -224,3 +224,131 @@ mod open_checked {
         assert!(direct.is_ok());
     }
 }
+
+mod when_a_page_loads_its_columns {
+    use std::cell::Cell;
+    use std::io;
+
+    use super::*;
+    use crate::read_at::ReadAt;
+
+    /// A file in memory that counts the reads made of it.
+    struct Counted<'bytes> {
+        bytes: &'bytes [u8],
+        reads: Cell<u32>,
+    }
+
+    impl ReadAt for Counted<'_> {
+        fn length(&self) -> io::Result<u64> {
+            self.bytes.length()
+        }
+
+        fn read_at(&self, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            self.bytes.read_at(buffer, offset)
+        }
+    }
+
+    /// A file whose columns 20 and 30 lie together past its first read, column 40 fills
+    /// about 190 KB after them, and column 50 follows it.
+    fn spread() -> Vec<u8> {
+        let mut writer = ColumnFileWriter::new(3);
+        let mut bytes = Vec::new();
+        writer.begin(5, |fields| fields.bytes(b"spread")).unwrap();
+        for (id, values_count) in [(10, 20_000), (20, 40), (30, 40), (40, 40_000), (50, 40)] {
+            writer
+                .column(&mut bytes, id, FORM_SIGNED, |values| {
+                    for value in 0..values_count {
+                        let noise = (value * 2_654_435_761_u64) ^ (id << 40);
+                        values.signed((noise % 9_000_000_000).cast_signed())?;
+                    }
+                    Ok(usize::try_from(values_count).unwrap())
+                })
+                .unwrap();
+        }
+        writer.finish(&mut bytes, MAGIC).unwrap();
+        bytes
+    }
+
+    /// The reads `ids` take once the header is read, and each column's values.
+    fn loaded(bytes: &[u8], ids: &[u64]) -> (u32, Vec<Result<usize, Refusal>>) {
+        let source = Counted {
+            bytes,
+            reads: Cell::new(0),
+        };
+        let mut file = ColumnFile::new();
+        file.read(&source, MAGIC).unwrap();
+        source.reads.set(0);
+        let (mut decompressor, mut scratch, mut output) =
+            (Decompressor::new(), Vec::new(), Vec::new());
+
+        let loaded = file.load(&source, ids);
+        let columns = ids
+            .iter()
+            .map(|&id| {
+                let entry = *file.entry(id).ok_or(Refusal)?;
+                loaded?;
+                file.column_read(
+                    &source,
+                    &entry,
+                    &mut decompressor,
+                    &mut scratch,
+                    &mut output,
+                )?;
+                Ok(output.len())
+            })
+            .collect();
+        (source.reads.get(), columns)
+    }
+
+    #[test]
+    fn a_column_within_the_first_read_takes_no_other_read() {
+        // Goal: a small file's columns come from the read that took its header.
+        // Method: load and read every column of a file shorter than the first read.
+        let bytes = file();
+
+        let (reads, columns) = loaded(&bytes, &[10, 20, 30]);
+
+        assert_eq!(reads, 0);
+        assert!(columns.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn columns_lying_together_take_one_read() {
+        // Goal: a page's columns that lie next to each other cost one read, not one each.
+        // Method: load two adjacent columns past the first read.
+        let bytes = spread();
+
+        let (reads, columns) = loaded(&bytes, &[20, 30]);
+
+        assert_eq!(reads, 1);
+        assert!(columns.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn columns_far_apart_take_a_read_each() {
+        // Goal: a load never reads hundreds of kilobytes a page does not need to save a read.
+        // Method: load two columns with about 190 KB of another column between them.
+        let bytes = spread();
+
+        let (reads, columns) = loaded(&bytes, &[20, 50]);
+
+        assert_eq!(reads, 2);
+        assert!(columns.iter().all(Result::is_ok));
+    }
+
+    #[test]
+    fn a_loaded_column_that_differs_from_its_crc_is_refused() {
+        // Goal: a column taken from a load is checked as one read on its own is.
+        // Method: flip a byte of column 20 and load it.
+        let mut bytes = spread();
+        let mut file = ColumnFile::new();
+        file.read(bytes.as_slice(), MAGIC).unwrap();
+        let offset = usize::try_from(file.entry(20).unwrap().offset).unwrap();
+        bytes[offset + 2] ^= 0x10;
+
+        let (_, columns) = loaded(&bytes, &[20]);
+
+        assert_eq!(columns, [Err(Refusal)]);
+    }
+}

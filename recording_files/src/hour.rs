@@ -640,7 +640,7 @@ impl HourFile {
         id: u64,
     ) -> Result<(u32, &[u8]), Refusal> {
         let entry = *self.columns.entry(id).ok_or(Refusal)?;
-        ColumnFile::column(
+        self.columns.column_read(
             source,
             &entry,
             &mut self.decompressor,

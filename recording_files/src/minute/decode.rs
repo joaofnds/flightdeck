@@ -53,6 +53,12 @@ impl MinuteFile {
         })
     }
 
+    /// Reads the columns `ids` names in as few reads as lie between them, so the columns read
+    /// after it take no read of their own.
+    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
+        self.columns.load(source, ids)
+    }
+
     /// The decompressed bytes of column `id` and its entry.
     pub fn column(
         &mut self,
@@ -60,7 +66,7 @@ impl MinuteFile {
         id: u64,
     ) -> Result<(Entry, &[u8]), Refusal> {
         let entry = *self.columns.entry(id).ok_or(Refusal)?;
-        ColumnFile::column(
+        self.columns.column_read(
             source,
             &entry,
             &mut self.decompressor,

@@ -276,6 +276,11 @@ impl ColumnFileWriter {
     }
 }
 
+/// The most bytes between two columns a load reads through rather than read them apart: a read
+/// from the disk costs about 0.1 to 0.2 ms whatever its length up to here, and the disk reads
+/// 128 KiB in about 0.04 ms (recording-research.md, The recording's files measured).
+pub const LOAD_GAP_BYTES: u64 = 128 * 1024;
+
 /// A minute or hour file's fields and directory, every entry checked against the file. Its
 /// buffers are taken once, so a seal that reads minute files to build an hour reads them all
 /// through one, and allocates nothing.
@@ -284,7 +289,22 @@ pub struct ColumnFile {
     pub fields: Vec<u8>,
     pub entries: Vec<Entry>,
     pub length: u64,
+    /// The file's first bytes, from its first read, and its header where that is longer.
     header: Vec<u8>,
+    /// The bytes of the file the first read took.
+    first_length: usize,
+    /// The ranges of the file the last load read, and their bytes.
+    loaded: Vec<u8>,
+    loaded_ranges: Vec<Loaded>,
+    wanted: Vec<(u64, u64)>,
+}
+
+/// One range of a file a load read: from `start` to `end` in the file, at `at` in its bytes.
+#[derive(Clone, Copy, Debug)]
+struct Loaded {
+    start: u64,
+    end: u64,
+    at: usize,
 }
 
 impl ColumnFile {
@@ -295,6 +315,10 @@ impl ColumnFile {
             entries: Vec::with_capacity(COLUMNS_MAX),
             length: 0,
             header: vec![0; PREFIX_BYTES + HEADER_BYTES_MAX],
+            first_length: 0,
+            loaded: Vec::new(),
+            loaded_ranges: Vec::new(),
+            wanted: Vec::new(),
         }
     }
 
@@ -303,6 +327,9 @@ impl ColumnFile {
     pub fn read(&mut self, source: &(impl ReadAt + ?Sized), magic: [u8; 8]) -> Result<(), Refusal> {
         self.fields.clear();
         self.entries.clear();
+        self.first_length = 0;
+        self.loaded.clear();
+        self.loaded_ranges.clear();
         let length = source.length().map_err(|_| Refusal)?;
         let length_bytes = usize::try_from(length).map_err(|_| Refusal)?;
         if !(PREFIX_BYTES..=FILE_BYTES_MAX).contains(&length_bytes) {
@@ -338,6 +365,7 @@ impl ColumnFile {
         if crc32c(&self.header[PREFIX_BYTES..header_end]) != crc {
             return Err(Refusal);
         }
+        self.first_length = first_length;
         self.length = length;
         self.parse(header_end)
     }
@@ -377,6 +405,77 @@ impl ColumnFile {
             .binary_search_by_key(&id, |entry| entry.id)
             .ok()?;
         self.entries.get(index)
+    }
+
+    /// Reads the stored bytes of the columns `ids` names that the first read did not take, in
+    /// as few reads as the gaps between them allow, so the columns a page draws cost one read
+    /// where they lie together. An id the file has no column for is left out.
+    pub fn load(&mut self, source: &(impl ReadAt + ?Sized), ids: &[u64]) -> Result<(), Refusal> {
+        self.loaded.clear();
+        self.loaded_ranges.clear();
+        self.wanted.clear();
+        let first = u64::try_from(self.first_length).map_err(|_| Refusal)?;
+        for &id in ids {
+            if let Some(entry) = self.entry(id) {
+                let start = u64::from(entry.offset);
+                let end = start + u64::from(entry.stored_bytes);
+                if end > first {
+                    self.wanted.push((start, end));
+                }
+            }
+        }
+        self.wanted.sort_unstable();
+        for index in 0..self.wanted.len() {
+            let (start, end) = self.wanted[index];
+            match self.loaded_ranges.last_mut() {
+                Some(last) if start <= last.end + LOAD_GAP_BYTES => last.end = last.end.max(end),
+                _ => self.loaded_ranges.push(Loaded { start, end, at: 0 }),
+            }
+        }
+        for range in &mut self.loaded_ranges {
+            let at = self.loaded.len();
+            let length = usize::try_from(range.end - range.start).map_err(|_| Refusal)?;
+            self.loaded.resize(at + length, 0);
+            source
+                .read_exact_at(&mut self.loaded[at..], range.start)
+                .map_err(|_| Refusal)?;
+            range.at = at;
+        }
+        Ok(())
+    }
+
+    /// The stored bytes of the column of `entry`, where the first read or the last load took
+    /// them.
+    fn stored(&self, entry: &Entry) -> Option<&[u8]> {
+        let start = u64::from(entry.offset);
+        let end = start + u64::from(entry.stored_bytes);
+        let length = usize::try_from(entry.stored_bytes).ok()?;
+        if end <= u64::try_from(self.first_length).ok()? {
+            let at = usize::try_from(start).ok()?;
+            return self.header.get(at..at + length);
+        }
+        let range = self
+            .loaded_ranges
+            .iter()
+            .find(|range| range.start <= start && end <= range.end)?;
+        let at = range.at + usize::try_from(start - range.start).ok()?;
+        self.loaded.get(at..at + length)
+    }
+
+    /// The column of `entry`, checked and decompressed into `output`: from the bytes the first
+    /// read or the last load took, or else from one read of `source` into `scratch`.
+    pub fn column_read(
+        &self,
+        source: &(impl ReadAt + ?Sized),
+        entry: &Entry,
+        decompressor: &mut Decompressor,
+        scratch: &mut Vec<u8>,
+        output: &mut Vec<u8>,
+    ) -> Result<(), Refusal> {
+        match self.stored(entry) {
+            Some(stored) => Self::column_from(stored, entry, decompressor, output),
+            None => Self::column(source, entry, decompressor, scratch, output),
+        }
     }
 
     /// Reads the column of `entry` from `source`, checks its CRC32C, and decompresses it into
