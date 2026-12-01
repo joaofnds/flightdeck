@@ -13,6 +13,7 @@ mod interner;
 pub mod level;
 pub mod machine;
 pub mod minute;
+pub mod names;
 pub mod open_file;
 pub mod period;
 #[cfg(test)]

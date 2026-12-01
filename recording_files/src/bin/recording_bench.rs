@@ -21,6 +21,7 @@ use recording_files::apps::KeyKind;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
+use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use recording_files::period::{DayBuilder, HourBuilder, Part, Period, PeriodFile, ids};
 use recording_files::second::{
@@ -126,7 +127,7 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         .map(|minute| minute_bytes(NEWEST_HOUR * 60 + minute, processes, changing, &names))
         .collect::<io::Result<_>>()?;
     let stamp = NEWEST_HOUR * 3_600;
-    minutes_write(&recording, &minutes, stamp)?;
+    minutes_write(&recording, &minutes)?;
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut hour_template = Vec::new();
     let mut hour_builder = HourBuilder::hour();
@@ -173,16 +174,17 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     )
 }
 
-/// Writes the current hour's minute files so far, retained at `stamp`.
-fn minutes_write(recording: &Path, minutes: &[Vec<u8>], stamp: u64) -> io::Result<()> {
+/// Writes the current hour's minute files so far, each named by the stamp its seal gave it.
+fn minutes_write(recording: &Path, minutes: &[Vec<u8>]) -> io::Result<()> {
     let written = usize::try_from(NEWEST_MINUTES).unwrap_or(0);
     for (minute, bytes) in minutes.iter().enumerate().take(written) {
         let wall_minute = NEWEST_HOUR * 60 + u64::try_from(minute).unwrap_or(0);
         let name = format!(
-            "{:02}-{:02}Z-{}-0-{stamp}.minute",
+            "{:02}-{:02}Z-{}-0-{}.minute",
             NEWEST_HOUR % 24,
             minute,
-            "ab".repeat(16)
+            "ab".repeat(16),
+            wall_minute * 60
         );
         uncached_write(
             &day_directory(recording, wall_minute / 60 / 24)?.join(name),
@@ -492,6 +494,12 @@ fn plan(directory: &Path, range_seconds: u64, level: Level) -> io::Result<Plan> 
     Ok(plan)
 }
 
+/// What a file's name and its day directory's say of it.
+fn file_name(path: &Path) -> Option<FileName> {
+    let directory = path.parent()?.file_name()?.to_str()?;
+    name_parse(directory, path.file_name()?.to_str()?).ok()
+}
+
 fn opened(path: &Path, cold: bool) -> io::Result<File> {
     let file = open_checked(path)?;
     if cold {
@@ -530,7 +538,8 @@ fn read(
         let mut periods = Vec::new();
         for path in &plan.days {
             let file = opened(path, cold)?;
-            let period = period_ranks(&file, Period::Day, Level::TenMinutes, &mut gathered);
+            let place = (Period::Day, Level::TenMinutes, file_name(path));
+            let period = period_ranks(&file, place, &mut gathered);
             periods.push((file, period));
         }
         let hour_level = if level == Level::TenMinutes {
@@ -540,12 +549,13 @@ fn read(
         };
         for path in &plan.hours {
             let file = opened(path, cold)?;
-            let period = period_ranks(&file, Period::Hour, hour_level, &mut gathered);
+            let place = (Period::Hour, hour_level, file_name(path));
+            let period = period_ranks(&file, place, &mut gathered);
             periods.push((file, period));
         }
         let ranked = started.elapsed().as_secs_f64();
         for path in &plan.minutes {
-            minute_summaries_read(&opened(path, cold)?, &mut gathered);
+            minute_summaries_read(&opened(path, cold)?, file_name(path), &mut gathered);
         }
         let summarized = started.elapsed().as_secs_f64();
         let drawn = drawn_apps(&gathered.sums);
@@ -607,15 +617,16 @@ fn report(
     )
 }
 
-/// Reads what an Overview ranks from an hour or day file at `level`: its App table, the four
-/// measures' rankings and the whole-Mac readings, loaded together, and adds each App's sums.
+/// Reads what an Overview ranks from an hour or day file at `level`, once its header matches its
+/// name: its App table, the four measures' rankings and the whole-Mac readings, loaded together,
+/// and adds each App's sums.
 fn period_ranks(
     file: &File,
-    period: Period,
-    level: Level,
+    (period, level, name): (Period, Level, Option<FileName>),
     gathered: &mut Gathered,
 ) -> Option<(PeriodFile, Level)> {
     let mut period_file = PeriodFile::read(file, period).ok()?;
+    name?.period_check(period, &period_file.header).ok()?;
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
     wanted.extend(OVERVIEW_READINGS.map(|code| ids::machine(level, code)));
@@ -713,12 +724,16 @@ fn period_frames(
     values
 }
 
-/// Reads what an Overview takes from a minute file of the current hour: its App table, the four
-/// measures' ten-second summaries and the whole-Mac readings, loaded together.
-fn minute_summaries_read(file: &File, gathered: &mut Gathered) {
+/// Reads what an Overview takes from a minute file of the current hour, once its header matches
+/// its name: its App table, the four measures' ten-second summaries and the whole-Mac readings,
+/// loaded together.
+fn minute_summaries_read(file: &File, name: Option<FileName>, gathered: &mut Gathered) {
     let Ok(mut minute) = MinuteFile::read(file) else {
         return;
     };
+    if name.is_none_or(|name| name.minute_check(&minute.header).is_err()) {
+        return;
+    }
     let mut wanted = vec![minute_ids::APPS];
     wanted.extend(
         OVERVIEW_MEASURES.map(|measure| minute_ids::app_summary(minute_ids::TEN_SECONDS, measure)),

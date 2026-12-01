@@ -711,3 +711,44 @@ fn the_mutations_reach_past_the_crcs() {
     );
     assert!(valid.len() > PREFIX_BYTES);
 }
+
+#[test]
+fn the_name_parser_survives_any_names() {
+    // Goal: a listing's every name, however a hand or a damaged disk made it, parses or is
+    // skipped, never a panic.
+    // Method: parse names and directories built from a name's characters and multibyte ones,
+    // from a fixed seed, and valid names with one character changed.
+    const PIECES: [&str; 14] = [
+        "1", "9", "0", "-", "Z", "Z-", ".minute", ".hour", ".day", ".open", "day-", "é", "ab", "∂",
+    ];
+    let mut random = Random(0x4A3E);
+    let valid = [
+        (
+            "2026-12-01",
+            "13-04Z-0123456789abcdef0123456789abcdef-6-17.minute",
+        ),
+        ("2026-12-01", "12Z-1764590400.hour"),
+        ("2026-12-01", "day-1764633600.day"),
+        ("open", "13-05Z-0123456789abcdef0123456789abcdef-7.open"),
+    ];
+
+    for case in 0..CASES * 10 {
+        let mut built = || -> String {
+            (0..random.below(24))
+                .map(|_| PIECES[random.below(PIECES.len())])
+                .collect()
+        };
+        let (directory, file) = (built(), built());
+        survives(case, file.as_bytes(), |_| {
+            let _parsed: Result<_, _> = crate::names::name_parse(&directory, &file);
+        });
+        let (directory, file) = valid[random.below(valid.len())];
+        let mut changed: Vec<char> = file.chars().collect();
+        let place = random.below(changed.len());
+        changed[place] = PIECES[random.below(PIECES.len())].chars().next().unwrap();
+        let changed: String = changed.into_iter().collect();
+        survives(case, changed.as_bytes(), |_| {
+            let _parsed: Result<_, _> = crate::names::name_parse(directory, &changed);
+        });
+    }
+}
