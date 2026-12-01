@@ -128,8 +128,13 @@ impl LiveDashboard {
         if groups == 0 {
             return "App history retained; process groups not captured at this instant.".into();
         }
+        let noun = if groups == 1 {
+            "process group"
+        } else {
+            "process groups"
+        };
         format!(
-            "{groups} process groups at {}",
+            "{groups} {noun} at {}",
             crate::live_presentation::clock(second, true)
         )
     }

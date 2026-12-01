@@ -180,6 +180,24 @@ fn the_app_picker_counts_the_process_groups_at_the_selected_second(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_app_picker_counts_one_process_group_in_the_singular(cx: &mut TestAppContext) {
+    // Goal: an App whose processes form one group reads "1 process group", not "1 process groups".
+    // Method: accept the fixture App with its helper removed, so its two workers form one group.
+    let mut harness = AppHoverHarness::setup(cx);
+    harness.driver.seed_one_process_group();
+    let context: &'static str = format!(
+        "app-context:1 process group at {}",
+        crate::live_presentation::clock(1000, true)
+    )
+    .leak();
+    assert!(
+        harness.driver.context.debug_bounds(context).is_some(),
+        "{context}"
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_process_group_table_reads_in_the_prototypes_columns(cx: &mut TestAppContext) {
     // Goal: the table inside the App has the prototype's title, note and columns, and each
     // reading sits under its column.
@@ -512,6 +530,21 @@ impl AppHoverDriver {
             detail["page"]["total"] = json!(53);
             snapshot.apps.as_mut().unwrap().legacy_mut().unwrap()["apps"][0] =
                 detail["app"].clone();
+            assert!(dashboard.take_update(Update::Ready(snapshot)));
+            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
+            cx.notify();
+        });
+        self.context.run_until_parked();
+    }
+
+    fn seed_one_process_group(&mut self) {
+        self.view.update(&mut self.context, |dashboard, cx| {
+            let mut snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
+            let detail = snapshot.detail.as_mut().unwrap().legacy_mut().unwrap();
+            detail["processes"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|process| process["executable_name"]["display"] != "Accepted helper");
             assert!(dashboard.take_update(Update::Ready(snapshot)));
             assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
             cx.notify();
