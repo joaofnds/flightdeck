@@ -69,6 +69,9 @@ mod refused_turn_tests;
 #[cfg(test)]
 mod launch_refusal_tests;
 
+#[cfg(test)]
+mod refusal_settle_tests;
+
 use std::io;
 use std::mem;
 use std::ops::ControlFlow;
@@ -1298,7 +1301,6 @@ fn startup_staged(
         if startup_staged_next(root, held, ring, shared, operation, &mut staged)? {
             return Ok(());
         }
-        held.refusals.assert_shown();
     }
     unreachable!("startup finishes or the Store is cancelled");
 }
@@ -1329,8 +1331,23 @@ impl Staged {
 }
 
 /// Takes the launch's next turn and answers how the turn ended, and says whether the launch has
-/// ended.
+/// ended, after which no refusal of a launch step stands.
 fn startup_staged_next(
+    root: &Path,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    operation: &Operation,
+    staged: &mut Staged,
+) -> persistence::Result<bool> {
+    let ended = startup_staged_next_launch(root, held, ring, shared, operation, staged)?;
+    refusals_settle(held, ring, ended);
+    refusals_assert(held, ring, shared, ended);
+    Ok(ended)
+}
+
+/// The work of `startup_staged_next` before it settles the refused attempts.
+fn startup_staged_next_launch(
     root: &Path,
     held: &mut Held,
     ring: &mut Ring,
@@ -1825,14 +1842,29 @@ fn run(root: &Path, held: &mut Held, ring: &mut Ring, shared: &Shared, operation
         if run_turn(root, held, ring, shared, operation, &mut waited).is_break() {
             return;
         }
-        held.refusals.assert_shown();
     }
     unreachable!("the store thread steps until the store is dropped");
 }
 
 /// One turn of the store's thread, after which it stops where the turn breaks. `waited` is how
-/// the last wait on the ring ended, which the turn's step reports and the turn replaces.
+/// the last wait on the ring ended, which the turn's step reports and the turn replaces. No
+/// refusal of a launch step stands once the store has started.
 fn run_turn(
+    root: &Path,
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    operation: &Operation,
+    waited: &mut Result<(), Failure>,
+) -> ControlFlow<()> {
+    let flow = run_turn_step(root, held, ring, shared, operation, waited);
+    refusals_settle(held, ring, true);
+    refusals_assert(held, ring, shared, true);
+    flow
+}
+
+/// The work of `run_turn` before it settles the refused attempts.
+fn run_turn_step(
     root: &Path,
     held: &mut Held,
     ring: &mut Ring,
@@ -2164,7 +2196,39 @@ fn run_catch_up(
     }
     held.refusals.attempt_now(Attempt::CatchUp, &budget);
 
-    refresh(root, held, ring, shared, operation)
+    let caught_up = refresh(root, held, ring, shared, operation)?;
+    if caught_up {
+        held.refusals.clear(Attempt::CatchUp);
+    }
+    Ok(caught_up)
+}
+
+/// Lets go of each refused attempt whose state made it moot, by whatever route that state came:
+/// a launch step once the launch `ended`, and the opening of the newest run's ring once the store
+/// follows that run.
+fn refusals_settle(held: &mut Held, ring: &Ring, ended: bool) {
+    if ended {
+        held.refusals.clear(Attempt::Launch);
+    }
+    if ring.follows_newest() {
+        held.refusals.clear(Attempt::Follow);
+    }
+}
+
+/// Asserts at the end of a turn that the pages' flag says what the record holds, and that the
+/// record holds no attempt its state made moot: no launch step once the launch `ended`, no
+/// catch-up while none is due, and no opening of a ring once the store follows the newest run.
+fn refusals_assert(held: &Held, ring: &Ring, shared: &Shared, ended: bool) {
+    held.refusals.assert_shown();
+    if ended {
+        assert!(!held.refusals.refused(Attempt::Launch));
+        if held.refusals.refused(Attempt::CatchUp) {
+            assert!(shared.catch_up.load(Ordering::Acquire));
+        }
+    }
+    if ring.follows_newest() {
+        assert!(!held.refusals.refused(Attempt::Follow));
+    }
 }
 
 /// Follows the newest run as `Ring::follow` does, unless the budget refused the opening of its ring
@@ -2195,6 +2259,8 @@ fn ring_replace(held: &mut Held, ring: &mut Ring, next: Ring) {
     *ring = next;
     held.refusals.clear(Attempt::LiveAdmission);
     held.refusals.clear(Attempt::LiveTake);
+    // The new ring opens the newest run's at its own first look, which is a new attempt.
+    held.refusals.clear(Attempt::Follow);
 }
 
 /// Takes in what the recording sealed after the newest second the store holds, and follows a new

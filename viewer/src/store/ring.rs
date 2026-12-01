@@ -278,6 +278,11 @@ impl Ring {
         self.followed
     }
 
+    /// Whether the store follows the newest run the registry named at the last look.
+    pub(super) fn follows_newest(&self) -> bool {
+        self.followed.is_ok() && self.registered
+    }
+
     /// Whether the next `follow` looks at the registry rather than answer the last look.
     pub(super) fn follow_looks(&self) -> bool {
         self.unlooked_steps >= FOLLOW_STEPS
