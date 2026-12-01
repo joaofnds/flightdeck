@@ -433,17 +433,7 @@ pub struct PeriodBuilder<I: Input> {
     runs: Vec<[u8; 16]>,
     kept: Vec<Kept>,
     run_map: Vec<u32>,
-    app_map: Vec<u32>,
-    group_map: Vec<u32>,
-    apps: KeyUnion,
-    groups: KeyUnion,
-    /// The current input's Apps, each with its key's range of `input_text`, none where the
-    /// union left the App out.
-    input_apps: Vec<(KeyKind, Option<Range<u32>>)>,
-    input_text: Vec<u8>,
-    scores: Vec<[i64; 4]>,
-    order: Vec<u32>,
-    keep: Vec<bool>,
+    keys: PeriodKeys,
     totals: Vec<Vec<SpanTotals>>,
     codes: Vec<u16>,
     /// Each whole-Mac reading's instances, sorted, one range of `instances` a reading of
@@ -459,6 +449,22 @@ pub struct PeriodBuilder<I: Input> {
     details: Vec<Detail>,
     /// The columns of kept inputs that failed their checks while the build wrote the period's.
     columns_failed: u64,
+}
+
+/// The Apps and process groups of a period: the unions of every kept input's, each kept input's
+/// rows mapped onto the unions', and the room that cuts them to the file's bound.
+struct PeriodKeys {
+    apps: KeyUnion,
+    groups: KeyUnion,
+    app_map: Vec<u32>,
+    group_map: Vec<u32>,
+    /// The current input's Apps, each with its key's range of `input_text`, none where the
+    /// union left the App out.
+    input_apps: Vec<(KeyKind, Option<Range<u32>>)>,
+    input_text: Vec<u8>,
+    scores: Vec<[i64; 4]>,
+    order: Vec<u32>,
+    keep: Vec<bool>,
 }
 
 /// Builds hour files from minute files.
@@ -505,21 +511,23 @@ impl<I: Input> PeriodBuilder<I> {
             runs: Vec::with_capacity(RUNS_MAX),
             kept: Vec::with_capacity(inputs),
             run_map: Vec::with_capacity(inputs.strict_mul(I::RUNS_MAX)),
-            app_map: Vec::with_capacity(maps),
-            group_map: Vec::with_capacity(maps),
-            apps: KeyUnion::new(UnionRoom {
-                keys_max: UNION_KEYS_MAX,
-                text_max: UNION_TEXT_BYTES_MAX,
-            }),
-            groups: KeyUnion::new(UnionRoom {
-                keys_max: UNION_KEYS_MAX,
-                text_max: UNION_TEXT_BYTES_MAX.strict_mul(2),
-            }),
-            input_apps: Vec::with_capacity(I::OWNERS_MAX),
-            input_text: Vec::with_capacity(INPUT_TEXT_BYTES_MAX),
-            scores: Vec::with_capacity(UNION_KEYS_MAX),
-            order: Vec::with_capacity(UNION_KEYS_MAX),
-            keep: Vec::with_capacity(UNION_KEYS_MAX),
+            keys: PeriodKeys {
+                apps: KeyUnion::new(UnionRoom {
+                    keys_max: UNION_KEYS_MAX,
+                    text_max: UNION_TEXT_BYTES_MAX,
+                }),
+                groups: KeyUnion::new(UnionRoom {
+                    keys_max: UNION_KEYS_MAX,
+                    text_max: UNION_TEXT_BYTES_MAX.strict_mul(2),
+                }),
+                app_map: Vec::with_capacity(maps),
+                group_map: Vec::with_capacity(maps),
+                input_apps: Vec::with_capacity(I::OWNERS_MAX),
+                input_text: Vec::with_capacity(INPUT_TEXT_BYTES_MAX),
+                scores: Vec::with_capacity(UNION_KEYS_MAX),
+                order: Vec::with_capacity(UNION_KEYS_MAX),
+                keep: Vec::with_capacity(UNION_KEYS_MAX),
+            },
             totals: period
                 .levels()
                 .iter()
@@ -553,18 +561,27 @@ impl<I: Input> PeriodBuilder<I> {
         self.inputs_choose(sources, start, &mut left_out);
         self.runs_merge(sources, &mut left_out);
         let places = self.inputs_read(sources, &mut left_out);
-        left_out.columns = self.keys_merge(sources);
-        self.keys_map(sources);
+        left_out.columns = self.keys.merge(&mut self.input, &self.kept, sources);
+        self.keys.map(&mut self.input, &mut self.kept, sources);
         left_out.columns = left_out.columns.strict_add(self.owners_gather(sources));
-        left_out.apps = self.apps.left_out;
-        left_out.groups = self.groups.left_out;
-        self.keys_cut(sources, &mut left_out);
+        left_out.apps = self.keys.apps.left_out;
+        left_out.groups = self.keys.groups.left_out;
+        let inputs = KeptInputs {
+            input: &mut self.input,
+            kept: &self.kept,
+            owners_read: &self.owners_read,
+        };
+        self.keys.cut(inputs, sources, &mut left_out);
         self.columns_failed = self.machine_gather(sources);
         if let Some(kind) = self.input.unreadable {
             return Err(kind.into());
         }
         let column_count = self.column_count();
-        let counts = (self.runs.len(), self.apps.len(), self.groups.len());
+        let counts = (
+            self.runs.len(),
+            self.keys.apps.len(),
+            self.keys.groups.len(),
+        );
         let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
         self.writer
             .begin(column_count, |writer| header_encode(&fields, writer))
@@ -574,7 +591,11 @@ impl<I: Input> PeriodBuilder<I> {
             return Err(kind.into());
         }
         left_out.columns = left_out.columns.strict_add(self.columns_failed);
-        let counts = (self.runs.len(), self.apps.len(), self.groups.len());
+        let counts = (
+            self.runs.len(),
+            self.keys.apps.len(),
+            self.keys.groups.len(),
+        );
         let fields = header_parts((start, stamp, places), left_out, counts, &self.totals);
         self.writer
             .fields_rewrite(|writer| header_encode(&fields, writer))
@@ -751,237 +772,12 @@ impl<I: Input> PeriodBuilder<I> {
         places
     }
 
-    /// Merges every kept input's Apps and process groups into the unions, and returns how
-    /// many of their tables failed their checks. A process group of an App the union left out
-    /// is left out with it.
-    fn keys_merge<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
-        self.apps.clear();
-        self.groups.clear();
-        let Self {
-            input,
-            kept,
-            apps,
-            groups,
-            input_apps,
-            input_text,
-            ..
-        } = self;
-        let mut failed = 0_u64;
-        for kept in kept.iter().filter(|kept| kept.live) {
-            let source = sources[kept.source];
-            if input.reread(source).is_err() {
-                failed = failed.strict_add(1);
-                continue;
-            }
-            input_apps.clear();
-            input_text.clear();
-            let read = input.apps_each(source, |kind, key| {
-                let held = apps.insert((kind, key, b""));
-                let range = if held {
-                    key_kept(input_text, key)
-                } else {
-                    None
-                };
-                input_apps.push((kind, range));
-            });
-            let Ok(count) = read else {
-                failed = failed.strict_add(1);
-                continue;
-            };
-            let read = input.groups_each(source, count, |app, name| {
-                match &input_apps[usize_from_u32(app)] {
-                    (kind, Some(key)) => {
-                        groups.insert((*kind, text(input_text, key), name));
-                    }
-                    (_, None) => groups.left_out_add(),
-                }
-            });
-            if read.is_err() {
-                failed = failed.strict_add(1);
-            }
-        }
-        failed
-    }
-
-    /// Maps each kept input's Apps and process groups onto the unions' rows.
-    fn keys_map<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) {
-        self.app_map.clear();
-        self.group_map.clear();
-        let Self {
-            input,
-            kept,
-            apps,
-            groups,
-            app_map,
-            group_map,
-            input_apps,
-            input_text,
-            ..
-        } = self;
-        for kept in kept.iter_mut() {
-            kept.apps = app_map.len()..app_map.len();
-            kept.groups = group_map.len()..group_map.len();
-            if !kept.live || input.reread(sources[kept.source]).is_err() {
-                continue;
-            }
-            let source = sources[kept.source];
-            input_apps.clear();
-            input_text.clear();
-            let start = app_map.len();
-            let read = input.apps_each(source, |kind, key| {
-                let row = apps.find((kind, key, b""));
-                let range = if row.is_some() {
-                    key_kept(input_text, key)
-                } else {
-                    None
-                };
-                input_apps.push((kind, range));
-                app_map.push(row_of(row));
-            });
-            let Ok(count) = read else {
-                app_map.truncate(start);
-                continue;
-            };
-            kept.apps = start..app_map.len();
-            let group_start = group_map.len();
-            let read = input.groups_each(source, count, |app, name| {
-                let row = match &input_apps[usize_from_u32(app)] {
-                    (kind, Some(key)) => groups.find((*kind, text(input_text, key), name)),
-                    (_, None) => None,
-                };
-                group_map.push(row_of(row));
-            });
-            if read.is_ok() {
-                kept.groups = group_start..group_map.len();
-            } else {
-                group_map.truncate(group_start);
-            }
-        }
-    }
-
-    /// Cuts the Apps, and then the process groups, to the file's bound where they pass it: the
-    /// union of the top of each ranked measure stays. A process group whose App the cut left
-    /// out goes with it.
-    fn keys_cut<S: ReadAt + ?Sized>(&mut self, sources: &[&S], left_out: &mut LeftOut) {
-        if self.apps.len() > OWNERS_MAX {
-            left_out.columns = left_out
-                .columns
-                .strict_add(self.scores_read(sources, false));
-            let dropped = self.keep_top();
-            left_out.apps = left_out.apps.strict_add(self.apps.retain(&self.keep));
-            map_translate(&mut self.app_map, &self.keep, &mut self.order);
-            assert!(dropped > 0);
-            self.groups_of_kept_apps();
-            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
-            map_translate(&mut self.group_map, &self.keep, &mut self.order);
-        }
-        if self.groups.len() > OWNERS_MAX {
-            left_out.columns = left_out.columns.strict_add(self.scores_read(sources, true));
-            self.keep_top();
-            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
-            map_translate(&mut self.group_map, &self.keep, &mut self.order);
-        }
-    }
-
-    /// Each App's, or process group's, scores under the four ranked measures over the period:
-    /// CPU, power and disk by their sums, and memory by its highest. Returns how many of the
-    /// inputs' columns failed their checks, which add nothing.
-    fn scores_read<S: ReadAt + ?Sized>(&mut self, sources: &[&S], groups: bool) -> u64 {
-        let keys = if groups {
-            self.groups.len()
-        } else {
-            self.apps.len()
-        };
-        self.scores.clear();
-        self.scores.resize(keys, [0; 4]);
-        let Self {
-            input,
-            kept,
-            app_map,
-            group_map,
-            owners_read,
-            scores,
-            ..
-        } = self;
-        let mut failed = 0_u64;
-        for (at, kept) in kept.iter().enumerate() {
-            let source = sources[kept.source];
-            let map = if groups {
-                &group_map[kept.groups.clone()]
-            } else {
-                &app_map[kept.apps.clone()]
-            };
-            let owners = (map.len(), 0..map.len());
-            for (slot, measure) in [0, 1, 2, 3].into_iter().enumerate() {
-                if !owners_read[owner_column_at(at, (measure, groups))] {
-                    continue;
-                }
-                if input.reread(source).is_err() {
-                    failed = failed.strict_add(1);
-                    continue;
-                }
-                let gauge = MEASURES[measure].kind == Kind::Gauge;
-                let read = input.owners_each(
-                    source,
-                    (measure, groups),
-                    owners.clone(),
-                    |owner, _, summary| {
-                        let row = map[owner];
-                        if row == NONE {
-                            return;
-                        }
-                        let score = &mut scores[usize_from_u32(row)][slot];
-                        *score = if gauge {
-                            (*score).max(summary.high.map_or(0, |high| high.reading.value))
-                        } else {
-                            score.saturating_add(summary.sum)
-                        };
-                    },
-                );
-                failed = failed.strict_add(u64::from(read.is_err()));
-            }
-        }
-        failed
-    }
-
-    /// Marks in `keep` the union of the top `OWNERS_TOP` keys of each ranked measure, the
-    /// earlier key first where two score the same, and returns how many it leaves out.
-    fn keep_top(&mut self) -> usize {
-        let keys = self.scores.len();
-        self.keep.clear();
-        self.keep.resize(keys, false);
-        for slot in 0..4 {
-            self.order.clear();
-            self.order.extend((0..keys).map(u32_from_usize));
-            let scores = &self.scores;
-            self.order
-                .sort_unstable_by_key(|&row| (Reverse(scores[usize_from_u32(row)][slot]), row));
-            for &row in self.order.iter().take(OWNERS_TOP) {
-                self.keep[usize_from_u32(row)] = true;
-            }
-        }
-        self.keep.iter().filter(|&&kept| !kept).count()
-    }
-
-    /// Marks in `keep` the process groups whose App the period keeps.
-    fn groups_of_kept_apps(&mut self) {
-        self.keep.clear();
-        let (apps, groups) = (&self.apps, &self.groups);
-        self.keep.extend(
-            groups
-                .keys()
-                .iter()
-                .map(|key| apps.find((key.kind, groups.text(&key.app), b"")).is_some()),
-        );
-    }
-
     /// Writes the run table and the App and process group tables.
     fn tables_write(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
         let Self {
             writer,
             runs,
-            apps,
-            groups,
+            keys: PeriodKeys { apps, groups, .. },
             ..
         } = self;
         writer.column(out, ids::RUNS, FORM_NAMES, |values| {
@@ -1154,9 +950,9 @@ impl<I: Input> PeriodBuilder<I> {
     ) -> io::Result<()> {
         let spans = self.period.spans(level);
         let owners = if groups {
-            self.groups.len()
+            self.keys.groups.len()
         } else {
-            self.apps.len()
+            self.keys.apps.len()
         };
         let chunk_owners = CHUNK_OWNERS
             .strict_mul(spans_most(self.period))
@@ -1167,8 +963,9 @@ impl<I: Input> PeriodBuilder<I> {
             frames,
             kept,
             run_map,
-            app_map,
-            group_map,
+            keys: PeriodKeys {
+                app_map, group_map, ..
+            },
             owners_read,
             owners: merged,
             details,
@@ -1213,6 +1010,260 @@ impl<I: Input> PeriodBuilder<I> {
             frames: frames_id,
         };
         self.writer.frames(out, ids, &self.frames)
+    }
+}
+
+/// The reader of a build's inputs, the inputs it keeps, and which of their owner columns passed
+/// their checks, which the cut of a period's keys reads the scores of the keys through.
+struct KeptInputs<'build, I: Input> {
+    input: &'build mut Inputs<I>,
+    kept: &'build [Kept],
+    owners_read: &'build [bool],
+}
+
+impl PeriodKeys {
+    /// Merges every kept input's Apps and process groups into the unions, and returns how
+    /// many of their tables failed their checks. A process group of an App the union left out
+    /// is left out with it.
+    fn merge<I: Input, S: ReadAt + ?Sized>(
+        &mut self,
+        input: &mut Inputs<I>,
+        kept: &[Kept],
+        sources: &[&S],
+    ) -> u64 {
+        self.apps.clear();
+        self.groups.clear();
+        let Self {
+            apps,
+            groups,
+            input_apps,
+            input_text,
+            ..
+        } = self;
+        let mut failed = 0_u64;
+        for kept in kept.iter().filter(|kept| kept.live) {
+            let source = sources[kept.source];
+            if input.reread(source).is_err() {
+                failed = failed.strict_add(1);
+                continue;
+            }
+            input_apps.clear();
+            input_text.clear();
+            let read = input.apps_each(source, |kind, key| {
+                let held = apps.insert((kind, key, b""));
+                let range = if held {
+                    key_kept(input_text, key)
+                } else {
+                    None
+                };
+                input_apps.push((kind, range));
+            });
+            let Ok(count) = read else {
+                failed = failed.strict_add(1);
+                continue;
+            };
+            let read = input.groups_each(source, count, |app, name| {
+                match &input_apps[usize_from_u32(app)] {
+                    (kind, Some(key)) => {
+                        groups.insert((*kind, text(input_text, key), name));
+                    }
+                    (_, None) => groups.left_out_add(),
+                }
+            });
+            if read.is_err() {
+                failed = failed.strict_add(1);
+            }
+        }
+        failed
+    }
+
+    /// Maps each kept input's Apps and process groups onto the unions' rows.
+    fn map<I: Input, S: ReadAt + ?Sized>(
+        &mut self,
+        input: &mut Inputs<I>,
+        kept: &mut [Kept],
+        sources: &[&S],
+    ) {
+        self.app_map.clear();
+        self.group_map.clear();
+        let Self {
+            apps,
+            groups,
+            app_map,
+            group_map,
+            input_apps,
+            input_text,
+            ..
+        } = self;
+        for kept in kept.iter_mut() {
+            kept.apps = app_map.len()..app_map.len();
+            kept.groups = group_map.len()..group_map.len();
+            if !kept.live || input.reread(sources[kept.source]).is_err() {
+                continue;
+            }
+            let source = sources[kept.source];
+            input_apps.clear();
+            input_text.clear();
+            let start = app_map.len();
+            let read = input.apps_each(source, |kind, key| {
+                let row = apps.find((kind, key, b""));
+                let range = if row.is_some() {
+                    key_kept(input_text, key)
+                } else {
+                    None
+                };
+                input_apps.push((kind, range));
+                app_map.push(row_of(row));
+            });
+            let Ok(count) = read else {
+                app_map.truncate(start);
+                continue;
+            };
+            kept.apps = start..app_map.len();
+            let group_start = group_map.len();
+            let read = input.groups_each(source, count, |app, name| {
+                let row = match &input_apps[usize_from_u32(app)] {
+                    (kind, Some(key)) => groups.find((*kind, text(input_text, key), name)),
+                    (_, None) => None,
+                };
+                group_map.push(row_of(row));
+            });
+            if read.is_ok() {
+                kept.groups = group_start..group_map.len();
+            } else {
+                group_map.truncate(group_start);
+            }
+        }
+    }
+
+    /// Cuts the Apps, and then the process groups, to the file's bound where they pass it: the
+    /// union of the top of each ranked measure stays. A process group whose App the cut left
+    /// out goes with it.
+    fn cut<I: Input, S: ReadAt + ?Sized>(
+        &mut self,
+        mut inputs: KeptInputs<'_, I>,
+        sources: &[&S],
+        left_out: &mut LeftOut,
+    ) {
+        if self.apps.len() > OWNERS_MAX {
+            left_out.columns =
+                left_out
+                    .columns
+                    .strict_add(self.scores_read(&mut inputs, sources, false));
+            let dropped = self.keep_top();
+            left_out.apps = left_out.apps.strict_add(self.apps.retain(&self.keep));
+            map_translate(&mut self.app_map, &self.keep, &mut self.order);
+            assert!(dropped > 0);
+            self.groups_of_kept_apps();
+            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
+            map_translate(&mut self.group_map, &self.keep, &mut self.order);
+        }
+        if self.groups.len() > OWNERS_MAX {
+            let failed = self.scores_read(&mut inputs, sources, true);
+            left_out.columns = left_out.columns.strict_add(failed);
+            self.keep_top();
+            left_out.groups = left_out.groups.strict_add(self.groups.retain(&self.keep));
+            map_translate(&mut self.group_map, &self.keep, &mut self.order);
+        }
+    }
+
+    /// Each App's, or process group's, scores under the four ranked measures over the period:
+    /// CPU, power and disk by their sums, and memory by its highest. Returns how many of the
+    /// inputs' columns failed their checks, which add nothing.
+    fn scores_read<I: Input, S: ReadAt + ?Sized>(
+        &mut self,
+        inputs: &mut KeptInputs<'_, I>,
+        sources: &[&S],
+        groups: bool,
+    ) -> u64 {
+        let keys = if groups {
+            self.groups.len()
+        } else {
+            self.apps.len()
+        };
+        self.scores.clear();
+        self.scores.resize(keys, [0; 4]);
+        let Self {
+            app_map,
+            group_map,
+            scores,
+            ..
+        } = self;
+        let KeptInputs {
+            input,
+            kept,
+            owners_read,
+        } = inputs;
+        let mut failed = 0_u64;
+        for (at, kept) in kept.iter().enumerate() {
+            let source = sources[kept.source];
+            let map = if groups {
+                &group_map[kept.groups.clone()]
+            } else {
+                &app_map[kept.apps.clone()]
+            };
+            let owners = (map.len(), 0..map.len());
+            for (slot, measure) in [0, 1, 2, 3].into_iter().enumerate() {
+                if !owners_read[owner_column_at(at, (measure, groups))] {
+                    continue;
+                }
+                if input.reread(source).is_err() {
+                    failed = failed.strict_add(1);
+                    continue;
+                }
+                let gauge = MEASURES[measure].kind == Kind::Gauge;
+                let read = input.owners_each(
+                    source,
+                    (measure, groups),
+                    owners.clone(),
+                    |owner, _, summary| {
+                        let row = map[owner];
+                        if row == NONE {
+                            return;
+                        }
+                        let score = &mut scores[usize_from_u32(row)][slot];
+                        *score = if gauge {
+                            (*score).max(summary.high.map_or(0, |high| high.reading.value))
+                        } else {
+                            score.saturating_add(summary.sum)
+                        };
+                    },
+                );
+                failed = failed.strict_add(u64::from(read.is_err()));
+            }
+        }
+        failed
+    }
+
+    /// Marks in `keep` the union of the top `OWNERS_TOP` keys of each ranked measure, the
+    /// earlier key first where two score the same, and returns how many it leaves out.
+    fn keep_top(&mut self) -> usize {
+        let keys = self.scores.len();
+        self.keep.clear();
+        self.keep.resize(keys, false);
+        for slot in 0..4 {
+            self.order.clear();
+            self.order.extend((0..keys).map(u32_from_usize));
+            let scores = &self.scores;
+            self.order
+                .sort_unstable_by_key(|&row| (Reverse(scores[usize_from_u32(row)][slot]), row));
+            for &row in self.order.iter().take(OWNERS_TOP) {
+                self.keep[usize_from_u32(row)] = true;
+            }
+        }
+        self.keep.iter().filter(|&&kept| !kept).count()
+    }
+
+    /// Marks in `keep` the process groups whose App the period keeps.
+    fn groups_of_kept_apps(&mut self) {
+        self.keep.clear();
+        let (apps, groups) = (&self.apps, &self.groups);
+        self.keep.extend(
+            groups
+                .keys()
+                .iter()
+                .map(|key| apps.find((key.kind, groups.text(&key.app), b"")).is_some()),
+        );
     }
 }
 
