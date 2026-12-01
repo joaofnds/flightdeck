@@ -96,6 +96,9 @@ struct Listed<'root> {
     event_query_budget: Arc<ByteBudget>,
     registered: registered::Registered,
     operation: Operation,
+    /// The windows an earlier session's read verified, which a span this session loads takes as
+    /// verified while they are unchanged.
+    earlier_verified: Verified,
 }
 
 /// The context a select read: its range, its observations, in no order, its points, in time
@@ -255,8 +258,9 @@ impl Session {
             event_query_budget,
             registered,
             operation,
+            earlier_verified: earlier,
         });
-        session.reopen_registered(epoch, earlier)?;
+        session.reopen_registered(epoch)?;
         Ok(session)
     }
 
@@ -268,13 +272,14 @@ impl Session {
             event_query_budget,
             registered,
             operation,
+            earlier_verified,
         } = listed;
 
         Self {
             root: root.to_owned(),
             windows: Vec::new(),
             verified: Vec::new(),
-            earlier_verified: Verified::default(),
+            earlier_verified,
             connection,
             event_query_budget,
             first: None,
@@ -319,8 +324,7 @@ impl Session {
 
     /// Reads where a registered recording's clock begins and ends, and lists the windows of its
     /// newest span. A window an earlier session's read verified stays verified.
-    fn reopen_registered(&mut self, epoch: u64, earlier: Verified) -> Result<()> {
-        self.earlier_verified = earlier;
+    fn reopen_registered(&mut self, epoch: u64) -> Result<()> {
         self.operation.begin(epoch)?.run(|| {
             let ends = self.registered.ends(&self.root, &self.operation)?;
             self.unknown = self.registered.unknown_clock_ticks(&self.operation)?;
