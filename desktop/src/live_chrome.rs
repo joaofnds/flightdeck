@@ -15,9 +15,6 @@ const SIDEBAR_WIDTH: f32 = 164.0;
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;
-/// The narrowest the page title and its lines grow from before the controls beside them wrap
-/// below, so a long line wraps beside the controls on a wide page.
-const TITLE_WIDTH_MIN: f32 = 360.0;
 
 /// The prototype's subtitle under each page title.
 #[must_use]
@@ -213,8 +210,6 @@ impl LiveDashboard {
                 .items_start()
                 .child(
                     div()
-                        .flex_grow(1.0)
-                        .flex_basis(px(TITLE_WIDTH_MIN))
                         .min_w_0()
                         .max_w_full()
                         .child(
@@ -230,17 +225,19 @@ impl LiveDashboard {
                                 .mt(px(3.0))
                                 .text_color(rgb(MUTED))
                                 .child(route_subtitle(route)),
-                        )
-                        .children(crate::live_unrecorded::unrecorded_line(route).map(|line| {
-                            div()
-                                .debug_selector(|| format!("unrecorded:{line}"))
-                                .mt(px(3.0))
-                                .text_color(rgb(MUTED))
-                                .child(line)
-                        })),
+                        ),
                 )
                 .child(self.header_controls(cx)),
         );
+        // The line spans the header under the controls, so how it wraps depends on the page's
+        // width alone and not on the controls, whose width changes as the first reading lands.
+        let header = header.children(crate::live_unrecorded::unrecorded_line(route).map(|line| {
+            div()
+                .debug_selector(|| format!("unrecorded:{line}"))
+                .mt(px(3.0))
+                .text_color(rgb(MUTED))
+                .child(line)
+        }));
         self.header_geometry(header)
     }
 
