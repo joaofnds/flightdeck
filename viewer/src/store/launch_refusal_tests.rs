@@ -216,6 +216,35 @@ fn a_live_read_the_budget_refused_after_the_launchs_first_view_waits_for_the_byt
 }
 
 #[test]
+fn a_launch_the_budget_refused_outside_a_step_shows_it_and_restarts_waiting_for_its_bytes() {
+    // Goal: a refusal that ends a launch turn outside its steps, which no route reaches at HEAD
+    // since the launch's check charges nothing, still shows the pages the budget failure, and the
+    // launch it restarts waits for the bytes rather than reading the hour again at once.
+    // Method: refuse a charge on the store's thread, then end a turn as such a refusal does.
+    let Launch {
+        fixture,
+        mut held,
+        mut ring,
+        shared,
+        budget,
+        ..
+    } = Launch::primary();
+    let mut staged = Staged::new();
+    staged.untouched = false;
+    let lease = budget.reserve(budget.maximum() - budget.used()).unwrap();
+    assert!(budget.reserve(1).is_none());
+
+    thread::current().unpark();
+    startup_staged_next_blocked(&mut held, &mut ring, &shared, &mut staged);
+    startup_staged_next_restart(&fixture.root, &mut held, &mut ring, &shared, &mut staged);
+
+    assert!(held.refusals.refused(Attempt::Launch));
+    assert!(held.refusals.shown().load(Ordering::Acquire));
+    assert!(staged.blocked.is_some());
+    drop(lease);
+}
+
+#[test]
 fn a_new_runs_ring_the_budget_refused_to_open_waits_for_the_bytes_it_asked_for() {
     // Goal: the opening of a new run's ring the budget refused (R7) is not tried again at the
     // registry's next look while a page takes and drops less than it asked for, and is once that

@@ -1399,9 +1399,8 @@ fn startup_staged_next_launch(
             startup_staged_left_out(held, shared, &refused);
             return Ok(true);
         }
-        // What refuses now may clear while the window stays open.
         Err(StartupFailure::Blocked) => {
-            startup_staged_refused(held, ring, shared, &mut staged.reported, Failure::Budget);
+            startup_staged_next_blocked(held, ring, shared, staged);
             true
         }
         Err(StartupFailure::Catalog(failure)) => {
@@ -1442,6 +1441,21 @@ fn startup_staged_next_turn(
 }
 
 /// Starts the launch again after a turn that refused it.
+/// Ends a launch turn the budget refused outside a launch step, a refusal that may clear while the
+/// window stays open: it shows the pages, answers the page's query and rests, and the restart that
+/// follows waits for the bytes the refusal asked for. No route reaches it at HEAD, since the
+/// launch's check of its minutes charges nothing.
+fn startup_staged_next_blocked(
+    held: &mut Held,
+    ring: &mut Ring,
+    shared: &Shared,
+    staged: &mut Staged,
+) {
+    let budget = Arc::clone(&held.payload_budget);
+    held.refusals.refuse(Attempt::Launch, &budget);
+    startup_staged_refused(held, ring, shared, &mut staged.reported, Failure::Budget);
+}
+
 fn startup_staged_next_restart(
     root: &Path,
     held: &mut Held,
@@ -1494,7 +1508,11 @@ fn startup_staged_restart(
     let next = make_ring(root, &held.payload_budget);
     ring_replace(held, ring, next);
     staged.startup = recording::staged::Startup::new();
-    staged.blocked = None;
+    // A launch restarted while a launch step stands refused waits for its bytes before it reads.
+    staged.blocked = held
+        .refusals
+        .refused(Attempt::Launch)
+        .then(|| startup_capacity(held));
     staged.untouched = true;
 }
 
