@@ -228,7 +228,7 @@ pub struct Tracker {
 
 struct ProgramCapture<'a> {
     identities: &'a mut crate::programs::sweep::Sweep,
-    writer: &'a mut dyn ProgramDictionary,
+    dictionary: &'a mut dyn ProgramDictionary,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -464,12 +464,15 @@ impl Tracker {
         deadline_ticks: u64,
         meter: &mut Meter,
         identities: &mut crate::programs::sweep::Sweep,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.follow_until_inner(
             deadline_ticks,
             meter,
-            Some(&mut ProgramCapture { identities, writer }),
+            Some(&mut ProgramCapture {
+                identities,
+                dictionary,
+            }),
         )
     }
 
@@ -575,12 +578,15 @@ impl Tracker {
         listing: &[i32],
         meter: &mut Meter,
         identities: &mut crate::programs::sweep::Sweep,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.observe_inner(
             listing,
             meter,
-            Some(&mut ProgramCapture { identities, writer }),
+            Some(&mut ProgramCapture {
+                identities,
+                dictionary,
+            }),
         )
     }
 
@@ -945,7 +951,7 @@ fn follow_until_read_execs_capture(
         if watched.is_some() {
             capture
                 .identities
-                .capture(&mut identity, capture.writer, || {});
+                .capture(&mut identity, capture.dictionary, || {});
         }
         exec_identity(watched, &mut identity.identity);
         observation.identity.creation = EventCreation::Program(identity.identity);
@@ -1140,7 +1146,7 @@ fn read_start(
         let mut coalition = None;
         capture
             .identities
-            .capture(&mut identity, capture.writer, || {
+            .capture(&mut identity, capture.dictionary, || {
                 coalition = Some(coalitions::coalition_of(pid));
             });
         let coalition = match coalition {

@@ -26,11 +26,13 @@ mod tests;
 
 /// Builds the file of `period` starting at `start`, stamped `stamp`, from the files at `inputs`,
 /// into a new file at `output`, synced to the disk. An input that cannot be opened or read fails
-/// the build, and `output` is then removed; one that fails its checks is left out and counted.
+/// the build, and `output` is then removed; one that fails its checks is left out and counted,
+/// with the `inputs_past_bound` the listing left out.
 pub fn build_file(
     period: Period,
     inputs: &[PathBuf],
     name: PeriodName,
+    inputs_past_bound: u64,
     output: &Path,
 ) -> io::Result<LeftOut> {
     let files: Vec<File> = inputs
@@ -47,7 +49,7 @@ pub fn build_file(
         .custom_flags(O_NOFOLLOW)
         .open(output)?;
 
-    let built = build_file_written(period, &sources, name, &mut out);
+    let built = build_file_written(period, &sources, name, inputs_past_bound, &mut out);
 
     match built {
         Ok(left_out) => Ok(left_out),
@@ -64,11 +66,12 @@ fn build_file_written(
     period: Period,
     sources: &[&File],
     name: PeriodName,
+    inputs_past_bound: u64,
     out: &mut File,
 ) -> io::Result<LeftOut> {
     let left_out = match period {
-        Period::Hour => HourBuilder::hour().build(sources, name, out)?,
-        Period::Day => DayBuilder::day().build(sources, name, out)?,
+        Period::Hour => HourBuilder::hour().build_counted(sources, name, inputs_past_bound, out)?,
+        Period::Day => DayBuilder::day().build_counted(sources, name, inputs_past_bound, out)?,
     };
     // SAFETY: `fcntl` with `F_FULLFSYNC` takes no argument and touches no memory of ours.
     if unsafe { fcntl(out.as_raw_fd(), F_FULLFSYNC) } == -1 {

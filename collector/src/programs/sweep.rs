@@ -59,9 +59,9 @@ impl Sweep {
         timebase: Timebase,
         numeric: &mut processes::Sweep,
         pids: &mut Vec<i32>,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
-        self.run_with(numeric, pids, writer, |pid, scratch, output| {
+        self.run_with(numeric, pids, dictionary, |pid, scratch, output| {
             let mut reading = None;
             acquire(pid, false, scratch, output, || {
                 reading = Some(processes::read(timebase, pid));
@@ -78,7 +78,7 @@ impl Sweep {
     pub fn capture(
         &mut self,
         observation: &mut IdentityObservation,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
         reading: impl FnOnce(),
     ) {
         let mut acquired = Acquisition::EMPTY;
@@ -91,14 +91,14 @@ impl Sweep {
         );
 
         self.diagnostics.readiness_unavailable += u64::from(acquired.readiness.is_err());
-        self.observe(observation, &mut acquired, writer);
+        self.observe(observation, &mut acquired, dictionary);
     }
 
     fn run_with(
         &mut self,
         numeric: &mut processes::Sweep,
         pids: &mut Vec<i32>,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
         mut read: impl FnMut(
             i32,
             &mut [u8; 4096],
@@ -131,7 +131,7 @@ impl Sweep {
                 usage,
                 ..IdentityObservation::EMPTY
             };
-            self.observe(&mut observation, &mut acquired, writer);
+            self.observe(&mut observation, &mut acquired, dictionary);
             push_without_growing(&mut self.observations, observation);
         }
 
@@ -149,10 +149,10 @@ impl Sweep {
         &mut self,
         observation: &mut IdentityObservation,
         acquired: &mut Acquisition,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) {
         let creation = stable_creation(acquired);
-        let mut dictionary = None;
+        let mut refusal = None;
         if acquired.candidate {
             assert!(creation.is_some());
             let Some(Ok(length)) = acquired.path else {
@@ -167,7 +167,7 @@ impl Sweep {
                     };
 
                     let mut reference = None;
-                    match writer.intern_program(&bytes, &mut reference) {
+                    match dictionary.intern_program(&bytes, &mut reference) {
                         Ok(()) => {
                             self.diagnostics.measured += 1;
                             observation.identity = ProcessIdentity::Measured {
@@ -182,19 +182,19 @@ impl Sweep {
                             };
                             return;
                         }
-                        Err(reason) => dictionary = Some(reason),
+                        Err(reason) => refusal = Some(reason),
                     }
                 }
                 Err(error) => acquired.path = Some(Err(error)),
             }
         }
 
-        let reason = match dictionary {
+        let reason = match refusal {
             Some(reason) => availability::dictionary_reason(reason),
             None => failure_reason(acquired),
         };
         self.diagnostics
-            .record(observation.pid, acquired, dictionary, reason);
+            .record(observation.pid, acquired, refusal, reason);
 
         observation.identity = ProcessIdentity::Unavailable { creation, reason };
     }

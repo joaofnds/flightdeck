@@ -30,7 +30,7 @@ mod seal;
 mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
-pub use child::ChildBuild;
+pub use child::{BUILD_DEADLINE, ChildBuild, RECORDING_PATH_BYTES_MAX};
 pub use seal::{Failure, Notice, PassStep, Sealer, SealerRun};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
@@ -249,6 +249,8 @@ pub struct BuildRequest<'names> {
     /// The day directory the inputs are in.
     pub date: &'names Name,
     pub inputs: &'names [Name],
+    /// The inputs the listing left out past the build's bound, which the file counts.
+    pub inputs_past_bound: u64,
     /// The temporary name in `open/` the build writes, synced, and the sealer renames in.
     pub output: &'names Name,
 }
@@ -271,7 +273,13 @@ impl Build for InProcessBuild {
             .map(|input| directory.join(input.as_str()))
             .collect();
         let output = recording.join("open").join(request.output.as_str());
-        crate::build_process::build_file(request.period, &inputs, request.name, &output)
+        crate::build_process::build_file(
+            request.period,
+            &inputs,
+            request.name,
+            request.inputs_past_bound,
+            &output,
+        )
     }
 }
 

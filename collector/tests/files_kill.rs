@@ -23,16 +23,18 @@ mod tests {
         // and compare the killed run's seconds in its minute files with its whole records.
         let scratch = Scratch::new();
         let recording = scratch.0.join("recording");
-        let mut first = collector(&recording, None);
-        let opened = wait_for_seconds(&recording, 3);
-        first.kill().unwrap();
-        first.wait().unwrap();
+        let mut first = Running(collector(COLLECTOR.as_ref(), &recording, None));
+        assert!(wait_for_seconds(&recording, 3));
+        first.0.kill().unwrap();
+        first.0.wait().unwrap();
         let (run, whole) = open_seconds(&recording);
         tear(&recording);
 
-        let status = collector(&recording, Some(2)).wait().unwrap();
+        let status = Running(collector(COLLECTOR.as_ref(), &recording, Some(2)))
+            .0
+            .wait()
+            .unwrap();
 
-        assert!(opened);
         assert!(status.success());
         assert!(whole.values().sum::<usize>() >= 3);
         assert_eq!(minute_seconds(&recording, run), whole);
@@ -43,8 +45,43 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
-    fn collector(recording: &Path, seconds: Option<u64>) -> Child {
-        let mut command = Command::new(COLLECTOR);
+    #[test]
+    fn a_start_without_the_builder_beside_it_is_refused_with_the_reason() {
+        // Goal: a collector whose builder program is missing says so at its start, rather than
+        // record with every hour and day build failing.
+        // Method: copy the collector alone into a scratch directory and start it there.
+        let scratch = Scratch::new();
+        let alone = scratch.0.join("collector");
+        std::fs::copy(COLLECTOR, &alone).unwrap();
+
+        let output = Command::new(&alone)
+            .arg("--files")
+            .arg(scratch.0.join("recording"))
+            .arg("--seconds")
+            .arg("1")
+            .output()
+            .unwrap();
+
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(reason.contains("recording_build"), "{reason}");
+    }
+
+    /// A collector started by a test, killed and waited for when the test ends, whether it
+    /// passed or not, so none outlives its test.
+    struct Running(Child);
+
+    impl Drop for Running {
+        fn drop(&mut self) {
+            // A collector that has exited refuses the kill, which leaves nothing to do.
+            if self.0.kill().is_ok() {
+                self.0.wait().unwrap();
+            }
+        }
+    }
+
+    fn collector(program: &Path, recording: &Path, seconds: Option<u64>) -> Child {
+        let mut command = Command::new(program);
         command.arg("--files").arg(recording);
         if let Some(seconds) = seconds {
             command.arg("--seconds").arg(seconds.to_string());

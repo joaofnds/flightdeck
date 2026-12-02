@@ -1,9 +1,13 @@
 //! Builds one hour or day file and exits (docs/recording-format.md, What the recording process
 //! allocates), so the recording process never holds a builder's room.
 //!
-//! `recording_build --period hour|day --start N --stamp N --output PATH --input PATH...`
+//! `recording_build --period hour|day --start N --stamp N --inputs-past-bound N --output PATH
+//! --input PATH...`
 //!
-//! It prints what it left out on one line and exits 0, or prints why it failed and exits 1.
+//! `--inputs-past-bound` counts the inputs the recording process listed past the build's bound
+//! and left out. It prints what it left out on one line, as `left out: inputs N columns N apps N
+//! groups N`, which the recording process reads, and exits 0, or prints why it failed to its
+//! standard error and exits 1.
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -14,7 +18,13 @@ fn main() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let build = parsed(&arguments)?;
 
-    let left_out = build_file(build.period, &build.inputs, build.name, &build.output)?;
+    let left_out = build_file(
+        build.period,
+        &build.inputs,
+        build.name,
+        build.inputs_past_bound,
+        &build.output,
+    )?;
 
     writeln!(
         io::stdout(),
@@ -31,6 +41,7 @@ struct Build {
     period: Period,
     inputs: Vec<PathBuf>,
     name: PeriodName,
+    inputs_past_bound: u64,
     output: PathBuf,
 }
 
@@ -48,7 +59,14 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
         }
     };
     let number = |name: &str| -> io::Result<u64> { once(name)?.parse().map_err(|_| usage()) };
-    let known = ["--period", "--start", "--stamp", "--output", "--input"];
+    let known = [
+        "--period",
+        "--start",
+        "--stamp",
+        "--inputs-past-bound",
+        "--output",
+        "--input",
+    ];
     if pairs
         .iter()
         .any(|[flag, _]| !known.contains(&flag.as_str()))
@@ -72,6 +90,7 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
             start: number("--start")?,
             stamp: number("--stamp")?,
         },
+        inputs_past_bound: number("--inputs-past-bound")?,
         output: PathBuf::from(once("--output")?),
     })
 }
@@ -79,7 +98,7 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: recording_build --period hour|day --start N --stamp N --output PATH \
-         --input PATH...",
+        "usage: recording_build --period hour|day --start N --stamp N --inputs-past-bound N \
+         --output PATH --input PATH...",
     )
 }

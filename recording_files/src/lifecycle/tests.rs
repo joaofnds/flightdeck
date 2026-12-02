@@ -659,7 +659,10 @@ fn a_seal_whose_rename_fails_deletes_its_temporary_file() {
     left.sort();
     mode_set(&day, 0o700);
     assert_eq!(left.len(), 2, "{left:?}");
-    assert!(left.iter().all(|name| extension(name) == "open"), "{left:?}");
+    assert!(
+        left.iter().all(|name| extension(name) == "open"),
+        "{left:?}"
+    );
 }
 
 #[test]
@@ -697,4 +700,62 @@ fn retention_deletes_hour_and_day_files_whose_stamps_have_passed() {
     assert_eq!(of(&built, "hour"), 2);
     assert_eq!(of(&built, "day"), 1);
     assert_eq!(files(&path), Vec::<(String, String)>::new());
+}
+
+#[test]
+fn an_hour_of_more_minute_files_than_a_build_reads_counts_the_rest() {
+    // Goal: an hour build past its bound of 120 minute files says how many it left out, and
+    // keeps the same ones whatever order the directory lists them in
+    // (docs/recording-format.md, Building one).
+    // Method: from 10:30, set the wall clock back a second at each of 125 ticks, so each opens
+    // a new part and a minute file of its own, let the hour end, and pass until it is built.
+    let scratch = Scratch::new("inputs-past-bound");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    mac.wait(29 * 60);
+    let mut second = Second::new();
+    for tick in 0..125 {
+        second_at(&mut second, &mac, tick, 1);
+        process.append(&second);
+        mac.wait(1);
+        mac.step_wall(-2);
+    }
+    process.appender.close();
+    mac.wait(3_600);
+
+    for _pass in 0..40 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    let left_out = notices_of(&mut process)
+        .into_iter()
+        .find_map(|notice| match notice {
+            super::Notice::BuildLeftOut { left_out, .. } => Some(left_out),
+            _ => None,
+        });
+    assert_eq!(
+        hour_header(&path).map(|header| header.left_out.inputs),
+        Some(5)
+    );
+    assert_eq!(left_out.map(|left_out| left_out.inputs), Some(5));
+}
+
+/// The header of the newest hour file of 10:00 on 2026-12-01.
+fn hour_header(path: &std::path::Path) -> Option<crate::period::PeriodHeader> {
+    let hour = day_of_date("2026-12-01").unwrap() * 24 + 10;
+    let newest = files(path)
+        .into_iter()
+        .filter_map(|(date, name)| match name_parse(&date, &name) {
+            Ok(FileName::Hour { wall_hour, stamp }) if wall_hour == hour => Some((stamp, name)),
+            _ => None,
+        })
+        .max()?;
+    let file = std::fs::File::open(path.join("2026-12-01").join(newest.1)).unwrap();
+    Some(
+        PeriodFile::read(&file, Period::Hour)
+            .unwrap()
+            .header()
+            .clone(),
+    )
 }

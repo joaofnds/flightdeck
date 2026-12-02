@@ -4,6 +4,7 @@
 //! file, and a seal thread passes once a minute. Nothing the app runs passes `--files`, and a
 //! release build has no such flag, until the switch.
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +20,8 @@ use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
-    Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Sealer, SealerRun, Shared,
-    no_steps,
+    Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Notice, Outcome, RECORDING_PATH_BYTES_MAX,
+    Recording, Sealer, SealerRun, Shared, no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -54,7 +55,7 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let now = reading(timebase)?;
     let run = run_identity()?;
     let shared = Shared::new();
-    let builder = ChildBuild::new(&std::env::current_exe()?.with_file_name("recording_build"));
+    let builder = builder_beside(path)?;
     let mut sealer = match Sealer::start(
         &recording,
         SealerRun {
@@ -100,6 +101,29 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     recorded.and(passes)
+}
+
+/// The builder of hour and day files, `recording_build` beside the collector, for the recording
+/// at `path`, or the reason it cannot build, which the start reports, so a run never records
+/// with every build failing.
+fn builder_beside(path: &Path) -> io::Result<ChildBuild> {
+    let program = std::env::current_exe()?.with_file_name("recording_build");
+    let executable = std::fs::metadata(&program)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
+    if !executable {
+        diagnostics::error(format_args!(
+            "collector: the builder program {} is missing",
+            program.display()
+        ));
+        return Err(io::Error::other("the builder program is missing"));
+    }
+    if path.as_os_str().len() > RECORDING_PATH_BYTES_MAX {
+        diagnostics::error(format_args!(
+            "collector: the recording's path passes {RECORDING_PATH_BYTES_MAX} bytes"
+        ));
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    ChildBuild::new(&program, BUILD_DEADLINE)
 }
 
 /// What the acquisition thread keeps from tick to tick.

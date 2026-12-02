@@ -159,12 +159,12 @@ impl Collector {
         deadline: u64,
         event_room: usize,
         meter: &mut Meter,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.tracker.set_event_room(event_room);
         self.identities.clear();
         self.tracker
-            .follow_until_with_identity(deadline, meter, &mut self.identities, writer)
+            .follow_until_with_identity(deadline, meter, &mut self.identities, dictionary)
     }
 
     pub fn read(&mut self, meter: &mut Meter) -> io::Result<()> {
@@ -224,20 +224,21 @@ impl Collector {
         assert_eq!(self.process_gpu_ns.capacity(), capacity);
     }
 
-    /// Acquires scheduled identities through the exact writer that will publish them.
-    /// New listing discoveries capture Start metadata through the same writer.
+    /// Acquires scheduled identities, naming their programs in `dictionary`, the ring's when the
+    /// ring will publish them. New listing discoveries capture Start metadata through the same
+    /// dictionary.
     pub fn read_with_identity(
         &mut self,
         meter: &mut Meter,
-        writer: &mut dyn ProgramDictionary,
+        dictionary: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
-        self.read_inner(meter, Some(writer))
+        self.read_inner(meter, Some(dictionary))
     }
 
     fn read_inner<'dictionary>(
         &mut self,
         meter: &mut Meter,
-        mut writer: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+        mut dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
     ) -> io::Result<()> {
         // A tick fills the lists that `new` sized and never grows them.
         let listing_capacity = self.listing.capacity();
@@ -248,14 +249,14 @@ impl Collector {
         self.read_inner_optional(meter)?;
 
         meter.measure(Source::Processes, || {
-            self.read_processes(writer.as_deref_mut())
+            self.read_processes(dictionary.as_deref_mut())
         })?;
-        if let Some(writer) = writer {
+        if let Some(dictionary) = dictionary {
             self.tracker.observe_with_identity(
                 &self.listing,
                 meter,
                 &mut self.identities,
-                writer,
+                dictionary,
             )?;
         } else {
             self.tracker.observe(&self.listing, meter)?;
@@ -316,16 +317,16 @@ impl Collector {
 
     fn read_processes<'dictionary>(
         &mut self,
-        writer: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+        dictionary: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
     ) -> io::Result<()> {
         processes::list_pids(&mut self.listing)?;
 
-        if let Some(writer) = writer {
+        if let Some(dictionary) = dictionary {
             self.identities.run(
                 self.timebase,
                 &mut self.processes,
                 &mut self.listing,
-                writer,
+                dictionary,
             )
         } else {
             self.identities.clear();

@@ -96,6 +96,7 @@ fn builds_the_file_the_builder_builds_in_memory() {
             start: HOUR,
             stamp: STAMP,
         },
+        0,
         &output,
     )
     .unwrap();
@@ -119,6 +120,7 @@ fn an_input_it_cannot_open_fails_the_build() {
             start: HOUR,
             stamp: STAMP,
         },
+        0,
         &output,
     );
 
@@ -143,6 +145,7 @@ fn never_writes_over_a_file_already_there() {
             start: HOUR,
             stamp: STAMP,
         },
+        0,
         &output,
     );
 

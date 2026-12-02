@@ -554,10 +554,25 @@ impl<I: Input> PeriodBuilder<I> {
         name: PeriodName,
         out: &mut impl WriteAt,
     ) -> io::Result<LeftOut> {
+        self.build_counted(sources, name, 0, out)
+    }
+
+    /// Builds as `build` does, from the inputs a listing kept, counting `inputs_past_bound`
+    /// more that the listing left out past the build's bound among the inputs left out.
+    pub fn build_counted<S: ReadAt + ?Sized>(
+        &mut self,
+        sources: &[&S],
+        name: PeriodName,
+        inputs_past_bound: u64,
+        out: &mut impl WriteAt,
+    ) -> io::Result<LeftOut> {
         let PeriodName { start, stamp } = name;
         let refused = |_: Refusal| io::Error::from(io::ErrorKind::InvalidData);
         self.input.unreadable = None;
-        let mut left_out = LeftOut::default();
+        let mut left_out = LeftOut {
+            inputs: inputs_past_bound,
+            ..LeftOut::default()
+        };
         self.inputs_choose(sources, start, &mut left_out);
         self.runs_merge(sources, &mut left_out);
         let places = self.inputs_read(sources, &mut left_out);

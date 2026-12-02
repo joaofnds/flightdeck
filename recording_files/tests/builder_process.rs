@@ -6,6 +6,7 @@
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use model::programs::Program;
     use recording_files::lifecycle::{
@@ -19,6 +20,8 @@ mod tests {
     };
 
     const SECOND_NS: u64 = 1_000_000_000;
+    /// A deadline no build of these tests' few files comes near.
+    const DEADLINE: Duration = Duration::from_secs(60);
     /// 2026-12-01 at 10:58 UTC.
     const START: u64 = 1_796_122_680;
 
@@ -27,7 +30,8 @@ mod tests {
         // Goal: an ended hour gets its file from a builder process the sealer starts and waits for.
         // Method: record from 10:58 to 11:01 with `recording_build` as the builder, and pass.
         let scratch = scratch("builder");
-        let builder = ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")));
+        let builder =
+            ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")), DEADLINE).unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -47,7 +51,7 @@ mod tests {
         // Goal: a failed build leaves the hour to its minute files and says so.
         // Method: record as above with a builder program that exits 1.
         let scratch = scratch("failing-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/false"));
+        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE).unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -67,6 +71,83 @@ mod tests {
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
+    #[test]
+    fn a_builder_past_its_deadline_is_killed_and_its_build_fails() {
+        // Goal: a builder that hangs stops no seal for longer than its deadline
+        // (docs/recording-format.md, Building one).
+        // Method: record as above with a builder program that writes without end, `yes`, and a
+        // deadline of half a second.
+        let scratch = scratch("hanging-builder");
+        let builder =
+            ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500)).unwrap();
+        let started = Instant::now();
+
+        let (hour_files, notices) = record_and_pass(&scratch, builder);
+
+        let took = started.elapsed();
+        assert!(hour_files.is_empty());
+        assert!(matches!(
+            notices[..],
+            [Notice::BuildFailed {
+                error: std::io::ErrorKind::TimedOut,
+                ..
+            }]
+        ));
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn the_builder_process_reports_what_it_left_out() {
+        // Goal: what a builder process leaves out reaches the recording process, which reports
+        // it, rather than a count it made up (docs/recording-format.md, Building one).
+        // Method: from 10:30, set the wall clock back a second at each of 122 ticks, so each
+        // opens a minute file of its own, two past the build's bound, and pass until the hour
+        // has its file.
+        let scratch = scratch("builder-left-out");
+        let path = scratch.join("recording");
+        let recording = Recording::open(&path).unwrap();
+        let shared = Shared::new();
+        let mut now = ClockReading {
+            boot: 1,
+            continuous_ns: 3_600 * SECOND_NS,
+            wall_ns: (START - 28 * 60) * SECOND_NS,
+        };
+        let builder =
+            ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")), DEADLINE).unwrap();
+        let mut sealer = sealer_started(&recording, &shared, builder, &now);
+        let mut appender = appender_of(&recording, &shared, &sealer, &now);
+        let mut second = Second::new();
+        for tick in 0..122 {
+            second_at(&mut second, &now, tick);
+            assert_eq!(appender.append(&second, tool), Outcome::Written);
+            now.wall_ns -= SECOND_NS;
+            now.continuous_ns += SECOND_NS;
+        }
+        appender.close();
+        now.wall_ns += 3_600 * SECOND_NS;
+
+        for _pass in 0..34 {
+            sealer.pass(&now, &mut no_steps).unwrap();
+        }
+
+        let mut notices = Vec::new();
+        sealer.notices(|notice| notices.push(notice));
+        let left_out = notices.iter().find_map(|notice| match *notice {
+            Notice::BuildLeftOut { left_out, .. } => Some(left_out.inputs),
+            _ => None,
+        });
+        assert_eq!(left_out, Some(2), "{notices:?}");
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    fn tool(_: u32) -> Program<'static> {
+        Program {
+            executable_name: b"tool",
+            app_path: None,
+        }
+    }
+
     /// Records from 10:58 to 11:01 into a recording in `scratch` and passes once with `builder`,
     /// giving the hour files in its day directory and the pass's notices.
     fn record_and_pass(scratch: &Path, builder: ChildBuild) -> (Vec<PathBuf>, Vec<Notice>) {
@@ -78,37 +159,12 @@ mod tests {
             continuous_ns: 3_600 * SECOND_NS,
             wall_ns: START * SECOND_NS,
         };
-        let mut sealer = Sealer::start(
-            &recording,
-            SealerRun {
-                run: [7; 16],
-                boot: now.boot,
-                shared: Arc::clone(&shared),
-            },
-            builder,
-            &now,
-            &mut no_steps,
-        )
-        .unwrap();
-        let mut appender = Appender::new(
-            &recording,
-            &AppenderStart {
-                run: [7; 16],
-                boot: now.boot,
-                retention_offset_ns: sealer.clock().offset_ns(),
-                facts: b"Mac17,8",
-            },
-            shared,
-        )
-        .unwrap();
+        let mut sealer = sealer_started(&recording, &shared, builder, &now);
+        let mut appender = appender_of(&recording, &shared, &sealer, &now);
         let mut second = Second::new();
         for tick in 0..7 {
             second_at(&mut second, &now, tick);
-            let outcome = appender.append(&second, |_| Program {
-                executable_name: b"tool",
-                app_path: None,
-            });
-            assert_eq!(outcome, Outcome::Written);
+            assert_eq!(appender.append(&second, tool), Outcome::Written);
             now.wall_ns += 30 * SECOND_NS;
             now.continuous_ns += 30 * SECOND_NS;
         }
@@ -126,6 +182,37 @@ mod tests {
             })
             .collect();
         (hours, notices)
+    }
+
+    /// A sealer of run 7 of `recording`, started at `now` with `builder`.
+    fn sealer_started(
+        recording: &Recording,
+        shared: &Arc<Shared>,
+        builder: ChildBuild,
+        now: &ClockReading,
+    ) -> Sealer<ChildBuild> {
+        let run = SealerRun {
+            run: [7; 16],
+            boot: now.boot,
+            shared: Arc::clone(shared),
+        };
+        Sealer::start(recording, run, builder, now, &mut no_steps).unwrap()
+    }
+
+    /// The appender of run 7 of `recording`, beside `sealer`.
+    fn appender_of(
+        recording: &Recording,
+        shared: &Arc<Shared>,
+        sealer: &Sealer<ChildBuild>,
+        now: &ClockReading,
+    ) -> Appender {
+        let start = AppenderStart {
+            run: [7; 16],
+            boot: now.boot,
+            retention_offset_ns: sealer.clock().offset_ns(),
+            facts: b"Mac17,8",
+        };
+        Appender::new(recording, &start, Arc::clone(shared)).unwrap()
     }
 
     fn second_at(second: &mut Second, now: &ClockReading, tick: u64) {

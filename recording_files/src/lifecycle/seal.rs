@@ -20,7 +20,7 @@ use crate::names::{
     minute_name, minute_temp_name, name_parse, temporary_parse,
 };
 use crate::open_file::{DecodedFile, OpenFileReader};
-use crate::period::{Period, PeriodName};
+use crate::period::{LeftOut, Period, PeriodName};
 use crate::retention::{Clock, ClockReading, RetentionPeriod, stamp_of};
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
@@ -48,6 +48,12 @@ pub enum Notice {
     },
     /// A build failed three times, so its period is read from the files it would have read.
     BuildDropped { period: Period, start: u64 },
+    /// A build left out what its file records, so a page says so.
+    BuildLeftOut {
+        period: Period,
+        start: u64,
+        left_out: LeftOut,
+    },
     /// The retention period did not read, so the pass deleted nothing.
     PeriodUnread(io::ErrorKind),
     /// A directory took `fsync` where it refused `F_FULLFSYNC`.
@@ -94,6 +100,12 @@ struct OpenListed {
     minute_of_day: u64,
 }
 
+/// The order a build takes its inputs in: by their places, then their runs and parts, then
+/// their stamps, a minute file's oldest first and an hour file's newest first
+/// (docs/recording-format.md, Building one), so the inputs past the bound are the same whatever
+/// order the directory lists them in.
+type InputKey = (u64, [u8; 16], u32, u64);
+
 /// An ended hour or day waiting for its file, and the builds it has failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending {
@@ -138,6 +150,8 @@ pub struct Sealer<B: Build> {
     opens: Vec<OpenListed>,
     days: Vec<u64>,
     inputs: Vec<Name>,
+    /// The inputs a listing keeps, in their order, before they go into `inputs`.
+    inputs_kept: Vec<(InputKey, Name)>,
     deletions: Vec<Name>,
     pending_hours: Vec<Pending>,
     pending_days: Vec<Pending>,
@@ -190,6 +204,7 @@ impl<B: Build> Sealer<B> {
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
+            inputs_kept: Vec::with_capacity(Period::Hour.inputs_max()),
             deletions: Vec::with_capacity(DELETIONS_PER_PASS_MAX),
             pending_hours: Vec::with_capacity(PENDING_HOURS_MAX),
             pending_days: Vec::with_capacity(PENDING_DAYS_MAX),
@@ -556,9 +571,10 @@ impl<B: Build> Sealer<B> {
         };
         let hour = self.pending_hours[index].start;
         match self.build(Period::Hour, hour, steps) {
-            Ok(()) => {
+            Ok(left_out) => {
                 self.pending_hours.remove(index);
                 pending_add(&mut self.pending_days, hour / 24, false);
+                self.left_out_noted(Period::Hour, hour, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
             Err(Failure::Io(error)) => {
@@ -590,8 +606,9 @@ impl<B: Build> Sealer<B> {
         };
         let day = self.pending_days[index].start;
         match self.build(Period::Day, day, steps) {
-            Ok(()) => {
+            Ok(left_out) => {
                 self.pending_days.remove(index);
+                self.left_out_noted(Period::Day, day, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
             Err(Failure::Io(error)) => {
@@ -652,7 +669,7 @@ impl<B: Build> Sealer<B> {
 
     /// Builds the file of `period` starting at `start` from the files of its day's directory,
     /// renames it in, and deletes the files it replaces.
-    fn build(&mut self, period: Period, start: u64, steps: Steps<'_>) -> Result<(), Failure> {
+    fn build(&mut self, period: Period, start: u64, steps: Steps<'_>) -> Result<LeftOut, Failure> {
         let day_number = match period {
             Period::Hour => start / 24,
             Period::Day => start,
@@ -661,12 +678,12 @@ impl<B: Build> Sealer<B> {
         let day = match self.root.open_dir(&date) {
             Ok(day) => day,
             // A day with no directory has no input left, so there is nothing to build.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LeftOut::default()),
             Err(error) => return Err(Failure::Io(error)),
         };
-        let stamp = self.inputs_list(&day, period, start)?;
+        let (stamp, inputs_past_bound) = self.inputs_list(&day, period, start)?;
         if self.inputs.is_empty() {
-            return Ok(());
+            return Ok(LeftOut::default());
         }
         let mut replaced = [0_u64; 8];
         let replaced_count = self.period_stamps(&day, period, start, &mut replaced)?;
@@ -680,13 +697,16 @@ impl<B: Build> Sealer<B> {
             name: PeriodName { start, stamp },
             date: &date,
             inputs: &self.inputs,
+            inputs_past_bound,
             output: &temporary,
         };
-        let built = self.builder.build(&self.path, &request);
-        if let Err(error) = built {
-            self.remove_quietly(&temporary)?;
-            return Err(Failure::Io(error));
-        }
+        let left_out = match self.builder.build(&self.path, &request) {
+            Ok(left_out) => left_out,
+            Err(error) => {
+                self.remove_quietly(&temporary)?;
+                return Err(Failure::Io(error));
+            }
+        };
         steps(Step::PeriodWritten(period))?;
         if period == Period::Hour {
             // An hour file written for a day that has a day file deletes it first, so the day
@@ -715,40 +735,58 @@ impl<B: Build> Sealer<B> {
             }
         }
         steps(Step::PeriodReplacedDeleted(period))?;
-        Ok(())
+        Ok(left_out)
     }
 
-    /// Lists the inputs of the file of `period` starting at `start` in `day` into `inputs`, at
-    /// most the build's bound, and gives the largest of their stamps.
-    fn inputs_list(&mut self, day: &Directory, period: Period, start: u64) -> io::Result<u64> {
+    /// Lists the inputs of the file of `period` starting at `start` in `day` into `inputs`, the
+    /// first of them in the build's order up to its bound, and gives the largest stamp of all
+    /// of them and how many it left out past the bound.
+    fn inputs_list(
+        &mut self,
+        day: &Directory,
+        period: Period,
+        start: u64,
+    ) -> io::Result<(u64, u64)> {
         let date = date_name(match period {
             Period::Hour => start / 24,
             Period::Day => start,
         });
-        self.inputs.clear();
-        let inputs = &mut self.inputs;
+        self.inputs_kept.clear();
+        let kept = &mut self.inputs_kept;
+        let room = period.inputs_max();
         let mut stamp_max = 0;
+        let mut past_bound = 0_u64;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
-            let parsed = name_parse(date.as_str(), name);
-            let stamp = match (parsed, period) {
+            let Ok(parsed) = name_parse(date.as_str(), name) else {
+                return;
+            };
+            let (key, stamp) = match (parsed, period) {
                 (
-                    Ok(FileName::Minute {
-                        wall_minute, stamp, ..
-                    }),
+                    FileName::Minute {
+                        wall_minute,
+                        run,
+                        part,
+                        stamp,
+                    },
                     Period::Hour,
-                ) if wall_minute / 60 == start => stamp,
-                (Ok(FileName::Hour { stamp, .. }), Period::Day) => stamp,
+                ) if wall_minute / 60 == start => ((wall_minute, run, part, stamp), stamp),
+                // Of two hour files of one hour, the newer comes first, as the build takes it.
+                (FileName::Hour { wall_hour, stamp }, Period::Day) => {
+                    ((wall_hour, [0; 16], 0, u64::MAX.strict_sub(stamp)), stamp)
+                }
                 _ => return,
             };
-            if let (Ok(parsed), true) = (parsed, inputs.len() < inputs.capacity()) {
-                inputs.push(parsed.name());
-                stamp_max = stamp_max.max(stamp);
+            stamp_max = stamp_max.max(stamp);
+            if inputs_keep(kept, room, (key, parsed.name())) {
+                past_bound = past_bound.strict_add(1);
             }
         })?;
         self.listed(Ok(listed));
+        self.inputs_kept.sort_unstable_by_key(|&(key, _)| key);
+        self.inputs.clear();
         self.inputs
-            .sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
-        Ok(stamp_max)
+            .extend(self.inputs_kept.iter().map(|&(_, name)| name));
+        Ok((stamp_max, past_bound))
     }
 
     /// Deletes each minute, hour and day file whose stamp the retention period no longer keeps,
@@ -1063,6 +1101,17 @@ impl<B: Build> Sealer<B> {
     fn notice(&mut self, notice: Notice) {
         notice_push(&mut self.notices, notice);
     }
+
+    /// Reports what a build of `period` starting at `start` left out, where it left out any.
+    fn left_out_noted(&mut self, period: Period, start: u64, left_out: LeftOut) {
+        if left_out != LeftOut::default() {
+            self.notice(Notice::BuildLeftOut {
+                period,
+                start,
+                left_out,
+            });
+        }
+    }
 }
 
 fn notice_push(notices: &mut Vec<Notice>, notice: Notice) {
@@ -1112,6 +1161,28 @@ struct DayFound {
     /// The largest stamp of the day's hour files, zero where it has none.
     hour_stamp_max: u64,
     day_file: bool,
+}
+
+/// Keeps `input` among the first `room` inputs in the build's order that `kept` holds, giving
+/// whether an input was left out past the bound: `input` itself, or the last of `kept`, which it
+/// replaces.
+fn inputs_keep(kept: &mut Vec<(InputKey, Name)>, room: usize, input: (InputKey, Name)) -> bool {
+    assert!(room <= kept.capacity());
+    if kept.len() < room {
+        kept.push(input);
+        return false;
+    }
+    let last = kept
+        .iter()
+        .enumerate()
+        .max_by_key(|&(_, &(key, _))| key)
+        .map(|(index, _)| index);
+    if let Some(last) = last
+        && input.0 < kept[last].0
+    {
+        kept[last] = input;
+    }
+    true
 }
 
 /// Adds `start` to `pending` where it is not there, first where it is to be built in this
