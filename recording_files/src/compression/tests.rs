@@ -1,4 +1,4 @@
-use super::{Compressor, Decompressor};
+use super::{Compressor, Decompressor, StreamCompressor};
 use crate::Refusal;
 use crate::allocator_count::allocator_calls_in;
 
@@ -200,4 +200,121 @@ fn the_format_s_compression_bound_is_zstd_s() {
         .collect();
 
     assert_eq!(differing, Vec::<usize>::new());
+}
+
+/// The most bytes a column holds (bounds.rs).
+const COLUMN_MAX: usize = 32 * 1024 * 1024;
+
+/// `length` bytes of small varints drawn from a fixed generator, which compress as a column of
+/// counters does: well, but not to nothing.
+fn column_sample(length: usize) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_u64;
+    (0..length)
+        .map(|_| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            u8::try_from((state >> 59) * (state >> 61)).unwrap()
+        })
+        .collect()
+}
+
+/// `input` compressed by a stream compressor fed `chunk` bytes at a time.
+fn streamed(compressor: &mut StreamCompressor, input: &[u8], chunk: usize) -> Vec<u8> {
+    let mut frame = Vec::new();
+    compressor.begin(input.len()).unwrap();
+    let chunks = input.chunks(chunk);
+    let last = chunks.len() - 1;
+    for (index, piece) in chunks.enumerate() {
+        compressor
+            .feed(piece, index == last, |bytes| {
+                frame.extend_from_slice(bytes);
+                Ok(())
+            })
+            .unwrap();
+    }
+    frame
+}
+
+#[test]
+fn a_column_streamed_in_chunks_is_the_frame_one_call_makes() {
+    // Goal: a seal that compresses a column a chunk at a time writes the same frame as one that
+    // compressed the whole column at once, so streaming changes no byte of a minute file whose
+    // columns are of the lengths a minute's are.
+    // Method: compress columns of 100 bytes to 3 MB once in one call and once streamed in
+    // chunks of 128 KiB and of 1,000 bytes, and compare.
+    let mut whole = Compressor::new(3, COLUMN_MAX);
+    let mut stream = StreamCompressor::new(3, COLUMN_MAX);
+
+    for length in [100, 200_000, 3_000_000] {
+        let input = column_sample(length);
+        let frame = compressed(&mut whole, &input);
+
+        for chunk in [128 * 1024, 1_000] {
+            let frame_streamed = streamed(&mut stream, &input, chunk);
+            assert_eq!(digest(&frame_streamed), digest(&frame), "{length} in {chunk}");
+        }
+    }
+}
+
+#[test]
+fn a_column_past_3_mb_streamed_holds_its_input_in_a_frame_of_about_one_call_s_length() {
+    // Goal: past about 3.8 MB a streamed frame can differ from the frame one call makes, by a
+    // byte of 5.4 MB where this was measured, so a column of that length still reads back whole
+    // and costs no more room than before.
+    // Method: compress 9 MB once in one call and once streamed, decompress the streamed frame,
+    // and compare it with the input and its length with the one call's.
+    let mut whole = Compressor::new(3, COLUMN_MAX);
+    let mut stream = StreamCompressor::new(3, COLUMN_MAX);
+    let input = column_sample(9_000_000);
+    let mut output = vec![0; input.len()];
+
+    let frame = streamed(&mut stream, &input, 128 * 1024);
+    Decompressor::new().decompress(&frame, &mut output).unwrap();
+
+    assert_eq!(digest(&output), digest(&input));
+    let whole_length = compressed(&mut whole, &input).len();
+    assert!(frame.len().abs_diff(whole_length) <= whole_length / 1_000);
+}
+
+/// The length and CRC32C of `bytes`, which a failed comparison prints in place of megabytes.
+fn digest(bytes: &[u8]) -> (usize, u32) {
+    (bytes.len(), crate::crc::crc32c(bytes))
+}
+
+/// `input` compressed in one call.
+fn compressed(compressor: &mut Compressor, input: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0; Compressor::output_bound(input.len())];
+    let length = compressor.compress(input, &mut frame).unwrap();
+    frame.truncate(length);
+    frame
+}
+
+#[test]
+fn streaming_a_column_allocates_nothing() {
+    // Goal: the recording process seals each minute by streaming its columns, so a stream may
+    // not allocate after startup (coding-style.md, Memory).
+    // Method: make the context and an output with room first, then count the allocator's calls
+    // over streams of three lengths, each fed in chunks.
+    let mut stream = StreamCompressor::new(3, COLUMN_MAX);
+    let inputs = [column_sample(10), column_sample(70_000), column_sample(1_000_000)];
+    let mut frame = vec![0_u8; Compressor::output_bound(1_000_000)];
+
+    let calls = allocator_calls_in(|| {
+        for input in &inputs {
+            let mut length = 0;
+            stream.begin(input.len()).unwrap();
+            let chunks = input.chunks(64 * 1024);
+            let last = chunks.len() - 1;
+            for (index, chunk) in chunks.enumerate() {
+                stream
+                    .feed(chunk, index == last, |bytes| {
+                        frame[length..length + bytes.len()].copy_from_slice(bytes);
+                        length += bytes.len();
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    });
+
+    assert_eq!(calls, 0);
 }

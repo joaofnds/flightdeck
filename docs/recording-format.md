@@ -336,8 +336,13 @@ the format's crate groups a minute's process columns, for the seal's summaries a
 reader, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
-stored as its IEEE bits. Columns are zstd frames at level 3, made with `ZSTD_compress2`, except one
-under 64 bytes, which is stored raw.
+stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
+except one under 64 bytes, which is stored raw. An hour or day build makes each frame in one call,
+`ZSTD_compress2`. A seal never holds a whole column, so it pledges the column's length and streams
+it in chunks through `ZSTD_compressStream2`, which makes the same frame for a column of up to 3 MB
+decompressed. A longer one can differ: *measured* on 2026-12-03 on random small varints, the frames
+agreed up to 3.7 MB, and at 9 MB the streamed frame was one byte longer, 5,379,897 bytes against
+5,379,896 (`recording_files/src/compression/tests.rs`). Either decompresses to the same column.
 
 ## Which level a chart reads
 
