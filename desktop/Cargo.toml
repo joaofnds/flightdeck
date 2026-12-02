@@ -60,6 +60,11 @@ features = [
 path = "../persistence"
 features = ["fixtures"]
 
+# The recording process's tests fill a disk as the recording's own tests do.
+[dev-dependencies.recording_files]
+path = "../recording_files"
+features = ["fixtures"]
+
 [dev-dependencies.viewer]
 path = "../viewer"
 features = ["fixtures"]

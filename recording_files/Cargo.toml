@@ -12,6 +12,12 @@ zstd-sys = { version = "=2.1.2", default-features = false, features = ["experime
 # Builds at the format's bounds, which take minutes in a debug build and so run optimized,
 # in CI's capacity job.
 capacity = []
+# The full disk the tests of other crates write to, as the tests here do.
+fixtures = []
+
+[dev-dependencies]
+# The integration tests fill a disk through what other crates' tests use.
+recording_files = { path = ".", features = ["fixtures"] }
 
 [lints]
 workspace = true

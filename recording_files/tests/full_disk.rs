@@ -5,11 +5,11 @@
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use model::programs::Program;
+    use recording_files::full_disk::{Disk, fill};
     use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
     use recording_files::second::{
@@ -26,8 +26,8 @@ mod tests {
         // its own once there is room, with no torn record left behind.
         // Method: on a 2 MiB disk image, fill the disk, append two seconds, free the room,
         // append in the next minute, and read the open files back.
-        let disk = Disk::attached();
-        let path = disk.mount.join("recording");
+        let disk = Disk::attached("pause", 2).unwrap();
+        let path = disk.mount().join("recording");
         let recording = Recording::open(&path).unwrap();
         let run = Run {
             identity: [3; 16],
@@ -41,8 +41,8 @@ mod tests {
         let mut appender = Appender::new(&recording, run, &start).unwrap();
         let mut second = Second::new();
         append(&mut appender, &mut second, 0, 0);
-        let filler = disk.mount.join("filler");
-        fill(&filler);
+        let filler = disk.mount().join("filler");
+        fill(&filler).unwrap();
 
         let full = append(&mut appender, &mut second, 1, 1);
         let still_full = append(&mut appender, &mut second, 2, 2);
@@ -57,6 +57,25 @@ mod tests {
         assert_eq!(next_minute, Outcome::Written);
         assert_eq!(ticks(&path.join("open")), [0, 4]);
         drop(recording);
+    }
+
+    #[test]
+    fn a_disk_dropped_as_a_test_fails_leaves_no_image_attached() {
+        // Goal: a test that fails while its disk image is attached leaves no image attached and
+        // no directory behind, so a failed run costs the machine nothing.
+        // Method: attach a disk in a thread that panics holding it, carrying the mount out in the
+        // panic, then look for the mount among the images hdiutil lists.
+        let failed = std::thread::spawn(|| {
+            let disk = Disk::attached("failing", 2).unwrap();
+            std::panic::panic_any(disk.mount().to_owned())
+        })
+        .join();
+
+        let mount = failed.unwrap_err().downcast::<PathBuf>().unwrap();
+        let listed = Command::new("hdiutil").arg("info").output().unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        assert!(!listed.contains(mount.to_str().unwrap()), "{listed}");
+        assert!(!mount.parent().unwrap().exists(), "{}", mount.display());
     }
 
     fn append(appender: &mut Appender, second: &mut Second, tick: u64, offset: u64) -> Outcome {
@@ -97,21 +116,6 @@ mod tests {
         })
     }
 
-    /// Writes zeros to `path` until the disk refuses more.
-    fn fill(path: &Path) {
-        let mut file = std::fs::File::create(path).unwrap();
-        // Each size down to a byte, so no room a smaller write could take is left.
-        for size in [4_096, 512, 1] {
-            let chunk = vec![0_u8; size];
-            for _chunk in 0..1_024 * 1_024 {
-                if let Err(error) = file.write_all(&chunk) {
-                    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-                    break;
-                }
-            }
-        }
-    }
-
     /// The tick numbers of every whole second in the open files of `open`, in order.
     fn ticks(open: &Path) -> Vec<u64> {
         let mut ticks = Vec::new();
@@ -124,68 +128,5 @@ mod tests {
         }
         ticks.sort_unstable();
         ticks
-    }
-
-    /// A 2 MiB disk image attached under a scratch directory, detached and removed when dropped.
-    struct Disk {
-        scratch: PathBuf,
-        mount: PathBuf,
-    }
-
-    impl Disk {
-        fn attached() -> Self {
-            let scratch = std::env::temp_dir()
-                .join(format!("recording-files-full-disk-{}", std::process::id()));
-            std::fs::create_dir(&scratch).unwrap();
-            let image = scratch.join("disk.dmg");
-            let mount = scratch.join("mount");
-            let disk = Self {
-                scratch: scratch.clone(),
-                mount: mount.clone(),
-            };
-            run(Command::new("hdiutil")
-                .args([
-                    "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-layout", "NONE",
-                ])
-                .args(["-volname", "fdfull"])
-                .arg(&image));
-            run(Command::new("hdiutil")
-                .args([
-                    "attach",
-                    "-quiet",
-                    "-nobrowse",
-                    "-noautoopen",
-                    "-mountpoint",
-                ])
-                .arg(&mount)
-                .arg(&image));
-            disk
-        }
-    }
-
-    impl Drop for Disk {
-        fn drop(&mut self) {
-            if self.mount.exists() {
-                let detached = Command::new("hdiutil")
-                    .args(["detach", "-quiet", "-force"])
-                    .arg(&self.mount)
-                    .status();
-                // A detach that fails while a failed test unwinds is reported, not asserted, so
-                // the test's own failure is the one that shows.
-                if std::thread::panicking() {
-                    if !detached.is_ok_and(|status| status.success()) {
-                        eprintln!("the disk image at {} stayed attached", self.mount.display());
-                    }
-                    return;
-                }
-                assert!(detached.is_ok_and(|status| status.success()));
-            }
-            std::fs::remove_dir_all(&self.scratch).unwrap();
-        }
-    }
-
-    fn run(command: &mut Command) {
-        let status = command.status().unwrap();
-        assert!(status.success(), "{command:?}: {status}");
     }
 }

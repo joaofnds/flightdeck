@@ -8,5 +8,9 @@ publish = false
 model = { path = "../model" }
 recording_files = { path = "../recording_files" }
 
+[dev-dependencies]
+# The files mode's tests fill a disk as the recording's own tests do.
+recording_files = { path = "../recording_files", features = ["fixtures"] }
+
 [lints]
 workspace = true

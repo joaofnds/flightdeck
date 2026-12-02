@@ -4,7 +4,7 @@
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
@@ -15,6 +15,7 @@ mod tests {
 
     use collector::files::told::PROTOCOL;
     use model::programs::Program;
+    use recording_files::full_disk::{Disk, fill};
     use recording_files::lifecycle::{
         Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Outcome, Recording, Run, Sealer,
         Shared, no_steps,
@@ -90,11 +91,11 @@ mod tests {
         // it resumed on its own once there was room.
         // Method: record on a small disk image, fill the disk, then free it, and read the lines
         // the process wrote at each change.
-        let disk = Disk::attached("pause", "8m");
-        let running = Running::start(&disk.mount.join("recording"));
+        let disk = Disk::attached("pause", 8).unwrap();
+        let running = Running::start(&disk.mount().join("recording"));
         assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
-        let filler = disk.mount.join("filler");
-        fill(&filler);
+        let filler = disk.mount().join("filler");
+        fill(&filler).unwrap();
 
         let paused = running.line(Duration::from_secs(30));
         std::fs::remove_file(&filler).unwrap();
@@ -109,10 +110,10 @@ mod tests {
         // Goal: a process that cannot make its recording for want of space says why, so the app
         // can show it.
         // Method: fill a small disk image, then start a process on a new recording there.
-        let disk = Disk::attached("start", "2m");
-        fill(&disk.mount.join("filler"));
+        let disk = Disk::attached("start", 2).unwrap();
+        fill(&disk.mount().join("filler")).unwrap();
 
-        let output = timed(&disk.mount.join("recording"), 3).output().unwrap();
+        let output = timed(&disk.mount().join("recording"), 3).output().unwrap();
 
         assert!(!output.status.success(), "{output:?}");
         assert_eq!(
@@ -375,26 +376,9 @@ mod tests {
         fn killpg(group: i32, signal: i32) -> i32;
     }
 
-    /// Writes zeros to `path` until the disk refuses more.
-    fn fill(path: &Path) {
-        let mut file = std::fs::File::create(path).unwrap();
-        // Each size down to a byte, so no room a smaller write could take is left.
-        for size in [65_536, 4_096, 512, 1] {
-            let chunk = vec![0_u8; size];
-            for _chunk in 0..1_024 * 1_024 {
-                if let Err(error) = file.write_all(&chunk) {
-                    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-                    break;
-                }
-            }
-        }
-    }
-
-    /// A new directory under the temporary directory, removed when dropped unless `keep` says to
-    /// leave it.
+    /// A new directory under the temporary directory, removed when dropped.
     struct Scratch {
         path: PathBuf,
-        keep: bool,
     }
 
     impl Scratch {
@@ -408,15 +392,12 @@ mod tests {
                 since.as_nanos()
             ));
             std::fs::create_dir(&path).unwrap();
-            Self { path, keep: false }
+            Self { path }
         }
     }
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            if self.keep {
-                return;
-            }
             // A failure to remove the directory while a failed test unwinds is reported, not
             // asserted, since a panic during the unwind would abort every test of the binary.
             let removed = std::fs::remove_dir_all(&self.path);
@@ -428,72 +409,5 @@ mod tests {
             }
             removed.unwrap();
         }
-    }
-
-    /// A small disk image attached under a scratch directory, detached and removed when
-    /// dropped.
-    struct Disk {
-        scratch: Scratch,
-        mount: PathBuf,
-    }
-
-    impl Disk {
-        fn attached(label: &str, size: &str) -> Self {
-            let scratch = Scratch::new(label);
-            let image = scratch.path.join("disk.dmg");
-            let mount = scratch.path.join("mount");
-            run(Command::new("hdiutil")
-                .args([
-                    "create", "-quiet", "-size", size, "-fs", "HFS+", "-layout", "NONE",
-                ])
-                .args(["-volname", "fdstate"])
-                .arg(&image));
-            run(Command::new("hdiutil")
-                .args([
-                    "attach",
-                    "-quiet",
-                    "-nobrowse",
-                    "-noautoopen",
-                    "-mountpoint",
-                ])
-                .arg(&mount)
-                .arg(&image));
-            Self { scratch, mount }
-        }
-    }
-
-    impl Drop for Disk {
-        fn drop(&mut self) {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let mut detached = false;
-            // A process killed a moment ago may still hold a file on the disk.
-            while !detached && Instant::now() < deadline {
-                detached = Command::new("hdiutil")
-                    .args(["detach", "-quiet", "-force"])
-                    .arg(&self.mount)
-                    .status()
-                    .is_ok_and(|status| status.success());
-                if !detached {
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
-            // A detach that fails while a failed test unwinds is reported, not asserted, so the
-            // test's own failure is the one that shows, and the scratch directory is left, since
-            // removing it would reach into the disk still mounted there.
-            if std::thread::panicking() {
-                if !detached {
-                    eprintln!("the disk image at {} stayed attached", self.mount.display());
-                    self.scratch.keep = true;
-                }
-                return;
-            }
-            assert!(detached, "{}", self.mount.display());
-            assert!(self.scratch.path.exists());
-        }
-    }
-
-    fn run(command: &mut Command) {
-        let status = command.status().unwrap();
-        assert!(status.success(), "{command:?}: {status}");
     }
 }

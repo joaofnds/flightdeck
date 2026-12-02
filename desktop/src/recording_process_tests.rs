@@ -437,11 +437,9 @@ fn signal(pid: u32, signal: libc::c_int) {
     assert_eq!(sent, 0);
 }
 
-/// A new directory under the temporary directory, removed when dropped unless `keep` says to
-/// leave it.
+/// A new directory under the temporary directory, removed when dropped.
 struct Scratch {
     path: PathBuf,
-    keep: bool,
 }
 
 impl Scratch {
@@ -455,7 +453,7 @@ impl Scratch {
             since.as_nanos()
         ));
         std::fs::create_dir(&path).unwrap();
-        Self { path, keep: false }
+        Self { path }
     }
 
     /// The session's configuration on the recording in this directory.
@@ -489,9 +487,6 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if self.keep {
-            return;
-        }
         // A failure to remove the directory while a failed test unwinds is reported, not
         // asserted, since a panic during the unwind would abort every test of the binary.
         let removed = std::fs::remove_dir_all(&self.path);
@@ -510,28 +505,29 @@ impl Drop for Scratch {
 /// first only.
 #[cfg(not(feature = "automation"))]
 mod full_disk {
-    use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Configuration, RecordingProcess, Scratch, collector_built, tick_until};
+    use recording_files::full_disk::{Disk, fill};
+
+    use super::{Configuration, RecordingProcess, collector_built, tick_until};
 
     #[test]
     fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
         // Goal: the user sees that a full disk paused the recording, and the notice goes once the
         // process finds room again, with nothing for the user to do.
         // Method: record on a small disk image, fill the disk, then free it, ticking the session.
-        let disk = Disk::attached();
+        let disk = Disk::attached("pause", 8).unwrap();
         let mut session = RecordingProcess::new(Configuration {
             binary: collector_built(),
-            recording: disk.mount.join("recording"),
+            recording: disk.mount().join("recording"),
         });
         assert!(tick_until(
             &mut session,
             Duration::from_secs(30),
             Option::is_none
         ));
-        let filler = disk.mount.join("filler");
-        fill(&filler);
+        let filler = disk.mount().join("filler");
+        fill(&filler).unwrap();
 
         let paused = tick_until(&mut session, Duration::from_secs(30), |status| {
             status == &Some(("Recording paused: the disk is full".to_owned(), false))
@@ -542,81 +538,5 @@ mod full_disk {
         assert!(paused, "{:?}", session.status());
         assert!(resumed, "{:?}", session.status());
         session.quit().unwrap();
-    }
-
-    /// Writes zeros to `path` until the disk refuses more.
-    fn fill(path: &std::path::Path) {
-        use std::io::Write;
-        let mut file = std::fs::File::create(path).unwrap();
-        // Each size down to a byte, so no room a smaller write could take is left.
-        for size in [65_536, 4_096, 512, 1] {
-            let chunk = vec![0_u8; size];
-            for _chunk in 0..1_024 * 1_024 {
-                if let Err(error) = file.write_all(&chunk) {
-                    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-                    break;
-                }
-            }
-        }
-    }
-
-    /// An 8 MiB disk image attached under a scratch directory, detached when dropped, before the
-    /// directory goes.
-    struct Disk {
-        mount: PathBuf,
-        // Dropped after the image is detached, as fields drop in their order after `drop`.
-        scratch: Scratch,
-    }
-
-    impl Disk {
-        fn attached() -> Self {
-            let scratch = Scratch::new("disk");
-            let image = scratch.path.join("disk.dmg");
-            let mount = scratch.path.join("mount");
-            run(std::process::Command::new("hdiutil")
-                .args([
-                    "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-layout", "NONE",
-                ])
-                .args(["-volname", "fdpause"])
-                .arg(&image));
-            run(std::process::Command::new("hdiutil")
-                .args([
-                    "attach",
-                    "-quiet",
-                    "-nobrowse",
-                    "-noautoopen",
-                    "-mountpoint",
-                ])
-                .arg(&mount)
-                .arg(&image));
-            Self { mount, scratch }
-        }
-    }
-
-    impl Drop for Disk {
-        fn drop(&mut self) {
-            let detached = std::process::Command::new("hdiutil")
-                .args(["detach", "-quiet", "-force"])
-                .arg(&self.mount)
-                .status()
-                .is_ok_and(|status| status.success());
-            // A detach that fails while a failed test unwinds is reported, not asserted, so the
-            // test's own failure is the one that shows, and the scratch directory is left, since
-            // removing it would reach into the disk still mounted there.
-            if std::thread::panicking() {
-                if !detached {
-                    eprintln!("the disk image at {} stayed attached", self.mount.display());
-                    self.scratch.keep = true;
-                }
-                return;
-            }
-            assert!(detached, "{}", self.mount.display());
-            assert!(self.scratch.path.exists());
-        }
-    }
-
-    fn run(command: &mut std::process::Command) {
-        let status = command.status().unwrap();
-        assert!(status.success(), "{command:?}: {status}");
     }
 }

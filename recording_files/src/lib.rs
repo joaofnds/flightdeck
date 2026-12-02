@@ -17,6 +17,8 @@ mod crc;
 pub mod directory;
 pub mod facts;
 pub mod frames;
+#[cfg(feature = "fixtures")]
+pub mod full_disk;
 #[cfg(test)]
 mod hostile_tests;
 mod interner;

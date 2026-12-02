@@ -1316,6 +1316,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "persistence",
  "raw-window-handle",
+ "recording_files",
  "serde",
  "serde_json",
  "viewer",
