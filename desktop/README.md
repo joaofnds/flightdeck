@@ -132,7 +132,8 @@ the table retains sampled maxima as separate lower bounds.
 
 In a test build, the app can run from login as a launch agent. `just agent-register
 /absolute/path/to/scratch.recording` registers a test build's agent on a recording of its own,
-under the build's identity, and `just agent-unregister` removes it. Release builds have none of
+under the build's identity, and `just agent-unregister` with the same path removes it and stops
+its recorder. Release builds have none of
 it until the release that switches to the recording process's files.
 [Running from login as a launch agent](../docs/architecture.md#running-from-login-as-a-launch-agent)
 gives the design.

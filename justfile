@@ -45,7 +45,8 @@ bundle identity="build": sweep
 
 # A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
 # never takes over an installed Flightdeck's agent, and on a recording of its own, so it never
-# records the user's. It starts now and at every login until `just agent-unregister`.
+# records the user's. It starts now and at every login until `just agent-unregister`, given
+# the same recording.
 # Register a test build of the app as a launch agent recording `recording`.
 agent-register recording: sweep
     cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister
@@ -54,9 +55,13 @@ agent-register recording: sweep
     target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register \
         --recording "{{ recording }}" --start-collector
 
-# Remove the test build's launch agent and its plist.
-agent-unregister:
+# Its recorder keeps a recording other than the user's after the agent quits, as any window's
+# does, so the recorder is asked to stop too.
+# Remove the test build's launch agent and its plist, and stop its recorder of `recording`.
+agent-unregister recording:
     target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-unregister
+    [ ! -e "{{ recording }}" ] || \
+        target/debug/Flightdeck.app/Contents/Helpers/recorder --recording "{{ recording }}" --stop yes
 
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
