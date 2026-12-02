@@ -99,6 +99,21 @@ fn open_minute(seconds: u64, processes: u64) -> DecodedFile {
 /// `open_minute`, with each second also holding `series` more whole-Mac series of CPU 3's
 /// reading, at instances 4 on.
 fn open_minute_of_series(seconds: u64, processes: u64, series: u32) -> DecodedFile {
+    open_minute_with(seconds, processes, |_offset, second| {
+        for instance in 4..4 + series {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: CPU_USER.reading,
+                    instance,
+                },
+                value: i64::from(instance),
+            });
+        }
+    })
+}
+
+/// `open_minute`, with `edit` changing each second at its offset before it is appended.
+fn open_minute_with(seconds: u64, processes: u64, edit: impl Fn(u64, &mut Second)) -> DecodedFile {
     let mut writer = OpenFileWriter::new();
     let mut second = Second::new();
     let mut bytes = Vec::new();
@@ -121,15 +136,7 @@ fn open_minute_of_series(seconds: u64, processes: u64, series: u32) -> DecodedFi
         if offset == 6 {
             second.processes[2].attribution = Attribution::WithheldAcrossExec;
         }
-        for instance in 4..4 + series {
-            second.machine.push(MachineValue {
-                series: Series {
-                    reading: CPU_USER.reading,
-                    instance,
-                },
-                value: i64::from(instance),
-            });
-        }
+        edit(offset, &mut second);
         writer.append(&second, programs, &mut bytes).unwrap();
     }
     let mut file = DecodedFile::new();
@@ -436,4 +443,172 @@ fn a_kept_reading_named_in_another_span_is_refused() {
     let summaries = minute.machine_summaries(bytes.as_slice(), CPU_USER.reading);
 
     assert!(summaries.is_err());
+}
+
+/// `open_minute` of four processes, where process 1 has every reading withheld in each second,
+/// as no baseline at second 0 and as gone after, process 3 has its counters withheld as exit
+/// unknown and its gauges as gone at second 7, and the coalition's CPU time went back at
+/// second 9.
+fn open_minute_withholding() -> DecodedFile {
+    open_minute_with(12, 4, |offset, second| {
+        let every = if offset == 0 {
+            Absence::NoBaseline
+        } else {
+            Absence::Gone
+        };
+        for reading in 0..PROCESS_READINGS {
+            second.processes[1].usage.withhold(reading, every);
+        }
+        if offset == 7 {
+            for reading in 0..PROCESS_READINGS {
+                let absence = if reading < crate::second::PROCESS_GAUGE_FIRST {
+                    Absence::ExitUnknown
+                } else {
+                    Absence::Gone
+                };
+                second.processes[3].usage.withhold(reading, absence);
+            }
+        }
+        if offset == 9 {
+            second.coalitions[0].usage.withhold(2, Absence::WentBack);
+        }
+    })
+}
+
+#[test]
+fn a_row_withheld_in_every_reading_takes_its_place_once() {
+    // Goal: a process row whose readings are absent together stores its place once, with a
+    // bitmap of its absent readings and their reasons, not once for each reading, and every
+    // reason reads back.
+    // Method: seal a minute whose process 1 is withheld in every reading of its twelve seconds
+    // and process 3 in every reading of one second, with two reasons, and count the values of
+    // the one absences column against two and a reason for each absent reading of each row.
+    use super::ids;
+    let open = open_minute_withholding();
+    let bytes = sealed(&open);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut read = DecodedFile::new();
+
+    minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+
+    // Process 1's twelve rows, process 3's one and process 2's CPU at second 5.
+    let rows = 12 + 1;
+    let values = rows * (2 + PROCESS_READINGS) + (2 + 1);
+    let absences = minute.columns.entry(ids::PROCESS_ABSENCES).unwrap();
+    assert_eq!(absences.value_count, u32::try_from(values).unwrap());
+    let coalition_absences = minute.columns.entry(ids::COALITION_ABSENCES).unwrap();
+    assert_eq!(coalition_absences.value_count, 3);
+    assert_eq!(read.process_rows, open.process_rows);
+    assert_eq!(read.coalition_rows, open.coalition_rows);
+}
+
+/// The minute of `open_minute_withholding` with its process absences column's values changed by
+/// `edit`, CRCs made to match.
+fn with_process_absences(edit: impl FnOnce(&mut Vec<u64>)) -> Vec<u8> {
+    use super::ids;
+    use crate::test_files::{columns_of, columns_written};
+    use crate::varint::{Cursor, Writer};
+    let valid = sealed(&open_minute_withholding());
+    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.id == ids::PROCESS_ABSENCES)
+        .unwrap();
+    let mut cursor = Cursor::new(&column.bytes);
+    let mut values = Vec::new();
+    while !cursor.is_empty() {
+        values.push(cursor.unsigned().unwrap());
+    }
+    edit(&mut values);
+    let mut bytes = vec![0; 65_536];
+    let mut writer = Writer::new(&mut bytes);
+    for &value in &values {
+        writer.unsigned(value).unwrap();
+    }
+    let length = writer.length();
+    bytes.truncate(length);
+    column.bytes = bytes;
+    column.count = u32::try_from(values.len()).unwrap();
+    columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
+}
+
+/// A damage done to a column's values, and what it is.
+type Damage = (&'static str, fn(&mut Vec<u64>));
+
+#[test]
+fn absences_past_the_rows_or_naming_no_reading_are_refused() {
+    // Goal: the reader refuses an absences column that places a row past the file's rows,
+    // names no absent reading or a reading past the readings, or holds values past its last
+    // row, so a damaged column never withholds a reading of another row.
+    // Method: rewrite the column of `open_minute_withholding`, whose first row is process 1 at
+    // second 0 withheld in every reading, with each damage, CRCs made to match, and read the
+    // minute whole. The minute has 48 process rows. The column rewritten unchanged reads.
+    let damages: [Damage; 4] = [
+        ("a place past the rows", |values| values[0] = 48),
+        ("no absent reading", |values| {
+            values[1] = 0;
+            values.drain(2..2 + PROCESS_READINGS);
+        }),
+        ("a reading past the readings", |values| {
+            values[1] = (1 << (PROCESS_READINGS + 1)) - 1;
+            values.insert(2, 2);
+        }),
+        ("a value past the last row", |values| values.push(0)),
+    ];
+    let valid = with_process_absences(|_| {});
+    let mut read = DecodedFile::new();
+    let mut minute = MinuteFile::read(valid.as_slice()).unwrap();
+    assert!(minute.decode_whole(valid.as_slice(), &mut read).is_ok());
+
+    for (damage, edit) in damages {
+        let bytes = with_process_absences(edit);
+        let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+        let decoded = minute.decode_whole(bytes.as_slice(), &mut read);
+
+        assert!(decoded.is_err(), "{damage}");
+    }
+}
+
+#[test]
+fn processes_and_events_out_of_order_read_back() {
+    // Goal: a process table whose pids, unique ids and starts go back, and events whose
+    // processes go back and whose seconds skip, read back exactly, though each is stored as its
+    // change from the one before.
+    // Method: seal a minute whose processes run from the highest pid down, one with no unique
+    // id, and whose events at seconds 3 and 10 name process 4 and then process 0, and compare
+    // the minute read back with the open file.
+    let open = open_minute_with(12, 5, |offset, second| {
+        for (index, process) in second.processes.iter_mut().enumerate() {
+            let place = i32::try_from(index).unwrap();
+            process.identity.pid = 90_000 - place * 7;
+            process.identity.start_awake_ns = u64::MAX - u64::try_from(index).unwrap();
+        }
+        second.processes[2].identity.unique_id = 0;
+        if offset == 3 {
+            second.events.push(SecondEvent {
+                number: 900,
+                kind: EventKind::Exec,
+                identity: second.processes[4].identity,
+                program: 4,
+            });
+        }
+        if offset == 10 {
+            second.events.push(SecondEvent {
+                number: 2,
+                kind: EventKind::Exit(crate::second::ExitNoticed::AlreadyExited),
+                identity: second.processes[0].identity,
+                program: 0,
+            });
+        }
+    });
+    let bytes = sealed(&open);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut read = DecodedFile::new();
+
+    minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+
+    assert_eq!(read.processes, open.processes);
+    assert_eq!(read.events, open.events);
+    assert_eq!(read.seconds, open.seconds);
 }

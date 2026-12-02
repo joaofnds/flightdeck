@@ -1,6 +1,6 @@
 //! Reads a whole minute file back into the shape an open file's reader gives, for a hold of any
 //! of its seconds and for tests that compare a seal with what it sealed.
-use super::{PROCESS_FIELDS, SPANS, ids, minute_offset};
+use super::{EVENT_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX,
@@ -142,13 +142,24 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
+        let mut before = ProcessIdentity {
+            pid: 0,
+            unique_id: 0,
+            pid_version: 0,
+            start_awake_ns: 0,
+        };
         for _process in 0..values / PROCESS_FIELDS {
             let identity = ProcessIdentity {
-                pid: cursor.signed_i32()?,
-                unique_id: cursor.signed()?.cast_unsigned(),
-                pid_version: cursor.signed_i32()?,
-                start_awake_ns: cursor.signed()?.cast_unsigned(),
+                pid: changed_i32(before.pid, cursor.signed()?)?,
+                unique_id: before
+                    .unique_id
+                    .wrapping_add(cursor.signed()?.cast_unsigned()),
+                pid_version: changed_i32(before.pid_version, cursor.signed()?)?,
+                start_awake_ns: before
+                    .start_awake_ns
+                    .wrapping_add(cursor.signed()?.cast_unsigned()),
             };
+            before = identity;
             let reference = usize::try_from(cursor.signed()?).map_err(|_| Refusal)?;
             if reference > programs {
                 return Err(ReadError::Refused);
@@ -205,6 +216,12 @@ impl MinuteFile {
             Err(ReadError::Refused)
         }
     }
+}
+
+/// The value a change of `change` takes `before` to, refused where it leaves an `i32`.
+fn changed_i32(before: i32, change: i64) -> Result<i32, Refusal> {
+    let value = i64::from(before).checked_add(change).ok_or(Refusal)?;
+    i32::try_from(value).map_err(|_| Refusal)
 }
 
 fn name_read(
@@ -324,6 +341,7 @@ impl MinuteFile {
                 }
             }
         }
+        self.absences_read(source, &mut rows, coalitions)?;
         for reading in 0..READINGS {
             self.reading_read(source, &mut rows, reading, coalitions)?;
         }
@@ -333,6 +351,54 @@ impl MinuteFile {
         Ok(rows)
     }
 
+    /// Reads the absences of one kind of owner's rows: each row with an absent reading, its place
+    /// as its gap from the place after the row before, a bitmap of its absent readings and their
+    /// reasons, with every place inside the rows and every count checked.
+    fn absences_read<const READINGS: usize>(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        rows: &mut [OwnerRow<READINGS>],
+        coalitions: bool,
+    ) -> Result<(), ReadError> {
+        let id = if coalitions {
+            ids::COALITION_ABSENCES
+        } else {
+            ids::PROCESS_ABSENCES
+        };
+        let (entry, bytes) = self.column(source, id)?;
+        let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
+        if values > rows.len().strict_mul(READINGS.strict_add(2)) {
+            return Err(ReadError::Refused);
+        }
+        let mut cursor = Cursor::new(bytes);
+        let mut next = 0_usize;
+        let mut read = 0_usize;
+        for _row in 0..rows.len() {
+            if cursor.is_empty() {
+                break;
+            }
+            let place = next.strict_add(cursor.index(rows.len().strict_sub(next))?);
+            let absent = cursor.unsigned()?;
+            if absent == 0 || absent >> READINGS != 0 {
+                return Err(ReadError::Refused);
+            }
+            for reading in (0..READINGS).filter(|&reading| absent & (1 << reading) != 0) {
+                let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
+                let absence = Absence::from_code(code).ok_or(Refusal)?;
+                rows[place].usage.withhold(reading, absence);
+            }
+            read = read
+                .strict_add(2)
+                .strict_add(usize_from_u32(absent.count_ones()));
+            next = place.strict_add(1);
+        }
+        if cursor.is_empty() && read == values {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
+    }
+
     fn reading_read<const READINGS: usize>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -340,37 +406,14 @@ impl MinuteFile {
         reading: usize,
         coalitions: bool,
     ) -> Result<(), ReadError> {
-        let (absences, values) = if coalitions {
-            (
-                ids::coalition_absences(reading),
-                ids::coalition_values(reading),
-            )
+        let values = if coalitions {
+            ids::coalition_values(reading)
         } else {
-            (ids::process_absences(reading), ids::process_values(reading))
+            ids::process_values(reading)
         };
-        let (entry, bytes) = self.column(source, absences)?;
-        let mut cursor = Cursor::new(bytes);
-        let pairs = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if pairs % 2 != 0 || pairs / 2 > rows.len() {
-            return Err(ReadError::Refused);
-        }
-        let mut last = None;
-        for _absence in 0..pairs / 2 {
-            let place = cursor.index(rows.len())?;
-            if last.is_some_and(|last| place <= last) {
-                return Err(ReadError::Refused);
-            }
-            last = Some(place);
-            let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
-            let absence = Absence::from_code(code).ok_or(Refusal)?;
-            rows[place].usage.withhold(reading, absence);
-        }
-        if !cursor.is_empty() {
-            return Err(ReadError::Refused);
-        }
         let gauge = !coalitions && reading >= PROCESS_GAUGE_FIRST;
         let (entry, bytes) = self.column(source, values)?;
-        let present = rows.len().checked_sub(pairs / 2).ok_or(Refusal)?;
+        let present = rows.iter().filter(|row| row.usage.has(reading)).count();
         if usize::try_from(entry.value_count) != Ok(present) {
             return Err(ReadError::Refused);
         }
@@ -406,13 +449,10 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
-        let mut last = None;
+        let mut next = 0_usize;
         for _row in 0..pairs / 2 {
-            let place = cursor.index(rows.len())?;
-            if last.is_some_and(|last| place <= last) {
-                return Err(ReadError::Refused);
-            }
-            last = Some(place);
+            let place = next.strict_add(cursor.index(rows.len().strict_sub(next))?);
+            next = place.strict_add(1);
             let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
             let attribution = Attribution::from_code(code).ok_or(Refusal)?;
             if attribution == Attribution::App {
@@ -435,30 +475,45 @@ impl MinuteFile {
         let (seconds, processes) = (file.seconds.len(), file.processes.len());
         let (entry, bytes) = self.column(source, ids::EVENTS)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values % 6 != 0 || values / 6 > EVENTS_MAX {
+        if values % EVENT_FIELDS != 0 || values / EVENT_FIELDS > EVENTS_MAX {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
-        let mut events = Vec::with_capacity(values / 6);
-        for _event in 0..values / 6 {
-            let second = u32::try_from(cursor.index(seconds)?).map_err(|_| Refusal)?;
-            if events.last().is_some_and(|(last, _)| second < *last) {
+        let mut events: Vec<(u32, DecodedEvent)> = Vec::with_capacity(values / EVENT_FIELDS);
+        let (mut second, mut number, mut process) = (0_i64, 0_u64, 0_i64);
+        for _event in 0..values / EVENT_FIELDS {
+            // A second never goes back, and stays among the file's seconds.
+            let second_change = cursor.signed()?;
+            if second_change < 0 {
                 return Err(ReadError::Refused);
             }
+            second = second.checked_add(second_change).ok_or(Refusal)?;
+            number = number.wrapping_add(cursor.signed()?.cast_unsigned());
+            process = process.checked_add(cursor.signed()?).ok_or(Refusal)?;
             let event = DecodedEvent {
-                number: cursor.unsigned()?,
-                kind: u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?,
-                process: u32::try_from(cursor.index(processes)?).map_err(|_| Refusal)?,
-                coalition: cursor.unsigned()?,
-                noticed: u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?,
+                number,
+                process: index_in(process, processes)?,
+                kind: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
+                coalition: cursor.signed()?.cast_unsigned(),
+                noticed: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
             };
-            events.push((second, event));
+            events.push((index_in(second, seconds)?, event));
         }
         if cursor.is_empty() {
             Ok(events)
         } else {
             Err(ReadError::Refused)
         }
+    }
+}
+
+/// `value` as an index below `count`, refused where it is not one.
+fn index_in(value: i64, count: usize) -> Result<u32, Refusal> {
+    let index = usize::try_from(value).map_err(|_| Refusal)?;
+    if index < count {
+        u32::try_from(index).map_err(|_| Refusal)
+    } else {
+        Err(Refusal)
     }
 }
 

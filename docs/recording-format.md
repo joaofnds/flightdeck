@@ -273,7 +273,7 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ## The minute file
 
 ```
-prefix      64 bytes: magic FDMINUT3, format version, header length, header CRC32C
+prefix      64 bytes: magic FDMINUT4, format version, header length, header CRC32C
 header      run, part, wall minute, boot, retained stamp, machine facts, second count,
             the record count and interval elapsed sum of each ten-second span and of the minute,
             and the column directory
@@ -291,16 +291,25 @@ columns one page reads next to each other, so a reader merges them into one read
 - One column per whole-Mac reading and instance, such as CPU 7's user ticks. A core's frequency
   states are one column for the core.
 - The identity tables, each a column with its own CRC: processes, programs, coalitions,
-  interfaces, disks, frequency states, and the App and process group tables sorted by key.
+  interfaces, disks, frequency states, and the App and process group tables sorted by key. The
+  process table holds each process's pid, unique id, pid version and start as its change from
+  the process before it, since the table lists processes as the file first names them, most of
+  them started one after another, so their changes are small where their values are not.
 - **Per process:** a presence column holding, for each process in table order, a bitmap over the
   file's seconds (at most 120 bits), so each value lands at its second; then one column per
   reading, with each process's values for the minute together, sorted by process and then by
-  second, a gauge as its change from the process's value before it in the column; then, for
-  each reading, a column of its absent values' places in that order and their reasons. *Measured*
-  in recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
+  second, a gauge as its change from the process's value before it in the column; then one
+  column of the absences: each row, in that order, that has an absent reading, as its place's
+  gap from the place after the row before it, a bitmap of its absent readings, and each absent
+  reading's reason; then the rows whose App takes none of their changes, each as its place's gap
+  and its attribution. A process first read, gone or exited has every counter absent for one
+  reason, so its row's place is written once and not once for each reading. *Measured* in
+  recording-research.md, Compression: data sorted by process first compressed 1.9 to 7.8 times
   better than data sorted by time first.
-- The same for coalitions.
-- The events, each with the index of its second.
+- The same for coalitions, without attributions.
+- The events, each its second's index, its number and its process's table index as their change
+  from the event before it, then its kind, its coalition and how it was noticed, so the events of
+  a burst of forks, numbered one after another, take a few small values each.
 - The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
   of the minute read, holding every instance of it, since a page draws a reading's instances
   together, such as every CPU, and one column for each App measure and each process group
@@ -723,8 +732,9 @@ It checks, before any value is used:
   what it holds;
 - **the columns against each other:** the set bits of the per-process presence column against
   every per-process reading column's value count, each process's bitmap against the second count,
-  each reading's presence bitmap population against its values and its reasons, the same for
-  coalitions, each event's second index against the second count, and every per-second column's
+  each absent row's place against the rows, its bitmap of absent readings against none and the
+  readings, each reading's absences against its values, the same for coalitions, each event's
+  second index against the second count and never going back, and every per-second column's
   count against the second count;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;

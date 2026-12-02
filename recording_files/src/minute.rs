@@ -29,10 +29,13 @@ mod whole;
 
 pub use decode::{MinuteFile, MinuteHeader};
 
-pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT3";
+pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT4";
 /// The values of a process in a minute's process table: pid, unique id, pid version, start and
 /// program.
 pub const PROCESS_FIELDS: usize = 5;
+/// The values of an event in a minute's event column: second, number, process, kind, coalition
+/// and how it was noticed.
+pub const EVENT_FIELDS: usize = 6;
 /// The ten-second spans of a minute.
 pub const SPANS: usize = 6;
 const SECOND_NS: u64 = 1_000_000_000;
@@ -56,8 +59,10 @@ pub mod ids {
     /// The group of the whole-Mac series' columns.
     pub const MACHINE: u64 = 7 << 56;
     pub const PROCESS_PRESENCE: u64 = 8 << 56;
+    pub const PROCESS_ABSENCES: u64 = PROCESS_PRESENCE | (2 << 16);
     pub const PROCESS_ATTRIBUTION: u64 = (8 << 56) | (3 << 16);
     pub const COALITION_PRESENCE: u64 = 9 << 56;
+    pub const COALITION_ABSENCES: u64 = COALITION_PRESENCE | (2 << 16);
     pub const EVENTS: u64 = 10 << 56;
     /// The resolutions of summaries: a minute's, then ten seconds'.
     pub const MINUTES: u64 = 0;
@@ -92,21 +97,9 @@ pub mod ids {
     }
 
     #[must_use]
-    pub fn process_absences(reading: usize) -> u64 {
-        assert!(reading < PROCESS_READINGS);
-        PROCESS_PRESENCE | (2 << 16) | u64_from_usize(reading)
-    }
-
-    #[must_use]
     pub fn coalition_values(reading: usize) -> u64 {
         assert!(reading < COALITION_READINGS);
         COALITION_PRESENCE | (1 << 16) | u64_from_usize(reading)
-    }
-
-    #[must_use]
-    pub fn coalition_absences(reading: usize) -> u64 {
-        assert!(reading < COALITION_READINGS);
-        COALITION_PRESENCE | (2 << 16) | u64_from_usize(reading)
     }
 }
 
@@ -131,8 +124,8 @@ pub fn minute_offset(wall_ns: u64) -> u32 {
 /// a column of each measure over the Apps and over the groups.
 const SECONDS_COLUMNS: usize = 1;
 const TABLE_COLUMNS: usize = 6;
-const PROCESS_COLUMNS: usize = 2 * PROCESS_READINGS + 2;
-const COALITION_COLUMNS: usize = 2 * COALITION_READINGS + 1;
+const PROCESS_COLUMNS: usize = PROCESS_READINGS + 3;
+const COALITION_COLUMNS: usize = COALITION_READINGS + 2;
 const EVENT_COLUMNS: usize = 1;
 const APP_SUMMARY_COLUMNS: usize = 2 * MEASURES.len();
 const FIXED_COLUMNS: usize = SECONDS_COLUMNS
@@ -329,17 +322,7 @@ impl MinuteEncoder {
             })?;
         self.writer
             .column(out, ids::PROCESSES, FORM_SIGNED, |values| {
-                for process in &file.processes {
-                    values.signed(i64::from(process.identity.pid))?;
-                    values.signed(process.identity.unique_id.cast_signed())?;
-                    values.signed(i64::from(process.identity.pid_version))?;
-                    values.signed(process.identity.start_awake_ns.cast_signed())?;
-                    let program = process
-                        .program
-                        .map_or(0, |program| i64::from(program).strict_add(1));
-                    values.signed(program)?;
-                }
-                Ok(file.processes.len().strict_mul(PROCESS_FIELDS))
+                processes_encode(&file.processes, values)
             })?;
         self.writer
             .column(out, ids::COALITIONS, FORM_UNSIGNED, |values| {
@@ -429,23 +412,21 @@ impl MinuteEncoder {
                 |values| usage_values(by_owner, |row| rows[row].usage, reading, gauge, values),
             )?;
         }
-        for reading in 0..PROCESS_READINGS {
-            self.writer.column(
-                out,
-                ids::process_absences(reading),
-                FORM_UNSIGNED,
-                |values| usage_absences(order, |row| rows[row].usage, reading, values),
-            )?;
-        }
+        self.writer
+            .column(out, ids::PROCESS_ABSENCES, FORM_UNSIGNED, |values| {
+                usage_absences(order, |row| rows[row].usage, values)
+            })?;
         self.writer
             .column(out, ids::PROCESS_ATTRIBUTION, FORM_UNSIGNED, |values| {
                 let mut written = 0_usize;
+                let mut next = 0_usize;
                 for (place, &row) in order.iter().enumerate() {
                     let attribution = rows[usize_from_u32(row)].attribution;
                     if attribution != Attribution::App {
-                        values.unsigned(u64_from_usize(place))?;
+                        values.unsigned(u64_from_usize(place.strict_sub(next)))?;
                         values.unsigned(u64::from(attribution.code()))?;
                         written = written.strict_add(2);
+                        next = place.strict_add(1);
                     }
                 }
                 Ok(written)
@@ -468,34 +449,16 @@ impl MinuteEncoder {
                 |values| usage_values(by_owner, |row| rows[row].usage, reading, false, values),
             )?;
         }
-        for reading in 0..COALITION_READINGS {
-            self.writer.column(
-                out,
-                ids::coalition_absences(reading),
-                FORM_UNSIGNED,
-                |values| usage_absences(order, |row| rows[row].usage, reading, values),
-            )?;
-        }
-        Ok(())
+        self.writer
+            .column(out, ids::COALITION_ABSENCES, FORM_UNSIGNED, |values| {
+                usage_absences(order, |row| rows[row].usage, values)
+            })
     }
 
     fn columns_events(&mut self, file: &DecodedFile, out: &mut impl WriteAt) -> io::Result<()> {
-        self.writer
-            .column(out, ids::EVENTS, FORM_UNSIGNED, |values| {
-                for (second_index, second) in file.seconds.iter().enumerate() {
-                    let events = &file.events
-                        [usize_from_u32(second.events.start)..usize_from_u32(second.events.end)];
-                    for event in events {
-                        values.unsigned(u64_from_usize(second_index))?;
-                        values.unsigned(event.number)?;
-                        values.unsigned(u64::from(event.kind))?;
-                        values.unsigned(u64::from(event.process))?;
-                        values.unsigned(event.coalition)?;
-                        values.unsigned(u64::from(event.noticed))?;
-                    }
-                }
-                Ok(file.events.len().strict_mul(6))
-            })
+        self.writer.column(out, ids::EVENTS, FORM_SIGNED, |values| {
+            events_encode(file, values)
+        })
     }
 
     /// One column a whole-Mac reading of its summaries: for each of its instances, the
@@ -793,22 +756,97 @@ fn usage_values<const READINGS: usize>(
     Ok(written)
 }
 
-/// The place in the owner order and the reason of each absent value of one reading.
+/// The process table, each process's pid, unique id, pid version and start as its change from
+/// the process before it, and its program's number plus one, or zero for none. The table lists
+/// processes as the file first names them, so most of them started one after the other, and
+/// their changes are small where their values are not.
+fn processes_encode(
+    processes: &[crate::open_file::FileProcess],
+    values: &mut Writer<'_>,
+) -> Result<usize, Refusal> {
+    let mut before = crate::second::ProcessIdentity {
+        pid: 0,
+        unique_id: 0,
+        pid_version: 0,
+        start_awake_ns: 0,
+    };
+    for process in processes {
+        let identity = process.identity;
+        values.signed(i64::from(identity.pid).strict_sub(i64::from(before.pid)))?;
+        values.signed(
+            identity
+                .unique_id
+                .wrapping_sub(before.unique_id)
+                .cast_signed(),
+        )?;
+        values.signed(i64::from(identity.pid_version).strict_sub(i64::from(before.pid_version)))?;
+        values.signed(
+            identity
+                .start_awake_ns
+                .wrapping_sub(before.start_awake_ns)
+                .cast_signed(),
+        )?;
+        let program = process
+            .program
+            .map_or(0, |program| i64::from(program).strict_add(1));
+        values.signed(program)?;
+        before = identity;
+    }
+    Ok(processes.len().strict_mul(PROCESS_FIELDS))
+}
+
+/// The events in second order, each its second's index, number and process as their change
+/// from the event before it, then its kind, coalition and how it was noticed, so an event of
+/// a burst, numbered one after the last and of a process the table lists next, takes a few
+/// small values.
+fn events_encode(file: &DecodedFile, values: &mut Writer<'_>) -> Result<usize, Refusal> {
+    let mut before = (0_usize, 0_u64, 0_u32);
+    for (second_index, second) in file.seconds.iter().enumerate() {
+        let events =
+            &file.events[usize_from_u32(second.events.start)..usize_from_u32(second.events.end)];
+        for event in events {
+            let (second_before, number_before, process_before) = before;
+            values.signed(
+                i64::try_from(second_index.strict_sub(second_before)).map_err(|_| Refusal)?,
+            )?;
+            values.signed(event.number.wrapping_sub(number_before).cast_signed())?;
+            values.signed(i64::from(event.process).strict_sub(i64::from(process_before)))?;
+            values.signed(i64::from(event.kind))?;
+            values.signed(event.coalition.cast_signed())?;
+            values.signed(i64::from(event.noticed))?;
+            before = (second_index, event.number, event.process);
+        }
+    }
+    Ok(file.events.len().strict_mul(EVENT_FIELDS))
+}
+
+/// Each row with an absent reading, in the owner order: its place as its gap from the place
+/// after the row before it, a bitmap of its absent readings, then each absent reading's reason.
+/// A row's readings are mostly absent together for one reason, as every counter of a process
+/// first read or gone is, so the row's place is written once and not once for each reading.
 fn usage_absences<const READINGS: usize>(
     order: &[u32],
     usage_of: impl Fn(usize) -> Usage<READINGS>,
-    reading: usize,
     values: &mut Writer<'_>,
 ) -> Result<usize, Refusal> {
+    let all = (1_u32 << READINGS).strict_sub(1);
     let mut written = 0_usize;
+    let mut next = 0_usize;
     for (place, &row) in order.iter().enumerate() {
         let usage = usage_of(usize_from_u32(row));
-        if !usage.has(reading) {
-            values.unsigned(u64_from_usize(place))?;
+        let absent = !usage.present & all;
+        if absent == 0 {
+            continue;
+        }
+        values.unsigned(u64_from_usize(place.strict_sub(next)))?;
+        values.unsigned(u64::from(absent))?;
+        written = written.strict_add(2);
+        for reading in (0..READINGS).filter(|&reading| !usage.has(reading)) {
             let absence = usage.absences[reading];
             values.unsigned(u64::from(absence.map_or(0, crate::second::Absence::code)))?;
-            written = written.strict_add(2);
+            written = written.strict_add(1);
         }
+        next = place.strict_add(1);
     }
     Ok(written)
 }
