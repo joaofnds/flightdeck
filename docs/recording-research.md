@@ -1114,6 +1114,127 @@ spread of pids the run meets, which fits run 1's higher figure without being mea
 An earlier run on 2026-12-02, before the files mode filled IOReport, SMC, battery, disk,
 interface, coalition and event readings, peaked at 28 MB beside 1,030 processes.
 
+### The recording process against today's collector
+
+*Measured* on 2026-12-02 on this Mac (MacBook Pro Mac17,8, M5 Pro, 18 cores, macOS 27.2.1, on AC
+power) with one build of 12de17d2, optimized with assertions on
+(`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release`), since the files mode
+exists only where assertions are on. Today's collector ran on a ring and a recording of its own
+(`collector --ring NAME --ring-directory DIR --recording DIR --seconds N`, which starts the
+recorder, the collector and the persister as the app does), and the files mode on a new
+recording (`collector --files DIR --seconds N`), each under `/usr/bin/time -l`, one after the
+other. Each figure of a source and of a run's share of a core is from the run's own report
+(`collector::run_report`), which leaves out its first tick, and the process's whole CPU is from
+`/usr/bin/time`, which counts the children it waited for. The installed app's collector, recorder
+and persister ran beside every run, and every run started only once the one-minute load average
+was under 4; it stayed between 0.19 and 3.71, with no build running. Every figure is an upper
+bound. Both collectors rescan the pid list after every wake that carries a fork, the default.
+
+**At rest**, two runs of five minutes each, about 700 processes:
+
+| | Today's collector | Recording process |
+|---|---|---|
+| Collector's share of a core, from its report | 2.54%, 2.53% | 2.67%, 2.69% |
+| Whole, with every process of the run | 3.08%, 3.08% (collector, recorder, persister) | 2.71%, 2.74% |
+| processes, ms of CPU a second | 11.19, 11.22 | 11.15, 11.20 |
+| ioreport | 8.07, 8.01 | 8.05, 8.04 |
+| coalitions | 3.39, 3.42 | 3.40, 3.44 |
+| disks | 1.00, 1.00 | 1.00, 1.00 |
+| scans | 0.41, 0.37 | 0.33, 0.47 |
+| interfaces | 0.37, 0.37 | 0.37, 0.38 |
+| system | 0.24, 0.24 | 0.24, 0.24 |
+| smc | 0.23, 0.23 | 0.23, 0.22 |
+| ring | 0.12, 0.12 | none |
+| appending | none | 0.64, 0.65 |
+| sealing | none | 0.85, 0.84 |
+| every other source and the unattributed rest | 0.38, 0.36 | 0.42, 0.45 |
+| Peak footprint | collector 61.4 and 59.4 MB, persister 82.3 and 78.3 MB | 38.5 and 40.8 MB |
+| Processes missed | 13 of 2,606, 7 of 1,337 | 16 of 1,415, 11 of 2,663 |
+
+The reading itself costs the same in both, since both read every source the same way. The
+recording process adds appending, 0.65 ms a second, and the seal thread's passes, 0.85 ms a
+second over five minutes, and drops the ring, 0.12 ms, the recorder and the persister, so it
+takes 0.34 to 0.37 points of a core less than today's three processes together. It wrote 2.33
+and 2.16 MB to disk in its five minutes; no hour ended in either, so no builder ran.
+
+**With one process forking** at a steady rate, each child living 6 ms (`forkrate RATE SECONDS 6`
+started 2 s before a collector run of 60 s), two runs each:
+
+| Forks a second | Today's collector | Recording process | Recording process, peak footprint |
+|---|---|---|---|
+| 100 | 3.51%, 3.86% | 3.95%, 4.01% | 39.8, 36.0 MB |
+| 1,000 | 5.19%, 5.27% | 5.34%, 5.44% | 55.4, 64.5 MB |
+| 1,528, the most one generator reached when asked for 1,744 | 6.79%, 6.84% | 7.03%, 7.02% | 54.7, 63.6 MB |
+| 1,744, from two generators of 872 | 7.68%, 7.63% | 7.69%, 7.81% | 62.9, 58.8 MB |
+
+The shares are each collector's own, from its report. Rescanning after every fork is most of
+the growth: scans took 8 ms of CPU a second at 100 forks a second, 20 ms at 1,000 and 32 to 34
+ms at 1,744, in both collectors. The whole recording process at 1,000 forks a second, by
+`/usr/bin/time`, took 5.57% and 5.67% of a core, and today's three processes 5.84% and 5.91%.
+
+**The gate fails.** The card asks for the recording process within 5% of a core at 1,000 forks
+a second, and it took 5.34% to 5.44% over a minute, 5.38% to 5.52% over 20 seconds, as an upper
+bound beside the installed app's collector. Today's collector, measured the same way, took 5.19%
+to 5.27%, so the recording process inherits the overage from the rescan, not from its files: its
+appending and sealing took 1.9 ms a second at 1,000 forks a second. The rescan interval this
+document measured above, at most once every 5 ms, took the minute holding a 30-second burst of
+1,744 forks a second from 4.87 to 5.04% of a core down to 2.74 to 2.78%, with no child missed in
+the probe. The files mode, like today's collector, rescans after every wake, and whether the
+interval brings it under the gate at a steady 1,000 was not measured.
+
+**Memory under forking.** The recording process's peak footprint reached 64.5 MB at 1,000 forks a
+second and 63.6 MB at 1,528, under the 64 MiB cap of 67.1 MB by 2.6 MB at the closest. The pid
+tables are touched as far as the pids a run meets, and a run that forks a thousand times a
+second meets most of the pid space in a minute, which fits the growth from 38.5 to 40.8 MB at
+rest without being measured apart.
+
+**Processes missed** count the processes started between two marker children, less those live at
+the first scan, that no event reported. Forking at 1,000 a second or more wraps the pids within a
+minute, when no count is given, so the misses at those rates come from runs of 20 seconds as
+well:
+
+| Forks a second | Today's collector | Recording process |
+|---|---|---|
+| At rest, five minutes | 13 of 2,606, 7 of 1,337 | 16 of 1,415, 11 of 2,663 |
+| 100, a minute | 39 of 6,213, 44 of 6,663 | 75 of 6,160, 88 of 6,292 |
+| 1,000, a minute | 203 of 61,112, and one run wrapped | 485 of 60,625, 465 of 60,620 |
+| 1,000, 20 seconds | 217 of 22,064, 190 of 20,407, and one run wrapped | 233 of 20,321, 317 of 20,537, and one run wrapped |
+| 1,744, 20 seconds | 498 of 39,573, 344 of 35,361, and one run wrapped | 423 of 35,426, and one run wrapped |
+
+The recording process missed 0.8 to 1.5% of the processes started at 1,000 forks a second and 1.2
+to 1.4% at 100, about twice today's collector at 100, which these runs do not explain. In a third
+run of 20 seconds at 1,744 a second, this Mac forked 44,130 times in 19 ticks against about
+33,100 from the generators, and the recording process missed 4,177 of 47,262, 3,191 of them dropped
+because a tick's events passed the 16,384 the tracker keeps a tick (`EVENTS_PER_TICK_MAX`), the
+same bound today's collector reads under.
+
+**An hour of a heavy build.** The recording process recorded for an hour
+(`collector --files DIR --seconds 3600`, from 17:11Z) while a clean `cargo build --release
+--workspace` of this repository, under `nice -n 10`, ran back to back 31 times. The build is the
+workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. This Mac forked
+457,323 times in the hour, 127 a second.
+
+- CPU: 2.71% of a core by the run's report, and 2.73% with the builder, 98.4 s of CPU in 3,600 s by
+  `/usr/bin/time`. Scans took 7.26 ms a second, processes 6.63, ioreport 5.53, coalitions 2.22,
+  appending 0.43, sealing 0.86, and the builder 0.21.
+- Memory: a peak footprint of 77.6 MB, past the 64 MiB cap of 67.1 MB by 10.5 MB. The runs at rest
+  and under one process forking stayed under it. Which table grew was not measured.
+- Bytes written: the process wrote 58.2 MB to disk in the hour by its own count, against 56.1 MB of
+  minute files it sealed: 61 files, 0.92 MB on average and 2.86 MB at most, so the open file,
+  deleted at each seal, added about 2 MB to what reached the disk. The builder wrote the hour file
+  of 17Z's 49 minutes, 19.0 MB.
+- A day at this rate: 1,440 minute files of 0.92 MB are 1.32 GB and 24 hour files of an hour's
+  worth, 23.3 MB each, 0.56 GB, so a day kept would take 1.88 GB, past the 1.5 GB budget, and the
+  writes would come to 1.40 GB from the process and 0.56 GB from the builder, 1.96 GB, under the
+  4 GiB budget. A day of builds every hour is the worst case, and the hour file's 19.0 MB is near
+  twice the 10.2 MB the generated 60% hour took, so the stored budget holds only where most hours
+  are quieter than this one.
+- The hour build left 10 columns out. The builder reported `left out: inputs 0 columns 10`, which
+  counts columns of kept inputs that failed their checks. Rebuilt by hand, each of the 49 minute
+  files alone builds with none left out, and the 17:43Z minute with either neighbour leaves 10 out,
+  so a column of that minute passes its checks alone and fails them merged. The cause is not
+  known.
+
 ## Recommended pipeline
 
 1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
