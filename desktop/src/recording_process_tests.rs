@@ -3,6 +3,8 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use collector::files::channel::{ChannelPaths, channel_paths};
+
 use super::{Configuration, RecordingProcess};
 
 #[test]
@@ -25,19 +27,21 @@ fn a_started_recording_shows_no_notice_once_the_process_records() {
 }
 
 #[test]
-fn three_quick_exits_on_a_held_recording_stop_it_with_the_lock_s_reason() {
-    // Goal: a recording another process holds stops after three tries, with the reason the
-    // recording process wrote, and a retry.
-    // Method: hold the recording's lock as a recording process would, and tick a session on it.
+fn a_recording_whose_lock_another_holds_shows_the_refusal_its_process_serves() {
+    // Goal: a recording the process cannot take shows why at once, with a retry, while the
+    // process that was refused goes on serving that reason rather than exit and be started
+    // over.
+    // Method: hold the recording's lock as a recording process would, and tick a session on it
+    // until it offers a retry.
     let scratch = Scratch::new("held");
     let held = scratch.hold();
     let mut session = RecordingProcess::new(scratch.configuration());
 
-    let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
+    let refused = tick_until(&mut session, Duration::from_secs(30), |status| {
         matches!(status, Some((_, true)))
     });
 
-    assert!(stopped, "{:?}", session.status());
+    assert!(refused, "{:?}", session.status());
     assert_eq!(
         session.status(),
         Some((
@@ -45,21 +49,25 @@ fn three_quick_exits_on_a_held_recording_stop_it_with_the_lock_s_reason() {
             true
         ))
     );
+    assert!(session.process_id().is_some());
     drop(held);
 }
 
 #[test]
-fn a_retry_once_the_lock_is_free_starts_the_recording_again() {
-    // Goal: the user's retry starts a stopped recording once its cause is gone.
-    // Method: stop a session by holding its recording's lock, let go of the lock, and retry.
+fn a_retry_once_the_lock_is_free_records_in_the_same_process() {
+    // Goal: the user's retry reaches the process that was refused, which records once its
+    // cause is gone.
+    // Method: refuse a session by holding its recording's lock, let go of the lock, retry, and
+    // compare the process that records with the one refused.
     let scratch = Scratch::new("retry");
     let held = scratch.hold();
     let mut session = RecordingProcess::new(scratch.configuration());
     assert!(tick_until(
         &mut session,
-        Duration::from_secs(60),
+        Duration::from_secs(30),
         |status| { matches!(status, Some((_, true))) }
     ));
+    let refused = session.process_id();
     drop(held);
 
     session.retry();
@@ -68,7 +76,32 @@ fn a_retry_once_the_lock_is_free_starts_the_recording_again() {
     });
 
     assert!(recording, "{:?}", session.status());
+    assert_eq!(session.process_id(), refused);
     session.quit().unwrap();
+}
+
+#[test]
+fn a_second_app_on_a_recording_follows_the_process_that_serves_it() {
+    // Goal: an app opened on a recording another app records shows that recording's state, and
+    // leaves no process of its own.
+    // Method: let one session record, then tick a second on the same recording until it shows
+    // the recording under way.
+    let scratch = Scratch::new("second");
+    let mut first = RecordingProcess::new(scratch.configuration());
+    assert!(tick_until(
+        &mut first,
+        Duration::from_secs(30),
+        Option::is_none
+    ));
+    let mut second = RecordingProcess::new(scratch.configuration());
+
+    let following = tick_until(&mut second, Duration::from_secs(30), |status| {
+        status.is_none()
+    });
+
+    assert!(following, "{:?}", second.status());
+    assert_eq!(second.process_id(), None);
+    first.quit().unwrap();
 }
 
 #[test]
@@ -102,8 +135,10 @@ fn a_killed_recording_process_is_started_again() {
 
 #[test]
 fn quitting_leaves_no_process_of_the_recording() {
-    // Goal: quitting the app leaves neither the recording process nor any process it started.
-    // Method: quit a session whose process records, then look for any process in its group.
+    // Goal: quitting the app leaves neither the recording process nor any process it started,
+    // nor the socket it served on.
+    // Method: quit a session whose process records, then look for any process in its group and
+    // for the socket.
     let scratch = Scratch::new("quit");
     let mut session = RecordingProcess::new(scratch.configuration());
     assert!(tick_until(
@@ -120,6 +155,7 @@ fn quitting_leaves_no_process_of_the_recording() {
 
     assert_eq!(found, -1);
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+    assert!(!scratch.channel().socket.exists());
 }
 
 #[test]
@@ -264,8 +300,6 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
 }
 
-/// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
-/// `limit`.
 /// The collector `just desktop-test` built for these tests, with `recording_build` beside it, which
 /// it names in `FLIGHTDECK_TEST_COLLECTOR`, since a test of this workspace cannot name a program
 /// of the root workspace through Cargo.
@@ -276,6 +310,8 @@ fn collector_built() -> PathBuf {
     PathBuf::from(collector)
 }
 
+/// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
+/// `limit`.
 fn tick_until(
     session: &mut RecordingProcess,
     limit: Duration,
@@ -299,10 +335,33 @@ fn signal(pid: u32, signal: libc::c_int) {
 }
 
 /// A new directory under the temporary directory, removed when dropped unless `keep` says to
-/// leave it.
+/// leave it, with the files of its recording's channel.
 struct Scratch {
     path: PathBuf,
     keep: bool,
+    _channel: ChannelFiles,
+}
+
+/// The files of a recording's channel, which lie in the user's temporary directory outside any
+/// scratch directory, removed when dropped.
+struct ChannelFiles(ChannelPaths);
+
+impl ChannelFiles {
+    fn of(recording: &std::path::Path) -> Self {
+        Self(channel_paths(recording).unwrap())
+    }
+}
+
+impl Drop for ChannelFiles {
+    fn drop(&mut self) {
+        for path in [&self.0.socket, &self.0.lock] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("{} stayed: {error}", path.display()),
+            }
+        }
+    }
 }
 
 impl Scratch {
@@ -316,7 +375,11 @@ impl Scratch {
             since.as_nanos()
         ));
         std::fs::create_dir(&path).unwrap();
-        Self { path, keep: false }
+        Self {
+            _channel: ChannelFiles::of(&path.join("recording")),
+            path,
+            keep: false,
+        }
     }
 
     /// The session's configuration on the recording in this directory.
@@ -325,6 +388,11 @@ impl Scratch {
             binary: collector_built(),
             recording: self.path.join("recording"),
         }
+    }
+
+    /// The channel of the recording in this directory.
+    fn channel(&self) -> ChannelPaths {
+        channel_paths(&self.path.join("recording")).unwrap()
     }
 
     /// Holds the recording's lock as a recording process does, until the file is dropped.
@@ -374,7 +442,9 @@ mod full_disk {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Configuration, RecordingProcess, Scratch, collector_built, tick_until};
+    use super::{
+        ChannelFiles, Configuration, RecordingProcess, Scratch, collector_built, tick_until,
+    };
 
     #[test]
     fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
@@ -382,6 +452,7 @@ mod full_disk {
         // process finds room again, with nothing for the user to do.
         // Method: record on a small disk image, fill the disk, then free it, ticking the session.
         let disk = Disk::attached();
+        let _channel = ChannelFiles::of(&disk.mount.join("recording"));
         let mut session = RecordingProcess::new(Configuration {
             binary: collector_built(),
             recording: disk.mount.join("recording"),

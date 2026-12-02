@@ -72,31 +72,13 @@ fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
 }
 
 #[test]
-fn a_stopped_line_past_a_pipe_s_atomic_write_is_cut_to_one() {
-    // Goal: the reason a process gives the app arrives whole, in one write a pipe never splits
-    // (`PIPE_BUF` of <limits.h>), however long the error that ended the run.
-    // Method: make the stopped line of an error whose message is 1,000 three-byte characters.
-    let error = std::io::Error::other("€".repeat(1_000));
-
-    let line = super::stopped_line(&error);
-
-    assert!(
-        line.len() < collector::files::told::LINE_BYTES_MAX,
-        "{}",
-        line.len()
-    );
-    assert!(line.starts_with("stopped: €"));
-    assert!(line.ends_with('€'));
-}
-
-#[test]
 fn a_start_that_fails_for_want_of_space_says_the_disk_is_full() {
-    // Goal: a recovery that fails at start for a full disk tells the app the disk is full, not
-    // the debug text of the failure.
-    // Method: make the error of a start whose seal failed with `StorageFull`, and its line.
+    // Goal: a recovery that fails at start for a full disk is served as a full disk, not as the
+    // debug text of the failure.
+    // Method: make the refusal of a start whose seal failed with `StorageFull`, and its reason.
     let failure = recording_files::lifecycle::Failure::Io(std::io::ErrorKind::StorageFull.into());
 
-    let error = super::start_error(failure);
+    let refusal = super::start_error(failure).into();
 
-    assert_eq!(super::stopped_line(&error), "stopped: the disk is full");
+    assert_eq!(super::refusal_reason(&refusal), "the disk is full");
 }

@@ -1,15 +1,17 @@
-//! The recording process of a test build, `collector --files`, which the app starts on a
-//! recording of its own, starts again after an exit, and ends at its quit or, through the input
-//! it holds, at its own end however it comes (docs/recording-format.md, How the app runs the
-//! recording process).
-use std::io::{self, BufRead, BufReader, Read};
+//! The recording process of a test build, `collector --files`, which the app follows on the
+//! recording's state channel, starts where nothing serves the recording, starts again after an
+//! exit, and ends at its quit or, through the input it holds, at its own end however it comes
+//! (docs/recording-format.md, How the app follows the recording process).
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use collector::files::told;
+use collector::files::channel::{
+    ChannelPaths, EXIT_SERVED_ELSEWHERE, EXIT_UNSERVED, LINE_BYTES_MAX, RETRY, channel_paths,
+};
 use policy::{Action, Policy};
 
 use crate::self_reports::SelfReports;
@@ -21,14 +23,11 @@ mod policy;
 #[path = "recording_process_tests.rs"]
 mod tests;
 
-/// The lines kept that the app has not taken yet. The process writes one at each change of its
-/// state, so the app, which takes them every tick, never falls this far behind, and each line is
-/// at most `told::LINE_BYTES_MAX`, so what they hold has a bound.
-const LINES_MAX: usize = 64;
+/// The lines the app takes from the channel each tick. The process serves one at each change of
+/// its state, so the app never falls this far behind, and the rest wait in the socket.
+const LINES_PER_TICK: usize = 64;
 /// How long a quit lets the process seal its last file before its group is killed.
 const QUIT_LIMIT: Duration = Duration::from_secs(5);
-/// How long the app waits, once the process has exited, for the last line it wrote.
-const LAST_LINE_LIMIT: Duration = Duration::from_secs(1);
 const WAIT_INTERVAL: Duration = Duration::from_millis(20);
 
 const _: () = assert!(
@@ -40,59 +39,80 @@ const _: () = assert!(
 pub(super) struct Configuration {
     /// The collector of this build, which records into files with `--files`.
     pub binary: PathBuf,
+    /// The recording, an absolute path, so the process and the app name one channel.
     pub recording: PathBuf,
 }
 
 pub(super) struct RecordingProcess {
     configuration: Configuration,
+    /// Where the recording's state is served, which none of the app's processes could serve
+    /// where it cannot be named, so the recording is stopped from the start.
+    channel: Option<ChannelPaths>,
     policy: Policy,
-    running: Option<Running>,
+    /// The app's own process, where one runs.
+    ours: Option<Ours>,
+    /// The app's connection to the process that serves the recording, its own or another's.
+    connection: Option<Connection>,
     /// The moment the app began supervising, which the policy's times count from.
     began: Instant,
     /// The files mode reports no cost of its own yet, so the window's own page shows none.
     reports: SelfReports,
 }
 
-/// A recording process, the input it stops at the end of, which only the app holds, and what it
-/// writes on its standard output, which a thread of its own reads, so a tick never waits on the
-/// pipe.
-struct Running {
+/// The app's own process, and the input it stops at the end of, which only the app holds.
+struct Ours {
     child: Child,
     /// Never written. Its end, at the app's quit or at the app's death, which the kernel brings
     /// about, stops the process.
     _input: ChildStdin,
-    heard: Receiver<Heard>,
-}
-
-/// What the reader of the process's output passes on.
-enum Heard {
-    Line(String),
-    /// Output that is not a line of the protocol, after which the reader stops.
-    Unreadable(String),
 }
 
 impl RecordingProcess {
     pub fn new(configuration: Configuration) -> Self {
+        let (channel, policy) = match channel_paths(&configuration.recording) {
+            Ok(channel) => (Some(channel), Policy::new()),
+            Err(error) => (
+                None,
+                Policy::stopped(&format!(
+                    "the recording's state channel cannot be named: {error}"
+                )),
+            ),
+        };
         Self {
             configuration,
-            policy: Policy::new(),
-            running: None,
+            channel,
+            policy,
+            ours: None,
+            connection: None,
             began: Instant::now(),
             reports: SelfReports::default(),
         }
     }
 
-    /// Takes what the process wrote and whether it exited, ends one the app cannot follow, and
-    /// starts one where the policy says.
+    /// Takes what the followed process served, connects where the app follows none, takes the
+    /// exit of the app's own process, and starts one where the policy says. The channel is read
+    /// before the exit is looked at, and drained once the exit is seen, so the reason a process
+    /// served last is never missed.
     pub fn tick(&mut self) {
+        let Some(channel) = &self.channel else {
+            return;
+        };
         let now = self.began.elapsed();
-        if let Some(mut running) = self.running.take() {
-            if self.tick_running(&mut running) {
-                self.running = Some(running);
-            } else {
-                self.end(now, running);
+        match &mut self.connection {
+            Some(connection) => {
+                let heard = tick_heard(connection, &mut self.policy, LINES_PER_TICK);
+                self.tick_after(now, heard);
             }
+            None if self.policy.connects() => {
+                // A socket nobody serves or none at all means nothing serves the recording yet.
+                if let Ok(connection) = Connection::connect(&channel.socket) {
+                    self.connection = Some(connection);
+                    self.policy.connected(now);
+                }
+            }
+            None => {}
         }
+        self.tick_ours(now);
         if self.policy.step(now) == Action::Start {
             self.start(now);
         }
@@ -102,102 +122,142 @@ impl RecordingProcess {
         self.policy.status(self.began.elapsed())
     }
 
+    /// Asks the process that serves a refused start to start again, or starts a stopped
+    /// recording again, as the policy says.
     pub fn retry(&mut self) {
-        self.policy.retry(self.began.elapsed());
+        let now = self.began.elapsed();
+        if self.channel.is_none() || self.policy.retry(now) != Action::Retry {
+            return;
+        }
+        if let Some(connection) = &mut self.connection
+            && !connection.request(RETRY)
+        {
+            self.connection = None;
+            self.policy.disconnected(now);
+        }
     }
 
     #[cfg(test)]
     pub fn process_id(&self) -> Option<u32> {
-        self.running.as_ref().map(|running| running.child.id())
+        self.ours.as_ref().map(|ours| ours.child.id())
     }
 
     pub fn reports(&self) -> &SelfReports {
         &self.reports
     }
 
-    /// Ends the running process as `running_end` does, so the quit leaves no process behind.
+    /// Ends the app's own process as `ours_end` does, so the quit leaves no process behind. A
+    /// process another app started is that app's to end.
     pub fn quit(&mut self) -> io::Result<()> {
-        match self.running.take() {
-            Some(running) => running_end(running).map(|_how| ()),
+        self.connection = None;
+        match self.ours.take() {
+            Some(ours) => ours_end(ours).map(|_status| ()),
             None => Ok(()),
         }
     }
 
-    /// Gives the policy what `running` wrote, and whether it still runs and the app follows it.
-    /// A process that exited or that the app stops following is left to `end`, which reaps it.
-    fn tick_running(&mut self, running: &mut Running) -> bool {
-        if tick_heard(running, &mut self.policy) == Action::End {
-            return false;
+    /// Acts on what reading the channel came to: an end lets the process go, and a process
+    /// the app cannot follow is let go and, where it is the app's own, ended.
+    fn tick_after(&mut self, now: Duration, heard: Heard) {
+        match heard {
+            Heard::Nothing => {}
+            Heard::Ended => {
+                self.connection = None;
+                self.policy.disconnected(now);
+            }
+            Heard::Refused => self.let_go(now),
         }
-        match exited_unreaped(running.child.id()) {
-            Ok(false) => true,
+    }
+
+    /// Takes the exit of the app's own process, if it exited: one that found another process
+    /// serving leaves the app to follow that one, and any other is reaped once the app has read
+    /// all it served.
+    fn tick_ours(&mut self, now: Duration) {
+        let Some(ours) = &self.ours else {
+            return;
+        };
+        match exited_unreaped(ours.child.id()) {
+            Ok(false) => {}
             Ok(true) => {
-                tick_last_heard(running, &mut self.policy);
-                false
+                let Some(ours) = self.ours.take() else {
+                    unreachable!("the app's own process was just looked at");
+                };
+                match ours_end(ours) {
+                    Ok(status) if status.code() == Some(EXIT_SERVED_ELSEWHERE) => {
+                        self.policy.served_elsewhere(now);
+                    }
+                    Ok(status) => self.ours_exited(now, &exit_described(status)),
+                    Err(error) => self.ours_exited(now, &format!("could not be reaped: {error}")),
+                }
             }
             Err(error) => {
                 self.policy.refuse(&format!(
                     "Flightdeck cannot observe its recording process: {error}"
                 ));
-                false
+                self.let_go(now);
             }
         }
     }
 
-    /// Ends `running`, which the policy has stopped following or which exited, and tells the
-    /// policy how it exited.
-    fn end(&mut self, now: Duration, running: Running) {
-        let how = match running_end(running) {
-            Ok(how) => how,
-            Err(error) => format!("could not be ended: {error}"),
-        };
-        self.policy.exited(now, &how);
+    /// The app's own process exited as `how` says: the app reads what it served last, lets go
+    /// of the channel, which ended with it, and tells the policy.
+    fn ours_exited(&mut self, now: Duration, how: &str) {
+        if let Some(mut connection) = self.connection.take() {
+            // An exited process's socket holds its last lines and then its end, all at once. A
+            // channel that did not end with the process was another's, which the app lets go
+            // of all the same and follows again at the next tick.
+            match tick_heard(&mut connection, &mut self.policy, LINES_PER_TICK) {
+                Heard::Nothing | Heard::Ended | Heard::Refused => self.policy.disconnected(now),
+            }
+        }
+        self.policy.exited(now, how);
     }
 
-    /// Starts the process in a process group of its own, which the builders it starts join, so
-    /// one signal reaches them all, with an input only the app holds. A start that fails counts
-    /// as an exit at once, with its reason.
+    /// Lets go of the process the app cannot follow, ending it where it is the app's own.
+    fn let_go(&mut self, now: Duration) {
+        if self.connection.take().is_some() {
+            self.policy.disconnected(now);
+        }
+        if let Some(ours) = self.ours.take() {
+            let how = match ours_end(ours) {
+                Ok(status) => exit_described(status),
+                Err(error) => format!("could not be ended: {error}"),
+            };
+            self.policy.exited(now, &how);
+        }
+    }
+
+    /// Starts the app's own process in a process group of its own, which the builders it starts
+    /// joins, so one signal reaches them all, with an input only the app holds. A start that
+    /// fails counts as an exit at once, with its reason.
     fn start(&mut self, now: Duration) {
-        assert!(self.running.is_none());
+        assert!(self.ours.is_none());
+        assert!(self.connection.is_none());
         self.policy.started(now);
-        let binary = self.configuration.binary.display().to_string();
         let spawned = Command::new(&self.configuration.binary)
             .arg("--files")
             .arg(&self.configuration.recording)
             .arg("--until-input-ends")
             .process_group(0)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
+                let binary = self.configuration.binary.display();
                 self.policy
                     .exited(now, &format!("could not start from {binary}: {error}"));
                 return;
             }
         };
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            unreachable!("the standard input and output were piped");
+        let Some(input) = child.stdin.take() else {
+            unreachable!("the standard input was piped");
         };
-        let (sender, heard) = std::sync::mpsc::sync_channel(LINES_MAX);
-        let reader = std::thread::Builder::new()
-            .name("recording-lines".to_owned())
-            .spawn(move || start_read(output, &sender));
-        let running = Running {
+        self.ours = Some(Ours {
             child,
             _input: input,
-            heard,
-        };
-        if let Err(error) = reader {
-            self.policy.refuse(&format!(
-                "Flightdeck cannot read its recording process, since its reader did not start: \
-                 {error}"
-            ));
-            self.end(now, running);
-            return;
-        }
-        self.running = Some(running);
+        });
     }
 }
 
@@ -211,108 +271,139 @@ impl Drop for RecordingProcess {
     }
 }
 
-/// Reads the process's lines until it closes its standard output, passing each on, each read
-/// bounded by the protocol's longest line. Output that is no line of the protocol, past the bound
-/// or not text, or a failed read, is passed on as unreadable, and reading stops there.
-fn start_read(output: ChildStdout, sender: &SyncSender<Heard>) {
-    let mut reader = BufReader::new(output);
-    let mut line = Vec::with_capacity(told::LINE_BYTES_MAX);
-    for _line in 0..u64::MAX {
-        line.clear();
-        let bound = collector::u64_from_usize(told::LINE_BYTES_MAX);
-        let read = (&mut reader).take(bound).read_until(b'\n', &mut line);
-        let heard = match read {
-            Ok(0) => return,
-            Ok(_) => start_read_heard(&mut line),
-            Err(error) => Heard::Unreadable(format!("reading its output failed: {error}")),
-        };
-        let last = matches!(heard, Heard::Unreadable(_));
-        if sender.send(heard).is_err() || last {
-            return;
+/// The app's end of a connection to the recording's channel, and the part of a line read so far,
+/// within the protocol's bound.
+struct Connection {
+    stream: UnixStream,
+    line: [u8; LINE_BYTES_MAX],
+    length: usize,
+}
+
+/// What reading the channel came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heard {
+    /// Every line ready was taken.
+    Nothing,
+    /// The process closed the channel, by its exit or by letting the app go.
+    Ended,
+    /// The app cannot follow the process, which the policy was told.
+    Refused,
+}
+
+/// What one read of the channel gave.
+enum Reading {
+    Line(String),
+    Nothing,
+    Ended,
+    Unreadable(String),
+}
+
+impl Connection {
+    fn connect(socket: &std::path::Path) -> io::Result<Self> {
+        let stream = UnixStream::connect(socket)?;
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            line: [0; LINE_BYTES_MAX],
+            length: 0,
+        })
+    }
+
+    /// The next whole line the process served, reading what the socket holds where none is
+    /// buffered.
+    fn read(&mut self) -> Reading {
+        if let Some(line) = self.read_buffered() {
+            return line;
+        }
+        if self.length == LINE_BYTES_MAX {
+            return Reading::Unreadable(format!("a line passes {LINE_BYTES_MAX} bytes"));
+        }
+        match self.stream.read(&mut self.line[self.length..]) {
+            Ok(0) => Reading::Ended,
+            Ok(count) => {
+                self.length += count;
+                self.read_buffered().unwrap_or(Reading::Nothing)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Reading::Nothing
+            }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => Reading::Ended,
+            Err(error) => Reading::Unreadable(format!("reading its channel failed: {error}")),
         }
     }
-    unreachable!("the recording process wrote past its line bound");
-}
 
-/// What `line`, read up to a newline or the protocol's bound, says.
-fn start_read_heard(line: &mut Vec<u8>) -> Heard {
-    if line.last() == Some(&b'\n') {
-        line.pop();
-    } else if line.len() == told::LINE_BYTES_MAX {
-        return Heard::Unreadable(format!("a line passes {} bytes", told::LINE_BYTES_MAX));
-    }
-    match std::str::from_utf8(line) {
-        Ok(text) => Heard::Line(text.to_owned()),
-        Err(_) => Heard::Unreadable("a line is not text".to_owned()),
-    }
-}
-
-/// Gives the policy everything the running process has written so far, stopping where the
-/// policy stops following the process, which it says.
-fn tick_heard(running: &Running, policy: &mut Policy) -> Action {
-    for _heard in 0..LINES_MAX {
-        let heard = match running.heard.try_recv() {
-            Ok(heard) => heard,
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return Action::None,
+    /// The first whole line buffered, which it takes out of the buffer.
+    fn read_buffered(&mut self) -> Option<Reading> {
+        let end = self.line[..self.length]
+            .iter()
+            .position(|byte| *byte == b'\n')?;
+        let read = match std::str::from_utf8(&self.line[..end]) {
+            Ok(text) => Reading::Line(text.to_owned()),
+            Err(_) => Reading::Unreadable("a line is not text".to_owned()),
         };
-        if tick_heard_one(heard, policy) == Action::End {
-            return Action::End;
-        }
+        self.line.copy_within(end + 1..self.length, 0);
+        self.length -= end + 1;
+        Some(read)
     }
-    Action::None
+
+    /// Sends `request` with its newline at once, giving whether it went.
+    fn request(&mut self, request: &str) -> bool {
+        let line = format!("{request}\n");
+        matches!(self.stream.write(line.as_bytes()), Ok(count) if count == line.len())
+    }
 }
 
-/// Gives the policy the lines an exited process wrote last, its reason among them, waiting a
-/// moment for the reader to reach the end of the pipe.
-fn tick_last_heard(running: &Running, policy: &mut Policy) {
-    let deadline = Instant::now() + LAST_LINE_LIMIT;
-    for _heard in 0..LINES_MAX {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match running.heard.recv_timeout(left) {
-            Ok(heard) => {
-                if tick_heard_one(heard, policy) == Action::End {
-                    return;
+/// Gives the policy up to `count` lines the followed process served, stopping where it ends the
+/// channel or the app cannot follow it, which the policy is told.
+fn tick_heard(connection: &mut Connection, policy: &mut Policy, count: usize) -> Heard {
+    for _line in 0..count {
+        match connection.read() {
+            Reading::Nothing => return Heard::Nothing,
+            Reading::Ended => return Heard::Ended,
+            Reading::Line(line) => {
+                if policy.served(&line) == Action::End {
+                    return Heard::Refused;
                 }
             }
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+            Reading::Unreadable(reason) => {
+                policy.refuse(&format!(
+                    "Flightdeck cannot read its recording process: {reason}"
+                ));
+                return Heard::Refused;
+            }
         }
     }
+    Heard::Nothing
 }
 
-fn tick_heard_one(heard: Heard, policy: &mut Policy) -> Action {
-    match heard {
-        Heard::Line(line) => policy.told(&line),
-        Heard::Unreadable(reason) => {
-            policy.refuse(&format!(
-                "Flightdeck cannot read its recording process: {reason}"
-            ));
-            Action::End
-        }
-    }
-}
-
-/// Ends `running` as a quit does: asks the process alone to stop, with SIGTERM, so it seals its
-/// last file and ends its builds, waits up to `QUIT_LIMIT` for it, then kills its whole group, a
-/// builder it started included, while the process is not yet reaped, so the group's id names no
-/// other process, and reaps it, giving how it exited. Every path kills and reaps, an error on
-/// the way included, so no failure leaves the process running.
-fn running_end(mut running: Running) -> io::Result<String> {
-    let pid = running.child.id();
-    let asked = running_end_ask(pid);
+/// Ends the app's own process as a quit does: asks the process alone to stop, with SIGTERM, so it
+/// seals its last file and ends its builds, waits up to `QUIT_LIMIT` for it, then kills its whole
+/// group, a builder it started included, while the process is not yet reaped, so the group's id
+/// names no other process, and reaps it, giving how it exited. Every path kills and reaps, an
+/// error on the way included, so no failure leaves the process running. A process that exited
+/// already is only reaped, its group killed.
+fn ours_end(mut ours: Ours) -> io::Result<ExitStatus> {
+    let pid = ours.child.id();
+    let asked = ours_end_ask(pid);
     let killed = group_signal(pid, libc::SIGKILL);
     if killed.is_err()
-        && let Err(error) = running.child.kill()
+        && let Err(error) = ours.child.kill()
     {
         eprintln!("Flightdeck could not kill its recording process: {error}");
     }
-    let reaped = running.child.wait();
+    let reaped = ours.child.wait();
     asked?;
     killed?;
-    Ok(exit_described(reaped?))
+    reaped
 }
 
 /// Asks the process `pid` alone to stop, and waits up to `QUIT_LIMIT` for it to exit.
-fn running_end_ask(pid: u32) -> io::Result<()> {
+fn ours_end_ask(pid: u32) -> io::Result<()> {
     let process = i32::try_from(pid).map_err(io::Error::other)?;
     // SAFETY: the process is this app's child, not yet reaped, so its pid names no other.
     if unsafe { libc::kill(process, libc::SIGTERM) } != 0 {
@@ -334,6 +425,9 @@ fn running_end_ask(pid: u32) -> io::Result<()> {
 /// How a process that exited with `status` ended, as the window says it.
 fn exit_described(status: ExitStatus) -> String {
     match (status.code(), status.signal()) {
+        (Some(EXIT_UNSERVED), _) => {
+            format!("could not serve the recording's state, exiting with code {EXIT_UNSERVED}")
+        }
         (Some(code), _) => format!("exited with code {code}"),
         (None, Some(signal)) => format!("ended on signal {signal}"),
         (None, None) => format!("ended as {status}"),
