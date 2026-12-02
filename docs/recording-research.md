@@ -1218,7 +1218,7 @@ workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. T
   `/usr/bin/time`. Scans took 7.26 ms a second, processes 6.63, ioreport 5.53, coalitions 2.22,
   appending 0.43, sealing 0.86, and the builder 0.21.
 - Memory: a peak footprint of 77.6 MB, past the 64 MiB cap of 67.1 MB by 10.5 MB. The runs at rest
-  and under one process forking stayed under it. Which table grew was not measured.
+  and under one process forking stayed under it. Where it went is under the next heading.
 - Bytes written: the process wrote 58.2 MB to disk in the hour by its own count, against 56.1 MB of
   minute files it sealed: 61 files, 0.92 MB on average and 2.86 MB at most, so the open file,
   deleted at each seal, added about 2 MB to what reached the disk. The builder wrote the hour file
@@ -1234,6 +1234,62 @@ workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. T
   files alone builds with none left out, and the 17:43Z minute with either neighbour leaves 10 out,
   so a column of that minute passes its checks alone and fails them merged. The cause is not
   known.
+
+### Where the recording process's memory goes
+
+*Measured* on 2026-12-02 on this Mac (M5 Pro, macOS 27.2.1) with a build of 6eeb4fd3 optimized
+with assertions on, beside the installed app's collector, so every figure is an upper bound.
+
+**It is pages, not allocations.** The process allocates 242 MiB of address space at startup. A
+probe that recorded every allocation of 64 KiB or more found one after it, the seal's whole-Mac
+series list fixed below, and the allocator's live bytes and block count stayed the same to the
+byte across the first tick (`malloc_zone_statistics`, sampled every 5 ms) while the footprint
+rose by 11.8 MB. The footprint is the pages of those buffers that
+ticks and seals have touched, which stay touched, so it climbs to the sum of each buffer's
+largest use so far, whichever second or minute set it. In a run of 130 seconds at 1,000 forks a
+second it was 9.5 MB once started, 23 MB after the first tick, grew about 1.1 MB every 13
+seconds as the pids the run met spread, and rose by 9.5 MB within 15 ms at the first seal, of a
+part minute, and by 23 MB within 25 ms at the second, of a whole one.
+
+**Reproduced on generated load.** Two runs of 130 seconds with `forkrate` forking 1,744 times a
+second from two generators peaked at 68,961,024 bytes, past the cap of 67,108,864, and at
+65,635,096. Fifteen minutes beside clean release builds of this repository, seven of them, peaked
+at 85.9 MB with the measuring probe in the process.
+
+**Which buffers.** Each allocation of 64 KiB or more was recorded with its call site, and
+`mincore` gave its resident bytes (a probe in a scratch build, removed). At the heavy run's
+largest seal:
+
+| Part | Resident | Reserved | What fills it |
+|---|---|---|---|
+| The seal's decoded open file | 30 MiB, 16.6 of it process rows | 62 MiB | every row of the minute at 176 bytes, 18 readings as 64-bit values |
+| The seal's minute encoder | 3.5 MiB | 89 MiB, 64 of it two column buffers of 32 MiB | the minute's largest column |
+| The second's fill | 11 MiB | 25 MiB | tables of every pid, 99,999 entries each, touched as pids spread |
+| The tracker | 7.7 MiB | 8.6 MiB | its tables of every pid, all touched once pids wrap |
+| The appender | 8 MiB | 14 MiB | the open file's indexes |
+| The second, readers, dictionary | 5 MiB | 42 MiB | one tick's readings, the run's program names |
+| Not in buffers | about 12 MiB | | the runtime, stacks, the allocator's own pages |
+
+**Why the cap fails.** A seal decodes the whole minute into 64-bit rows, about 30 MiB at a busy
+minute against an open file of 1 to 4 MB, while the acquisition and the appender hold about
+47 MB, so the process passes the cap at the moment it seals a busy minute. Marking the seal's
+pages free between seals, which recording-format.md plans, would stop one busy minute's pages
+staying touched, but not the moment a busy minute is sealed. The bounds the buffers are sized
+for reach 242 MiB, so no figure under the cap follows from them as they stand.
+
+**Fixed.** The seal listed a minute's whole-Mac series by gathering every reading of every second,
+about 83,400 on this Mac, into a list sized for the 16,384 series a file names, so it allocated
+at every seal past the 16,384th reading. It now merges one second at a time and refuses a file
+naming more series than a file holds.
+
+**What a bound by construction needs**, not built:
+- the seal's working set no longer proportional to its rows at 176 bytes each, either by
+  sealing the minute in the builder process as hour and day files are, or by decoding the open
+  file into a compact form and releasing its pages between seals;
+- the per-pid tables sized by the live processes macOS allows, `kern.maxproc` 12,000 here, rather
+  than by every pid, 99,999;
+- the encoder's column buffers sized by the largest column a minute can hold rather than by the
+  32 MiB a reader accepts, and the program dictionary's 16 MiB by what a minute names.
 
 ## Recommended pipeline
 

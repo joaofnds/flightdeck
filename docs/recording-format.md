@@ -663,6 +663,7 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
+| Whole-Mac series in a minute file | 16,384 | A new part before passing it; a seal refuses an open file naming more. |
 | Apps and process groups in an hour or day file | 4,096 each | The top rows kept, the rest counted. |
 | Keys a build's unions hold | 32,768 Apps with 4 MiB of names, and 32,768 groups with 8 MiB | The rest counted, once an input. |
 | Minute files an hour build reads | 120 | The rest counted as left-out inputs. |
@@ -1079,10 +1080,10 @@ would pass the cap, which binds the recording process and not the builder.
 **Pages a spike touched.** A buffer reused every tick stays touched as far as the largest second or
 file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_FREE_REUSABLE)` after
 each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
-instead of staying as its high-water mark. That is not built yet: the peaks measured below are
-under the cap, and the marks need a release on each of the seal's buffer owners (the reader, the
-decoded file, the encoder's column writer and row tables), which is left for the measurements of
-the format's last step.
+instead of staying as its high-water mark. That is not built yet, and the marks need a release on
+each of the seal's buffer owners (the reader, the decoded file, the encoder's column writer and row
+tables). They would not bring the process under the cap alone: it passes the cap at the moment a
+busy minute is sealed (recording-research.md, Where the recording process's memory goes).
 
 **The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
 ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
@@ -1093,9 +1094,12 @@ readers and the program dictionary of the run, whose arena is 16 MiB (`collector
 though few of its pages are touched. *Measured*
 on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46 MB of it untagged, which by
 inference is mostly the shared-memory ring's pages that this format removes. So the cap holds at
-the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB, and that
-is not measured. The run's program dictionary does not grow with the run: when a new open file
-begins, after its first second, it frees each program no read named since the one before and
+the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB. It does
+not: *measured* on 2026-12-02 beside clean builds of this repository, the acquisition and the
+appender held about 47 MB and the seal of a busy minute about 33 MiB more (recording-research.md,
+Where the recording process's memory goes), so the process as built passes the cap. The run's
+program dictionary does not grow with the run: when a new open file begins, after its first
+second, it frees each program no read named since the one before and
 that second does not name, as the open file's program table starts empty, so it holds what about
 a minute names. A process the run reads names its program every tick, so none it still runs
 loses it, and a long run that names many paths, such as test binaries with hashed names, never
