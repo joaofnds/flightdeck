@@ -385,3 +385,51 @@ fn a_seal_whose_newest_second_passes_the_clock_s_range_writes_nothing() {
     assert!(matches!(sealed, super::Sealed::PastRange));
     assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
+
+#[test]
+fn a_seal_of_a_header_the_builder_refuses_fails_and_keeps_the_open_file() {
+    // Goal: a builder of another build, which cannot read the header the recording process
+    // wrote, fails the seal rather than call the minute empty, so the sealer keeps every second.
+    // Method: seal an open file of 3 seconds whose header's magic is not the builder's.
+    let scratch = Scratch::new("seal-refused");
+    let mut open = open_file(3);
+    open[7] ^= 0xff;
+    let (directory, name) = open_directory(&scratch, &open);
+
+    let sealed = super::MinuteSeal::new().seal(
+        &directory,
+        &name,
+        super::Stamping {
+            boot: OPEN_BOOT,
+            clock_stamp: 0,
+        },
+    );
+
+    assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(scratch.0.join(name.as_str())).unwrap(), open);
+    assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_seal_of_a_header_naming_another_file_fails() {
+    // Goal: the builder seals only the open file the sealer checked, so a header that names
+    // another minute, run or part than the file's name fails the seal and writes nothing.
+    // Method: put an open file of 3 seconds under the name of the next minute, and seal it.
+    let scratch = Scratch::new("seal-misnamed");
+    let open = open_file(3);
+    let name = crate::names::open_name(OPEN_MINUTE + 1, OPEN_RUN, 0);
+    std::fs::write(scratch.0.join(name.as_str()), &open).unwrap();
+    let directory = crate::directory::Directory::open(&scratch.0).unwrap();
+
+    let sealed = super::MinuteSeal::new().seal(
+        &directory,
+        &name,
+        super::Stamping {
+            boot: OPEN_BOOT,
+            clock_stamp: 0,
+        },
+    );
+
+    assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 1);
+}

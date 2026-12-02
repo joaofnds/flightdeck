@@ -451,7 +451,7 @@ impl<Builder: Build> Sealer<Builder> {
             &minute_name(wall_minute, run, part, stamp),
         );
         if let Err(error) = renamed {
-            self.remove_quietly(&temporary)?;
+            remove_noted(&self.root, &self.open, &temporary, &mut self.notices);
             return Err(Failure::Io(error));
         }
         steps(Step::MinuteRenamed)?;
@@ -756,7 +756,7 @@ impl<Builder: Build> Sealer<Builder> {
         let left_out = match self.builder.build(&self.path, &request) {
             Ok(left_out) => left_out,
             Err(error) => {
-                self.remove_quietly(&temporary)?;
+                remove_noted(&self.root, &self.open, &temporary, &mut self.notices);
                 return Err(Failure::Io(error));
             }
         };

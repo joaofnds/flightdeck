@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::column::open_checked;
 use crate::directory::{Directory, Synced, file_sync};
 use crate::minute::MinuteEncoder;
-use crate::names::{Name, minute_temp_name};
+use crate::names::{Name, minute_temp_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{DayBuilder, HourBuilder, LeftOut, Period, PeriodName};
 use crate::retention::{STAMP_MAX, stamp_of};
@@ -80,7 +80,11 @@ impl MinuteSeal {
     /// Reads the open file `name` of `directory` up to its last whole second and writes its
     /// minute file beside it under the minute's temporary name, synced, replacing a temporary
     /// file an earlier try left there. A read that fails, rather than meeting a record that
-    /// fails a check, fails the seal, so it is tried again rather than cut at a torn tail.
+    /// fails a check, fails the seal, so it is tried again rather than cut at a torn tail. So
+    /// does a header this builder cannot read or that names another file than `name`, since the
+    /// sealer read it and checked it against `name` before asking for the seal: a builder of
+    /// another build may read it otherwise, and calling the minute empty would delete it. A
+    /// seal that fails may leave its temporary file, which the sealer deletes.
     pub fn seal(
         &mut self,
         directory: &Directory,
@@ -92,6 +96,12 @@ impl MinuteSeal {
         drop(file);
         if let Some(kind) = recovered.unreadable {
             return Err(kind.into());
+        }
+        let identity = self.decoded.identity();
+        let named =
+            name_parse("open", name.as_str()).and_then(|parsed| parsed.open_check(&identity));
+        if !recovered.header || named.is_err() {
+            return Err(io::ErrorKind::InvalidData.into());
         }
         let Some(newest) = self.decoded.seconds.last() else {
             return Ok(Sealed::Empty);
@@ -105,16 +115,9 @@ impl MinuteSeal {
         } else {
             place.max(stamping.clock_stamp)
         };
-        let identity = self.decoded.identity();
         let temporary = minute_temp_name(identity.wall_minute, identity.run, identity.part, stamp);
         remove_quietly(directory, &temporary)?;
-        let synced = match self.seal_written(directory, &temporary, stamp) {
-            Ok(synced) => synced,
-            Err(error) => {
-                remove_quietly(directory, &temporary)?;
-                return Err(error);
-            }
-        };
+        let synced = self.seal_written(directory, &temporary, stamp)?;
         Ok(Sealed::Written {
             stamp,
             place,
@@ -153,8 +156,8 @@ fn remove_quietly(directory: &Directory, name: &Name) -> io::Result<()> {
 
 /// Builds the file of `period` starting at `start`, stamped `stamp`, from the files at `inputs`,
 /// into a new file at `output`, synced to the disk. An input that cannot be opened or read fails
-/// the build, and `output` is then removed; one that fails its checks is left out and counted,
-/// with the `inputs_past_bound` the listing left out.
+/// the build, which may leave `output` for the sealer to delete; one that fails its checks is
+/// left out and counted, with the `inputs_past_bound` the listing left out.
 pub fn build_file(
     period: Period,
     inputs: &[PathBuf],
@@ -176,16 +179,7 @@ pub fn build_file(
         .custom_flags(O_NOFOLLOW)
         .open(output)?;
 
-    let built = build_file_written(period, &sources, name, inputs_past_bound, &mut out);
-
-    match built {
-        Ok(left_out) => Ok(left_out),
-        Err(error) => {
-            drop(out);
-            std::fs::remove_file(output)?;
-            Err(error)
-        }
-    }
+    build_file_written(period, &sources, name, inputs_past_bound, &mut out)
 }
 
 /// Builds the file into `out` and syncs it to the disk.
