@@ -199,12 +199,12 @@ impl SecondFill {
                 .and_then(|(_, continuous)| times.continuous_ns.checked_sub(continuous)),
             sources: 0,
         };
-        let mut machine = Machine {
+        let mut machine = MachineValues {
             second,
             tick,
             left_out: 0,
         };
-        self.machine_fill(&mut machine, collector, times);
+        self.fill_machine(&mut machine, collector, times);
         let machine_left_out = machine.left_out;
         let read = ProcessesRead {
             processes: &collector.processes.readings,
@@ -212,9 +212,9 @@ impl SecondFill {
             events: collector.events(),
             event_identities: collector.event_identities(),
         };
-        self.processes_fill(second, &read, tick, &program_number);
-        self.coalitions_fill(second, collector, tick);
-        let mut machine = Machine {
+        self.fill_processes(second, &read, tick, &program_number);
+        self.fill_coalitions(second, collector, tick);
+        let mut machine = MachineValues {
             second,
             tick,
             left_out: machine_left_out,
@@ -229,26 +229,26 @@ impl SecondFill {
         self.previous = Some((tick, times.continuous_ns));
     }
 
-    fn machine_fill(
+    fn fill_machine(
         &mut self,
-        machine: &mut Machine<'_>,
+        machine: &mut MachineValues<'_>,
         collector: &Collector,
         times: &ObservationTimes,
     ) {
-        self.cpus_fill(machine, collector);
-        self.memory_fill(machine, collector);
-        self.interfaces_fill(machine, collector);
+        self.fill_machine_cpus(machine, collector);
+        self.fill_machine_memory(machine, collector);
+        self.fill_machine_interfaces(machine, collector);
         if let Some(reading) = collector
             .ioreport
             .as_ref()
             .and_then(crate::ioreport::IOReport::reading)
         {
             machine.second.tick.sources |= SOURCE_IOREPORT;
-            self.ioreport_fill(machine, &reading, collector.system.clock());
+            self.fill_machine_ioreport(machine, &reading, collector.system.clock());
         }
         if let Some(reading) = collector.smc.as_ref().and_then(crate::smc::Smc::reading) {
             machine.second.tick.sources |= SOURCE_SMC;
-            smc_fill(machine, &reading);
+            fill_machine_smc(machine, &reading);
         }
         let battery = collector
             .battery
@@ -257,7 +257,7 @@ impl SecondFill {
             .filter(|battery| battery.source_continuous_ns == times.continuous_ns);
         if let Some(battery) = battery {
             machine.second.tick.sources |= SOURCE_BATTERY;
-            battery_fill(machine, battery);
+            fill_machine_battery(machine, battery);
         }
         let disks = collector
             .disks
@@ -266,15 +266,15 @@ impl SecondFill {
             .filter(|snapshot| snapshot.source_continuous_ns == times.continuous_ns);
         if let Some(disks) = disks {
             machine.second.tick.sources |= SOURCE_DISKS;
-            self.disks_fill(machine, disks);
+            self.fill_machine_disks(machine, disks);
         }
         machine.second.tick.sources |= SOURCE_SYSTEM;
-        system_fill(machine, &collector.system.reading);
-        counts_fill(machine, collector);
+        fill_machine_system(machine, &collector.system.reading);
+        fill_machine_counts(machine, collector);
     }
 
     /// Each CPU's tick counts, as changes since the tick before.
-    fn cpus_fill(&mut self, machine: &mut Machine<'_>, collector: &Collector) {
+    fn fill_machine_cpus(&mut self, machine: &mut MachineValues<'_>, collector: &Collector) {
         let baseline = machine.follows(self.cpus_at);
         let cpus = collector.machine.cpus();
         assert!(cpus.len() <= self.cpus.len());
@@ -299,7 +299,7 @@ impl SecondFill {
     }
 
     /// The memory readings: its gauges as read and its counters as changes.
-    fn memory_fill(&mut self, machine: &mut Machine<'_>, collector: &Collector) {
+    fn fill_machine_memory(&mut self, machine: &mut MachineValues<'_>, collector: &Collector) {
         let memory = &collector.machine.memory;
         for (name, value) in [
             ("memory_total_bytes", memory.total_bytes),
@@ -351,28 +351,22 @@ impl SecondFill {
     }
 
     /// Each interface's counters under its instance, which its label names by index and name.
-    fn interfaces_fill(&mut self, machine: &mut Machine<'_>, collector: &Collector) {
+    fn fill_machine_interfaces(&mut self, machine: &mut MachineValues<'_>, collector: &Collector) {
         let mut left_out = 0_u64;
         for interface in collector.interfaces.readings() {
-            let found = self
-                .interfaces
-                .iter()
-                .position(|slot| slot.index == interface.index && slot.name == interface.name);
-            let slot = match found {
-                Some(slot) => slot,
-                None if self.interfaces.len() < self.interfaces.capacity() => {
-                    self.interfaces.push(InterfaceSlot {
-                        index: interface.index,
-                        name: interface.name,
-                        counters: [0; INTERFACE_COUNTERS],
-                        at: 0,
-                    });
-                    self.interfaces.len() - 1
-                }
-                None => {
-                    left_out += 1;
-                    continue;
-                }
+            let found = slot_met(
+                &mut self.interfaces,
+                |slot| slot.index == interface.index && slot.name == interface.name,
+                || InterfaceSlot {
+                    index: interface.index,
+                    name: interface.name,
+                    counters: [0; INTERFACE_COUNTERS],
+                    at: 0,
+                },
+            );
+            let Some(slot) = found else {
+                left_out += 1;
+                continue;
             };
             let instance = u32_of(slot);
             let first = code("interface_received_bytes");
@@ -407,9 +401,9 @@ impl SecondFill {
 
     /// The GPU's energy and its time in each state, and each core's time in each state, labeled
     /// with the state's clock where the clock tables give it.
-    fn ioreport_fill(
+    fn fill_machine_ioreport(
         &mut self,
-        machine: &mut Machine<'_>,
+        machine: &mut MachineValues<'_>,
         reading: &crate::ioreport::IOReportReadings<'_>,
         clock: Option<&crate::clock_states::ClockTables>,
     ) {
@@ -453,7 +447,11 @@ impl SecondFill {
 
     /// Each disk's counters under its instance, which its labels name by its driver's and its
     /// medium's registry ids, and whether its read failed, with the scan's state.
-    fn disks_fill(&mut self, machine: &mut Machine<'_>, disks: &crate::disks::DiskSnapshot) {
+    fn fill_machine_disks(
+        &mut self,
+        machine: &mut MachineValues<'_>,
+        disks: &crate::disks::DiskSnapshot,
+    ) {
         let state = match disks.state {
             crate::disks::ScanState::Complete => 0,
             crate::disks::ScanState::Failed => 1,
@@ -463,34 +461,29 @@ impl SecondFill {
         machine.gauge(code("disks_scan_state"), 0, Some(state));
         let mut left_out = 0_u64;
         for disk in &disks.records[..disks.count] {
-            let found = self.disks.iter().position(|slot| {
-                (slot.driver_id, slot.media_id) == (disk.driver_id, disk.media_id)
-            });
-            let slot = match found {
-                Some(slot) => slot,
-                None if self.disks.len() < self.disks.capacity() => {
-                    self.disks.push(DiskSlot {
-                        driver_id: disk.driver_id,
-                        media_id: disk.media_id,
-                        counters: [None; DISK_COUNTERS],
-                        at: 0,
-                    });
-                    self.disks.len() - 1
-                }
-                None => {
-                    left_out += 1;
-                    continue;
-                }
+            let found = slot_met(
+                &mut self.disks,
+                |slot| (slot.driver_id, slot.media_id) == (disk.driver_id, disk.media_id),
+                || DiskSlot {
+                    driver_id: disk.driver_id,
+                    media_id: disk.media_id,
+                    counters: [None; DISK_COUNTERS],
+                    at: 0,
+                },
+            );
+            let Some(slot) = found else {
+                left_out += 1;
+                continue;
             };
             let instance = u32_of(slot);
-            self.disk_fill(machine, disk, slot, instance);
+            self.fill_machine_disk(machine, disk, slot, instance);
         }
         machine.gauge(code("disks_left_out"), 0, Some(left_out));
     }
 
-    fn disk_fill(
+    fn fill_machine_disk(
         &mut self,
-        machine: &mut Machine<'_>,
+        machine: &mut MachineValues<'_>,
         disk: &crate::disks::DiskReading,
         slot: usize,
         instance: u32,
@@ -549,7 +542,7 @@ impl SecondFill {
 
     /// Fills `second`'s processes and events from what the tick `tick` read of them, whose
     /// identities name their programs in the dictionary `program_number` numbers them in.
-    pub(crate) fn processes_fill(
+    pub(crate) fn fill_processes(
         &mut self,
         second: &mut Second,
         read: &ProcessesRead<'_>,
@@ -561,14 +554,14 @@ impl SecondFill {
         self.process_rows_left_out = 0;
         for process in read.processes {
             let identity = observation_of(read.identities, process.pid);
-            self.processes_fill_live(second, process, identity, tick, program_number);
+            self.fill_processes_live(second, process, identity, tick, program_number);
         }
-        self.processes_fill_events(second, read, tick, program_number);
+        self.fill_processes_events(second, read, tick, program_number);
     }
 
     /// Pushes `process`'s row: its counters as changes since the tick before, where the same
     /// creation was read then, its gauges as read, and whether its App takes its changes.
-    fn processes_fill_live(
+    fn fill_processes_live(
         &mut self,
         second: &mut Second,
         process: &Process,
@@ -612,7 +605,7 @@ impl SecondFill {
     }
 
     /// Each event of the tick, and for each exit the row of its final usage.
-    fn processes_fill_events(
+    fn fill_processes_events(
         &mut self,
         second: &mut Second,
         read: &ProcessesRead<'_>,
@@ -627,7 +620,7 @@ impl SecondFill {
                     EventKind::Start {
                         coalition: coalition.unwrap_or(0),
                     },
-                    self.processes_fill_started(
+                    self.fill_processes_started(
                         second,
                         *pid,
                         source.creation,
@@ -637,7 +630,7 @@ impl SecondFill {
                 ),
                 Event::Exec { pid } => (
                     EventKind::Exec,
-                    self.processes_fill_started(
+                    self.fill_processes_started(
                         second,
                         *pid,
                         source.creation,
@@ -655,7 +648,7 @@ impl SecondFill {
                     };
                     (
                         EventKind::Exit(noticed),
-                        self.processes_fill_exit(second, *pid, creation, last, tick),
+                        self.fill_processes_exit(second, *pid, creation, last, tick),
                     )
                 }
             };
@@ -670,7 +663,7 @@ impl SecondFill {
 
     /// The identity and program of a start's or an exec's process, with its start where the
     /// tick read the process, remembered so its exit can name its program.
-    fn processes_fill_started(
+    fn fill_processes_started(
         &mut self,
         second: &Second,
         pid: i32,
@@ -708,7 +701,7 @@ impl SecondFill {
     /// Pushes the row of an exit's final usage and returns its identity and program: the
     /// program the process's exec or start of this tick named, or else the one the run last
     /// read it run, or else the one an earlier start or exec named.
-    fn processes_fill_exit(
+    fn fill_processes_exit(
         &mut self,
         second: &mut Second,
         pid: i32,
@@ -778,7 +771,7 @@ impl SecondFill {
     }
 
     /// Each coalition's totals, as changes since the tick before for a coalition read then.
-    fn coalitions_fill(&mut self, second: &mut Second, collector: &Collector, tick: u64) {
+    fn fill_coalitions(&mut self, second: &mut Second, collector: &Collector, tick: u64) {
         let readings = &collector.coalitions.readings;
         assert!(readings.len() <= self.coalitions_next.capacity());
         self.coalitions_next.clear();
@@ -1143,13 +1136,13 @@ fn same_process(left: &ProcessIdentity, right: &ProcessIdentity) -> bool {
 
 /// The values of one second's whole-Mac readings and labels as the fill pushes them, counting
 /// those past the second's room.
-struct Machine<'second> {
+struct MachineValues<'second> {
     second: &'second mut Second,
     tick: u64,
     left_out: u64,
 }
 
-impl Machine<'_> {
+impl MachineValues<'_> {
     /// Whether a table last read at `at` was read at the tick before.
     fn follows(&self, at: u64) -> bool {
         at != 0 && at == self.tick
@@ -1205,7 +1198,7 @@ impl Machine<'_> {
     }
 }
 
-fn smc_fill(machine: &mut Machine<'_>, reading: &crate::smc::SmcReadings<'_>) {
+fn fill_machine_smc(machine: &mut MachineValues<'_>, reading: &crate::smc::SmcReadings<'_>) {
     machine.float(code("power_watts"), 0, Some(f64::from(reading.power_watts)));
     machine.float(code("soc_celsius"), 0, Some(f64::from(reading.soc_celsius)));
     machine.float(code("cpu_celsius"), 0, reading.cpu_celsius.map(f64::from));
@@ -1215,7 +1208,7 @@ fn smc_fill(machine: &mut Machine<'_>, reading: &crate::smc::SmcReadings<'_>) {
     }
 }
 
-fn battery_fill(machine: &mut Machine<'_>, battery: &crate::battery::BatteryReading) {
+fn fill_machine_battery(machine: &mut MachineValues<'_>, battery: &crate::battery::BatteryReading) {
     for (name, value) in [
         ("battery_charge_current", battery.charge_current),
         ("battery_charge_maximum", battery.charge_maximum),
@@ -1237,7 +1230,7 @@ fn battery_fill(machine: &mut Machine<'_>, battery: &crate::battery::BatteryRead
     }
 }
 
-fn system_fill(machine: &mut Machine<'_>, reading: &crate::system::SystemReading) {
+fn fill_machine_system(machine: &mut MachineValues<'_>, reading: &crate::system::SystemReading) {
     let averages = reading
         .load_average
         .map_or([None; 3], |averages| averages.map(Some));
@@ -1266,7 +1259,7 @@ fn system_fill(machine: &mut Machine<'_>, reading: &crate::system::SystemReading
 
 /// The processes the tick could not read, and the events the tracker dropped, by kind, as the
 /// tick's counts, which are their own changes.
-fn counts_fill(machine: &mut Machine<'_>, collector: &Collector) {
+fn fill_machine_counts(machine: &mut MachineValues<'_>, collector: &Collector) {
     machine.gauge(
         code("processes_refused"),
         0,
@@ -1335,32 +1328,21 @@ fn identity_of(
 
 /// A process's readings in the order of a second's, none where one passes an `i64`.
 fn readings_of(process: &Process) -> [Option<i64>; PROCESS_READINGS] {
-    let usage = &process.usage;
-    let task = &process.task;
-    [
-        signed(usage.user_ns),
-        signed(usage.system_ns),
-        signed(usage.energy_nj),
-        signed(usage.instructions),
-        signed(usage.super_instructions),
-        signed(usage.cycles),
-        signed(usage.idle_wakeups),
-        signed(usage.interrupt_wakeups),
-        signed(usage.pageins),
-        signed(usage.disk_read_bytes),
-        signed(usage.disk_written_bytes),
-        Some(i64::from(task.faults)),
-        Some(i64::from(task.context_switches)),
-        Some(i64::from(task.mach_syscalls)),
-        Some(i64::from(task.unix_syscalls)),
-        signed(usage.resident_bytes),
-        signed(usage.footprint_bytes),
-        Some(i64::from(task.threads)),
-    ]
+    process_readings(&process.usage, Some(&process.task))
 }
 
 /// An exit's final readings: its usage, without the task's counts, which an exit does not read.
 fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; PROCESS_READINGS] {
+    process_readings(usage, None)
+}
+
+/// The readings of a process's `usage` and of its `task`, none where the task was not read, in
+/// the order of a second's, none where one passes an `i64`.
+fn process_readings(
+    usage: &crate::processes::Usage,
+    task: Option<&crate::processes::Task>,
+) -> [Option<i64>; PROCESS_READINGS] {
+    let task_count = |count: fn(&crate::processes::Task) -> i64| task.map(count);
     [
         signed(usage.user_ns),
         signed(usage.system_ns),
@@ -1373,14 +1355,31 @@ fn exit_readings(usage: &crate::processes::Usage) -> [Option<i64>; PROCESS_READI
         signed(usage.pageins),
         signed(usage.disk_read_bytes),
         signed(usage.disk_written_bytes),
-        None,
-        None,
-        None,
-        None,
+        task_count(|task| i64::from(task.faults)),
+        task_count(|task| i64::from(task.context_switches)),
+        task_count(|task| i64::from(task.mach_syscalls)),
+        task_count(|task| i64::from(task.unix_syscalls)),
         signed(usage.resident_bytes),
         signed(usage.footprint_bytes),
-        None,
+        task_count(|task| i64::from(task.threads)),
     ]
+}
+
+/// The slot of `slots` that `matches`, or a new one `new` makes where there is room, so a number
+/// names one interface or one disk for the whole run; none past the room.
+fn slot_met<Slot>(
+    slots: &mut Vec<Slot>,
+    matches: impl Fn(&Slot) -> bool,
+    new: impl FnOnce() -> Slot,
+) -> Option<usize> {
+    if let Some(slot) = slots.iter().position(matches) {
+        return Some(slot);
+    }
+    if slots.len() == slots.capacity() {
+        return None;
+    }
+    slots.push(new());
+    Some(slots.len() - 1)
 }
 
 /// The identity observation of `pid` in `observations`, which are in order of pid.

@@ -160,7 +160,7 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
         events: &read.events,
         event_identities: &read.event_identities,
     };
-    fill.processes_fill(&mut second, &read, tick, &|reference| {
+    fill.fill_processes(&mut second, &read, tick, &|reference| {
         reference.files_number().unwrap()
     });
     second
