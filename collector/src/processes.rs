@@ -848,22 +848,27 @@ mod tests {
     #[test]
     fn reads_the_cpu_time_of_a_child_waited_for_in_nanoseconds() {
         // Goal: a builder's CPU reads in nanoseconds, the unit of every other cost.
-        // Method: wait for a child that spins for at least 50 ms of CPU, and take the growth of
-        // the children's time across it above 50 ms and below 5 s, which a time read in
-        // microseconds or in whole seconds would miss. Another test's children reaped meanwhile
-        // only add to it.
-        let before = read_own_children_cpu_ns().unwrap();
+        // Method: in a process of its own, where no other test reaps a child, wait for a child
+        // that spins for at least 50 ms of CPU, and take the growth of the children's time
+        // across it above 50 ms and below 5 s, which a time read in microseconds or in whole
+        // seconds would miss.
+        crate::tests::with_diagnostics(
+            "processes::tests::reads_the_cpu_time_of_a_child_waited_for_in_nanoseconds",
+            || {
+                let before = read_own_children_cpu_ns().unwrap();
 
-        let spun = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done")
-            .status()
-            .unwrap();
+                let spun = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done")
+                    .status()
+                    .unwrap();
 
-        assert!(spun.success());
-        let grown_ns = read_own_children_cpu_ns().unwrap() - before;
-        assert!(grown_ns > 50_000_000, "{grown_ns}");
-        assert!(grown_ns < 5_000_000_000, "{grown_ns}");
+                assert!(spun.success());
+                let grown_ns = read_own_children_cpu_ns().unwrap() - before;
+                assert!(grown_ns > 50_000_000, "{grown_ns}");
+                assert!(grown_ns < 5_000_000_000, "{grown_ns}");
+            },
+        );
     }
 
     #[test]
