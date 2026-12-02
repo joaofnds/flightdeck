@@ -143,3 +143,54 @@ fn observe(pid: u32, options: libc::c_int) -> Observed {
         Observed::Signaled(information.si_status)
     }
 }
+
+/// The tick a source sends, which the test holds and sends itself.
+#[cfg(debug_assertions)]
+type HeldTick = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut()>>>>;
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAppContext) {
+    // Goal: an agent with no window records, since each tick of its source ticks the session.
+    // Method: install a session on a recording folder others may read, which its discovery
+    // refuses, start its ticks from a source this test holds, send one tick, and read the status
+    // before and after.
+    let root =
+        std::env::temp_dir().join(format!("flightdeck-recording-ticks-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let session =
+        super::super::lifecycle::CollectorSession::new(super::super::lifecycle::Configuration {
+            root: root.clone(),
+            binary: root.join("absent"),
+            isolated_ring_directory: Some(root.clone()),
+            mode: super::super::lifecycle::Mode::Explicit,
+            own_default_recording: false,
+        });
+    cx.update(|app| install(session, app));
+    let held: HeldTick = std::rc::Rc::default();
+    let holding = std::rc::Rc::clone(&held);
+    cx.update(|app| {
+        start_recording_timer(app, move |tick| {
+            *holding.borrow_mut() = Some(tick);
+            Ok(Box::new(()))
+        })
+    })
+    .unwrap();
+    let before = cx.update(|app| collector_status(app));
+
+    (held.borrow_mut().as_mut().unwrap())();
+
+    let after = cx.update(|app| collector_status(app));
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        before,
+        Some(("Looking for a running collector".to_owned(), false))
+    );
+    assert_eq!(
+        after,
+        Some((
+            "Collector discovery failed: permission denied".to_owned(),
+            true
+        ))
+    );
+}

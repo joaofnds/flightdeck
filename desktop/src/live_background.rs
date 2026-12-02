@@ -112,17 +112,23 @@ pub(super) fn keep_reader(dashboard: &Entity<LiveDashboard>, cx: &mut App) {
 
 /// Brings the live window forward, and opens it again when the user closed it.
 pub fn show(cx: &mut App) {
-    cx.set_activation_policy(ActivationPolicy::Regular);
-    if let Some(window) = cx.windows().first() {
-        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
-            eprintln!("Show Flightdeck window: {error}");
-        }
-    } else {
-        if let Err(error) = reopen(cx) {
-            eprintln!("Reopen Flightdeck window: {error}");
-        }
+    if let Err(error) = shown(cx) {
+        eprintln!("{error}");
     }
+}
+
+/// Brings the live window forward as `show` does, and says why where it could not.
+pub fn shown(cx: &mut App) -> Result<(), String> {
+    cx.set_activation_policy(ActivationPolicy::Regular);
+    let shown = if let Some(window) = cx.windows().first() {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .map_err(|error| format!("Show Flightdeck window: {error}"))
+    } else {
+        reopen(cx).map_err(|error| format!("Reopen Flightdeck window: {error}"))
+    };
     cx.activate(true);
+    shown
 }
 
 /// A reader of the app's one Store.

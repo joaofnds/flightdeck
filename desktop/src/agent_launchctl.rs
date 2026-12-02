@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::Launchd;
+use super::{Label, Launchd};
 
 const LAUNCHCTL: &str = "/bin/launchctl";
 /// How long one `launchctl` may take. Each answers in milliseconds, so one still running past
@@ -19,6 +19,16 @@ const WAIT_INTERVAL: Duration = Duration::from_millis(20);
 const ERROR_BYTES_MAX: u64 = 1024;
 /// `launchctl print` and `kickstart`'s status for a service the domain does not hold.
 const STATUS_NO_SERVICE: i32 = 113;
+
+/// Whether launchd holds the service `launchctl print` asked about, from its exit `status`, or
+/// `None` where the status answers neither, as 112 does for a domain with no graphical session.
+pub(super) fn holds_of(status: Option<i32>) -> Option<bool> {
+    match status {
+        Some(0) => Some(true),
+        Some(STATUS_NO_SERVICE) => Some(false),
+        _ => None,
+    }
+}
 
 /// The user's graphical session, `gui/<uid>`, where the agent runs.
 pub struct Launchctl {
@@ -34,35 +44,38 @@ impl Launchctl {
         }
     }
 
-    fn target(&self, label: &str) -> String {
-        format!("{}/{label}", self.domain)
+    fn target(&self, label: &Label) -> String {
+        format!("{}/{}", self.domain, label.as_str())
     }
 }
 
 impl Launchd for Launchctl {
-    fn holds(&self, label: &str) -> io::Result<bool> {
-        let (status, error) = run(&["print", &self.target(label)])?;
-        match status.code() {
-            Some(0) => Ok(true),
-            Some(STATUS_NO_SERVICE) => Ok(false),
-            _ => Err(failed("print", status, &error)),
-        }
+    fn holds(&self, label: &Label) -> io::Result<bool> {
+        let (status, error) = run(&["print", &self.target(label)], COMMAND_LIMIT)?;
+        holds_of(status.code()).ok_or_else(|| failed("print", status, &error))
     }
 
     fn bootstrap(&mut self, plist: &Path) -> io::Result<()> {
         let plist = plist
             .to_str()
             .ok_or_else(|| io::Error::other(format!("{} is not text", plist.display())))?;
-        succeeded("bootstrap", run(&["bootstrap", &self.domain, plist])?)
+        succeeded(
+            "bootstrap",
+            run(&["bootstrap", &self.domain, plist], COMMAND_LIMIT)?,
+        )
     }
 
-    fn bootout(&mut self, label: &str) -> io::Result<()> {
-        succeeded("bootout", run(&["bootout", &self.target(label)])?)?;
+    fn bootout(&mut self, label: &Label) -> io::Result<()> {
+        succeeded(
+            "bootout",
+            run(&["bootout", &self.target(label)], BOOTOUT_LIMIT)?,
+        )?;
         let started = Instant::now();
         while self.holds(label)? {
             if started.elapsed() > BOOTOUT_LIMIT {
                 return Err(io::Error::other(format!(
-                    "launchd still holds {label} {} s after its bootout",
+                    "launchd still holds {} {} s after its bootout",
+                    label.as_str(),
                     BOOTOUT_LIMIT.as_secs()
                 )));
             }
@@ -71,40 +84,44 @@ impl Launchd for Launchctl {
         Ok(())
     }
 
-    fn kickstart(&mut self, label: &str) -> io::Result<()> {
-        succeeded("kickstart", run(&["kickstart", &self.target(label)])?)
+    fn kickstart(&mut self, label: &Label) -> io::Result<()> {
+        succeeded(
+            "kickstart",
+            run(&["kickstart", &self.target(label)], COMMAND_LIMIT)?,
+        )
     }
 }
 
-/// Runs `launchctl` with `arguments` for at most `COMMAND_LIMIT`, and gives its status and the
-/// start of its standard error.
-fn run(arguments: &[&str]) -> io::Result<(ExitStatus, String)> {
+/// Runs `launchctl` with `arguments` for at most `limit`, and gives its status and the
+/// start of its standard error, whose bytes that are not text read as replacement characters, so
+/// an unreadable message never hides the status.
+fn run(arguments: &[&str], limit: Duration) -> io::Result<(ExitStatus, String)> {
     let mut child = Command::new(LAUNCHCTL)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let status = run_wait(&mut child)?;
-    let mut error = String::new();
+    let status = run_wait(&mut child, limit)?;
+    let mut error = Vec::new();
     if let Some(stderr) = child.stderr.take() {
-        stderr.take(ERROR_BYTES_MAX).read_to_string(&mut error)?;
+        stderr.take(ERROR_BYTES_MAX).read_to_end(&mut error)?;
     }
-    Ok((status, error))
+    Ok((status, String::from_utf8_lossy(&error).into_owned()))
 }
 
-fn run_wait(child: &mut Child) -> io::Result<ExitStatus> {
+fn run_wait(child: &mut Child, limit: Duration) -> io::Result<ExitStatus> {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if started.elapsed() > COMMAND_LIMIT {
+        if started.elapsed() > limit {
             child.kill()?;
             child.wait()?;
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                format!("launchctl ran past {} s", COMMAND_LIMIT.as_secs()),
+                format!("launchctl ran past {} s", limit.as_secs()),
             ));
         }
         std::thread::sleep(WAIT_INTERVAL);

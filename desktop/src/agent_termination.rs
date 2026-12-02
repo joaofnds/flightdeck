@@ -5,6 +5,7 @@
 
 use std::ffi::{c_int, c_void};
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use core_foundation::base::TCFType;
@@ -35,15 +36,17 @@ struct Installed {
 
 impl Global for Installed {}
 
-/// The pipe's write end, which the handler writes to, or -1 while no `Termination` lives.
+/// The pipe's write end, which the handler writes to, or -1 while no `Termination` lives. One
+/// process has one SIGTERM handling, so at most one `Termination` lives at a time.
 static TERMINATION_WRITE: AtomicI32 = AtomicI32::new(-1);
 
 /// Calls `on_terminate` on the installing thread's run loop each time the process receives
-/// SIGTERM, until it is dropped, on that thread, when SIGTERM ends the process again.
+/// SIGTERM, until it is dropped, on that thread, when SIGTERM's earlier handling returns.
 pub struct Termination {
     descriptor: CFFileDescriptor,
     source: CFRunLoopSource,
-    write: c_int,
+    /// The end the handler writes to, held open until the drop, after the handler stopped.
+    _write: OwnedFd,
     /// SIGTERM's handling before, which the drop puts back.
     previous: Sigaction,
     /// What the read callback calls, which the descriptor's context points at. Boxed, so the
@@ -53,15 +56,7 @@ pub struct Termination {
 
 impl Termination {
     pub fn install(on_terminate: Box<dyn Fn()>) -> io::Result<Self> {
-        let mut ends = [0; 2];
-        // SAFETY: `ends` holds the two descriptors pipe writes.
-        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let [read, write] = ends;
-        for end in ends {
-            install_descriptor_flags(end)?;
-        }
+        let (read, write) = install_pipe()?;
         let on_terminate = Box::new(on_terminate);
         let context = CFFileDescriptorContext {
             version: 0,
@@ -72,33 +67,64 @@ impl Termination {
             release: None,
             copyDescription: None,
         };
-        let descriptor = CFFileDescriptor::new(read, true, install_read, Some(&context))
-            .ok_or_else(|| io::Error::other("CoreFoundation made no descriptor of the pipe"))?;
-        let source = descriptor
-            .to_run_loop_source(0)
-            .ok_or_else(|| io::Error::other("CoreFoundation made no run loop source"))?;
+        let descriptor =
+            CFFileDescriptor::new(read.as_raw_fd(), true, install_read, Some(&context))
+                .ok_or_else(|| io::Error::other("CoreFoundation made no descriptor of the pipe"))?;
+        // The descriptor owns the read end now, and closes it once invalidated.
+        std::mem::forget(read);
+        let Some(source) = descriptor.to_run_loop_source(0) else {
+            descriptor.invalidate();
+            return Err(io::Error::other("CoreFoundation made no run loop source"));
+        };
+        let claimed = TERMINATION_WRITE.compare_exchange(
+            -1,
+            write.as_raw_fd(),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+        assert!(claimed.is_ok(), "one SIGTERM handling has one Termination");
+        let previous = match install_handler(&Sigaction {
+            handler: Some(install_signalled),
+            mask: 0,
+            flags: libc::SA_RESTART,
+        }) {
+            Ok(previous) => previous,
+            Err(error) => {
+                TERMINATION_WRITE.store(-1, Ordering::SeqCst);
+                descriptor.invalidate();
+                return Err(error);
+            }
+        };
         // SAFETY: the common modes are a constant of CoreFoundation's.
         CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
         descriptor.enable_callbacks(kCFFileDescriptorReadCallBack);
-        TERMINATION_WRITE.store(write, Ordering::SeqCst);
-        let previous = install_handler(&Sigaction {
-            handler: Some(install_signalled),
-            sa_mask: 0,
-            sa_flags: libc::SA_RESTART,
-        })?;
         Ok(Self {
             descriptor,
             source,
-            write,
+            _write: write,
             previous,
             _on_terminate: on_terminate,
         })
     }
 }
 
-/// Makes `descriptor` non-blocking, so neither the handler nor the callback waits on the pipe,
-/// and closed in the programs the app starts.
-fn install_descriptor_flags(descriptor: c_int) -> io::Result<()> {
+/// A pipe whose ends neither block the handler nor the callback, and close in the programs the
+/// app starts.
+fn install_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` holds the two descriptors pipe writes.
+    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: pipe opened both, and nothing else owns them.
+    let [read, write] = ends.map(|end| unsafe { OwnedFd::from_raw_fd(end) });
+    for end in [&read, &write] {
+        install_pipe_flags(end.as_raw_fd())?;
+    }
+    Ok((read, write))
+}
+
+fn install_pipe_flags(descriptor: c_int) -> io::Result<()> {
     // SAFETY: fcntl reads and sets the flags of a descriptor this process holds.
     unsafe {
         let status = libc::fcntl(descriptor, libc::F_GETFL);
@@ -112,18 +138,18 @@ fn install_descriptor_flags(descriptor: c_int) -> io::Result<()> {
     Ok(())
 }
 
-/// `struct sigaction` of <sys/signal.h>, with the handler as the function it is, so no cast
-/// makes a number of it.
+/// `struct sigaction` of <sys/signal.h>, its handler the function it is, so no cast makes a
+/// number of it, and its fields named without the `sa_` they all share.
 #[repr(C)]
 struct Sigaction {
     handler: Option<extern "C" fn(c_int)>,
-    sa_mask: u32,
-    sa_flags: c_int,
+    mask: u32,
+    flags: c_int,
 }
 
 const _: () = assert!(std::mem::size_of::<Sigaction>() == 16);
-const _: () = assert!(std::mem::offset_of!(Sigaction, sa_mask) == 8);
-const _: () = assert!(std::mem::offset_of!(Sigaction, sa_flags) == 12);
+const _: () = assert!(std::mem::offset_of!(Sigaction, mask) == 8);
+const _: () = assert!(std::mem::offset_of!(Sigaction, flags) == 12);
 
 unsafe extern "C" {
     fn sigaction(signal: c_int, action: *const Sigaction, previous: *mut Sigaction) -> c_int;
@@ -173,14 +199,21 @@ extern "C" fn install_read(descriptor: CFFileDescriptorRef, _types: usize, info:
         // SAFETY: reads at most the buffer's length into it.
         let read = unsafe {
             libc::read(
-                std::os::fd::AsRawFd::as_raw_fd(&descriptor),
+                descriptor.as_raw_fd(),
                 bytes.as_mut_ptr().cast(),
                 bytes.len(),
             )
         };
-        if read <= 0 {
-            break;
+        if read > 0 {
+            continue;
         }
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::WouldBlock {
+                eprintln!("Flightdeck could not read its SIGTERM pipe: {error}");
+            }
+        }
+        break;
     }
     descriptor.enable_callbacks(kCFFileDescriptorReadCallBack);
     on_terminate();
@@ -200,14 +233,8 @@ impl Drop for Termination {
                 kCFRunLoopCommonModes,
             );
         }
-        // Invalidating closes the read end, which the descriptor owns.
+        // Invalidating closes the read end, which the descriptor owns. The write end closes as
+        // `_write` drops, after the handler stopped writing to it.
         self.descriptor.invalidate();
-        // SAFETY: the write end is this `Termination`'s own, and no handler writes to it now.
-        if unsafe { libc::close(self.write) } != 0 {
-            eprintln!(
-                "Flightdeck could not close its SIGTERM pipe: {}",
-                io::Error::last_os_error()
-            );
-        }
     }
 }

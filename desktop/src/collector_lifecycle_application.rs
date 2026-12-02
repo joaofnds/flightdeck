@@ -20,6 +20,10 @@ struct Collection {
     timer: Option<Timer>,
     /// Runs only while the worker owes an answer, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
+    /// In a test build, what ticks the recording while the agent shows no window, until the first
+    /// window's timer takes over.
+    #[cfg(debug_assertions)]
+    recording_ticks: Option<RecordingTicks>,
     /// Marks the View the store hands the page, and runs the page's tick to take it where no
     /// reading of its second is on its way, so a View reaches the charts as it arrives. The timer
     /// goes on ticking for the page's animation, its notices and the collector, and takes any
@@ -94,6 +98,8 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         session: session.into(),
         timer: None,
         quick_timer: None,
+        #[cfg(debug_assertions)]
+        recording_ticks: None,
         wake: None,
         worker_wake: None,
     });
@@ -106,6 +112,7 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         if let Some(timer) = collection.quick_timer.take() {
             timer.set_running(false);
         }
+        recording_ticks_end(collection);
         // Dropping the wakes takes their sources off the run loop, so no publication of the Store
         // or the worker ticks the page once the session is detached.
         drop(collection.wake.take());
@@ -118,17 +125,42 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
     .detach();
 }
 
-/// Ticks the recording every `TICK_INTERVAL`, 250 ms, while the app shows no window, as the
-/// agent does from its start at login, so collection runs whether or not the user has opened the
+/// What keeps the recording's ticks coming until it is dropped, such as a `Timer`.
+#[cfg(debug_assertions)]
+pub(super) type RecordingTicks = Box<dyn std::any::Any>;
+
+/// Ticks the recording at each tick `start` sends while the app shows no window, as the agent
+/// does from its start at login, so collection runs whether or not the user has opened the
 /// window. The first window's timer, which ticks the recording with its page, takes over from it.
 #[cfg(debug_assertions)]
-pub(super) fn start_recording_timer(cx: &mut App) -> Result<(), String> {
+pub(super) fn start_recording_timer(
+    cx: &mut App,
+    start: impl FnOnce(Box<dyn FnMut()>) -> Result<RecordingTicks, String>,
+) -> Result<(), String> {
     let application = cx.to_async();
-    let timer = Timer::start(move || {
+    let ticks = start(Box::new(move || {
         application.update(|cx| cx.global_mut::<Collection>().session.tick());
-    })?;
-    cx.global_mut::<Collection>().timer = Some(timer);
+    }))?;
+    cx.global_mut::<Collection>().recording_ticks = Some(ticks);
     Ok(())
+}
+
+/// Ends the hidden recording's ticks, whose work a window's timer or the quit takes over.
+#[cfg(debug_assertions)]
+fn recording_ticks_end(collection: &mut Collection) {
+    collection.recording_ticks = None;
+}
+
+/// Release builds have no agent, so their recording has no ticks of its own.
+#[cfg(not(debug_assertions))]
+fn recording_ticks_end(_collection: &mut Collection) {}
+
+/// The recording's ticks from a `Timer` every `TICK_INTERVAL`, 250 ms.
+#[cfg(debug_assertions)]
+pub(super) fn start_recording_timer_ticks(
+    tick: Box<dyn FnMut()>,
+) -> Result<RecordingTicks, String> {
+    Ok(Box::new(Timer::start(tick)?))
 }
 
 pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Result<(), String> {
@@ -175,6 +207,7 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     let collection = cx.global_mut::<Collection>();
     collection.timer = Some(timer);
     collection.quick_timer = Some(quick_timer);
+    recording_ticks_end(collection);
     collection.wake = Some(wake);
     collection.worker_wake = Some(worker_wake);
     // Every change that sends the worker a request notifies the page, so watching the page here

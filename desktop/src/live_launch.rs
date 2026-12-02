@@ -99,9 +99,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(debug_assertions)]
     match agent::launch(options)? {
-        agent::Window::None => return Ok(()),
-        agent::Window::Agent(label) => return agent::run(options, label),
-        agent::Window::Shown => {}
+        agent::Next::Exit => return Ok(()),
+        agent::Next::Agent(label) => return agent::run(options, label),
+        agent::Next::InPlace => {}
     }
     let control = control(options)?;
     let root = recording(options)?;

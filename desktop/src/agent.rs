@@ -1,14 +1,14 @@
 //! The app as a launch agent: launchd starts it at login and again after a crash, and the app
-//! keeps collection running. Any launch of the user's own window from the bundle registers the
-//! agent and hands over to it, so every running app is launchd's. See "Running from login as a
-//! launch agent" in docs/architecture.md.
+//! keeps collection running. Only test builds have it until the switch to the recording
+//! process's files. See "Running from login as a launch agent" in docs/architecture.md.
 
-use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+#[path = "agent_alert.rs"]
+pub mod alert;
 #[path = "agent_bundle.rs"]
 pub mod bundle;
 #[path = "agent_handover.rs"]
@@ -22,18 +22,17 @@ pub mod termination;
 #[path = "agent_tests.rs"]
 mod tests;
 
-/// The longest plist the app reads back to compare with the one it would write. Its own is
-/// under 2 KiB with a recording path at `PATH_MAX`, so a longer file is another's and is
-/// replaced.
-const PLIST_BYTES_MAX: u64 = 64 * 1024;
+use alert::Alerting;
+use bundle::Bundle;
+use handover::{Asking, Reply};
 
-/// The most bytes the user's account record takes, past which it is refused. macOS's own
-/// `sysconf(_SC_GETPW_R_SIZE_MAX)` answers 4,096.
-const ACCOUNT_BYTES_MAX: usize = 16 * 1024;
+/// The longest plist the app reads back to compare with the one it would write. Its own is
+/// under 3 KiB with every path at `PATH_MAX`, so a longer file is another's and is replaced.
+const PLIST_BYTES_MAX: u64 = 64 * 1024;
 
 /// What a launch asks of the agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
+pub enum Request {
     /// `--agent`: run as the agent launchd started.
     Run,
     /// `--agent-register`: make the app an agent and exit.
@@ -42,107 +41,89 @@ pub enum Mode {
     Unregister,
 }
 
-/// How a launch runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Launch {
-    /// As before there was an agent: a launch from outside a bundle, or of a window that is not
-    /// the user's own, such as one under the control socket or a timed one.
-    InPlace,
-    /// As the agent, with no window until the user asks for it.
-    Agent,
-    Register,
-    Unregister,
-    /// Register the agent, ask it to show its window and exit.
-    HandOver,
-}
+/// A label launchd knows a job by, which is a bundle's identifier: letters, digits, dots and
+/// hyphens, in parts no dot leaves empty, so it is also a file name and part of a launchd
+/// target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label(String);
 
-impl Launch {
-    /// The launch `mode` asks for, of a window that is the user's own where `personal`, from the
-    /// app's bundle where `bundled`.
-    pub fn of(mode: Option<Mode>, personal: bool, bundled: bool) -> Self {
-        match mode {
-            Some(Mode::Run) => Self::Agent,
-            Some(Mode::Register) => Self::Register,
-            Some(Mode::Unregister) => Self::Unregister,
-            None => {
-                if personal && bundled {
-                    Self::HandOver
-                } else {
-                    Self::InPlace
-                }
-            }
+impl Label {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let valid = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-';
+        let parts_valid = text
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(valid));
+        if !parts_valid {
+            return Err(format!(
+                "{text:?} is no bundle identifier to label an agent with"
+            ));
         }
+        Ok(Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
 /// launchd's jobs in the user's graphical session, as `launchctl` reaches them.
 pub trait Launchd {
     /// Whether launchd holds a job of `label`, running or not.
-    fn holds(&self, label: &str) -> io::Result<bool>;
-    /// Loads the plist at `plist`, whose `RunAtLoad` starts it.
+    fn holds(&self, label: &Label) -> io::Result<bool>;
+    /// Loads the plist at `plist`, whose `RunAtLoad` starts it. Fails where launchd holds a job
+    /// of its label already.
     fn bootstrap(&mut self, plist: &Path) -> io::Result<()>;
     /// Stops the job of `label` and unloads it, returning once launchd no longer holds it.
-    fn bootout(&mut self, label: &str) -> io::Result<()>;
+    fn bootout(&mut self, label: &Label) -> io::Result<()>;
     /// Starts the job of `label` where it is not running, and leaves a running one alone.
-    fn kickstart(&mut self, label: &str) -> io::Result<()>;
+    fn kickstart(&mut self, label: &Label) -> io::Result<()>;
 }
 
-/// The agent launchd keeps: its label, the program it runs and the environment it runs in.
+/// The agent launchd keeps: its label, the program it runs, the environment it runs in and the
+/// log its output goes to.
 #[derive(Debug)]
 pub struct Agent {
-    label: String,
+    label: Label,
     program: Vec<String>,
     environment: Vec<(String, String)>,
+    log: String,
 }
 
 impl Agent {
-    /// The agent labeled `label`, the bundle's identifier, that runs `executable` with
-    /// `--agent` on the recording `recording` names, if any, and with `environment`, the bundle's
-    /// `LSEnvironment`. A plist holds text, so a path that is not UTF-8 is refused.
-    pub fn new(
-        label: &str,
-        executable: &Path,
-        recording: Option<&Path>,
-        environment: Vec<(String, String)>,
-    ) -> Result<Self, String> {
-        let valid = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-';
-        if label.is_empty() || !label.bytes().all(valid) {
-            return Err(format!(
-                "{label:?} is no bundle identifier to label an agent with"
-            ));
-        }
-        let text = |path: &Path| {
-            path.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{} is not UTF-8 text", path.display()))
-        };
-        let mut program = vec![text(executable)?, "--agent".to_owned()];
+    /// The agent of `bundle`, which runs its executable with `--agent` on the recording
+    /// `recording` names, if any, and with the bundle's `LSEnvironment`, writing its output to
+    /// `<label>.log` in `logs`. A plist holds text that XML can carry, and launchd starts the
+    /// agent in `/`, so a path that is not absolute, or holds what is not text or is a control
+    /// character, is refused.
+    pub fn new(bundle: &Bundle, recording: Option<&Path>, logs: &Path) -> Result<Self, String> {
+        let mut program = vec![
+            plist_text_of_path(&bundle.executable)?,
+            "--agent".to_owned(),
+        ];
         if let Some(recording) = recording {
             program.extend([
                 "--recording".to_owned(),
-                text(recording)?,
+                plist_text_of_path(recording)?,
                 "--start-collector".to_owned(),
             ]);
         }
+        for (name, value) in &bundle.environment {
+            plist_text(name)?;
+            plist_text(value)?;
+        }
+        let log = logs.join(format!("{}.log", bundle.label.as_str()));
         Ok(Self {
-            label: label.to_owned(),
+            label: bundle.label.clone(),
             program,
-            environment,
+            environment: bundle.environment.clone(),
+            log: plist_text_of_path(&log)?,
         })
     }
 
-    pub fn label(&self) -> &str {
-        &self.label
-    }
-
-    /// The agent's plist in `directory`, which launchd reads at login from the user's
-    /// `~/Library/LaunchAgents`.
-    pub fn plist_path(&self, directory: &Path) -> PathBuf {
-        plist_path(&self.label, directory)
-    }
-
     /// The plist launchd runs the agent from. It restarts the agent after any exit but a clean
-    /// one, so a Quit stays a Quit, and loads it only in the user's graphical session.
+    /// one, so a Quit stays a Quit, and loads it only in the user's graphical session. A job's
+    /// end makes launchd kill what is left of its process group, which would cut short a helper
+    /// still sealing what it holds, so the agent ends its helpers itself.
     pub fn plist(&self) -> String {
         let mut plist = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -150,7 +131,7 @@ impl Agent {
              \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n",
         );
-        plist_string(&mut plist, 1, &self.label);
+        plist_string(&mut plist, 1, self.label.as_str());
         plist.push_str("\t<key>ProgramArguments</key>\n\t<array>\n");
         for argument in &self.program {
             plist_string(&mut plist, 2, argument);
@@ -166,10 +147,17 @@ impl Agent {
             }
             plist.push_str("\t</dict>\n");
         }
+        for key in ["StandardOutPath", "StandardErrorPath"] {
+            plist.push_str("\t<key>");
+            plist.push_str(key);
+            plist.push_str("</key>\n");
+            plist_string(&mut plist, 1, &self.log);
+        }
         plist.push_str(
             "\t<key>RunAtLoad</key>\n\t<true/>\n\
              \t<key>KeepAlive</key>\n\t<dict>\n\
              \t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\
+             \t<key>AbandonProcessGroup</key>\n\t<true/>\n\
              \t<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>\n\
              \t<key>ProcessType</key>\n\t<string>Interactive</string>\n\
              </dict>\n</plist>\n",
@@ -178,8 +166,27 @@ impl Agent {
     }
 }
 
-fn plist_path(label: &str, directory: &Path) -> PathBuf {
-    directory.join(format!("{label}.plist"))
+/// `path` as plist text, where it is absolute and its text is.
+fn plist_text_of_path(path: &Path) -> Result<String, String> {
+    if !path.is_absolute() {
+        return Err(format!("{} is no absolute path", path.display()));
+    }
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8 text", path.display()))?;
+    plist_text(text)?;
+    Ok(text.to_owned())
+}
+
+/// Refuses `text` where it holds a control character, which XML 1.0 forbids or rewrites, as it
+/// turns a carriage return into a line feed.
+fn plist_text(text: &str) -> Result<(), String> {
+    if text.chars().any(char::is_control) {
+        return Err(format!(
+            "{text:?} holds a control character, which a plist cannot carry"
+        ));
+    }
+    Ok(())
 }
 
 /// Appends `text` as a plist string indented by `depth` tabs.
@@ -205,64 +212,98 @@ fn plist_escaped(plist: &mut String, text: &str) {
     }
 }
 
-/// Makes `agent` the one launchd keeps, from its plist in `directory`, and starts it. The
-/// plist is written only where its text differs, and launchd reads a plist only at bootstrap,
-/// so a changed plist reloads the job, and an unchanged one is started where it is not running.
-pub fn register(agent: &Agent, directory: &Path, launchd: &mut impl Launchd) -> io::Result<()> {
-    let path = agent.plist_path(directory);
-    let changed = register_write(&path, &agent.plist())?;
-    if !launchd.holds(&agent.label)? {
-        return launchd.bootstrap(&path);
-    }
-    if changed {
-        launchd.bootout(&agent.label)?;
-        return launchd.bootstrap(&path);
-    }
-    launchd.kickstart(&agent.label)
+fn plist_path(label: &Label, directory: &Path) -> PathBuf {
+    directory.join(format!("{}.plist", label.as_str()))
 }
 
-/// Writes `text` at `path` where the file there holds other text, through a file beside it
-/// renamed over it, so launchd never reads half a plist. Returns whether it wrote.
-fn register_write(path: &Path, text: &str) -> io::Result<bool> {
-    match std::fs::File::open(path) {
-        Ok(file) => {
-            let mut held = String::new();
-            match file.take(PLIST_BYTES_MAX).read_to_string(&mut held) {
-                Ok(_length) => {
-                    if held == text {
-                        return Ok(false);
-                    }
-                }
-                // Bytes that are no text are no plist of the app's, so it writes its own.
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+/// Makes `agent` the one launchd keeps, from its plist in `directory`, and starts it.
+///
+/// launchd reads a plist only at bootstrap, so the plist on disk is what launchd runs only
+/// while the file never changes under a loaded job. The file is therefore written only while
+/// launchd holds no job of the label: a job whose plist differs is booted out first. A bootout
+/// that fails leaves the old plist, so the next registration sees the difference again, and a
+/// failure after the bootout leaves no job, which the next registration bootstraps. From any
+/// interruption, the next registration ends with launchd running `agent`.
+pub fn register(agent: &Agent, directory: &Path, launchd: &mut impl Launchd) -> io::Result<()> {
+    let path = plist_path(&agent.label, directory);
+    let wanted = agent.plist();
+    let held = launchd.holds(&agent.label)?;
+    let written = register_read(&path)?;
+    let current = written.as_deref() == Some(wanted.as_str());
+    if held && current {
+        return launchd.kickstart(&agent.label);
     }
+    if held {
+        launchd.bootout(&agent.label)?;
+    }
+    if !current {
+        register_write(&path, &wanted)?;
+    }
+    match launchd.bootstrap(&path) {
+        Ok(()) => Ok(()),
+        // A registration that ran beside this one loaded the same plist first.
+        Err(_) if launchd.holds(&agent.label)? && register_read(&path)? == Some(wanted) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The text of the plist at `path`, or `None` where there is none, or what is there is no plist
+/// of the app's: no text, or longer than any it writes.
+fn register_read(path: &Path) -> io::Result<Option<String>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(PLIST_BYTES_MAX + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).map_err(io::Error::other)? > PLIST_BYTES_MAX {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(bytes).ok())
+}
+
+/// Writes `text` at `path` through a file of this process's own beside it, created anew and
+/// never through a link, renamed over it and kept with a sync of the directory, so launchd never
+/// reads half a plist and a registration beside this one never writes into this one's file.
+fn register_write(path: &Path, text: &str) -> io::Result<()> {
     let Some(directory) = path.parent() else {
         unreachable!("a plist path is a file in the agents' directory");
     };
     std::fs::create_dir_all(directory)?;
     let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".new");
+    temporary.push(format!(".{}.new", std::process::id()));
     let temporary = PathBuf::from(temporary);
+    let written =
+        register_write_file(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
+    if let Err(error) = written {
+        if let Err(removal) = std::fs::remove_file(&temporary)
+            && removal.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "Flightdeck could not remove {}: {removal}",
+                temporary.display()
+            );
+        }
+        return Err(error);
+    }
+    std::fs::File::open(directory)?.sync_all()
+}
+
+fn register_write_file(path: &Path, text: &str) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
         .mode(0o644)
-        .open(&temporary)?;
+        .open(path)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, path)?;
-    Ok(true)
+    file.sync_all()
 }
 
 /// Stops and unloads the agent labeled `label` and deletes its plist from `directory`, where
 /// either is there, so an uninstall leaves nothing to start at login.
-pub fn unregister(label: &str, directory: &Path, launchd: &mut impl Launchd) -> io::Result<()> {
+pub fn unregister(label: &Label, directory: &Path, launchd: &mut impl Launchd) -> io::Result<()> {
     if launchd.holds(label)? {
         launchd.bootout(label)?;
     }
@@ -273,8 +314,211 @@ pub fn unregister(label: &str, directory: &Path, launchd: &mut impl Launchd) -> 
     }
 }
 
+/// How a launch runs, decided from what it asks of the agent, whether it asked for anything
+/// else at all, and the bundle it runs from.
+#[derive(Debug)]
+pub enum Launch {
+    /// As before there was an agent: a launch from outside a bundle, or one that asked for
+    /// something other than the user's own window, such as a recording, a page or a timed run.
+    InPlace,
+    /// As the agent launchd started, with no window until the user asks for it.
+    Agent(Label),
+    /// What a launch does with the agent before it exits or runs in place.
+    Act(Act),
+}
+
+/// What a launch does with the agent of its bundle.
+#[derive(Debug)]
+pub enum Act {
+    /// Registers the agent, on the recording named, if any.
+    Register(Bundle, Option<PathBuf>),
+    /// Undoes the agent.
+    Unregister(Bundle),
+    /// Brings up the agent and asks it to show its window.
+    HandOver(Bundle),
+}
+
+impl Launch {
+    /// The launch `request` asks for, of a launch that named no argument where `bare`, with
+    /// `recording` the recording it named, from `bundle` where the app runs from one.
+    pub fn of(
+        request: Option<Request>,
+        bare: bool,
+        recording: Option<&Path>,
+        bundle: Option<Bundle>,
+    ) -> Result<Self, String> {
+        let Some(request) = request else {
+            return Ok(match bundle {
+                Some(bundle) if bare => Self::Act(Act::HandOver(bundle)),
+                _ => Self::InPlace,
+            });
+        };
+        let Some(bundle) = bundle else {
+            return Err("Flightdeck's agent runs only from the app's bundle".to_owned());
+        };
+        Ok(match request {
+            Request::Run => Self::Agent(bundle.label),
+            Request::Register => Self::Act(Act::Register(bundle, recording.map(Path::to_owned))),
+            Request::Unregister => Self::Act(Act::Unregister(bundle)),
+        })
+    }
+}
+
+/// What this process runs once a launch acted on the agent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Run {
+    /// Nothing more: the launch registered, undid or handed over to the agent.
+    Nothing,
+    /// The window, in this process.
+    InPlace,
+}
+
+/// Where a launch reaches the agent: launchd, the user's agents' directory and logs, the
+/// handover and the alerts.
+pub struct Reach<'reach, L, A, F> {
+    pub launchd: &'reach mut L,
+    pub agents: &'reach Path,
+    pub logs: &'reach Path,
+    /// Starts asking the agent of a label to show its window.
+    pub asking: F,
+    pub alerting: &'reach mut A,
+}
+
+/// Carries out `act` through `reach`.
+pub fn act<L, A, K, F>(act: Act, reach: Reach<'_, L, A, F>) -> Result<Run, String>
+where
+    L: Launchd,
+    A: Alerting,
+    K: Asking,
+    F: FnOnce(&Label) -> K,
+{
+    match act {
+        Act::Register(bundle, recording) => {
+            let agent = Agent::new(&bundle, recording.as_deref(), reach.logs)?;
+            register(&agent, reach.agents, reach.launchd).map_err(|error| error.to_string())?;
+            Ok(Run::Nothing)
+        }
+        Act::Unregister(bundle) => {
+            unregister(&bundle.label, reach.agents, reach.launchd)
+                .map_err(|error| error.to_string())?;
+            Ok(Run::Nothing)
+        }
+        Act::HandOver(bundle) => act_hand_over(&bundle, reach),
+    }
+}
+
+/// Brings up the agent of `bundle` and asks it to show its window. The release's agent is
+/// registered at any open, so a first open after a drag install makes the app an agent with no
+/// installer. Another bundle's is only started where it was registered on request, so opening a
+/// build never leaves a job at login nobody asked for. Where the agent cannot be brought up, the
+/// launch runs in place with the reason on standard error, so the user still gets a window.
+fn act_hand_over<L, A, K, F>(bundle: &Bundle, reach: Reach<'_, L, A, F>) -> Result<Run, String>
+where
+    L: Launchd,
+    A: Alerting,
+    K: Asking,
+    F: FnOnce(&Label) -> K,
+{
+    let label = &bundle.label;
+    let mut asking = (reach.asking)(label);
+    let brought_up = if bundle.release {
+        Agent::new(bundle, None, reach.logs).and_then(|agent| {
+            register(&agent, reach.agents, reach.launchd)
+                .map(|()| true)
+                .map_err(|error| error.to_string())
+        })
+    } else {
+        match reach.launchd.holds(label) {
+            Ok(true) => reach.launchd.kickstart(label).map(|()| true),
+            Ok(false) => Ok(false),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| error.to_string())
+    };
+    match brought_up {
+        Ok(true) => {}
+        Ok(false) => return Ok(Run::InPlace),
+        Err(error) => {
+            eprintln!(
+                "Flightdeck runs without its agent {}: {error}",
+                label.as_str()
+            );
+            return Ok(Run::InPlace);
+        }
+    }
+    match handover::hand_over(&mut asking) {
+        Some(Reply::Shown) => Ok(Run::Nothing),
+        // The agent showed the user why itself.
+        Some(Reply::Failed) => Err(format!(
+            "Flightdeck's agent {} could not show its window",
+            label.as_str()
+        )),
+        None => {
+            let message = format!(
+                "Its agent did not answer within {} s. What the agent wrote is in {}.",
+                handover::HANDOVER_LIMIT.as_secs(),
+                reach.logs.join(format!("{}.log", label.as_str())).display()
+            );
+            if let Err(error) = reach.alerting.notice("Flightdeck could not open", &message) {
+                eprintln!("Flightdeck could not show its alert: {error}");
+            }
+            Err(message)
+        }
+    }
+}
+
+/// What the agent does when it cannot start: it shows the user why, and quits, which launchd
+/// leaves stopped, or, where the user asks to try again, fails, which launchd follows with a
+/// start once its throttle has passed. So a failing start never loops unseen.
+pub fn start_failed(error: &str, alerting: &mut impl Alerting) -> Result<(), String> {
+    let tried = alerting.alert("Flightdeck could not start", error, "Quit", "Try Again");
+    match tried {
+        Ok(alert::Choice::Default) => Ok(()),
+        Ok(alert::Choice::Alternate) => Err(error.to_owned()),
+        Err(alerted) => Err(format!("{error}, and its alert failed: {alerted}")),
+    }
+}
+
+/// The most of its log the agent keeps from earlier runs. launchd opens the log to append, so
+/// the agent empties it at its start once it has grown past this, which bounds it whatever the
+/// number of starts.
+pub const LOG_BYTES_MAX: u64 = 1024 * 1024;
+
+/// Empties the agent's standard output and error where launchd opened them on a log file longer
+/// than `LOG_BYTES_MAX`.
+pub fn log_bound() -> io::Result<()> {
+    log_bound_descriptor(libc::STDOUT_FILENO)?;
+    log_bound_descriptor(libc::STDERR_FILENO)
+}
+
+/// Empties the file `descriptor` opens where it is a regular file longer than `LOG_BYTES_MAX`.
+fn log_bound_descriptor(descriptor: std::ffi::c_int) -> io::Result<()> {
+    // SAFETY: fstat writes the whole record for a descriptor this process holds.
+    let status = unsafe {
+        let mut status: libc::stat = std::mem::zeroed();
+        if libc::fstat(descriptor, &raw mut status) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        status
+    };
+    let regular = status.st_mode & libc::S_IFMT == libc::S_IFREG;
+    let length = u64::try_from(status.st_size).map_err(io::Error::other)?;
+    if regular && length > LOG_BYTES_MAX {
+        // SAFETY: ftruncate changes only the length of the file the descriptor opens.
+        if unsafe { libc::ftruncate(descriptor, 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The most bytes the user's account record takes, past which it is refused. macOS's own
+/// `sysconf(_SC_GETPW_R_SIZE_MAX)` answers 4,096.
+const ACCOUNT_BYTES_MAX: usize = 16 * 1024;
+
 /// The home folder of the user this process runs as, from the account record, which is where
-/// launchd reads the user's agents whatever `HOME` says.
+/// launchd reads the user's agents whatever `HOME` says, as in the sandbox Homebrew runs a
+/// cask's steps in.
 pub fn account_home() -> Result<PathBuf, String> {
     let mut buffer = vec![0_u8; ACCOUNT_BYTES_MAX];
     // SAFETY: getpwuid_r writes the record into `entry` and its strings into `buffer`, both
@@ -301,6 +545,6 @@ pub fn account_home() -> Result<PathBuf, String> {
         return Err("Flightdeck finds no account for the user it runs as".to_owned());
     }
     // SAFETY: a found record's home is a C string in `buffer`, which lives across the copy.
-    let home = unsafe { CStr::from_ptr(entry.pw_dir) };
+    let home = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes())))
 }

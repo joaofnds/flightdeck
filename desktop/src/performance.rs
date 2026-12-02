@@ -48,7 +48,11 @@ pub struct Options {
     pub control: Option<std::path::PathBuf>,
     /// In a test build, what the launch asks of the app's launch agent, if anything.
     #[cfg(debug_assertions)]
-    pub agent: Option<crate::agent::Mode>,
+    pub agent: Option<crate::agent::Request>,
+    /// In a test build, whether the launch named no argument, as an open from Finder or the Dock
+    /// does, so it asks for the user's own window and nothing else.
+    #[cfg(debug_assertions)]
+    pub bare: bool,
     mode: RunMode,
 }
 
@@ -106,6 +110,8 @@ impl Options {
             control: None,
             #[cfg(debug_assertions)]
             agent: None,
+            #[cfg(debug_assertions)]
+            bare: arguments.is_empty(),
             mode: RunMode::Interactive,
         };
         if arguments.len() > 20 {
@@ -118,52 +124,37 @@ impl Options {
             }
             position = options.parse_argument(arguments, position)?;
         }
+        #[cfg(debug_assertions)]
+        options.validate_agent(arguments.len())?;
         options.validate_replay()?;
         options.validate_seconds()?;
         #[cfg(feature = "automation")]
         options.source.validate_attach()?;
         #[cfg(debug_assertions)]
         options.validate_files()?;
-        #[cfg(debug_assertions)]
-        options.validate_agent(arguments.len())?;
         Ok(options)
     }
 
+    /// The agent runs the user's own window and nothing else, so `--agent` and
+    /// `--agent-register` take nothing but a recording the agent records in place of the user's
+    /// own, and `--agent-unregister` takes nothing, since the label alone names what it undoes.
     #[cfg(debug_assertions)]
-    /// The agent runs the user's own window and nothing else, and is registered for that window
-    /// alone, so `--agent` and `--agent-register` take only the recording the agent keeps, and
-    /// `--agent-unregister` takes nothing, since the label alone names what it undoes.
-    fn validate_agent(&self, argument_count: usize) -> Result<(), String> {
-        let Some(mode) = self.agent else {
+    fn validate_agent(&self, argument_count: usize) -> Result<(), &'static str> {
+        let Some(request) = self.agent else {
             return Ok(());
         };
-        if mode == crate::agent::Mode::Unregister {
-            if argument_count != 1 {
-                return Err("--agent-unregister takes no other argument".to_owned());
-            }
+        if argument_count == 1 {
             return Ok(());
         }
-        let window_options = self.named_page.is_some()
-            || self.named_minutes.is_some()
-            || self.scrub
-            || self.hardware
-            || self.seconds.is_some()
-            || self.replay.is_some()
-            || self.control.is_some()
-            || self.mode != RunMode::Interactive
-            || self.source.reference
-            || self.source.probe != ProbeMode::None;
-        #[cfg(debug_assertions)]
-        let window_options = window_options || self.source.files.is_some();
-        if window_options {
-            return Err("--agent and --agent-register take only --recording and \
-                        --start-collector"
-                .to_owned());
+        let recorded =
+            argument_count == 4 && self.source.recording.is_some() && self.source.start_collector;
+        if request != crate::agent::Request::Unregister && recorded {
+            return Ok(());
         }
-        if self.source.recording.is_some() && !self.source.start_collector {
-            return Err("an agent records the recording it names, with --start-collector".into());
-        }
-        Ok(())
+        Err(
+            "--agent and --agent-register take nothing but --recording PATH --start-collector, \
+             and --agent-unregister nothing",
+        )
     }
 
     pub fn check(&self) -> bool {
@@ -331,11 +322,11 @@ impl Options {
                 position += 1;
             }
             #[cfg(debug_assertions)]
-            "--agent" => self.parse_agent(crate::agent::Mode::Run)?,
+            "--agent" => self.parse_agent(crate::agent::Request::Run)?,
             #[cfg(debug_assertions)]
-            "--agent-register" => self.parse_agent(crate::agent::Mode::Register)?,
+            "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
             #[cfg(debug_assertions)]
-            "--agent-unregister" => self.parse_agent(crate::agent::Mode::Unregister)?,
+            "--agent-unregister" => self.parse_agent(crate::agent::Request::Unregister)?,
             "--help" => parse_argument_help(),
             _ => return self.source.parse_argument(flag, arguments, position),
         }
@@ -343,11 +334,11 @@ impl Options {
     }
 
     #[cfg(debug_assertions)]
-    fn parse_agent(&mut self, mode: crate::agent::Mode) -> Result<(), &'static str> {
+    fn parse_agent(&mut self, request: crate::agent::Request) -> Result<(), &'static str> {
         if self.agent.is_some() {
             return Err("--agent, --agent-register and --agent-unregister are given alone");
         }
-        self.agent = Some(mode);
+        self.agent = Some(request);
         Ok(())
     }
 
@@ -596,13 +587,13 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn an_agent_takes_the_recording_it_keeps() {
-        // Goal: launchd starts the agent on the recording its plist names.
+        // Goal: launchd starts a test build's agent on the recording its plist names.
         // Method: parse the agent's arguments with a recording it records.
         let arguments = ["--agent", "--recording", "/scratch/r", "--start-collector"];
 
         let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
 
-        assert_eq!(options.agent, Some(crate::agent::Mode::Run));
+        assert_eq!(options.agent, Some(crate::agent::Request::Run));
         assert_eq!(
             options.source.recording,
             Some(std::path::PathBuf::from("/scratch/r"))
@@ -611,27 +602,73 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn an_agent_is_refused_every_option_of_a_window_it_does_not_keep() {
-        // Goal: the agent runs the user's own window only, so an option that makes another
-        // window, or reads a recording it does not record, is refused rather than registered.
-        // Method: parse the agent's flags beside each such option.
-        let launches: [&[&str]; 5] = [
-            &["--agent", "--seconds", "5"],
-            &["--agent-register", "--page", "cpu"],
-            &["--agent", "--recording", "/scratch/r"],
-            &["--agent-unregister", "--start-collector"],
-            &["--agent", "--agent-register"],
-        ];
+    fn a_launch_that_names_no_argument_is_bare() {
+        // Goal: an open from Finder, which names no argument, is told from one that asks for
+        // something, which runs in place.
+        // Method: parse no arguments, then one.
+        let bare = Options::parse_arguments(&[]).unwrap();
+        let named = Options::parse_arguments(&["--page".to_owned(), "cpu".to_owned()]).unwrap();
 
-        let refused = launches.map(|arguments| {
-            let arguments: Vec<_> = arguments
-                .iter()
-                .map(|&argument| argument.to_owned())
-                .collect();
-            Options::parse_arguments(&arguments).is_err()
-        });
+        assert!(bare.bare);
+        assert!(!named.bare);
+    }
 
-        assert_eq!(refused, [true; 5]);
+    macro_rules! agent_refused_with {
+        ($($name:ident: $flags:expr;)*) => {$(
+            #[cfg(debug_assertions)]
+            #[test]
+            fn $name() {
+                // Goal: the agent runs the user's own window only, so an option that makes another
+                // window is refused rather than registered and then dropped.
+                // Method: parse the agent's flag beside the option.
+                let arguments: Vec<String> = $flags.iter().map(|flag| flag.to_string()).collect();
+
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some(
+                        "--agent and --agent-register take nothing but --recording PATH \
+                         --start-collector, and --agent-unregister nothing"
+                            .to_owned()
+                    )
+                );
+            }
+        )*};
+    }
+
+    agent_refused_with! {
+        an_agent_with_a_page_is_refused: ["--agent-register", "--page", "cpu"];
+        an_agent_with_minutes_is_refused: ["--agent", "--minutes", "15"];
+        an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
+        an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
+        an_agent_with_a_replay_is_refused: ["--agent-register", "--replay", "/scratch/a.json"];
+        an_agent_with_a_check_is_refused: ["--agent", "--check"];
+        an_agent_with_a_reference_is_refused: ["--agent", "--reference"];
+        an_agent_with_a_probe_is_refused: ["--agent", "--live-check", "--seconds", "5"];
+        an_agent_with_files_is_refused:
+            ["--agent", "--files", "/scratch/f", "--recording", "/scratch/r"];
+        an_agent_reading_a_recording_it_does_not_record_is_refused:
+            ["--agent", "--recording", "/scratch/r"];
+        an_agent_with_a_collector_and_no_recording_is_refused:
+            ["--agent-register", "--start-collector"];
+        an_unregistering_with_a_recording_is_refused:
+            ["--agent-unregister", "--recording", "/scratch/r", "--start-collector"];
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn two_agent_requests_are_refused() {
+        // Goal: a launch asks one thing of the agent.
+        // Method: parse two of its flags.
+        let arguments = ["--agent", "--agent-register"].map(str::to_owned);
+
+        let parsed = Options::parse_arguments(&arguments);
+
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some("--agent, --agent-register and --agent-unregister are given alone".to_owned())
+        );
     }
 
     #[cfg(debug_assertions)]

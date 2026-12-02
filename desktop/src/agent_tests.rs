@@ -1,54 +1,119 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::{Agent, Launch, Launchd, register, unregister};
+use core_foundation::array::CFArray;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::data::CFData;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::propertylist::{CFPropertyList, create_with_data};
+use core_foundation::string::CFString;
 
-/// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap,
-/// answering as `launchctl` does: a bootstrap of a job it holds fails, and so do a bootout and
-/// a kickstart of one it does not hold.
+use super::alert::{Alerting, Choice};
+use super::bundle::Bundle;
+use super::handover::{Asking, Reply};
+use super::{
+    Act, Agent, LOG_BYTES_MAX, Label, Launch, Launchd, Reach, Request, Run, act, register,
+    start_failed, unregister,
+};
+
+/// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap and
+/// whether it runs, answering as `launchctl` does: a bootstrap of a job it holds fails, and so do
+/// a bootout and a kickstart of one it does not hold. Seeds make it fail as launchd can.
 #[derive(Default)]
 struct FakeLaunchd {
     jobs: BTreeMap<String, Job>,
+    /// Bootouts still to fail, as one past its limit does.
+    bootouts_failing: u32,
+    /// Whether the user's graphical session is missing, as over SSH, where every call fails.
+    sessionless: bool,
+    /// Whether another registration loads the same plist just before this one's bootstrap.
+    raced: bool,
+    /// How many times each label's plist was loaded, across its bootouts.
+    loads: BTreeMap<String, u32>,
 }
 
 struct Job {
     plist: String,
-    starts: u32,
+    running: bool,
 }
 
-impl Launchd for FakeLaunchd {
-    fn holds(&self, label: &str) -> io::Result<bool> {
-        Ok(self.jobs.contains_key(label))
+impl FakeLaunchd {
+    fn fail_next_bootout(&mut self) {
+        self.bootouts_failing += 1;
     }
 
-    fn bootstrap(&mut self, plist: &Path) -> io::Result<()> {
+    /// A Quit, which leaves the job loaded and stopped.
+    fn quit(&mut self, label: &str) {
+        self.jobs.get_mut(label).unwrap().running = false;
+    }
+
+    fn job(&self, label: &str) -> &Job {
+        &self.jobs[label]
+    }
+
+    fn session(&self) -> io::Result<()> {
+        if self.sessionless {
+            return Err(io::Error::other("Could not find domain for user gui: 501"));
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, plist: &Path) -> io::Result<()> {
         let text = std::fs::read_to_string(plist)?;
         let label = plist.file_stem().unwrap().to_str().unwrap().to_owned();
-        if self.jobs.contains_key(&label) {
-            return Err(io::Error::other("Bootstrap failed: 5: Input/output error"));
-        }
+        *self.loads.entry(label.clone()).or_default() += 1;
         self.jobs.insert(
             label,
             Job {
                 plist: text,
-                starts: 1,
+                running: true,
             },
         );
         Ok(())
     }
+}
 
-    fn bootout(&mut self, label: &str) -> io::Result<()> {
-        match self.jobs.remove(label) {
+impl Launchd for FakeLaunchd {
+    fn holds(&self, label: &Label) -> io::Result<bool> {
+        self.session()?;
+        Ok(self.jobs.contains_key(label.as_str()))
+    }
+
+    fn bootstrap(&mut self, plist: &Path) -> io::Result<()> {
+        self.session()?;
+        if self.raced {
+            self.raced = false;
+            self.load(plist)?;
+        }
+        let label = plist.file_stem().unwrap().to_str().unwrap();
+        if self.jobs.contains_key(label) {
+            return Err(io::Error::other("Bootstrap failed: 5: Input/output error"));
+        }
+        self.load(plist)
+    }
+
+    fn bootout(&mut self, label: &Label) -> io::Result<()> {
+        self.session()?;
+        if self.bootouts_failing > 0 {
+            self.bootouts_failing -= 1;
+            return Err(io::Error::other(
+                "launchd still holds the job 25 s after its bootout",
+            ));
+        }
+        match self.jobs.remove(label.as_str()) {
             Some(_) => Ok(()),
             None => Err(io::Error::other("Boot-out failed: 3: No such process")),
         }
     }
 
-    fn kickstart(&mut self, label: &str) -> io::Result<()> {
-        match self.jobs.get_mut(label) {
+    fn kickstart(&mut self, label: &Label) -> io::Result<()> {
+        self.session()?;
+        match self.jobs.get_mut(label.as_str()) {
             Some(job) => {
-                job.starts += 1;
+                job.running = true;
                 Ok(())
             }
             None => Err(io::Error::other("Could not find service")),
@@ -56,240 +121,715 @@ impl Launchd for FakeLaunchd {
     }
 }
 
-/// A directory of launch agents of its own, removed with the test.
-struct Directory(PathBuf);
+/// An agent that replies to the request it hears as its `replying_at`th, or never, each wait
+/// taking its whole limit.
+struct FakeAgent {
+    asks: u32,
+    replying_at: Option<(u32, Reply)>,
+}
 
-impl Directory {
+impl Asking for FakeAgent {
+    fn ask(&mut self) {
+        self.asks += 1;
+    }
+
+    fn reply_within(&mut self, _limit: Duration) -> Option<Reply> {
+        self.replying_at
+            .and_then(|(ask, reply)| (self.asks >= ask).then_some(reply))
+    }
+
+    fn waited(&self) -> Duration {
+        super::handover::ASK_INTERVAL.saturating_mul(self.asks)
+    }
+}
+
+/// The alerts shown, and the choice the user makes at each that waits.
+struct FakeAlerting {
+    shown: Vec<String>,
+    choosing: io::Result<Choice>,
+}
+
+impl FakeAlerting {
+    fn choosing(choice: Choice) -> Self {
+        Self {
+            shown: Vec::new(),
+            choosing: Ok(choice),
+        }
+    }
+}
+
+impl Alerting for FakeAlerting {
+    fn alert(&mut self, header: &str, message: &str, _: &str, _: &str) -> io::Result<Choice> {
+        self.shown.push(format!("{header}: {message}"));
+        match &self.choosing {
+            Ok(choice) => Ok(*choice),
+            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+        }
+    }
+
+    fn notice(&mut self, header: &str, message: &str) -> io::Result<()> {
+        self.shown.push(format!("{header}: {message}"));
+        Ok(())
+    }
+}
+
+/// A home folder of its own, with the agents' directory and the logs in it, removed with the
+/// test.
+struct Home(PathBuf);
+
+impl Home {
     fn new(name: &str) -> Self {
         let path =
             std::env::temp_dir().join(format!("flightdeck-agent-{name}-{}", std::process::id()));
         if path.exists() {
             std::fs::remove_dir_all(&path).unwrap();
         }
-        Self(path.join("LaunchAgents"))
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn agents(&self) -> PathBuf {
+        self.0.join("LaunchAgents")
+    }
+
+    fn logs(&self) -> PathBuf {
+        self.0.join("Logs")
     }
 
     fn plist(&self) -> PathBuf {
-        self.0.join("dev.example.app.plist")
+        self.agents().join(format!("{LABEL}.plist"))
     }
 }
 
-impl Drop for Directory {
+impl Drop for Home {
     fn drop(&mut self) {
-        let parent = self.0.parent().unwrap();
-        if let Err(error) = std::fs::remove_dir_all(parent) {
-            assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-        }
+        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
-const DOCTYPE: &str = "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
-                       \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">";
+const LABEL: &str = "dev.example.app";
+const EXECUTABLE: &str = "/Applications/Example.app/Contents/MacOS/example";
 
-fn agent(recording: Option<&Path>) -> Agent {
-    Agent::new(
-        "dev.example.app",
-        Path::new("/Applications/Example.app/Contents/MacOS/example"),
-        recording,
-        vec![("THREADS".to_owned(), "6".to_owned())],
-    )
-    .unwrap()
+fn label() -> Label {
+    Label::parse(LABEL).unwrap()
+}
+
+fn bundle(release: bool) -> Bundle {
+    Bundle {
+        label: label(),
+        release,
+        executable: PathBuf::from(EXECUTABLE),
+        environment: vec![("THREADS".to_owned(), "6".to_owned())],
+    }
+}
+
+fn agent(home: &Home, recording: Option<&Path>) -> Agent {
+    Agent::new(&bundle(false), recording, &home.logs()).unwrap()
+}
+
+/// The plist `text` as CoreFoundation's own parser reads it.
+fn parsed(text: &str) -> CFDictionary<CFString, CFType> {
+    let (reference, _format) = create_with_data(CFData::from_buffer(text.as_bytes()), 0).unwrap();
+    // SAFETY: the parse created the list, which this takes over.
+    let list = unsafe { CFPropertyList::wrap_under_create_rule(reference) };
+    let dictionary = list.downcast_into::<CFDictionary>().unwrap();
+    // SAFETY: a plist's top dictionary holds strings as keys.
+    unsafe { CFDictionary::wrap_under_get_rule(dictionary.as_concrete_TypeRef()) }
+}
+
+fn parsed_text(plist: &CFDictionary<CFString, CFType>, key: &'static str) -> String {
+    plist
+        .find(CFString::from_static_string(key))
+        .unwrap()
+        .downcast::<CFString>()
+        .unwrap()
+        .to_string()
+}
+
+fn parsed_texts(plist: &CFDictionary<CFString, CFType>, key: &'static str) -> Vec<String> {
+    let array = plist
+        .find(CFString::from_static_string(key))
+        .unwrap()
+        .downcast::<CFArray>()
+        .unwrap();
+    array
+        .iter()
+        // SAFETY: the array holds its items while it lives, which the get rule's retain outlives.
+        .map(|item| unsafe { CFType::wrap_under_get_rule(*item) })
+        .map(|item| item.downcast::<CFString>().unwrap().to_string())
+        .collect()
+}
+
+fn parsed_true(plist: &CFDictionary<CFString, CFType>, key: &'static str) -> bool {
+    plist
+        .find(CFString::from_static_string(key))
+        .unwrap()
+        .downcast::<CFBoolean>()
+        .unwrap()
+        .into()
 }
 
 #[test]
-fn the_plist_starts_the_bundle_s_executable_as_the_agent_at_login_and_after_a_crash() {
-    // Goal: the plist names the executable by its absolute path with `--agent`, carries the
-    // bundle's environment, starts at load and again after an exit other than a clean one, in
-    // the user's graphical session.
-    // Method: compose the plist of an agent with no recording of its own.
-    let agent = agent(None);
+fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_login_and_after_a_crash() {
+    // Goal: launchd starts the agent at login, again after a crash but not after a Quit, in the
+    // user's session, with the bundle's environment, its output in its log, and its helpers left
+    // to end themselves.
+    // Method: read the agent's plist back through CoreFoundation's parser.
+    let home = Home::new("plist");
 
-    let plist = agent.plist();
+    let plist = parsed(&agent(&home, None).plist());
 
+    assert_eq!(parsed_text(&plist, "Label"), LABEL);
     assert_eq!(
-        plist,
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-{DOCTYPE}
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>dev.example.app</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>/Applications/Example.app/Contents/MacOS/example</string>
-		<string>--agent</string>
-	</array>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>THREADS</key>
-		<string>6</string>
-	</dict>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>LimitLoadToSessionType</key>
-	<string>Aqua</string>
-	<key>ProcessType</key>
-	<string>Interactive</string>
-</dict>
-</plist>
-"#
-        )
+        parsed_texts(&plist, "ProgramArguments"),
+        [EXECUTABLE, "--agent"]
+    );
+    assert!(parsed_true(&plist, "RunAtLoad"));
+    assert!(parsed_true(&plist, "AbandonProcessGroup"));
+    let keep_alive = plist
+        .find(CFString::from_static_string("KeepAlive"))
+        .unwrap()
+        .downcast::<CFDictionary>()
+        .unwrap();
+    // SAFETY: KeepAlive's dictionary holds strings as keys.
+    let keep_alive: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_get_rule(keep_alive.as_concrete_TypeRef()) };
+    assert!(!parsed_true(&keep_alive, "SuccessfulExit"));
+    assert_eq!(parsed_text(&plist, "LimitLoadToSessionType"), "Aqua");
+    assert_eq!(parsed_text(&plist, "ProcessType"), "Interactive");
+    let log = home.logs().join("dev.example.app.log");
+    assert_eq!(
+        parsed_text(&plist, "StandardErrorPath"),
+        log.to_str().unwrap()
     );
 }
 
 #[test]
-fn the_plist_names_the_recording_the_opening_launch_named_and_escapes_its_text() {
-    // Goal: an agent registered by a launch that named its recording records that recording,
-    // and text with XML's own characters stays the text it was.
-    // Method: compose the plist of an agent whose recording path holds `&` and `<`.
-    let agent = agent(Some(Path::new("/scratch/a&b<c")));
+fn a_recording_and_text_xml_gives_a_meaning_come_back_as_they_were() {
+    // Goal: launchd runs the agent on exactly the recording and paths it was given.
+    // Method: register a recording whose path holds XML's special characters, and parse the
+    // plist back.
+    let home = Home::new("escaped");
+    let recording = Path::new("/scratch/a & <b> \"c\".recording");
 
-    let plist = agent.plist();
-
-    assert!(plist.contains(
-        "\t\t<string>--agent</string>\n\
-         \t\t<string>--recording</string>\n\
-         \t\t<string>/scratch/a&amp;b&lt;c</string>\n\
-         \t\t<string>--start-collector</string>\n\
-         \t</array>"
-    ));
-}
-
-#[test]
-fn a_label_that_is_no_bundle_identifier_is_refused() {
-    // Goal: the label names a file and a launchd service, so it holds only what a bundle
-    // identifier may.
-    // Method: make agents labeled with a slash, with nothing and with a space.
-    let executable = Path::new("/Applications/Example.app/Contents/MacOS/example");
-
-    let refused = ["dev/example", "", "dev example"]
-        .map(|label| Agent::new(label, executable, None, Vec::new()).is_err());
-
-    assert_eq!(refused, [true, true, true]);
-}
-
-#[test]
-fn registering_where_launchd_holds_no_agent_writes_the_plist_and_bootstraps_it() {
-    // Goal: a first open makes the app an agent with no installer.
-    // Method: register into an empty directory with a launchd that holds nothing.
-    let directory = Directory::new("first");
-    let mut launchd = FakeLaunchd::default();
-
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
-
-    let written = std::fs::read_to_string(directory.plist()).unwrap();
-    assert_eq!(written, agent(None).plist());
-    assert_eq!(launchd.jobs["dev.example.app"].plist, written);
-}
-
-#[test]
-fn registering_an_agent_launchd_holds_unchanged_starts_it_and_leaves_its_plist() {
-    // Goal: an open after a Quit starts the agent again without reloading it.
-    // Method: register twice; the second finds the job and the plist as the first left them.
-    let directory = Directory::new("again");
-    let mut launchd = FakeLaunchd::default();
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
-    let modified = std::fs::metadata(directory.plist())
-        .unwrap()
-        .modified()
-        .unwrap();
-
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
-
-    assert_eq!(launchd.jobs["dev.example.app"].starts, 2);
-    let after = std::fs::metadata(directory.plist())
-        .unwrap()
-        .modified()
-        .unwrap();
-    assert_eq!(after, modified);
-}
-
-#[test]
-fn registering_a_changed_agent_reloads_it_from_its_new_plist() {
-    // Goal: launchd reads a plist only at bootstrap, so a moved app or another recording
-    // takes effect only through a bootout and a bootstrap.
-    // Method: register an agent, then one that names a recording.
-    let directory = Directory::new("changed");
-    let mut launchd = FakeLaunchd::default();
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
-    let changed = agent(Some(Path::new("/scratch/recording")));
-
-    register(&changed, &directory.0, &mut launchd).unwrap();
-
-    assert_eq!(launchd.jobs["dev.example.app"].plist, changed.plist());
-    assert_eq!(launchd.jobs["dev.example.app"].starts, 1);
-}
-
-#[test]
-fn registering_where_launchd_holds_the_agent_but_its_plist_is_gone_writes_it_again() {
-    // Goal: a plist deleted under a loaded job comes back, so the agent still starts at login.
-    // Method: register, delete the plist, register again.
-    let directory = Directory::new("deleted");
-    let mut launchd = FakeLaunchd::default();
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
-    std::fs::remove_file(directory.plist()).unwrap();
-
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
+    let plist = parsed(&agent(&home, Some(recording)).plist());
 
     assert_eq!(
-        std::fs::read_to_string(directory.plist()).unwrap(),
-        agent(None).plist()
+        parsed_texts(&plist, "ProgramArguments"),
+        [
+            EXECUTABLE,
+            "--agent",
+            "--recording",
+            "/scratch/a & <b> \"c\".recording",
+            "--start-collector"
+        ]
     );
-    assert_eq!(launchd.jobs["dev.example.app"].plist, agent(None).plist());
+}
+
+macro_rules! refused_by_the_plist {
+    ($($name:ident: $recording:expr, $environment:expr, $message:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a plist holds what launchd reads back unchanged, an absolute path from `/`,
+            // so an agent that cannot be written so is refused rather than run elsewhere.
+            // Method: make an agent of a bundle with the value.
+            let home = Home::new(stringify!($name));
+            let mut bundle = bundle(false);
+            bundle.environment = $environment;
+
+            let made = Agent::new(&bundle, Some(Path::new($recording)), &home.logs());
+
+            assert_eq!(made.err(), Some($message.to_owned()));
+        }
+    )*};
+}
+
+refused_by_the_plist! {
+    a_relative_recording_is_refused: "scratch/r", Vec::new(),
+        "scratch/r is no absolute path";
+    a_recording_with_a_carriage_return_is_refused: "/scratch/r\r", Vec::new(),
+        "\"/scratch/r\\r\" holds a control character, which a plist cannot carry";
+    an_environment_value_with_a_control_character_is_refused: "/scratch/r",
+        vec![("THREADS".to_owned(), "6\u{1b}".to_owned())],
+        "\"6\\u{1b}\" holds a control character, which a plist cannot carry";
+}
+
+macro_rules! labels {
+    ($($name:ident: $text:expr, $valid:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a label is a bundle identifier, which is also a file name and part of a
+            // launchd target, so one that could name another path or target is refused.
+            // Method: parse the text as a label.
+            let parsed = Label::parse($text);
+
+            assert_eq!(parsed.is_ok(), $valid, "{parsed:?}");
+        }
+    )*};
+}
+
+labels! {
+    a_bundle_identifier_is_a_label: "dev.example-app.build", true;
+    an_empty_label_is_refused: "", false;
+    a_label_with_an_empty_part_is_refused: "dev..example", false;
+    a_label_starting_with_a_dot_is_refused: ".dev", false;
+    a_label_with_a_slash_is_refused: "dev/example", false;
+    a_label_with_a_space_is_refused: "dev example", false;
 }
 
 #[test]
-fn unregistering_boots_the_agent_out_and_deletes_its_plist() {
-    // Goal: an uninstall leaves no agent to start at login.
+fn registering_with_nothing_held_writes_the_plist_and_loads_it() {
+    // Goal: a first registration makes the app an agent launchd starts.
+    // Method: register into an empty agents' directory.
+    let home = Home::new("first");
+    let mut launchd = FakeLaunchd::default();
+    let agent = agent(&home, None);
+
+    register(&agent, &home.agents(), &mut launchd).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(home.plist()).unwrap(),
+        agent.plist()
+    );
+    assert_eq!(launchd.job(LABEL).plist, agent.plist());
+    assert!(launchd.job(LABEL).running);
+}
+
+#[test]
+fn registering_the_same_agent_after_a_quit_starts_it_without_reloading_it() {
+    // Goal: an open after a Quit starts the agent again, and an unchanged plist is never
+    // reloaded.
+    // Method: register, quit the job, register again.
+    let home = Home::new("again");
+    let mut launchd = FakeLaunchd::default();
+    let agent = agent(&home, None);
+    register(&agent, &home.agents(), &mut launchd).unwrap();
+    launchd.quit(LABEL);
+
+    register(&agent, &home.agents(), &mut launchd).unwrap();
+
+    assert!(launchd.job(LABEL).running);
+    assert_eq!(launchd.loads[LABEL], 1);
+}
+
+#[test]
+fn registering_a_changed_agent_reloads_it() {
+    // Goal: launchd reads a plist only at bootstrap, so a changed agent, such as one of a moved
+    // app, is reloaded.
+    // Method: register, then register another recording.
+    let home = Home::new("changed");
+    let mut launchd = FakeLaunchd::default();
+    register(&agent(&home, None), &home.agents(), &mut launchd).unwrap();
+    let changed = agent(&home, Some(Path::new("/scratch/r")));
+
+    register(&changed, &home.agents(), &mut launchd).unwrap();
+
+    assert_eq!(launchd.job(LABEL).plist, changed.plist());
+    assert_eq!(launchd.loads[LABEL], 2);
+}
+
+#[test]
+fn a_registration_after_a_failed_bootout_ends_with_launchd_running_the_changed_agent() {
+    // Goal: a registration interrupted between the bootout and the bootstrap never leaves the
+    // plist on disk and the job launchd runs apart for good.
+    // Method: fail the bootout of a changed agent's registration, then register it again.
+    let home = Home::new("converges");
+    let mut launchd = FakeLaunchd::default();
+    let old = agent(&home, None);
+    register(&old, &home.agents(), &mut launchd).unwrap();
+    let changed = agent(&home, Some(Path::new("/scratch/r")));
+    launchd.fail_next_bootout();
+    let failed = register(&changed, &home.agents(), &mut launchd);
+
+    register(&changed, &home.agents(), &mut launchd).unwrap();
+
+    assert!(failed.is_err());
+    assert_eq!(launchd.job(LABEL).plist, changed.plist());
+    assert_eq!(
+        std::fs::read_to_string(home.plist()).unwrap(),
+        changed.plist()
+    );
+}
+
+#[test]
+fn a_registration_with_no_graphical_session_fails_and_writes_nothing() {
+    // Goal: where launchd has no session to load the agent in, as over SSH, nothing is left at
+    // login that no session loaded.
+    // Method: register with launchd's session missing.
+    let home = Home::new("sessionless");
+    let mut launchd = FakeLaunchd {
+        sessionless: true,
+        ..FakeLaunchd::default()
+    };
+
+    let registered = register(&agent(&home, None), &home.agents(), &mut launchd);
+
+    assert_eq!(
+        registered.unwrap_err().to_string(),
+        "Could not find domain for user gui: 501"
+    );
+    assert!(!home.plist().exists());
+}
+
+#[test]
+fn a_registration_beside_another_that_loaded_the_same_agent_succeeds() {
+    // Goal: two registrations at once, as an open during the cask's, both end with the agent.
+    // Method: let another registration load the same plist just before this one's bootstrap.
+    let home = Home::new("raced");
+    let mut launchd = FakeLaunchd {
+        raced: true,
+        ..FakeLaunchd::default()
+    };
+    let agent = agent(&home, None);
+
+    register(&agent, &home.agents(), &mut launchd).unwrap();
+
+    assert_eq!(launchd.job(LABEL).plist, agent.plist());
+}
+
+macro_rules! replaced_plists {
+    ($($name:ident: $bytes:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a file at the plist's path that is no plist of the app's never stops the
+            // registration.
+            // Method: put the bytes there, then register.
+            let home = Home::new(stringify!($name));
+            std::fs::create_dir_all(home.agents()).unwrap();
+            std::fs::write(home.plist(), $bytes).unwrap();
+            let mut launchd = FakeLaunchd::default();
+            let agent = agent(&home, None);
+
+            register(&agent, &home.agents(), &mut launchd).unwrap();
+
+            assert_eq!(std::fs::read_to_string(home.plist()).unwrap(), agent.plist());
+        }
+    )*};
+}
+
+replaced_plists! {
+    a_plist_that_is_no_text_is_replaced: [0xff_u8, 0xfe, 0x00];
+    a_plist_longer_than_any_the_app_writes_is_replaced:
+        vec![b'x'; usize::try_from(super::PLIST_BYTES_MAX).unwrap() + 1];
+}
+
+#[test]
+fn registering_leaves_no_file_but_the_plist() {
+    // Goal: the file a plist is written through never stays behind.
+    // Method: register, then list the agents' directory.
+    let home = Home::new("tidy");
+    let mut launchd = FakeLaunchd::default();
+
+    register(&agent(&home, None), &home.agents(), &mut launchd).unwrap();
+
+    let names: Vec<_> = std::fs::read_dir(home.agents())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["dev.example.app.plist"]);
+}
+
+#[test]
+fn unregistering_unloads_the_agent_and_deletes_its_plist() {
+    // Goal: an uninstall leaves nothing that starts at login.
     // Method: register, then unregister.
-    let directory = Directory::new("unregister");
+    let home = Home::new("unregister");
     let mut launchd = FakeLaunchd::default();
-    register(&agent(None), &directory.0, &mut launchd).unwrap();
+    register(&agent(&home, None), &home.agents(), &mut launchd).unwrap();
 
-    unregister("dev.example.app", &directory.0, &mut launchd).unwrap();
+    unregister(&label(), &home.agents(), &mut launchd).unwrap();
 
     assert!(launchd.jobs.is_empty());
-    assert!(!directory.plist().exists());
+    assert!(!home.plist().exists());
 }
 
 #[test]
-fn unregistering_where_there_is_no_agent_succeeds() {
-    // Goal: an uninstall of an app that never became an agent, or one run twice, succeeds.
-    // Method: unregister into a directory that does not exist, with a launchd holding nothing.
-    let directory = Directory::new("nothing");
+fn unregistering_an_agent_that_is_not_there_succeeds() {
+    // Goal: an uninstall of an app that never became an agent succeeds.
+    // Method: unregister into an empty directory.
+    let home = Home::new("unregister-nothing");
     let mut launchd = FakeLaunchd::default();
 
-    let result = unregister("dev.example.app", &directory.0, &mut launchd);
+    let unregistered = unregister(&label(), &home.agents(), &mut launchd);
 
-    assert!(result.is_ok(), "{result:?}");
+    assert!(unregistered.is_ok());
+}
+
+macro_rules! launches {
+    ($($name:ident: $request:expr, $bare:expr, $bundled:expr => $expected:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: only a plain open of the bundle hands over to the agent, and a launch that
+            // asks for anything else, such as a recording or a page, runs in place and leaves
+            // the agent as it was.
+            // Method: decide the launch.
+            let bundle = $bundled.then(|| bundle(false));
+
+            let launch = Launch::of($request, $bare, None, bundle);
+
+            assert_eq!(launched(&launch), $expected, "{launch:?}");
+        }
+    )*};
+}
+
+/// What `launch` does, in words.
+fn launched(launch: &Result<Launch, String>) -> &'static str {
+    match launch {
+        Ok(Launch::InPlace) => "in place",
+        Ok(Launch::Agent(_)) => "agent",
+        Ok(Launch::Act(Act::HandOver(_))) => "hand over",
+        Ok(Launch::Act(Act::Register(_, None))) => "register",
+        Ok(Launch::Act(Act::Register(_, Some(_)))) => "register a recording",
+        Ok(Launch::Act(Act::Unregister(_))) => "unregister",
+        Err(_) => "refused",
+    }
+}
+
+launches! {
+    a_plain_open_of_the_bundle_hands_over: None, true, true => "hand over";
+    an_open_that_names_an_argument_runs_in_place: None, false, true => "in place";
+    a_launch_from_outside_a_bundle_runs_in_place: None, true, false => "in place";
+    the_agent_runs_as_the_agent: Some(Request::Run), false, true => "agent";
+    a_registration_registers: Some(Request::Register), false, true => "register";
+    an_unregistration_unregisters: Some(Request::Unregister), false, true => "unregister";
+    the_agent_outside_a_bundle_is_refused: Some(Request::Run), false, false => "refused";
+}
+
+/// Hands over from a plain open of `bundle` with `launchd` and an agent that replies `reply`.
+fn handed_over(
+    home: &Home,
+    bundle: Bundle,
+    launchd: &mut FakeLaunchd,
+    reply: Option<(u32, Reply)>,
+    alerting: &mut FakeAlerting,
+) -> Result<Run, String> {
+    let reach = Reach {
+        launchd,
+        agents: &home.agents(),
+        logs: &home.logs(),
+        asking: |_label: &Label| FakeAgent {
+            asks: 0,
+            replying_at: reply,
+        },
+        alerting,
+    };
+    act(Act::HandOver(bundle), reach)
 }
 
 #[test]
-fn a_launch_of_the_user_s_own_window_from_the_bundle_hands_over_to_the_agent() {
-    // Goal: every running app is launchd's: the bundled app's own window is the agent's, and
-    // everything else runs in place.
-    // Method: decide the launch for each combination of mode, window and bundle.
-    let cases = [
-        (None, true, true, Launch::HandOver),
-        (None, true, false, Launch::InPlace),
-        (None, false, true, Launch::InPlace),
-        (Some(super::Mode::Run), true, true, Launch::Agent),
-        (Some(super::Mode::Register), true, true, Launch::Register),
-        (
-            Some(super::Mode::Unregister),
-            false,
-            true,
-            Launch::Unregister,
-        ),
-    ];
+fn a_plain_open_of_the_release_registers_its_agent_and_hands_over() {
+    // Goal: a first open after a drag install makes the app an agent with no installer, and
+    // the opened app exits once the agent's window is up.
+    // Method: hand over from the release's bundle with nothing registered.
+    let home = Home::new("release-open");
+    let mut launchd = FakeLaunchd::default();
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
 
-    let decided = cases.map(|(mode, personal, bundled, _)| Launch::of(mode, personal, bundled));
+    let run = handed_over(
+        &home,
+        bundle(true),
+        &mut launchd,
+        Some((1, Reply::Shown)),
+        &mut alerting,
+    );
 
-    assert_eq!(decided, cases.map(|(_, _, _, launch)| launch));
+    assert_eq!(run, Ok(Run::Nothing));
+    let plist = parsed(&launchd.job(LABEL).plist);
+    assert_eq!(
+        parsed_texts(&plist, "ProgramArguments"),
+        [EXECUTABLE, "--agent"]
+    );
+}
+
+#[test]
+fn a_plain_open_of_a_build_with_no_agent_runs_in_place_and_registers_nothing() {
+    // Goal: opening a build never leaves a job at login nobody asked for.
+    // Method: hand over from a build's bundle with nothing registered.
+    let home = Home::new("build-open");
+    let mut launchd = FakeLaunchd::default();
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let run = handed_over(&home, bundle(false), &mut launchd, None, &mut alerting);
+
+    assert_eq!(run, Ok(Run::InPlace));
+    assert!(launchd.jobs.is_empty());
+    assert!(!home.plist().exists());
+}
+
+#[test]
+fn a_plain_open_of_a_build_whose_agent_was_quit_starts_it_and_hands_over() {
+    // Goal: an open after a Quit brings a registered agent back with its window.
+    // Method: register a build's agent, quit it, then hand over from a plain open.
+    let home = Home::new("build-quit");
+    let mut launchd = FakeLaunchd::default();
+    let registered = agent(&home, Some(Path::new("/scratch/r")));
+    register(&registered, &home.agents(), &mut launchd).unwrap();
+    launchd.quit(LABEL);
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let run = handed_over(
+        &home,
+        bundle(false),
+        &mut launchd,
+        Some((2, Reply::Shown)),
+        &mut alerting,
+    );
+
+    assert_eq!(run, Ok(Run::Nothing));
+    assert!(launchd.job(LABEL).running);
+    assert_eq!(launchd.job(LABEL).plist, registered.plist());
+}
+
+#[test]
+fn a_failed_registration_of_the_release_leaves_the_window_to_open_in_place() {
+    // Goal: the user gets a window even where the agent cannot be brought up.
+    // Method: hand over from the release's bundle with launchd's session missing.
+    let home = Home::new("release-sessionless");
+    let mut launchd = FakeLaunchd {
+        sessionless: true,
+        ..FakeLaunchd::default()
+    };
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let run = handed_over(&home, bundle(true), &mut launchd, None, &mut alerting);
+
+    assert_eq!(run, Ok(Run::InPlace));
+}
+
+#[test]
+fn an_agent_that_never_replies_ends_the_open_with_an_alert_naming_its_log() {
+    // Goal: an open whose agent never answers tells the user where to look, rather than ending
+    // with nothing on screen.
+    // Method: hand over to an agent that never replies.
+    let home = Home::new("silent");
+    let mut launchd = FakeLaunchd::default();
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let run = handed_over(&home, bundle(true), &mut launchd, None, &mut alerting);
+
+    let message = format!(
+        "Its agent did not answer within 30 s. What the agent wrote is in {}.",
+        home.logs().join("dev.example.app.log").display()
+    );
+    assert_eq!(run, Err(message.clone()));
+    assert_eq!(
+        alerting.shown,
+        [format!("Flightdeck could not open: {message}")]
+    );
+}
+
+#[test]
+fn an_agent_that_could_not_show_its_window_ends_the_open_without_a_second_alert() {
+    // Goal: the agent shows the user why its window failed, so the opened app adds no alert.
+    // Method: hand over to an agent that replies failed.
+    let home = Home::new("failed");
+    let mut launchd = FakeLaunchd::default();
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let run = handed_over(
+        &home,
+        bundle(true),
+        &mut launchd,
+        Some((1, Reply::Failed)),
+        &mut alerting,
+    );
+
+    assert_eq!(
+        run,
+        Err("Flightdeck's agent dev.example.app could not show its window".to_owned())
+    );
+    assert!(alerting.shown.is_empty());
+}
+
+#[test]
+fn an_agent_that_cannot_start_shows_why_and_quits_where_the_user_quits() {
+    // Goal: a failing start is seen, and a Quit exits cleanly, which launchd leaves stopped.
+    // Method: fail a start and choose Quit.
+    let mut alerting = FakeAlerting::choosing(Choice::Default);
+
+    let ended = start_failed("the recording is refused", &mut alerting);
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        alerting.shown,
+        ["Flightdeck could not start: the recording is refused"]
+    );
+}
+
+#[test]
+fn an_agent_that_cannot_start_fails_where_the_user_tries_again() {
+    // Goal: Try Again fails the start, which launchd follows with another once its throttle
+    // has passed.
+    // Method: fail a start and choose Try Again.
+    let mut alerting = FakeAlerting::choosing(Choice::Alternate);
+
+    let ended = start_failed("the recording is refused", &mut alerting);
+
+    assert_eq!(ended, Err("the recording is refused".to_owned()));
+}
+
+#[test]
+fn the_account_s_home_is_the_one_the_user_logs_in_to() {
+    // Goal: the agents' directory is found where launchd reads it.
+    // Method: compare the account's home with the HOME this test runs under, which is the
+    // account's own.
+    let home = super::account_home().unwrap();
+
+    assert_eq!(home, PathBuf::from(std::env::var_os("HOME").unwrap()));
+}
+
+#[test]
+fn a_log_past_its_bound_is_emptied_and_one_within_it_is_kept() {
+    // Goal: the agent's log never grows without bound across its starts.
+    // Method: bound a file one byte past the limit and one at it.
+    let home = Home::new("log");
+    let long = home.0.join("long.log");
+    let short = home.0.join("short.log");
+    let bound = usize::try_from(LOG_BYTES_MAX).unwrap();
+    std::fs::write(&long, vec![b'x'; bound + 1]).unwrap();
+    std::fs::write(&short, vec![b'x'; bound]).unwrap();
+
+    for path in [&long, &short] {
+        let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        super::log_bound_descriptor(std::os::fd::AsRawFd::as_raw_fd(&file)).unwrap();
+    }
+
+    assert_eq!(std::fs::metadata(long).unwrap().len(), 0);
+    assert_eq!(std::fs::metadata(short).unwrap().len(), LOG_BYTES_MAX);
+}
+
+#[test]
+fn the_bundle_s_environment_comes_sorted_whatever_the_dictionary_s_order() {
+    // Goal: an unchanged bundle writes the same plist, so its agent is never reloaded.
+    // Method: read an environment dictionary of several names.
+    let pairs = [("ZED", "1"), ("ALPHA", "2"), ("MIDDLE", "3")]
+        .map(|(name, value)| (CFString::new(name), CFString::new(value)));
+    let dictionary = CFDictionary::from_CFType_pairs(&pairs);
+
+    let environment = super::bundle::main_environment_pairs(&dictionary.to_untyped()).unwrap();
+
+    assert_eq!(
+        environment,
+        [("ALPHA", "2"), ("MIDDLE", "3"), ("ZED", "1")]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    );
+}
+
+macro_rules! held_statuses {
+    ($($name:ident: $status:expr, $held:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: launchctl's answer about a job is read as it means it, and any other status,
+            // such as a session that is missing, is an error rather than a guess.
+            // Method: read the status.
+            assert_eq!(super::launchctl::holds_of($status), $held);
+        }
+    )*};
+}
+
+held_statuses! {
+    a_found_service_is_held: Some(0), Some(true);
+    a_missing_service_is_not_held: Some(113), Some(false);
+    a_missing_session_answers_neither: Some(112), None;
+    a_launchctl_ended_by_a_signal_answers_neither: None, None;
 }
