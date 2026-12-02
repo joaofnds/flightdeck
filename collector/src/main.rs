@@ -65,17 +65,23 @@ fn main() {
         && let Some(files) = files_run::options(&arguments)
     {
         diagnostics::install(Role::Collector);
+        if let Err(error) = files_run::told_output_prepare() {
+            diagnostics::error(format_args!(
+                "collector: preparing the app's lines: {error}"
+            ));
+        }
+        files_run::tell(&[collector::files::told::PROTOCOL]);
         let status = match files {
             Err(usage) => {
                 diagnostics::error(format_args!("{usage}"));
-                files_run::tell(format!("stopped: {usage}\n").as_bytes());
+                files_run::tell(&[&files_run::stopped_text(&usage)]);
                 2
             }
             Ok((path, seconds)) => match files_run::run(&path, seconds) {
                 Ok(()) => 0,
                 Err(error) => {
                     diagnostics::error(format_args!("collector: {error}"));
-                    files_run::tell(files_run::stopped_line(&error).as_bytes());
+                    files_run::tell(&[&files_run::stopped_line(&error)]);
                     1
                 }
             },

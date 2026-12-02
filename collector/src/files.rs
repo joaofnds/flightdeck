@@ -10,6 +10,7 @@ use crate::programs::ProgramDictionary;
 use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
 
 mod fill;
+pub mod told;
 pub use fill::{Room, SecondFill, facts_encode_of};
 
 #[cfg(test)]

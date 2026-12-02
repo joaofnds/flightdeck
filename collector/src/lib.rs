@@ -81,6 +81,21 @@ pub fn u64_from_usize(value: usize) -> u64 {
     }
 }
 
+/// The longest start of `text` within `bytes_max` bytes that ends where a character does.
+#[must_use]
+pub fn text_cut(text: &str, bytes_max: usize) -> &str {
+    if text.len() <= bytes_max {
+        return text;
+    }
+    // A character takes at most four bytes, so one of the last four places is a boundary.
+    for end in (bytes_max.saturating_sub(3)..=bytes_max).rev() {
+        if text.is_char_boundary(end) {
+            return &text[..end];
+        }
+    }
+    unreachable!("a character takes at most four bytes")
+}
+
 /// Pushes `item` onto `list`, whose room was taken at startup for every item it holds, so
 /// the push never grows it.
 pub(crate) fn push_without_growing<T>(list: &mut Vec<T>, item: T) {
@@ -118,6 +133,17 @@ mod tests {
             Some(COMPLETED),
             "diagnostic child failed: {test}: {status}"
         );
+    }
+
+    #[test]
+    fn a_text_cut_never_splits_a_character() {
+        // Goal: text cut to a bound keeps whole characters, whatever their width.
+        // Method: cut one, two, three and four byte characters at a bound inside each.
+        let texts = ["aaaa", "ééé", "€€€", "😀😀😀"];
+
+        let cut = texts.map(|text| text_cut(text, 5));
+
+        assert_eq!(cut, ["aaaa", "éé", "€", "😀"]);
     }
 
     #[test]

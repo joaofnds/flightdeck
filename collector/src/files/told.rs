@@ -1,0 +1,18 @@
+//! What the recording process tells the app that started it, one line on its standard output
+//! at each change of its state (docs/recording-format.md, What the process tells the app). The
+//! process writes these and the app reads them, so both take them from here.
+
+/// The first line, naming the protocol, so an app that reads a recording process of another
+/// build says so rather than misread it.
+pub const PROTOCOL: &str = "flightdeck recording process 1";
+/// The line that says the recording is under way.
+pub const RECORDING: &str = "recording";
+/// The start of the line that says appending paused, followed by why.
+pub const PAUSED: &str = "paused: ";
+/// The start of the line that says why the process is about to stop, its last.
+pub const STOPPED: &str = "stopped: ";
+/// The longest line with its newline, `PIPE_BUF` of <sys/syslimits.h>, so a pipe takes each
+/// line in one write, never split and never cut short.
+pub const LINE_BYTES_MAX: usize = 512;
+
+const _: () = assert!(PROTOCOL.len() < LINE_BYTES_MAX);

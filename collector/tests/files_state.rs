@@ -11,6 +11,8 @@ mod tests {
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
+    use collector::files::told::PROTOCOL;
+
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
     #[test]
@@ -22,7 +24,10 @@ mod tests {
         let output = timed(&scratch.0.join("recording"), 2).output().unwrap();
 
         assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "recording\n");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nrecording\n")
+        );
     }
 
     #[test]
@@ -32,17 +37,14 @@ mod tests {
         let scratch = Scratch::new("held");
         let recording = scratch.0.join("recording");
         let first = Running::start(&recording);
-        assert_eq!(
-            first.line(Duration::from_secs(30)),
-            Some("recording".to_owned())
-        );
+        assert_eq!(first.line_past_greeting(), Some("recording".to_owned()));
 
         let output = timed(&recording, 1).output().unwrap();
 
         assert!(!output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "stopped: another recording process holds the lock\n"
+            format!("{PROTOCOL}\nstopped: another recording process holds the lock\n")
         );
     }
 
@@ -67,7 +69,7 @@ mod tests {
         assert!(!output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "stopped: the data directory is refused\n"
+            format!("{PROTOCOL}\nstopped: the data directory is refused\n")
         );
     }
 
@@ -79,10 +81,7 @@ mod tests {
         // the process wrote at each change.
         let disk = Disk::attached("pause", "8m");
         let running = Running::start(&disk.mount.join("recording"));
-        assert_eq!(
-            running.line(Duration::from_secs(30)),
-            Some("recording".to_owned())
-        );
+        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
         let filler = disk.mount.join("filler");
         fill(&filler);
 
@@ -107,7 +106,7 @@ mod tests {
         assert!(!output.status.success(), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "stopped: the disk is full\n"
+            format!("{PROTOCOL}\nstopped: the disk is full\n")
         );
     }
 
@@ -153,6 +152,15 @@ mod tests {
         /// process wrote none or ended.
         fn line(&self, limit: Duration) -> Option<String> {
             self.lines.recv_timeout(limit).ok()
+        }
+
+        /// The line the process writes after the line naming its protocol, which it checks.
+        fn line_past_greeting(&self) -> Option<String> {
+            assert_eq!(
+                self.line(Duration::from_secs(30)).as_deref(),
+                Some(PROTOCOL)
+            );
+            self.line(Duration::from_secs(30))
         }
     }
 

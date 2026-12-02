@@ -15,15 +15,15 @@ use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::Meter;
 use collector::diagnostics;
-use collector::files::{FilesDictionary, SecondFill, facts_encode_of};
+use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::publication::Publication;
 use collector::ring::{ObservationTimes, ProgramReference};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
-    Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Notice, Outcome, RECORDING_PATH_BYTES_MAX,
-    Recording, Run, Sealer, Shared, StartRefusal, no_steps,
+    Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Failure, Notice, Outcome,
+    RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal, no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -62,7 +62,7 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let builder = run_builder(path)?;
     let mut sealer = match Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps) {
         Ok(sealer) => sealer,
-        Err(failure) => return Err(io::Error::other(format!("recovery: {failure:?}"))),
+        Err(failure) => return Err(start_error(failure)),
     };
     sealer.notices(run_notice);
     let start = AppenderStart {
@@ -155,7 +155,7 @@ impl Acquisition {
     ) -> io::Result<()> {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
-        let mut said = None;
+        let mut told_last = None;
         let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
             let Some(times) = self.record_read(collector, timebase, schedule.deadline(tick))?
@@ -173,7 +173,7 @@ impl Acquisition {
                 self.dictionary.reclaim(&self.second);
                 wall_minute_last = Some(wall_minute);
             }
-            said = record_outcome_report(tick, outcome, said);
+            told_last = record_outcome_report(tick, outcome, told_last);
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
             }
@@ -216,60 +216,120 @@ impl Acquisition {
 }
 
 /// Reports a gap, and tells the app the recording's state where `outcome` changes it from the
-/// state it was last told, `said`, giving the state it has been told now.
-fn record_outcome_report(tick: u64, outcome: Outcome, said: Option<State>) -> Option<State> {
-    let state = match outcome {
-        Outcome::Written => State::Recording,
-        Outcome::Paused => State::Paused,
+/// state it was last told, `told_last`, giving the state it has been told now. The change goes to
+/// the diagnostics too, so the log keeps it whatever the app does with the line.
+fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -> Option<Told> {
+    let told = match outcome {
+        Outcome::Written => Told::Recording,
+        Outcome::Paused => Told::Paused,
         Outcome::Gap { error, cleanup } => {
             diagnostics::error(format_args!(
                 "collector: tick {tick} is a gap, its write failed with {error:?}, and taking \
                  its file back to its last whole second failed with {cleanup:?}"
             ));
-            return said;
+            return told_last;
         }
     };
-    if said == Some(state) {
-        return said;
+    if told_last == Some(told) {
+        return told_last;
     }
-    let line: &[u8] = match state {
-        State::Recording => b"recording\n",
-        State::Paused => b"paused: the disk is full\n",
-    };
-    tell(line);
-    Some(state)
+    match told {
+        Told::Recording => {
+            diagnostics::error(format_args!("collector: tick {tick} records"));
+            tell(&[told::RECORDING]);
+        }
+        Told::Paused => {
+            diagnostics::error(format_args!(
+                "collector: tick {tick} paused the recording, the disk is full"
+            ));
+            tell(&[told::PAUSED, "the disk is full"]);
+        }
+    }
+    Some(told)
 }
 
-/// The line that tells the app why the run ended with `error`, the last the process writes. Its
-/// message is allocated as the run ends, which the memory rule allows.
+/// The error that ends a run whose start failed with `failure`, keeping the kind of a failed
+/// step, so a full disk at start reads as one.
+pub fn start_error(failure: Failure) -> io::Error {
+    match failure {
+        Failure::Io(error) => error,
+        Failure::Crash => unreachable!("only a test's steps crash a start"),
+    }
+}
+
+/// The line, without its newline, that tells the app why the run ended with `error`, the last
+/// the process writes. Its message is allocated as the run ends, which the memory rule allows.
 pub fn stopped_line(error: &io::Error) -> String {
     if matches!(
         error.kind(),
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
     ) {
-        return "stopped: the disk is full\n".to_owned();
+        return stopped_text("the disk is full");
     }
-    let reason = error.to_string().replace('\n', " ");
-    format!("stopped: {reason}\n")
+    stopped_text(&error.to_string())
+}
+
+/// The line, without its newline, that tells the app the process stops for `reason`, cut so the
+/// line with its newline fits one write to a pipe.
+pub fn stopped_text(reason: &str) -> String {
+    let line = format!("{}{}", told::STOPPED, reason.replace('\n', " "));
+    collector::text_cut(&line, told::LINE_BYTES_MAX - 1).to_owned()
 }
 
 /// What the app was last told of the recording.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
+enum Told {
     Recording,
     Paused,
 }
 
-/// Writes `line` to the standard output, where the app that started the process reads what it
-/// is doing, in one unbuffered write, so the line arrives whole and writing it allocates nothing,
-/// unlike `std::io::stdout`, whose buffer is made at its first use. A failed write is reported
-/// and the recording goes on, since the app being gone is no reason to stop recording.
-pub fn tell(line: &[u8]) {
-    assert!(line.ends_with(b"\n"));
+/// Makes writes to the standard output give up rather than wait where it is a pipe, which the
+/// app that started the process reads, so an app that stops reading never stops a tick. A
+/// terminal's descriptor is left as it is, since the shell shares it.
+pub fn told_output_prepare() -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    // <sys/fcntl.h> of the macOS 27.2 SDK.
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const O_NONBLOCK: i32 = 0x0004;
+    unsafe extern "C" {
+        fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+    }
+    // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
+    // closes it.
+    let output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+    if !output.metadata()?.file_type().is_fifo() {
+        return Ok(());
+    }
+    // SAFETY: `fcntl` reads and sets the status flags of descriptor 1, which is open.
+    let flags = unsafe { fcntl(1, F_GETFL) };
+    if flags < 0 || unsafe { fcntl(1, F_SETFL, flags | O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Writes the line made of `parts` and a newline to the standard output, where the app that
+/// started the process reads what it is doing. The line is laid out on the stack and written
+/// at once, so it arrives whole and writing it allocates nothing, unlike `std::io::stdout`, whose
+/// buffer is made at its first use. A line the pipe has no room for, since the app is not
+/// reading, is dropped and reported, and the recording goes on, since an app that stopped
+/// reading is no reason to stop recording.
+pub fn tell(parts: &[&str]) {
+    let mut line = [0_u8; told::LINE_BYTES_MAX];
+    let mut length = 0;
+    for part in parts {
+        assert!(!part.contains('\n'));
+        let end = length + part.len();
+        assert!(end < told::LINE_BYTES_MAX);
+        line[length..end].copy_from_slice(part.as_bytes());
+        length = end;
+    }
+    line[length] = b'\n';
     // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
     // closes it.
     let mut output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
-    if let Err(error) = io::Write::write_all(&mut *output, line) {
+    if let Err(error) = io::Write::write_all(&mut *output, &line[..=length]) {
         diagnostics::error(format_args!(
             "collector: telling the app failed with {error}"
         ));
