@@ -1229,11 +1229,14 @@ workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. T
   4 GiB budget. A day of builds every hour is the worst case, and the hour file's 19.0 MB is near
   twice the 10.2 MB the generated 60% hour took, so the stored budget holds only where most hours
   are quieter than this one.
-- The hour build left 10 columns out. The builder reported `left out: inputs 0 columns 10`, which
-  counts columns of kept inputs that failed their checks. Rebuilt by hand, each of the 49 minute
-  files alone builds with none left out, and the 17:43Z minute with either neighbour leaves 10 out,
-  so a column of that minute passes its checks alone and fails them merged. The cause is not
-  known.
+- The hour build reported 10 columns left out (`left out: inputs 0 columns 10`), which counts
+  columns of kept inputs that failed their checks. Rebuilt by hand, each of the 49 minute files
+  alone built with none left out, and the 17:43Z minute with either neighbour left 10 out. That
+  minute held no battery readings, readings 60 to 69, since the battery is read once a minute and
+  that minute's read fell outside it, and the readers answered a reading a file holds no column of
+  as a refused column. No data was lost: the neighbour's battery readings were merged. Since
+  c7281434 a reading a file holds no column of reads as none, and the three minutes build with
+  nothing left out.
 
 ### Where the recording process's memory goes
 
@@ -1270,26 +1273,59 @@ largest seal:
 | The second, readers, dictionary | 5 MiB | 42 MiB | one tick's readings, the run's program names |
 | Not in buffers | about 12 MiB | | the runtime, stacks, the allocator's own pages |
 
-**Why the cap fails.** A seal decodes the whole minute into 64-bit rows, about 30 MiB at a busy
-minute against an open file of 1 to 4 MB, while the acquisition and the appender hold about
-47 MB, so the process passes the cap at the moment it seals a busy minute. Marking the seal's
-pages free between seals, which recording-format.md plans, would stop one busy minute's pages
-staying touched, but not the moment a busy minute is sealed. The bounds the buffers are sized
-for reach 242 MiB, so no figure under the cap follows from them as they stand.
+**Why the cap failed.** A seal decoded the whole minute into 64-bit rows, about 30 MiB at a busy
+minute against an open file of 1 to 4 MB, while the acquisition and the appender held about
+47 MB, so the process passed the cap at the moment it sealed a busy minute. Marking the seal's
+pages free between seals would have stopped one busy minute's pages staying touched, but not the
+moment a busy minute was sealed.
 
 **Fixed.** The seal listed a minute's whole-Mac series by gathering every reading of every second,
 about 83,400 on this Mac, into a list sized for the 16,384 series a file names, so it allocated
 at every seal past the 16,384th reading. It now merges one second at a time and refuses a file
 naming more series than a file holds.
 
-**What a bound by construction needs**, not built:
-- the seal's working set no longer proportional to its rows at 176 bytes each, either by
-  sealing the minute in the builder process as hour and day files are, or by decoding the open
-  file into a compact form and releasing its pages between seals;
-- the per-pid tables sized by the live processes macOS allows, `kern.maxproc` 12,000 here, rather
-  than by every pid, 99,999;
-- the encoder's column buffers sized by the largest column a minute can hold rather than by the
-  32 MiB a reader accepts, and the program dictionary's 16 MiB by what a minute names.
+**The seal in the builder process.** Since 22291786 the builder process seals each minute, as it
+builds hour and day files, so a seal's decoded file and encoder are no longer the recording
+process's. *Measured* on 2026-12-02 on this Mac with a build of 22291786 optimized with assertions
+on, under `/usr/bin/time -l`, beside the installed app's collector, so every figure is an upper
+bound, against the runs above of 6eeb4fd3:
+
+| Run | Before, peak footprint | After, peak footprint |
+|---|---|---|
+| At rest, 130 s, load 2.2 to 3.7 | 38.5 and 40.8 MB over five minutes | 21.6 MB |
+| 1,000 forks a second, 130 s | 68.2 MB with the probe in the process | 32.9 MB at load 3.5 to 4.0, and 43.1 MB in a run that 50,000 forks of another program joined |
+| 1,744 forks a second from two generators, 130 s | 69.0 and 65.6 MB | 37.3 and 32.0 MB |
+| 15 minutes beside clean release builds of this repository, eight of them | 85.9 MB with the probe in the process | 42.0 MB, at 2.94% of a core |
+
+The builder's seal of the busiest part of a minute at 1,744 forks a second, an open file of
+2.1 MB, took 0.07 s and peaked at 34.5 MB in the builder process, whose pages go back to macOS
+when it exits. The seal's 4 s deadline is about 57 times that.
+
+**What the recording process can still touch.** The bytes each part allocates at startup, which
+bound what its pages can reach, from a scratch test with a byte-counting allocator at
+`kern.maxproc` 12,000:
+
+| Part | Reserved | Sized by |
+|---|---|---|
+| The second's fill | 24.4 MiB | every pid, 100,000 entries of each table |
+| The collector, the tracker's 8.5 MiB of it | 17.9 MiB | every pid for the tracker, the live processes and a tick's events for the rest |
+| The program dictionary | 17.8 MiB | a 16 MiB arena of names |
+| The appender | 14.0 MiB | the open file's indexes, 131,072 processes a file |
+| The second | 10.3 MiB | one tick at the most a tick reads, 28,384 rows |
+| The publication, the sealer, the builder's arguments | 3.7 MiB | |
+| In all | 88.1 MiB | |
+
+So the process's footprint has no bound under the cap by construction: at the format's bounds its
+own buffers could touch 88 MiB, past the 64 MiB cap before the runtime's and the system calls'
+pages, about 12 MiB above. The sizings recording-format.md names, the fill's and the tracker's
+tables by the live processes rather than every pid and the dictionary's arena by what a minute
+names, would take about 23 to 31 MiB off, leaving about 57 to 65 MiB of buffers. The fill's
+tables keep each pid's counters from one tick to the next, so a table by the live processes needs
+room for a tick's processes and the tick before's, up to twice 28,384, which is why it saves less
+than its size suggests. What remains is sized by the format's own bounds, the appender's indexes
+by the processes a file holds and the second by the rows a tick reads, so a bound under the cap
+by construction also needs those bounds lowered or the state the fill, the second and the
+appender each keep of a process held once. None of that is built.
 
 ## Recommended pipeline
 
