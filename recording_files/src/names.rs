@@ -3,7 +3,7 @@
 //! and refuses a copy under another name rather than counting it twice.
 use crate::Refusal;
 use crate::minute::MinuteHeader;
-use crate::open_file::OpenIdentity;
+use crate::open_file::DecodedFile;
 use crate::period::{Period, PeriodHeader, PeriodName};
 
 #[cfg(test)]
@@ -124,23 +124,6 @@ pub fn temporary_parse(file: &str) -> Result<Name, Refusal> {
         Ok(written)
     } else {
         Err(Refusal)
-    }
-}
-
-/// The minute of the day, run and part of the open file whose seal writes the temporary name
-/// `file` of `open/`, where `file` is a minute's temporary name the process writes.
-pub fn temporary_minute_parse(file: &str) -> Result<(u64, [u8; 16], u32), Refusal> {
-    let written = temporary_parse(file)?;
-    // The name parsed as a temporary one, so it starts with a dot and ends with `.tmp`.
-    let inner = &written.as_str()[1..written.as_str().len().strict_sub(".tmp".len())];
-    match name_parse("1970-01-01", inner)? {
-        FileName::Minute {
-            wall_minute,
-            run,
-            part,
-            ..
-        } => Ok((wall_minute, run, part)),
-        FileName::Hour { .. } | FileName::Day { .. } | FileName::Open { .. } => Err(Refusal),
     }
 }
 
@@ -321,7 +304,7 @@ impl FileName {
 
     /// Checks an open file's header, as its reader decoded it, against its name: its minute of
     /// the day, run and part.
-    pub fn open_check(&self, file: &OpenIdentity) -> Result<(), Refusal> {
+    pub fn open_check(&self, file: &DecodedFile) -> Result<(), Refusal> {
         match *self {
             Self::Open {
                 minute_of_day,
@@ -385,12 +368,6 @@ impl Name {
     #[must_use]
     pub fn decimal(value: u64) -> Self {
         Self::written(&[Part::Decimal(value)])
-    }
-
-    /// The name `value` in 32 hexadecimal digits, most significant first.
-    #[must_use]
-    pub fn hexadecimal(value: u128) -> Self {
-        Self::written(&[Part::Run(value.to_be_bytes())])
     }
 
     /// The temporary name of this one: a dot before it and `.tmp` after.

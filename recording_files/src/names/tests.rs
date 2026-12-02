@@ -135,7 +135,7 @@ fn a_stamp_at_the_end_of_the_clock_s_range_is_a_file() {
 mod when_a_header_is_checked_against_its_name {
     use super::*;
     use crate::minute::MinuteHeader;
-    use crate::open_file::OpenIdentity;
+    use crate::open_file::DecodedFile;
     use crate::period::{LeftOut, Period, PeriodHeader};
 
     fn minute_name() -> FileName {
@@ -244,13 +244,11 @@ mod when_a_header_is_checked_against_its_name {
                     // names (review T6).
                     // Method: change one field of the header and check it against the name.
                     let name = name_parse("open", &format!("13-05Z-{RUN}-7.open")).unwrap();
-                    let mut file = OpenIdentity {
-                        run: run_bytes(),
-                        part: 7,
-                        wall_minute: 20_788 * 1_440 + 13 * 60 + 5,
-                        boot: 1,
-                    };
-                    let change: fn(&mut OpenIdentity) = $change;
+                    let mut file = DecodedFile::new();
+                    file.run = run_bytes();
+                    file.part = 7;
+                    file.wall_minute = 20_788 * 1_440 + 13 * 60 + 5;
+                    let change: fn(&mut DecodedFile) = $change;
                     change(&mut file);
 
                     assert_eq!(name.open_check(&file).is_ok(), $read);

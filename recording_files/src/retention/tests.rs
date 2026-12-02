@@ -140,7 +140,7 @@ fn a_start_whose_clock_file_does_not_open_keeps_the_newest_stamp_as_the_floor() 
             boot: 1,
             shared: Shared::new(),
         },
-        InProcessBuild::new(),
+        InProcessBuild,
         &at(1, 60, wall),
         &mut no_steps,
     );
@@ -170,7 +170,7 @@ fn a_crafted_name_past_the_clock_s_range_sets_no_floor_for_a_lost_clock() {
             boot: 1,
             shared: Shared::new(),
         },
-        InProcessBuild::new(),
+        InProcessBuild,
         &at(1, 60, wall),
         &mut no_steps,
     );

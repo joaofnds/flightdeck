@@ -137,10 +137,10 @@ impl Drop for Sealing<'_> {
     }
 }
 
-/// The builder that seals each minute and builds the hour and day files, the helper
-/// `recording_build`, for the recording at `path`, or the reason it cannot, which the start
-/// reports, so a run never records with every seal and build failing. The messages of its errors
-/// are allocated as the start fails, ending the run, which the memory rule allows.
+/// The builder of hour and day files, the helper `recording_build`, for the recording at `path`,
+/// or the reason it cannot build, which the start reports, so a run never records with every
+/// build failing. The messages of its errors are allocated as the start fails, ending the run,
+/// which the memory rule allows.
 fn run_builder(path: &Path) -> io::Result<ChildBuild> {
     if path.as_os_str().len() > RECORDING_PATH_BYTES_MAX {
         return Err(io::Error::other(format!(

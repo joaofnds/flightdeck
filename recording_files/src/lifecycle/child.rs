@@ -1,9 +1,9 @@
 //! The builder process (docs/recording-format.md, What the recording process allocates): the
-//! sealer starts `recording_build` for each seal of an open file and each hour or day file and
-//! waits for it to exit, at most until a deadline, so a seal's or a build's pages go back to
-//! macOS when it ends, one that crashes costs that seal or build alone, and one that hangs is
-//! killed. Its arguments are laid out in buffers taken when it is made, and its report comes
-//! back through a pipe made then, so starting one allocates nothing.
+//! sealer starts `recording_build` for each hour or day file and waits for it to exit, at most
+//! until a deadline, so a build's pages go back to macOS when it ends, a build that crashes
+//! costs that build alone, and one that hangs is killed. Its arguments are laid out in buffers
+//! taken when it is made, and its report comes back through a pipe made then, so a build
+//! allocates nothing.
 use std::ffi::{c_char, c_int, c_void};
 use std::fs::File;
 use std::io::{self, Read};
@@ -12,9 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Build, BuildRequest, SealRequest};
-use crate::build_process::{Sealed, Stamping};
-use crate::directory::Synced;
+use super::{Build, BuildRequest};
 use crate::names::{Name, WRITTEN_NAME_BYTES_MAX};
 use crate::period::{LeftOut, Period};
 
@@ -26,11 +24,6 @@ const PATH_BYTES_MAX: usize =
 /// How long a build may take before it is killed: about ten times the slowest build measured,
 /// a day of 18,500 processes a second in 12.5 s (docs/recording-format.md, Building one).
 pub const BUILD_DEADLINE: Duration = Duration::from_secs(120);
-/// How long a seal may take before it is killed, whether or not the run has stopped: within the
-/// 5 s an app's quit waits for the process, which seals its last file then (docs/recording-
-/// format.md, How the app runs the recording process), and a seal cut short is finished by the
-/// next start.
-pub const SEAL_DEADLINE: Duration = Duration::from_secs(4);
 /// How often the sealer looks whether the builder has exited.
 const EXIT_LOOK: Duration = Duration::from_millis(10);
 /// The most bytes of the builder's report kept: one line of four counts.
@@ -205,15 +198,24 @@ impl ChildBuild {
                 input.as_str().as_bytes(),
             ])?;
         }
-        self.pointers_take();
+        // The pointers are taken once every argument is in place, and the buffer never grew
+        // past the room taken at the start, so none moved.
+        assert_eq!(self.bytes.capacity(), self.bytes_capacity);
+        self.pointers.clear();
+        let base = self.bytes.as_ptr();
+        for &offset in &self.offsets {
+            self.pointers.push(base.wrapping_add(offset).cast());
+        }
+        self.pointers.push(std::ptr::null());
         Ok(())
     }
 
-    /// Waits for the builder `pid` until `deadline`, or where `stop_ends` a stop of the run,
-    /// reading its report as it comes, and kills it there, giving its wait status.
-    fn wait(&mut self, pid: i32, deadline: Duration, stop_ends: bool) -> io::Result<c_int> {
+    /// Waits for the builder `pid` until the deadline or a stop of the run, reading its report
+    /// as it comes, and kills it there, giving its wait status.
+    fn wait(&mut self, pid: i32) -> io::Result<c_int> {
         let started = Instant::now();
-        let looks = deadline
+        let looks = self
+            .deadline
             .as_millis()
             .div_ceil(EXIT_LOOK.as_millis())
             .strict_add(1);
@@ -232,7 +234,7 @@ impl ChildBuild {
                 }
             }
             self.report_read();
-            if started.elapsed() >= deadline || (stop_ends && (self.stopped)()) {
+            if started.elapsed() >= self.deadline || (self.stopped)() {
                 break;
             }
             std::thread::sleep(EXIT_LOOK);
@@ -242,7 +244,7 @@ impl ChildBuild {
         let killed = unsafe { kill(pid, SIGKILL) } == 0;
         let status = wait_blocking(pid)?;
         self.report_read();
-        match (killed, stop_ends && (self.stopped)()) {
+        match (killed, (self.stopped)()) {
             (true, true) => Err(io::ErrorKind::Interrupted.into()),
             (true, false) => Err(io::ErrorKind::TimedOut.into()),
             (false, _) => Ok(status),
@@ -287,44 +289,12 @@ impl Drop for ChildBuild {
     }
 }
 
-impl ChildBuild {
-    /// Lays out the arguments of the seal `request` on the recording at `recording`.
-    fn seal_arguments(&mut self, recording: &Path, request: &SealRequest<'_>) -> io::Result<()> {
-        self.bytes.clear();
-        self.offsets.clear();
-        let root = recording.as_os_str().as_bytes();
-        let program = std::mem::take(&mut self.program);
-        let named = self.argument(&[&program[..program.len().strict_sub(1)]]);
-        self.program = program;
-        named?;
-        let Stamping { boot, clock_stamp } = request.stamping;
-        self.argument(&[b"--period"])?;
-        self.argument(&[b"minute"])?;
-        self.argument(&[b"--boot"])?;
-        self.argument(&[Name::hexadecimal(boot).as_str().as_bytes()])?;
-        self.argument(&[b"--clock-stamp"])?;
-        self.argument(&[Name::decimal(clock_stamp).as_str().as_bytes()])?;
-        self.argument(&[b"--input"])?;
-        self.argument(&[root, b"/open/", request.name.as_str().as_bytes()])?;
-        self.pointers_take();
-        Ok(())
-    }
-
-    /// Takes the pointers to the arguments once every argument is in place. The buffer never
-    /// grew past the room taken at the start, so none moved.
-    fn pointers_take(&mut self) {
-        assert_eq!(self.bytes.capacity(), self.bytes_capacity);
-        self.pointers.clear();
-        let base = self.bytes.as_ptr();
-        for &offset in &self.offsets {
-            self.pointers.push(base.wrapping_add(offset).cast());
+impl Build for ChildBuild {
+    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
+        if (self.stopped)() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        self.pointers.push(std::ptr::null());
-    }
-
-    /// Starts the builder with the arguments laid out, waits for it as `wait` does, and gives
-    /// its report where it exited 0.
-    fn run(&mut self, deadline: Duration, stop_ends: bool) -> io::Result<&[u8]> {
+        self.arguments(recording, request)?;
         self.report_clear();
         let mut pid = 0;
         // SAFETY: the program path and every argument are NUL-ended and live in buffers the
@@ -343,7 +313,7 @@ impl ChildBuild {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status));
         }
-        let wait_status = self.wait(pid, deadline, stop_ends)?;
+        let wait_status = self.wait(pid)?;
         // WIFEXITED and WEXITSTATUS of <sys/wait.h>.
         let exited = wait_status.trailing_zeros() >= 7;
         let code = (wait_status >> 8) & 0xff;
@@ -353,62 +323,9 @@ impl ChildBuild {
         if self.report_past_bound {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(&self.report[..self.report_length])
+        report_parse(&self.report[..self.report_length])
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
-}
-
-impl Build for ChildBuild {
-    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
-        if (self.stopped)() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        self.arguments(recording, request)?;
-        let deadline = self.deadline;
-        let report = self.run(deadline, true)?;
-        report_parse(report).ok_or_else(|| io::ErrorKind::InvalidData.into())
-    }
-
-    /// Seals even where the run has stopped, since a stop seals the run's last file, within
-    /// `SEAL_DEADLINE`.
-    fn seal(&mut self, recording: &Path, request: &SealRequest<'_>) -> io::Result<Sealed> {
-        self.seal_arguments(recording, request)?;
-        let report = self.run(SEAL_DEADLINE, false)?;
-        seal_report_parse(report).ok_or_else(|| io::ErrorKind::InvalidData.into())
-    }
-}
-
-/// What a builder's seal report says: `sealed: empty`, `sealed: past range`, or `sealed: stamp N
-/// place N sync full` or `plain`.
-fn seal_report_parse(report: &[u8]) -> Option<Sealed> {
-    let text = std::str::from_utf8(report).ok()?.strip_suffix('\n')?;
-    let rest = text.strip_prefix("sealed: ")?;
-    match rest {
-        "empty" => return Some(Sealed::Empty),
-        "past range" => return Some(Sealed::PastRange),
-        _ => {}
-    }
-    let mut words = rest.split(' ');
-    let mut values = [0_u64; 2];
-    for (label, value) in ["stamp", "place"].into_iter().zip(&mut values) {
-        if words.next()? != label {
-            return None;
-        }
-        *value = words.next()?.parse().ok()?;
-    }
-    let synced = match (words.next()?, words.next()?) {
-        ("sync", "full") => Synced::Full,
-        ("sync", "plain") => Synced::Plain,
-        _ => return None,
-    };
-    if words.next().is_some() {
-        return None;
-    }
-    let [stamp, place] = values;
-    Some(Sealed::Written {
-        stamp,
-        place,
-        synced,
-    })
 }
 
 /// What a builder's report, `left out: inputs N columns N apps N groups N`, says it left out.

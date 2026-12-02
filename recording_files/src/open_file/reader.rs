@@ -144,17 +144,6 @@ impl DecodedFile {
         }
     }
 
-    /// What the file's header names.
-    #[must_use]
-    pub fn identity(&self) -> OpenIdentity {
-        OpenIdentity {
-            run: self.run,
-            part: self.part,
-            wall_minute: self.wall_minute,
-            boot: self.boot,
-        }
-    }
-
     pub fn clear(&mut self) {
         self.facts.clear();
         self.programs.clear();
@@ -397,60 +386,6 @@ impl OpenFileReader {
     }
 }
 
-/// What an open file's header names: the minute, the run and its part, and the boot the run
-/// read in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpenIdentity {
-    pub run: [u8; 16],
-    pub part: u32,
-    pub wall_minute: u64,
-    pub boot: u128,
-}
-
-/// An open file's header, less its facts.
-struct HeaderFields {
-    identity: OpenIdentity,
-    retention_offset_ns: i64,
-}
-
-/// Parses the header record `piece` of kind `kind`, giving its fields and its facts.
-fn header_parse(kind: u8, piece: &[u8]) -> Result<(HeaderFields, &[u8]), Refusal> {
-    if kind != RECORD_HEADER {
-        return Err(Refusal);
-    }
-    let mut cursor = Cursor::new(piece);
-    if cursor.take(OPEN_MAGIC.len())? != OPEN_MAGIC {
-        return Err(Refusal);
-    }
-    if cursor.unsigned()? != FORMAT_VERSION {
-        return Err(Refusal);
-    }
-    let mut run = [0; 16];
-    run.copy_from_slice(cursor.take(16)?);
-    let part = cursor.unsigned_u32()?;
-    let wall_minute = cursor.unsigned()?;
-    if wall_minute.checked_mul(MINUTE_NS).is_none() {
-        return Err(Refusal);
-    }
-    let boot = super::boot_of(cursor.take(16)?);
-    let retention_offset_ns = cursor.signed()?;
-    let facts_length = cursor.index(FACTS_BYTES_MAX + 1)?;
-    let facts = cursor.take(facts_length)?;
-    if !cursor.is_empty() {
-        return Err(Refusal);
-    }
-    let fields = HeaderFields {
-        identity: OpenIdentity {
-            run,
-            part,
-            wall_minute,
-            boot,
-        },
-        retention_offset_ns,
-    };
-    Ok((fields, facts))
-}
-
 impl Default for OpenFileReader {
     fn default() -> Self {
         Self::new()
@@ -459,29 +394,31 @@ impl Default for OpenFileReader {
 
 impl OpenFileReader {
     fn header_read(&self, kind: u8, raw: usize, file: &mut DecodedFile) -> Result<(), Refusal> {
-        let (header, facts) = header_parse(kind, &self.piece[..raw])?;
-        let OpenIdentity {
-            run,
-            part,
-            wall_minute,
-            boot,
-        } = header.identity;
-        file.run = run;
-        file.part = part;
-        file.wall_minute = wall_minute;
-        file.boot = boot;
-        file.retention_offset_ns = header.retention_offset_ns;
-        file.facts.extend_from_slice(facts);
-        Ok(())
-    }
-
-    /// Reads only the header record of `source`, which names the file and its run, so a caller
-    /// that seals the file elsewhere checks its name without decoding a second of it.
-    pub fn identity(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<OpenIdentity, ReadError> {
-        let length = source.length().map_err(|error| ReadError::of(&error))?;
-        let (kind, _, raw) = self.record_read(source, 0, length)?;
-        let (header, _) = header_parse(kind, &self.piece[..raw])?;
-        Ok(header.identity)
+        if kind != RECORD_HEADER {
+            return Err(Refusal);
+        }
+        let mut cursor = Cursor::new(&self.piece[..raw]);
+        if cursor.take(OPEN_MAGIC.len())? != OPEN_MAGIC {
+            return Err(Refusal);
+        }
+        if cursor.unsigned()? != FORMAT_VERSION {
+            return Err(Refusal);
+        }
+        file.run.copy_from_slice(cursor.take(16)?);
+        file.part = cursor.unsigned_u32()?;
+        file.wall_minute = cursor.unsigned()?;
+        if file.wall_minute.checked_mul(MINUTE_NS).is_none() {
+            return Err(Refusal);
+        }
+        file.boot = super::boot_of(cursor.take(16)?);
+        file.retention_offset_ns = cursor.signed()?;
+        let facts = cursor.index(FACTS_BYTES_MAX + 1)?;
+        file.facts.extend_from_slice(cursor.take(facts)?);
+        if cursor.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal)
+        }
     }
 
     fn piece_read(

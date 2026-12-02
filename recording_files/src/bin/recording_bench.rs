@@ -1124,7 +1124,7 @@ fn open_replayed(
     (reader, decoded): &mut (OpenFileReader, DecodedFile),
 ) -> usize {
     let recovered = reader.read(file, decoded);
-    if !recovered.header || name.is_none_or(|name| name.open_check(&decoded.identity()).is_err()) {
+    if !recovered.header || name.is_none_or(|name| name.open_check(decoded).is_err()) {
         return 0;
     }
     decoded.process_rows.len()
