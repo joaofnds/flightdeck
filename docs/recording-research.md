@@ -1088,16 +1088,27 @@ listing, which a year's 271 ms needs most. Neither is built.
 
 ### The recording process's footprint
 
-*Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `footprint -p` on the collector's files
-mode, `collector --files PATH --seconds 135`, built optimized with assertions on, recording into a
-new recording beside 1,030 processes, at a load average from 1.75 to 2.89 throughout: 28 MB at
-its peak, after two seal passes. An earlier run of 150 seconds beside 1,033 processes, at a load
-of up to 5.6, peaked at 25 MB. So the recording process, acquisition included and with no ring,
-stays under the 64 MiB cap with about 36 MiB to spare at this Mac's load. The builder process is
-apart from it and measured above. The second the files mode fills holds the tick's clocks, the
-CPUs' tick counts, the memory readings and every process's readings; IOReport, SMC, battery, disk,
-interface, coalition and event readings are not filled yet, so the figure leaves out their share
-of the encoder's buffers, which the measurement at 28,384 processes bounds at 48.1 MB.
+*Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `/usr/bin/time -l`, whose peak memory
+footprint is the kernel's lifetime peak, on the collector's files mode with every source on
+(IOReport, SMC, battery, disks, interfaces, system readings, coalitions and events, as the ring
+takes them), `collector --files PATH --seconds 135`, built optimized with assertions on
+(`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`), recording into a new recording, with two seal
+passes and the builder process apart:
+
+| Run | Processes | Load average, 1 minute, every 15 s | Peak footprint | CPU |
+|---|---|---|---|---|
+| 1 | 1,034 to 1,039 | 2.80 to 4.32 | 46.0 MB | 0.42 s user, 2.31 s system |
+| 2 | 1,029 to 1,035 | 2.41 to 3.38 | 36.5 MB | 0.36 s user, 2.01 s system |
+
+Run 1's load passed 4 twice, so run 2 is the figure under the benchmark rule. Run 1 also forked
+more: its whole minute file took 837 KB against run 2's 457 KB. Both are under the 64 MiB cap,
+67.1 MB, with 21 MB to spare at the higher. The tables the fill keeps from tick to tick (each
+pid's counters, creation and program, each interface, disk, core and coalition) are zeroed memory
+touched only as far as the pids and instances a run reads, so the footprint grows with the
+spread of pids the run meets, which fits run 1's higher figure without being measured apart.
+
+An earlier run on 2026-12-02, before the files mode filled IOReport, SMC, battery, disk,
+interface, coalition and event readings, peaked at 28 MB beside 1,030 processes.
 
 ## Recommended pipeline
 

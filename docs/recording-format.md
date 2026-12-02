@@ -936,10 +936,10 @@ file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_F
 each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
 instead of staying as its high-water mark. That is not built yet.
 
-**The 64 MiB cap.** The collector's files mode, acquisition included and with no ring, peaked at
-28 MB beside 1,030 processes (*measured* on 2026-12-02, recording-research.md, The recording
-process's footprint), before it fills IOReport, SMC, battery, disk, interface, coalition and event
-readings. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the
+**The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
+ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
+(*measured* on 2026-12-02, recording-research.md, The recording process's footprint), against the
+cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the
 most a tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the
 readers and the program dictionary of the run, whose arena today is 64 MiB
 (`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few of its pages are touched. *Measured*
