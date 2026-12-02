@@ -1183,7 +1183,8 @@ the probe. The files mode, like today's collector, rescans after every wake, and
 interval brings it under the gate at a steady 1,000 was not measured.
 
 **What a rescan costs, and why the gate fails while every fork rescans.** *Measured* on
-2026-12-02 on the build of 0bf59649, the seal in the builder process. A wake that carries a fork
+2026-12-02 on the build of 0bf59649, the seal in the builder process, beside the installed app's
+collector, so each figure of the collector is an upper bound. A wake that carries a fork
 rescans once, and at a steady 1,000 forks a second each fork comes in a wake of its own, so the
 recording process listed every pid 988 to 1,042 times a second. The rescan's CPU is nearly all
 the listing: `sample` of the files mode at 1,000 forks a second put 373 of the main thread's
@@ -1207,11 +1208,43 @@ scans, of which 18 to 20 ms went on each fork's other work (its events 8.5, its 
 watch 3.6 and its exit read 2.6 ms a second in the run of 6.48%). The gate's 50 ms a second leaves
 the scans about 15 ms, 15 µs a rescan, which only a listing back to back on a warm cache meets.
 While every wake that carries a fork rescans, a steady 1,000 forks a second costs this Mac 2.0 to
-3.0% of a core in listings alone, and the recording process took 5.34% to 6.48% in three runs, and
-6.02% in a fourth under `sample`. Nothing else a fork costs is large enough to make up the
-difference: the meter's two clock reads around each measured step cost 115 to 137 ns each, 1.4 to
-1.6 µs a fork, and the watch reads a process's creation once more after its start read has read it,
-about 1 µs.
+3.0% of a core in listings alone, and the recording process took 5.34% to 6.48% in three runs, 6.13%
+in a fourth on the build of 22291786, and 6.02% in a fifth under `sample`. Nothing else a fork costs
+is large enough to make up the difference: the meter's two clock reads around each measured step
+cost 115 to 137 ns each, 1.4 to 1.6 µs a fork, and the watch reads a process's creation once more
+after its start read has read it, about 1 µs.
+
+**CPU by source with the seal in the builder.** *Measured* on 2026-12-02 with a build of
+22291786, optimized with assertions on, in runs of 130 seconds under `/usr/bin/time -l`, beside
+the installed app's collector, so every figure is an upper bound. Since this build the process's
+report leaves the seal out, since the builder process does it, and the decision's budget is of
+recording and collection together, so the gate's figure is the process's share and the
+builder's. Each source is in ms of CPU a second, from each run's report:
+
+| | At rest | 1,000 forks a second | 1,000, joined by another program | 1,744 from two generators | 1,744 again |
+|---|---|---|---|---|---|
+| One-minute load average at start and end | 3.65, 2.22 | 3.48, 4.00 | 2.04, 18.91 | 3.72, 3.66 | 3.68, 3.75 |
+| Process's share of a core | 2.51% | 6.13% | 10.33% | 8.85% | 8.52% |
+| Builder processes | 0.94 | 1.40 | 2.25 | 1.69 | 1.74 |
+| Process and builder together | 2.60% | 6.27% | 10.56% | 9.02% | 8.69% |
+| scans | 0.23 | 27.03 | 55.95 | 42.38 | 39.28 |
+| events | 0.08 | 8.12 | 9.78 | 12.14 | 12.05 |
+| start reads | 0.03 | 5.58 | 8.92 | 9.24 | 9.01 |
+| watches | 0.02 | 3.59 | 5.34 | 5.93 | 5.85 |
+| exit reads | 0.02 | 2.18 | 5.34 | 3.14 | 3.52 |
+| processes | 10.52 | 5.61 | 6.63 | 5.66 | 5.53 |
+| coalitions | 3.69 | 1.84 | 2.21 | 1.88 | 1.83 |
+| ioreport | 7.84 | 4.76 | 4.93 | 4.75 | 4.74 |
+| appending | 0.70 | 0.65 | 0.94 | 0.86 | 0.86 |
+| sealing | 0.05 | 0.03 | 0.05 | 0.04 | 0.04 |
+| every other source and the unattributed rest | 1.97 | 1.90 | 3.25 | 2.49 | 2.42 |
+
+The gate fails on this build too: at 1,000 forks a second the process took 6.13% of a core and
+6.27% with the builder, a rescan costing 26 µs. In the other run at 1,000 about 50,000 forks of
+another program joined, 185,958 forks against 133,772, and the load average reached 18.91, so its
+10.33% measures that load rather than the gate, with a rescan costing 42 µs. At 1,744 forks a
+second the process took 8.85% and 8.52%, against 7.69% and 7.81% on 12de17d2, its scans 39 to 42 ms
+a second against 32 to 34, a rescan costing 22 to 24 µs.
 
 **Memory under forking.** The recording process's peak footprint reached 64.5 MB at 1,000 forks a
 second and 63.6 MB at 1,528, under the 64 MiB cap of 67.1 MB by 2.6 MB at the closest. The pid
@@ -1232,8 +1265,12 @@ well:
 | 1,000, 20 seconds | 217 of 22,064, 190 of 20,407, and one run wrapped | 233 of 20,321, 317 of 20,537, and one run wrapped |
 | 1,744, 20 seconds | 498 of 39,573, 344 of 35,361, and one run wrapped | 423 of 35,426, and one run wrapped |
 
-The recording process missed 0.8 to 1.5% of the processes started at 1,000 forks a second and 1.2
-to 1.4% at 100, about twice today's collector at 100, which these runs do not explain. In a third
+The acceptance's "the fork benchmark misses no more processes than today's rescan" fails. Over a
+minute at 1,000 forks a second the recording process missed 485 and 465, 0.80% and 0.77% of the
+processes started, against today's collector's 203, 0.33%, so 2.3 times as many, and at 100 a
+second 1.2 to 1.4% against 0.6 to 0.7%, about twice. The runs of 20 seconds at 1,000 a second
+overlap more, 1.15% and 1.54% against 0.98% and 0.93%, and at 1,744 they do not separate, 1.19%
+against 1.26% and 0.97%. In a third
 run of 20 seconds at 1,744 a second, this Mac forked 44,130 times in 19 ticks against about
 33,100 from the generators, and the recording process missed 4,177 of 47,262, 3,191 of them dropped
 because a tick's events passed the 16,384 the tracker keeps a tick (`EVENTS_PER_TICK_MAX`), the
@@ -1242,23 +1279,26 @@ same bound today's collector reads under.
 **Why a collector misses processes while every fork rescans.** One thread waits for process events
 and reads each tick, so the tracker hears nothing while the tick is read: a child that starts, exits
 and is reaped inside that time is in no listing and sends no event. A probe that timed, in the build
-of 0bf59649, each gap from the end of one wait for events to the start of the next put that time at
-24.0 ms a tick on average, 29.5 ms at most, in the files mode at 100 forks a second, and at 20.3 ms,
-24.7 ms at most, in today's collector; the files mode also fills and appends the second there. A
-child of `forkrate` lives 6 ms and is reaped within about 10 ms, so a collector misses about the
-forks of the tick's gap less those 10 ms: at 100 a second, about 1.4 a second in the files mode and
-1.0 in today's collector, 84 and 62 a minute against the 75 to 88 and 39 to 44 above. The same pair
-this evening, run while this Mac was in use, missed 75 of 6,429 in the files mode and 216 of 7,046
-in today's collector, so runs a few minutes apart differ by more than the two collectors do. The gap
-is the cause in both: a collector that kept hearing events while it read the tick, on a thread of
-its own or by taking the events between the tick's reads, would miss only the children whose whole
-life fell inside one read, which is not built.
+of 0bf59649 beside the installed app's collector, each gap from the end of one wait for events to
+the start of the next put that time at 24.0 ms a tick on average, 29.5 ms at most, in the files mode
+at 100 forks a second, and at 20.3 ms, 24.7 ms at most, in today's collector; the files mode also
+fills and appends the second there. A child of `forkrate` lives 6 ms and is reaped within about 10
+ms, so a collector misses about the forks of the tick's gap less those 10 ms: at 100 a second, about
+1.4 a second in the files mode and 1.0 in today's collector, 84 and 62 a minute against the 75 to 88
+and 39 to 44 above. The files mode's longer gap is its own work, and it fits the minute runs above,
+in which it missed about twice what today's collector missed. One more pair, run this evening while
+this Mac was in use, missed 75 of 6,429 in the files mode and 216 of 7,046 in today's collector, so
+conditions move the counts too, but that one pair at 100 forks a second leaves the gap at 1,000 a
+second where it was. The gap is the cause in both: a collector that kept hearing events while it
+read the tick, on a thread of its own or by taking the events between the tick's reads, would miss
+only the children whose whole life fell inside one read, which is not built.
 
 **An hour of a heavy build.** The recording process recorded for an hour
 (`collector --files DIR --seconds 3600`, from 17:11Z) while a clean `cargo build --release
 --workspace` of this repository, under `nice -n 10`, ran back to back 31 times. The build is the
 workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. This Mac forked
-457,323 times in the hour, 127 a second.
+457,323 times in the hour, 127 a second, and the recording process listed about 740 processes a
+tick, 737 at its last.
 
 - CPU: 2.71% of a core by the run's report, and 2.73% with the builder, 98.4 s of CPU in 3,600 s by
   `/usr/bin/time`. Scans took 7.26 ms a second, processes 6.63, ioreport 5.53, coalitions 2.22,
@@ -1267,8 +1307,8 @@ workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. T
   and under one process forking stayed under it. Where it went is under the next heading.
 - Bytes written: the process wrote 58.2 MB to disk in the hour by its own count, against 56.1 MB of
   minute files it sealed: 61 files, 0.92 MB on average and 2.86 MB at most, so the open file,
-  deleted at each seal, added about 2 MB to what reached the disk. The builder wrote the hour file
-  of 17Z's 49 minutes, 19.0 MB.
+  deleted at each seal, added about 2 MB to what reached the disk. The builder wrote, by the size of
+  what it built, the hour file of 17Z's 49 minutes, 19.0 MB.
 - A day at this rate: 1,440 minute files of 0.92 MB are 1.32 GB and 24 hour files of an hour's
   worth, 23.3 MB each, 0.56 GB, so a day kept would take 1.88 GB, past the 1.5 GB budget, and the
   writes would come to 1.40 GB from the process and 0.56 GB from the builder, 1.96 GB, under the
@@ -1313,21 +1353,25 @@ builder before and after:
 Each value the files held is held still; a test reads every row, reason, identity and event back
 (`recording_files/src/minute/tests.rs`).
 
-**An hour of heavy builds after the change.** The files mode of 6fed9368, optimized with
-assertions on, recorded `collector --files DIR --seconds 3720` from 21:02Z while a clean
-`cargo build --release --workspace` of this repository ran back to back 28 times under
-`nice -n 10`. This Mac forked 638,339 times, 177 a second, against the 127 of the hour above.
+**An hour of heavy builds after the change.** The files mode of f42cc4d7, optimized with assertions
+on, recorded `collector --files DIR --seconds 3720` from 21:02Z while a clean `cargo build --release
+--workspace` of this repository ran back to back 28 times under `nice -n 10`. This Mac forked
+638,339 times, 177 a second, against the 127 of the hour above. The run's CPU, footprint and
+processes listed were not recorded.
 - Minute files: 62 whole minutes of 564 KB on average, 1.10 MB at most, against 0.92 MB on
   average the hour above.
 - The hour file of 21Z's 58 minutes: 21.1 MB, so 21.8 MB for an hour, of which frames took
   17.6 MB, rankings 2.3 MB and whole-Mac summaries 0.95 MB.
 - A day at this rate: 1,440 minute files of 564 KB, 0.81 GB, and 24 hour files of 21.8 MB,
-  0.52 GB, 1.34 GB kept, under the 1.5 GB budget.
+  0.52 GB, 1.34 GB kept, under the 1.5 GB budget. The budget is for a day at 1,000 processes,
+  and a heavy build here lists about 740, so no day of heavy builds at 1,000 processes was
+  measured; the generated files below, of 1,000 processes, keep 0.67 to 1.80 GB a day.
 - Writes: the recording process wrote 2.9 MB to disk in the hour by its own count, since an open
-  file is deleted at its seal before the system writes most of it out, and the builder wrote the
-  files it sealed and built, 35.1 MB of minute files and the 21.1 MB hour file. A day at this rate
-  writes 1.42 GB. Were every open file written out whole, as the 3,279 KB of the four captured
-  minutes suggest, about 0.8 MB a minute more, a day would write 2.6 GB, under the 4 GiB budget.
+  file is deleted at its seal before the system writes most of it out, and the builder wrote, by the
+  sizes of the files it sealed and built, 35.1 MB of minute files and the 21.1 MB hour file. A day
+  at this rate writes 1.42 GB. Were every open file written out whole, as the 3,279 KB of the four
+  captured minutes suggest, about 0.8 MB a minute more, a day would write 2.6 GB, under the 4 GiB
+  budget.
 
 **Generated files** (`recording_bench generate`, 1,000 processes, each changing value drawn at
 random): a minute file of 318 KB, 658 KB and 1.08 MB at 5, 25 and 60% changing, and a day of
@@ -1406,7 +1450,10 @@ bound, against the runs above of 6eeb4fd3:
 
 The builder's seal of the busiest part of a minute at 1,744 forks a second, an open file of
 2.1 MB, took 0.07 s and peaked at 34.5 MB in the builder process, whose pages go back to macOS
-when it exits. The seal's 4 s deadline is about 57 times that.
+when it exits. The seal's 4 s deadline is about 57 times that. The builder runs while the
+recording process records, so during a seal the two together can reach about 76 MB, the sum of
+the highest each reached here, 42.0 and 34.5 MB, past 64 MiB. Whether the cap covers the builder
+too is the owner's to decide.
 
 **What the recording process can still touch.** The bytes each part allocates at startup, which
 bound what its pages can reach, from a scratch test with a byte-counting allocator at
