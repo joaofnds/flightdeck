@@ -160,6 +160,11 @@ jobs:
           ARCHIVE: ${{ needs.check-bundle.outputs.archive }}
           SHA256: ${{ needs.check-bundle.outputs.sha256 }}
         run: |
+          # The app registers itself as a launch agent. The postflight runs it directly, since
+          # Homebrew's sandbox gives `open` no arguments to pass, and lets it write only the
+          # agents' directory. The uninstall script runs after the quit, outside the sandbox,
+          # and an upgrade runs both, so the new build's agent replaces the old one's. There is
+          # no `uninstall launchctl:`, which runs sudo at every upgrade.
           # The two casks differ only in their token, so one function writes both. A versioned
           # cask whose contents drift from the unversioned one would install something other
           # than what the same tag serves as latest. Homebrew names only major macOS versions,
@@ -183,12 +188,20 @@ jobs:
 
             postflight_steps do
               run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Flightdeck.app"]
+              run "{{appdir}}/Flightdeck.app/Contents/MacOS/flightdeck",
+                  args:           ["--agent-register"],
+                  writable_paths: ["~/Library/LaunchAgents"]
             end
 
-            uninstall quit: "dev.flightdeck.desktop"
+            uninstall quit:   "dev.flightdeck.desktop",
+                      script: {
+                        executable: "#{appdir}/Flightdeck.app/Contents/MacOS/flightdeck",
+                        args:       ["--agent-unregister"],
+                      }
 
             zap trash: [
               "~/Library/Application Support/Flightdeck",
+              "~/Library/LaunchAgents/dev.flightdeck.desktop.plist",
               "~/Library/Preferences/dev.flightdeck.desktop.plist",
             ]
           end

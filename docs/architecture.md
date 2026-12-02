@@ -269,9 +269,14 @@ where its text differs from the one there, and then:
   and leaves a running one alone.
 
 So a first open after a drag install makes the app an agent with no installer, and an open after
-a Quit starts the agent again. `--agent-register` registers and exits without a window, for the
-cask's postflight, which Homebrew runs in a sandbox that denies the home folder. The postflight
-therefore runs it through `open -n -g -W`, whose process launchd starts outside the sandbox.
+a Quit starts the agent again. The plist goes to `Library/LaunchAgents` in the home folder the
+user's account names, which is where launchd reads it, whatever `HOME` says.
+
+`--agent-register` registers and exits without a window, for the cask's postflight. Homebrew
+runs the postflight in a sandbox that denies the home folder and sets `HOME` to a temporary
+directory, and inside a sandbox `open` passes the app it opens neither `--args` nor `--env`. So the
+postflight runs the app's executable itself, and its step declares `~/Library/LaunchAgents` as
+the one place it writes. launchd starts the agent outside the sandbox.
 
 **How the opened app hands over.** Launch Services finds a running agent by the bundle's
 identifier, so opening the app while the agent runs starts no process and sends the agent a
@@ -287,7 +292,10 @@ before this design, with the reason on its standard error, so the user still get
 **The agent.** `--agent` runs the user's own window with no Dock icon and no window, the
 menu bar item standing, and records as the app always does. It opens its window on a reopen,
 on a click of the menu bar item and on `<label>.show`. A Quit exits with status 0, which
-`KeepAlive` leaves stopped.
+`KeepAlive` leaves stopped. SIGTERM, which launchd sends a job it stops at a bootout or a logout,
+quits the agent as a Quit does. Its handler only writes to a pipe that the main run loop reads,
+and a handler, unlike an ignored signal, is reset at an exec, so the helpers the agent starts
+still end on SIGTERM.
 
 **Removing it.** `--agent-unregister` boots the job out and deletes its plist, and does nothing
 where neither is there. The cask runs it as an `uninstall script:`, which Homebrew runs after
@@ -327,6 +335,7 @@ cold-storage performance or a percentile latency target.
 | Question | Source and behavioral checks |
 | --- | --- |
 | Who starts, attaches to or stops collection? | [`live_launch.rs`](../desktop/src/live_launch.rs), [`live_launch_tests.rs`](../desktop/src/live_launch_tests.rs) |
+| How does the app become launchd's agent, and hand an open window to it? | [`agent.rs`](../desktop/src/agent.rs), [`agent_tests.rs`](../desktop/src/agent_tests.rs), [`agent_handover.rs`](../desktop/src/agent_handover.rs) |
 | What survives closing the window? | [`live_background.rs`](../desktop/src/live_background.rs), [`live_background_tests.rs`](../desktop/src/live_background_tests.rs) |
 | When do readers park, resume or hand over? | [`live_dashboard.rs`](../desktop/src/live_dashboard.rs), [`live_source_visibility_tests.rs`](../desktop/src/live_source_visibility_tests.rs) |
 | Which View can a page accept, draw and inspect? | [`live_store_view.rs`](../desktop/src/live_store_view.rs), [`live_store_view_tests.rs`](../desktop/src/live_store_view_tests.rs) |

@@ -916,16 +916,19 @@ user who replaces the app by hand meets an agent that never starts.
 
 For the cask, the trial supports these steps:
 
-- a `postflight_steps` `open -g` of the installed app with an argument that makes it write
-  the plist, bootstrap or kickstart the agent and exit, since a step can reach launchd but not
-  the home folder;
+- a `postflight_steps` step that runs the installed app's executable with an argument that makes
+  it write the plist, bootstrap or kickstart the agent and exit, with `~/Library/LaunchAgents`
+  declared as the step's `writable_paths`. An `open -g` of the app would leave the sandbox, but
+  under `sandbox-exec`, even with a profile that allows everything, `open` passed the app it
+  opened neither `--args` nor `--env`;
 - `uninstall quit:` as today, whose clean exit launchd leaves alone;
 - the plist in `zap trash:`.
 
 It argues against `uninstall launchctl:`, which asks for a password and removes the agent at
-every upgrade. Removing the agent on `brew uninstall` without it is left to the build of
-this step. One way is an `uninstall_preflight` that runs the app with an argument that boots
-out its agent and deletes its plist. None of these cask steps has been run through `brew`.
+every upgrade. The build removes the agent with an `uninstall script:` that runs the app with an
+argument that boots out its agent and deletes its plist. Homebrew runs it after `uninstall quit:`
+and outside the sandbox, and on upgrade as well, before the new build's postflight registers the
+agent again. None of these cask steps has been run through `brew`.
 
 The trial left one entry it could not remove without root. `launchctl print gui/$UID` still
 lists `"dev.flightdeck.trial.agent" => enabled` among the user's launchd overrides, kept in
