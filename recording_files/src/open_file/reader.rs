@@ -542,31 +542,7 @@ fn second_end(file: &mut DecodedFile, state: &SecondState) -> Result<(), Refusal
 fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
     match tag {
         ITEM_PROGRAM => program_read(cursor, file),
-        ITEM_PROCESS => {
-            let identity = ProcessIdentity {
-                pid: cursor.signed_i32()?,
-                unique_id: cursor.unsigned()?,
-                pid_version: cursor.signed_i32()?,
-            };
-            let program = match cursor.index(file.programs.len().strict_add(1))? {
-                0 => None,
-                reference => Some(u32_from_usize(reference.strict_sub(1))),
-            };
-            let process = u32_from_usize(file.processes.len());
-            push(
-                &mut file.processes,
-                FileProcess { identity, program },
-                PROCESS_ROWS_MAX,
-            )?;
-            let prior = file.gauges.get(process);
-            push(
-                &mut file.gauges_since_mark,
-                (process, prior),
-                GAUGE_UNDO_MAX,
-            )?;
-            file.gauges.set(process, Gauges::default());
-            Ok(())
-        }
+        ITEM_PROCESS => process_read(cursor, file),
         ITEM_COALITION => {
             let coalition = cursor.unsigned()?;
             push(&mut file.coalitions, coalition, COALITION_ROWS_MAX)
@@ -608,6 +584,33 @@ fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result
         }
         _ => Err(Refusal),
     }
+}
+
+fn process_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
+    let identity = ProcessIdentity {
+        pid: cursor.signed_i32()?,
+        unique_id: cursor.unsigned()?,
+        pid_version: cursor.signed_i32()?,
+        start_awake_ns: cursor.unsigned()?,
+    };
+    let program = match cursor.index(file.programs.len().strict_add(1))? {
+        0 => None,
+        reference => Some(u32_from_usize(reference.strict_sub(1))),
+    };
+    let process = u32_from_usize(file.processes.len());
+    push(
+        &mut file.processes,
+        FileProcess { identity, program },
+        PROCESS_ROWS_MAX,
+    )?;
+    let prior = file.gauges.get(process);
+    push(
+        &mut file.gauges_since_mark,
+        (process, prior),
+        GAUGE_UNDO_MAX,
+    )?;
+    file.gauges.set(process, Gauges::default());
+    Ok(())
 }
 
 fn program_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {

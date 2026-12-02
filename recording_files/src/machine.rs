@@ -28,11 +28,13 @@ pub struct MachineReading {
 }
 
 /// The most CPUs and cores, network interfaces, frequency states of a core or the GPU, physical
-/// disks and fans a file names.
+/// disks and fans a file names. An interface's or a disk's instance is its number among those the
+/// run met, in the order it met them, so it names one interface or disk for the whole run, and
+/// those past the bound are left out and counted.
 pub const CPUS_MAX: u32 = 1_024;
 pub const INTERFACES_MAX: u32 = 1_024;
 pub const STATES_MAX: u32 = 64;
-pub const DISKS_MAX: u32 = 16;
+pub const DISKS_MAX: u32 = 256;
 pub const FANS_MAX: u32 = 10;
 /// The stride of a core's frequency states in a core state's instance, core times 256 plus
 /// state.
@@ -59,7 +61,7 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
 /// A CPU's ticks take its CPU as their instance, an interface's counters its interface, a
 /// frequency state's time its state, a core's state time the core times 256 plus the state, a
 /// fan its fan and a disk's counters its disk.
-pub const MACHINE_READINGS: [MachineReading; 66] = [
+pub const MACHINE_READINGS: [MachineReading; 74] = [
     reading(1, "gpu_energy_nj", Counter),
     reading(2, "power_watts", Float),
     reading(3, "soc_celsius", Float),
@@ -95,6 +97,7 @@ pub const MACHINE_READINGS: [MachineReading; 66] = [
     readings(44, "interface_receive_errors", Counter, INTERFACES_MAX),
     readings(45, "interface_send_errors", Counter, INTERFACES_MAX),
     readings(46, "interface_receive_drops", Counter, INTERFACES_MAX),
+    reading(47, "interfaces_left_out", Gauge),
     readings(50, "gpu_state_active_ns", Counter, STATES_MAX),
     readings(
         51,
@@ -119,6 +122,10 @@ pub const MACHINE_READINGS: [MachineReading; 66] = [
     readings(83, "disk_writes", Counter, DISKS_MAX),
     readings(84, "disk_read_ns", Counter, DISKS_MAX),
     readings(85, "disk_write_ns", Counter, DISKS_MAX),
+    readings(86, "disk_read_errors", Counter, DISKS_MAX),
+    readings(87, "disk_write_errors", Counter, DISKS_MAX),
+    readings(88, "disk_failed", Gauge, DISKS_MAX),
+    reading(89, "disks_scan_state", Gauge),
     reading(90, "load_average_1", Float),
     reading(91, "load_average_5", Float),
     reading(92, "load_average_15", Float),
@@ -127,10 +134,13 @@ pub const MACHINE_READINGS: [MachineReading; 66] = [
     reading(95, "thermal_pressure", Gauge),
     reading(96, "gpu_memory_in_use_bytes", Gauge),
     reading(97, "gpu_memory_allocated_bytes", Gauge),
+    reading(98, "disks_left_out", Gauge),
     reading(100, "processes_refused", Gauge),
     reading(101, "processes_gone", Gauge),
     reading(102, "dropped_starts", Counter),
-    reading(103, "dropped_execs_and_exits", Counter),
+    reading(103, "dropped_execs", Counter),
+    reading(104, "dropped_exits", Counter),
+    reading(105, "machine_values_left_out", Gauge),
 ];
 
 const _: () = {
@@ -140,6 +150,34 @@ const _: () = {
         index += 1;
     }
 };
+
+/// The code of the reading named `name`, which fails the build where no reading has that name,
+/// so a writer names each reading it fills rather than repeat its number.
+#[must_use]
+pub const fn code(name: &str) -> u16 {
+    let mut index = 0;
+    while index < MACHINE_READINGS.len() {
+        if bytes_equal(MACHINE_READINGS[index].name.as_bytes(), name.as_bytes()) {
+            return MACHINE_READINGS[index].code;
+        }
+        index = index.strict_add(1);
+    }
+    panic!("no whole-Mac reading has this name");
+}
+
+const fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index = index.strict_add(1);
+    }
+    true
+}
 
 /// The most instances of reading `reading` a file holds: its instance bound, within the most
 /// whole-Mac series a file names.

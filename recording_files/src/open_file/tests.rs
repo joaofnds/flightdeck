@@ -44,6 +44,7 @@ fn identity(unique_id: u64) -> ProcessIdentity {
         pid: i32::try_from(unique_id % 90_000).unwrap(),
         unique_id,
         pid_version: 1,
+        start_awake_ns: 3_000_000_000 + unique_id,
     }
 }
 
@@ -509,4 +510,37 @@ fn a_file_the_disk_cannot_read_is_reported_unreadable_rather_than_torn() {
     let recovered = OpenFileReader::new().read(&source, &mut file);
 
     assert_eq!(recovered.unreadable, Some(io::ErrorKind::Other));
+}
+
+#[test]
+fn processes_whose_creation_was_not_read_keep_an_entry_each() {
+    // Goal: two processes whose creation the collector could not read, so whose unique id is
+    // zero, stay two processes in the file rather than share one entry.
+    // Method: write one second of two such processes under different pids and read the file's
+    // process table back.
+    let mut writer = OpenFileWriter::new();
+    let mut sink = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut sink).unwrap();
+    second_at(&mut second, 0, 0);
+    for pid in [41, 42] {
+        let mut row = process(0, 3, 0, 4_096);
+        row.identity = ProcessIdentity {
+            pid,
+            unique_id: 0,
+            pid_version: 0,
+            start_awake_ns: 0,
+        };
+        second.processes.push(row);
+    }
+
+    writer.append(&second, programs, &mut sink).unwrap();
+
+    let (file, _) = read(&sink);
+    let pids: Vec<i32> = file
+        .processes
+        .iter()
+        .map(|process| process.identity.pid)
+        .collect();
+    assert_eq!(pids, [41, 42]);
 }

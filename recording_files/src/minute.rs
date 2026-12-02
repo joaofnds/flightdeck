@@ -26,7 +26,10 @@ mod whole;
 
 pub use decode::{MinuteFile, MinuteHeader};
 
-pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT1";
+pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT2";
+/// The values of a process in a minute's process table: pid, unique id, pid version, start and
+/// program.
+pub const PROCESS_FIELDS: usize = 5;
 /// The ten-second spans of a minute.
 pub const SPANS: usize = 6;
 const SECOND_NS: u64 = 1_000_000_000;
@@ -316,12 +319,13 @@ impl MinuteEncoder {
                     values.signed(i64::from(process.identity.pid))?;
                     values.signed(process.identity.unique_id.cast_signed())?;
                     values.signed(i64::from(process.identity.pid_version))?;
+                    values.signed(process.identity.start_awake_ns.cast_signed())?;
                     let program = process
                         .program
                         .map_or(0, |program| i64::from(program).strict_add(1));
                     values.signed(program)?;
                 }
-                Ok(file.processes.len().strict_mul(4))
+                Ok(file.processes.len().strict_mul(PROCESS_FIELDS))
             })?;
         self.writer
             .column(out, ids::COALITIONS, FORM_UNSIGNED, |values| {

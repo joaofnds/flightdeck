@@ -115,6 +115,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
                     pid: 1,
                     unique_id,
                     pid_version: 0,
+                    start_awake_ns: 0,
                 },
                 program: u32::try_from(unique_id).unwrap(),
                 usage,

@@ -542,6 +542,7 @@ fn process_at(process: u64, tick: u64, changing: u64, programs: u64) -> SecondPr
             pid: i32::try_from(process % 90_000).unwrap_or(1) + 100,
             unique_id: process,
             pid_version: 0,
+            start_awake_ns: 0,
         },
         program: u32::try_from(process % programs).unwrap_or(0),
         usage: Usage::read(values),

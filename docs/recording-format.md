@@ -119,7 +119,41 @@ Each tick reads what today's collector reads, with its readers unchanged. One se
   totals, with presence and reasons as for processes.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
   coalition and how it was noticed, and the events the tracker dropped, by kind.
-- **The counts** of processes refused and gone.
+- **The counts** of processes refused and gone, and of the whole-Mac values, interfaces and disks
+  left out at their bounds.
+
+How the collector fills each part (`collector/src/files/fill.rs`), so a second holds every
+reading today's ring holds for its tick, which a test checks by publishing one read to a ring
+and filling it into a second (`collector/src/files/differential_tests.rs`):
+
+- **Sources.** Bit 1 of a tick's sources is IOReport, 2 the SMC, 4 the battery, 8 the disks and 16
+  the system readings. A source that failed sets no bit and leaves its readings absent.
+- **The battery** is read once a minute, and the ring repeats that reading in every tick until it
+  is a minute old. A second holds it only in the tick that read it, under the battery's bit, so a
+  reader carries it forward and nothing is stored twice.
+- **The disks** are a snapshot the tick took, whose state (complete, failed, exhausted or
+  partial, 0 to 3) is a gauge, and whose disks each hold their counters, a failed flag and read
+  and write errors. A disk's counter that the snapshot left unread is absent.
+- **An interface's or a disk's instance** is its number among those the run met, in the order it
+  met them, so a number names one interface or one disk for the whole run. An interface is its
+  kernel index and name together, and its label on `interface_received_bytes` holds the index
+  as its number and the name as its text. A disk is its driver's and its medium's registry ids
+  together: its label on `disk_read_bytes` holds the driver's id and the disk's name, and its
+  label on `disk_written_bytes` the medium's id. Past 1,024 interfaces or 256 disks in a run,
+  the rest are left out and counted.
+- **A core's frequency state** is labeled with its clock in kHz, where the clock tables give one
+  for the core's count of states. The GPU's states have no clock.
+- **The events** take the ring's numbers, from 1 in a run. Kind 1 is a start, 2 an exec and 3 an
+  exit. An exit was noticed as it happened (1) or after the process had exited (2), and a start
+  or an exec holds 0. A start's coalition is 0 where the tracker read none.
+- **An exit's final usage** is a row of its process in the same second, after the rows the tick
+  read live: its usage readings as changes where the same creation was read the tick before,
+  its task readings (faults, context switches, system calls, threads) absent as gone, since an
+  exit reads no task, and every reading absent as exit unknown where its final usage was gone,
+  or as refused. Its program is the one the run last read the process run, or else the one its
+  start or exec named. The ring names no program for an exit.
+- **The tracker's dropped events** are the tick's counts, which are their own changes.
+- **Per-process GPU time** stays out, as above.
 
 **Counters are stored as their change since the previous tick of the same run**, so a reading
 needs no tick before it in another file. The collector derives each change with the App rule of
@@ -142,13 +176,16 @@ an absent reading is a gap on the chart.
 
 ### Identity, written once a file
 
-A process's identity (pid, the kernel's unique id, pid version and program) is written once in
+A process's identity (pid, the kernel's unique id, pid version, the awake clock when it started,
+and program) is written once in
 each file, in the first second that names the process, ahead of that second's process rows. Each
 second names it by its index in the file's table. The same holds for programs (executable name and
 the path of the outermost `.app` bundle), coalitions, network interfaces, physical disks and
 frequency states. The machine's facts (model, chip, architecture, core counts, memory size, the
 names of its core clusters and the boot's wall time) are written once, in the header. An exec
-changes the pid version, so the process after an exec is a new entry.
+changes the pid version, so the process after an exec is a new entry. A process whose creation
+the collector could not read has a unique id of zero, and only its pid tells it apart, so each
+such pid is an entry of its own.
 
 ### Two ticks in one wall second
 
@@ -178,8 +215,12 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN01`, format version, run, part, wall minute, boot,
-  the run's retention offset and the machine's facts.
+- The header record comes first: magic `FDOPEN02`, format version, run, part, wall minute, boot,
+  the run's retention offset and the machine's facts. The facts are, in order, the model, the
+  chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
+  performance levels (each a name and a count of logical CPUs) and the boot's wall time in
+  nanoseconds, each a presence byte and then its text, as a length and bytes, or its number, as a
+  varint (`recording_files/src/facts.rs`), so a fact whose read failed is absent.
 - **A second is one or more pieces.** The process encodes a second, its new identities first, into
   pieces of at most 256 KiB raw, and compresses each with `ZSTD_compress2` at level 1, which
   writes the content size into the frame. Each piece is a whole record, so the process writes it
@@ -212,7 +253,7 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ## The minute file
 
 ```
-prefix      64 bytes: magic FDMINUT1, format version, header length, header CRC32C
+prefix      64 bytes: magic FDMINUT2, format version, header length, header CRC32C
 header      run, part, wall minute, boot, retained stamp, machine facts, second count,
             the record count and interval elapsed sum of each ten-second span and of the minute,
             and the column directory
@@ -588,8 +629,9 @@ past one: it opens a new file with the next part, or it leaves something out and
 | A frames row, decompressed | 64 KiB | Held by 360 spans of at most nine varints. |
 | CPUs and cores | 1,024 | The system has fewer. |
 | Frequency states of a core or the GPU | 64 | `ACTIVE_STATES_MAX` of the IOReport reader. |
-| Network interfaces | 1,024 | The interfaces past it are left out and counted. |
-| Physical disks | 16 | `DISKS_MAX` of the disk reader. |
+| Network interfaces a run meets | 1,024 | The interfaces past it are left out and counted. |
+| Physical disks a run meets | 256 | The disks past it are left out and counted. |
+| Whole-Mac values in a second | 4,096 | The values past it are left out and counted. |
 | Fans | 10 | `FANS_MAX` of the SMC reader. |
 | A name or a path | 4,095 bytes | The program path bound of `collector/src/ring/identity.rs`. |
 | A varint | 10 bytes, within its type's range | |

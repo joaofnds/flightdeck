@@ -1,6 +1,6 @@
 //! Reads a whole minute file back into the shape an open file's reader gives, for a hold of any
 //! of its seconds and for tests that compare a seal with what it sealed.
-use super::{SPANS, ids, minute_offset};
+use super::{PROCESS_FIELDS, SPANS, ids, minute_offset};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
     MACHINE_VALUES_PER_SECOND_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAM_TEXT_BYTES_MAX,
@@ -138,15 +138,16 @@ impl MinuteFile {
         let programs = file.programs.len();
         let (entry, bytes) = self.column(source, ids::PROCESSES)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values % 4 != 0 || values / 4 > PROCESS_ROWS_MAX {
+        if values % PROCESS_FIELDS != 0 || values / PROCESS_FIELDS > PROCESS_ROWS_MAX {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
-        for _process in 0..values / 4 {
+        for _process in 0..values / PROCESS_FIELDS {
             let identity = ProcessIdentity {
                 pid: cursor.signed_i32()?,
                 unique_id: cursor.signed()?.cast_unsigned(),
                 pid_version: cursor.signed_i32()?,
+                start_awake_ns: cursor.signed()?.cast_unsigned(),
             };
             let reference = usize::try_from(cursor.signed()?).map_err(|_| Refusal)?;
             if reference > programs {

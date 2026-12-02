@@ -65,6 +65,7 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
                 pid: i32::try_from(unique_id).unwrap() + 100,
                 unique_id,
                 pid_version: 2,
+                start_awake_ns: 7_000_000_000 + unique_id,
             },
             program: u32::try_from(unique_id % 14).unwrap(),
             usage: Usage::read(values),

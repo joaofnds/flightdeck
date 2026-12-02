@@ -31,7 +31,7 @@ pub use reader::{
 };
 
 /// The magic an open file's header starts with.
-pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN01";
+pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN02";
 pub const FORMAT_VERSION: u64 = 1;
 
 /// The kinds of record.
@@ -157,6 +157,17 @@ pub struct OpenFileWriter {
     counts_at_mark: Counts,
     /// The bytes of the file's whole records, where a failed write truncates the file back to.
     whole_length: u64,
+}
+
+/// The key that tells a process apart in a file: its unique id and pid version, or its pid where
+/// the collector could not read its creation, whose unique id is zero, so two such processes
+/// never share an entry.
+fn process_key(identity: ProcessIdentity) -> (u64, i32) {
+    if identity.unique_id == 0 {
+        (0, identity.pid)
+    } else {
+        (identity.unique_id, identity.pid_version)
+    }
 }
 
 /// A program that did not fit the file's table, whose processes count as ungrouped.
@@ -415,10 +426,7 @@ impl OpenFileWriter {
         programs: &impl Fn(u32) -> Program<'names>,
     ) -> (u32, NewIdentity<'names>) {
         let (program_number, program) = self.program_number(entry, programs);
-        match self
-            .processes
-            .intern((identity.unique_id, identity.pid_version))
-        {
+        match self.processes.intern(process_key(identity)) {
             Interned::Known(number) => (
                 number,
                 NewIdentity {
@@ -499,6 +507,7 @@ impl OpenFileWriter {
                 writer.signed(i64::from(process.pid))?;
                 writer.unsigned(process.unique_id)?;
                 writer.signed(i64::from(process.pid_version))?;
+                writer.unsigned(process.start_awake_ns)?;
                 writer.unsigned(program_reference(program))
             })?);
         }

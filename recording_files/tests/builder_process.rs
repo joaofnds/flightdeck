@@ -145,6 +145,7 @@ mod tests {
                 pid: 10,
                 unique_id: 10,
                 pid_version: 0,
+                start_awake_ns: 0,
             },
             program: 0,
             usage: Usage::read(values),

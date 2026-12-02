@@ -13,9 +13,11 @@ use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::Meter;
 use collector::diagnostics;
-use collector::files::{FilesDictionary, SecondFill};
+use collector::files::{FilesDictionary, SecondFill, facts_encode_of};
+use collector::ring::ProgramReference;
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
+use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
     Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Sealer, SealerRun, Shared,
     no_steps,
@@ -41,6 +43,11 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
             return Err(io::Error::other("the recording was refused"));
         }
     };
+    let mut collector = Collector::new(timebase, Duration::ZERO)?;
+    let mut meter = Meter::default();
+    collector.read_system(&mut meter)?;
+    let mut facts = vec![0; FACTS_BYTES_MAX];
+    let facts_length = facts_encode_of(&collector, &mut facts);
     let now = reading(timebase)?;
     let run = run_identity()?;
     let shared = Shared::new();
@@ -66,16 +73,15 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
             run,
             boot: now.boot,
             retention_offset_ns: sealer.clock().offset_ns(),
-            facts: b"",
+            facts: &facts[..facts_length],
         },
         shared,
     )?;
-    let mut collector = Collector::new(timebase, Duration::ZERO)?;
     let mut acquisition = Acquisition {
-        fill: SecondFill::new(collector.machine.cpus().len()),
+        fill: SecondFill::new(&collector),
         dictionary: FilesDictionary::new(),
         second: Second::new(),
-        meter: Meter::default(),
+        meter,
     };
     let stopping = Arc::new(AtomicBool::new(false));
     let seal_thread = {
@@ -126,8 +132,12 @@ impl Acquisition {
             }
             waited?;
             let times = collector::recording::observation_times(timebase)?;
+            collector.read_battery(times.continuous_ns, &mut self.meter)?;
+            collector.read_disks(times.continuous_ns, &mut self.meter)?;
+            collector.read_system(&mut self.meter)?;
             collector.read_with_identity(&mut self.meter, &mut self.dictionary)?;
-            self.fill.fill(&mut self.second, collector, tick, &times);
+            self.fill
+                .fill(&mut self.second, collector, tick, &times, files_entry);
             let dictionary = &self.dictionary;
             let outcome = appender.append(&self.second, |entry| dictionary.program(entry))?;
             if (outcome == Outcome::Paused) != paused {
@@ -145,6 +155,15 @@ impl Acquisition {
             tick = schedule.first_ahead_of(clock::now()).max(tick + 1);
         }
         unreachable!("the collector ran past its tick bound");
+    }
+}
+
+/// The entry a program reference names in the run's own dictionary, the only dictionary the
+/// files mode interns into.
+fn files_entry(reference: ProgramReference) -> u32 {
+    match reference.files_number() {
+        Some(entry) => entry,
+        None => unreachable!("the files mode interns only into its own dictionary"),
     }
 }
 

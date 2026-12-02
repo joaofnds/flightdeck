@@ -15,6 +15,7 @@ pub mod compression;
 mod convert;
 mod crc;
 pub mod directory;
+pub mod facts;
 pub mod frames;
 #[cfg(test)]
 mod hostile_tests;

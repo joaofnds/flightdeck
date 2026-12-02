@@ -41,6 +41,7 @@ fn minute(minute: u64, cpu_ms: i64) -> Vec<u8> {
             pid: 10,
             unique_id: 1,
             pid_version: 0,
+            start_awake_ns: 0,
         },
         program: 0,
         usage: Usage::read(values),

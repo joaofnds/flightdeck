@@ -25,6 +25,7 @@ fn process(file: &mut DecodedFile, program: Option<u32>) {
             pid: 1,
             unique_id,
             pid_version: 0,
+            start_awake_ns: 0,
         },
         program,
     });

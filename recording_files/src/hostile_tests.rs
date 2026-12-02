@@ -32,6 +32,7 @@ fn process(unique_id: u64, values: [i64; PROCESS_READINGS]) -> SecondProcess {
             pid: 10,
             unique_id,
             pid_version: 0,
+            start_awake_ns: 0,
         },
         program: 0,
         usage: Usage::read(values),

@@ -1,6 +1,6 @@
 use recording_files::second::{Absence, Second};
 
-use super::{FilesDictionary, SecondFill, UNIDENTIFIED};
+use super::{FilesDictionary, Room, SecondFill, UNIDENTIFIED};
 use crate::processes::{Process, Task, Usage};
 use crate::programs::ProgramDictionary;
 use crate::ring::{
@@ -107,6 +107,7 @@ fn user_time(
         read,
         Some(&identity(read.pid, unique_id)),
         tick,
+        &|reference| reference.files_number().unwrap(),
     );
     let usage = second.processes[0].usage;
     if usage.has(0) {
@@ -122,7 +123,10 @@ fn a_counter_is_its_change_since_the_tick_before_of_the_same_creation() {
     // new creation under the pid, or a counter that went back (docs/recording-format.md, What
     // one second holds).
     // Method: push one pid's rows over ticks 0, 1, 3, 4 with a new creation at 4 and back at 5.
-    let mut fill = SecondFill::new(1);
+    let mut fill = SecondFill::with_room(Room {
+        cpus: 1,
+        coalitions: 1,
+    });
 
     let first = user_time(&mut fill, &process(42, 100), 7, 0);
     let next = user_time(&mut fill, &process(42, 150), 7, 1);

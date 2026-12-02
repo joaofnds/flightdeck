@@ -163,12 +163,15 @@ impl<const READINGS: usize> Usage<READINGS> {
 }
 
 /// What tells one process from another in a boot: the kernel's unique id, and the pid version,
-/// which an exec changes, so the process after an exec is a new entry.
+/// which an exec changes, so the process after an exec is a new entry. A unique id of zero is a
+/// creation the collector could not read, which only the pid tells apart. The start is the awake
+/// clock when the process started, as `proc_pid_rusage` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: i32,
     pub unique_id: u64,
     pub pid_version: i32,
+    pub start_awake_ns: u64,
 }
 
 /// The tick a second was read in.
@@ -227,7 +230,26 @@ pub struct SecondCoalition {
     pub usage: Usage<COALITION_READINGS>,
 }
 
-/// A fork, exec or exit the tick drained.
+/// The sources a tick read, a bit each of its `sources`.
+pub const SOURCE_IOREPORT: u8 = 1;
+pub const SOURCE_SMC: u8 = 1 << 1;
+/// The battery, which the collector reads once a minute, so a second holds its readings only
+/// where its tick read it.
+pub const SOURCE_BATTERY: u8 = 1 << 2;
+pub const SOURCE_DISKS: u8 = 1 << 3;
+pub const SOURCE_SYSTEM: u8 = 1 << 4;
+
+/// The kinds of event.
+pub const EVENT_START: u8 = 1;
+pub const EVENT_EXEC: u8 = 2;
+pub const EVENT_EXIT: u8 = 3;
+/// How an exit was noticed: as it happened, or after the process had exited. Zero for a start
+/// or an exec.
+pub const NOTICED_ON_EXIT: u8 = 1;
+pub const NOTICED_ALREADY_EXITED: u8 = 2;
+
+/// A fork, exec or exit the tick drained. A start's coalition is zero where it was not read. An
+/// exit's final usage is the row of its process in the same second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecondEvent {
     pub number: u64,

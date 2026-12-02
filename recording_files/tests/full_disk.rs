@@ -85,6 +85,7 @@ mod tests {
                     pid,
                     unique_id: u64::try_from(pid).unwrap(),
                     pid_version: 0,
+                    start_awake_ns: 0,
                 },
                 program: 0,
                 usage: Usage::read(values),

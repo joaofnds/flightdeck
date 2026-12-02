@@ -81,6 +81,7 @@ fn tool(program: u32, cpu_ms: i64, resident_mb: i64) -> SecondProcess {
             pid: 10,
             unique_id: u64::from(program),
             pid_version: 0,
+            start_awake_ns: 0,
         },
         program,
         usage: Usage::read(values),
