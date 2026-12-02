@@ -123,6 +123,19 @@ impl Clock {
         replace(root, &Name::text("clock"), &bytes)
     }
 
+    /// The clock, raised to `stamp` where it is behind it, so a file it stamps is never older
+    /// than a second a run placed at `stamp`, which is within `STAMP_MAX`.
+    #[must_use]
+    pub fn raised_to(&self, stamp: u64) -> Self {
+        assert!(stamp <= STAMP_MAX);
+        Self {
+            progress_ns: self
+                .progress_ns
+                .max(stamp.strict_mul(NANOSECONDS_PER_SECOND)),
+            at: self.at,
+        }
+    }
+
     #[must_use]
     pub fn progress_ns(&self) -> u64 {
         self.progress_ns

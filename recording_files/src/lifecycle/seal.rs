@@ -21,7 +21,9 @@ use crate::names::{
 };
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{LeftOut, Period, PeriodName};
-use crate::retention::{Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, stamp_of};
+use crate::retention::{
+    Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, STAMP_MAX, stamp_of,
+};
 
 const MINUTES_PER_DAY: u64 = 1_440;
 const SECONDS_PER_HOUR: u64 = 3_600;
@@ -403,6 +405,27 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
+    /// The stamp of the minute the decoded open file seals into, whose newest second was read
+    /// at `continuous_ns`: its place in the same boot, and the clock now in another.
+    fn seal_stamp(&mut self, continuous_ns: u64) -> Result<u64, Failure> {
+        let place = stamp_of(self.decoded.retention_offset_ns, continuous_ns);
+        if place > STAMP_MAX {
+            // No run of this clock places a second past its range, so the header is not one
+            // the process wrote, and a stamp from it would name no file of the recording.
+            self.notice(Notice::OpenFileMisnamed);
+            return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
+        }
+        if self.decoded.boot == self.boot {
+            return Ok(place);
+        }
+        // A recovery in another boot can only count the newest second as taken now. A wall
+        // clock set back before the reboot leaves the clock where the last pass saved it,
+        // behind the seconds the run placed after that pass, so the clock is first raised to
+        // the newest one's place, and no file is stamped older than a second it holds.
+        self.clock = self.clock.raised_to(place);
+        Ok(self.clock.stamp())
+    }
+
     /// Seals the open file `name` of `open/` into a minute file, or deletes it where its minute
     /// file is already in its day's directory or it holds no whole second.
     fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
@@ -427,12 +450,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.notice(Notice::OpenFileMisnamed);
             return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
         }
-        let stamp = if self.decoded.boot == self.boot {
-            stamp_of(self.decoded.retention_offset_ns, newest.tick.continuous_ns)
-        } else {
-            // A recovery in another boot can only count the newest second as taken now.
-            self.clock.stamp()
-        };
+        let stamp = self.seal_stamp(newest.tick.continuous_ns)?;
         let (wall_minute, run, part) = (
             self.decoded.wall_minute,
             self.decoded.run,

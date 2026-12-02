@@ -22,6 +22,8 @@ mod acl_tests;
 mod append;
 mod child;
 #[cfg(test)]
+mod clock_tests;
+#[cfg(test)]
 mod harness;
 #[cfg(test)]
 mod model_tests;

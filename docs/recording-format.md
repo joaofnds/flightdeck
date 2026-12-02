@@ -843,7 +843,11 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   in the same boot uses the offset. A recovery in another boot can only count the open file's
   newest second as taken now, as today's rule does, so a minute recovered after a reboot outlives
-  the period by the time the Mac was off at most. An hour file's stamp is the largest of its
+  the period by the time the Mac was off at most. A wall clock set back before the reboot leaves
+  the clock where the last seal saved it, behind the seconds the run placed after that seal, so
+  the recovery first raises the clock to the newest second's place, and no minute is stamped
+  older than a second it holds. An open file whose newest second's place passes the clock's
+  range was not written by the process, and is left alone. An hour file's stamp is the largest of its
   minutes' stamps, and a day file's the largest of its hours'.
 - **Deleting.** At each seal the process deletes each minute, hour and day file whose stamp is
   older than the retention period, reading no file to decide, and each day directory left empty. It

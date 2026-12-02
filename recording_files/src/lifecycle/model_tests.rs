@@ -3,10 +3,18 @@
 //! passes, clock steps forward and back, sleeps, reboots, crashes between each step of a seal or
 //! a build and in the middle of a record, changes of the retention period, and readers whose
 //! listings a seal falls between, and after each it checks the recording against a model of the
-//! seconds the process wrote:
+//! seconds the process wrote and of the retention clock, which it works out from the Mac's clocks
+//! itself:
+//! - the process's retention clock is the model's;
 //! - a reader takes no second twice, and none that was never written;
 //! - a reader takes every second written whose place the period still keeps;
-//! - an hour or day file holds every minute or hour of its period that has a file.
+//! - after a pass, the oldest day directory keeps no file the period no longer keeps, and no
+//!   closed open file of the run is left past the pass's bound;
+//! - once the hours and days have ended, each with files has its hour or day file, which holds
+//!   every minute or hour of its period that has a file.
+//!
+//! A crash comes at a chosen step, the steps no crash has come at yet first, and the test
+//! asserts that a crash came at every step.
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -14,12 +22,47 @@ use super::harness::{
     Mac, Named, OpenListing, Process, SECOND_NS, extension, files, names, open_listing, period_set,
     read_after, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Failure, Step};
+use super::{Crash, Failure, SEALS_PER_PASS_MAX, Step};
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, name_parse};
 use crate::period::{Period, PeriodFile};
-use crate::retention::stamp_of;
 use crate::second::Second;
+
+/// The longest retention period, which the settle sets so nothing expires while it waits.
+const PERIOD_LONGEST: u64 = 10 * 366 * 86_400;
+
+/// Every step a crash can come at, in the order of `step_index`.
+const STEPS: [Step; 11] = [
+    Step::MinuteWritten,
+    Step::MinuteRenamed,
+    Step::MinuteDirectorySynced,
+    Step::OpenDeleted,
+    Step::PeriodWritten(Period::Hour),
+    Step::PeriodRenamed(Period::Hour),
+    Step::PeriodReplacedDeleted(Period::Hour),
+    Step::PeriodWritten(Period::Day),
+    Step::PeriodRenamed(Period::Day),
+    Step::PeriodReplacedDeleted(Period::Day),
+    Step::RetentionDeleted,
+];
+
+/// The place of `step` in `STEPS`, through a match a new step fails to compile without.
+fn step_index(step: Step) -> usize {
+    let period = |period: Period| match period {
+        Period::Hour => 0,
+        Period::Day => 3,
+    };
+    match step {
+        Step::MinuteWritten => 0,
+        Step::MinuteRenamed => 1,
+        Step::MinuteDirectorySynced => 2,
+        Step::OpenDeleted => 3,
+        Step::PeriodWritten(kind) => 4 + period(kind),
+        Step::PeriodRenamed(kind) => 5 + period(kind),
+        Step::PeriodReplacedDeleted(kind) => 6 + period(kind),
+        Step::RetentionDeleted => 10,
+    }
+}
 
 /// 2026-12-01 at 23:20 UTC, so the first hours of a run cross a day.
 const START: u64 = 1_796_167_200;
@@ -41,13 +84,50 @@ impl Choices {
     }
 }
 
+/// The retention clock as docs/recording-format.md, Retention, states it: elapsed time that
+/// follows the continuous clock within a boot and the wall clock across a reboot, never back.
+#[derive(Clone, Copy, Debug)]
+struct ModelClock {
+    progress_ns: u64,
+    at: Mac,
+}
+
+impl ModelClock {
+    fn advanced(self, now: &Mac) -> Self {
+        let elapsed_ns = if now.boot == self.at.boot {
+            now.continuous_ns.saturating_sub(self.at.continuous_ns)
+        } else {
+            now.wall_ns.saturating_sub(self.at.wall_ns)
+        };
+        Self {
+            progress_ns: self.progress_ns + elapsed_ns,
+            at: *now,
+        }
+    }
+
+    fn stamp(self) -> u64 {
+        self.progress_ns / SECOND_NS
+    }
+}
+
 /// What the model knows of the recording: every second appended, with its place on the
-/// retention clock, the period, and the latest place any pass may have deleted below, since a
-/// period made longer brings back nothing a shorter one deleted.
+/// retention clock, the period, the latest place any pass may have deleted below, since a
+/// period made longer brings back nothing a shorter one deleted, the clock as the last whole
+/// pass saved it, and the running process's clock and retention offset.
 struct Model {
     written: BTreeMap<Named, u64>,
     period: u64,
     deleted_below: u64,
+    saved: Option<ModelClock>,
+    live: Option<ModelClock>,
+    offset_ns: i64,
+}
+
+impl Model {
+    /// The running process's clock, as of its last pass or its start.
+    fn clock(&self) -> ModelClock {
+        self.live.unwrap()
+    }
 }
 
 /// The process the test drives, and what it is between two operations.
@@ -57,14 +137,15 @@ struct Driven {
     process: Option<Process>,
     runs: u8,
     tick: u64,
-    offset_ns: i64,
     model: Model,
     choices: Choices,
+    /// The steps a crash has come at, across seeds, by `step_index`.
+    crashed: [bool; STEPS.len()],
     log: Vec<String>,
 }
 
 impl Driven {
-    fn new(scratch: &Scratch, seed: u64) -> Self {
+    fn new(scratch: &Scratch, seed: u64, crashed: [bool; STEPS.len()]) -> Self {
         let mut mac = Mac::booted_at(START - 60);
         mac.wall_ns = START * SECOND_NS;
         Self {
@@ -73,14 +154,17 @@ impl Driven {
             process: None,
             runs: 0,
             tick: 0,
-            offset_ns: 0,
             model: Model {
                 written: BTreeMap::new(),
                 period: 86_400,
                 deleted_below: 0,
+                saved: None,
+                live: None,
+                offset_ns: 0,
             },
             choices: Choices(seed),
-            log: Vec::new(),
+            crashed,
+            log: vec![format!("seed {seed:#x}")],
         }
     }
 
@@ -92,34 +176,93 @@ impl Driven {
             }
             self.runs += 1;
             let run = [self.runs; 16];
-            let crash_at = self.crash_at();
-            let mut count = 0;
-            let mut steps = |_step: Step| {
-                count += 1;
-                if Some(count) == crash_at {
-                    return Err(Crash);
-                }
-                Ok(())
-            };
-            match Process::start(&self.path, &self.mac, run, &mut steps) {
+            let target = self.crash_target();
+            let mut crashed_at = None;
+            let mut steps = |step: Step| crash_hook(step, target, &mut crashed_at);
+            let recovered = self.open_place_newest();
+            let started = Process::start(&self.path, &self.mac, run, &mut steps);
+            self.model.live = Some(self.model_start(recovered));
+            match started {
                 Ok(process) => {
-                    self.offset_ns = process.sealer.clock().offset_ns();
+                    let clock = self.model.clock();
+                    self.model.offset_ns = i64::try_from(clock.progress_ns).unwrap()
+                        - i64::try_from(self.mac.continuous_ns).unwrap();
                     self.tick = 0;
                     self.log.push(format!("start run {}", self.runs));
                     self.process = Some(process);
+                    self.clock_check();
                 }
-                Err(Failure::Crash) => self
-                    .log
-                    .push(format!("crash in start of run {}", self.runs)),
-                Err(Failure::Io(error)) => panic!("{error}"),
+                Err(Failure::Crash) => {
+                    let step = crashed_at.unwrap();
+                    self.crashed[step_index(step)] = true;
+                    self.log
+                        .push(format!("crash in start of run {} at {step:?}", self.runs));
+                }
+                Err(Failure::Io(error)) => panic!("{error}\n{}", self.log.join("\n")),
             }
         }
         self.process.as_mut().unwrap()
     }
 
-    /// The step a crash comes at, none for most passes.
-    fn crash_at(&mut self) -> Option<u64> {
-        (self.choices.below(3) == 0).then(|| self.choices.below(12) + 1)
+    /// The clock a start takes: the saved one advanced to now, or where none was saved, the
+    /// wall clock and no lower than the largest stamp in the newest day directory's names; and
+    /// no lower than `recovered`, the newest place of a second in an open file the start seals,
+    /// since a clock never runs behind a second it placed.
+    fn model_start(&self, recovered: u64) -> ModelClock {
+        let clock = match self.model.saved {
+            Some(saved) => saved.advanced(&self.mac),
+            None => ModelClock {
+                progress_ns: self.mac.wall_ns.max(newest_stamp(&self.path) * SECOND_NS),
+                at: self.mac,
+            },
+        };
+        ModelClock {
+            progress_ns: clock.progress_ns.max(recovered * SECOND_NS),
+            at: clock.at,
+        }
+    }
+
+    /// The newest place of a second written to an open file still in `open/`.
+    fn open_place_newest(&self) -> u64 {
+        let opens = open_listing(&self.path);
+        self.model
+            .written
+            .iter()
+            .filter(|((run, part, _), _)| {
+                opens
+                    .iter()
+                    .any(|(_, _, open_run, open_part)| open_run == run && open_part == part)
+            })
+            .map(|(_, &place)| place)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Checks that the process's retention clock is the model's.
+    fn clock_check(&self) {
+        let process = self.process.as_ref().unwrap();
+        assert_eq!(
+            process.sealer.clock().stamp(),
+            self.model.clock().stamp(),
+            "the process's clock is not the model's\n{}",
+            self.log.join("\n")
+        );
+    }
+
+    /// The step a crash comes at, none for most passes and starts, and a step no crash has come
+    /// at yet where one is left.
+    fn crash_target(&mut self) -> Option<Step> {
+        if self.choices.below(3) != 0 {
+            return None;
+        }
+        let left: Vec<Step> = STEPS
+            .into_iter()
+            .filter(|step| !self.crashed[step_index(*step)])
+            .collect();
+        let from = if left.is_empty() { &STEPS[..] } else { &left };
+        let index =
+            usize::try_from(self.choices.below(u64::try_from(from.len()).unwrap())).unwrap();
+        Some(from[index])
     }
 
     fn ticks(&mut self, count: u64) {
@@ -133,7 +276,7 @@ impl Driven {
             second_at(&mut second, &mac, tick, 2);
             process.append(&second);
             let named = (process.run, part_of(process).unwrap(), tick);
-            let place = stamp_of(self.offset_ns, mac.continuous_ns);
+            let place = place_of(self.model.offset_ns, mac.continuous_ns);
             self.model.written.insert(named, place);
             self.tick += 1;
             self.mac.wait(spacing);
@@ -141,75 +284,179 @@ impl Driven {
         self.log.push(format!("ticks {count}"));
     }
 
-    /// A pass, which a crash may stop between two steps, and a reader may list `open/` before
-    /// one step and the day directories after it.
+    /// A pass, which a crash may stop at a step, and a reader may list `open/` before one step
+    /// and the day directories after it.
     fn pass(&mut self) {
-        let crash_at = self.crash_at();
+        let target = self.crash_target();
         let read_at = self.choices.below(14) + 1;
         let mac = self.mac;
         let path = self.path.clone();
+        self.model.live = Some(self.model.clock().advanced(&mac));
+        let clock = self.model.clock().stamp();
+        let closed_before = closed_count(self.process.as_ref().unwrap());
         let model = &self.model;
+        let log = &self.log;
         let process = self.process.as_mut().unwrap();
-        let clock = process.sealer.clock().advanced_to(&mac.reading());
         let mut count = 0;
         let mut listing: Option<OpenListing> = None;
-        let mut steps = |_step: Step| {
+        let mut crashed_at = None;
+        let mut steps = |step: Step| {
             count += 1;
             if count == read_at {
                 listing = Some(open_listing(&path));
             } else if let Some(opens) = listing.take() {
-                let expired = |stamp: u64| stamp + model.period < clock.stamp();
+                let expired = |stamp: u64| stamp + model.period < clock;
                 if let Some(read) = read_after(&path, &opens, &expired) {
-                    check_read(&read, model, clock.stamp(), "a read across a seal step");
+                    let context = format!("a read across {step:?}\n{}", log.join("\n"));
+                    check_read(&read, model, clock, &context);
                 }
             }
-            if Some(count) == crash_at {
-                return Err(Crash);
-            }
-            Ok(())
+            crash_hook(step, target, &mut crashed_at)
         };
         let passed = process.sealer.pass(&mac.reading(), &mut steps);
-        let cutoff = clock.stamp().saturating_sub(self.model.period);
+        let cutoff = clock.saturating_sub(self.model.period);
         self.model.deleted_below = self.model.deleted_below.max(cutoff);
         if passed.is_err() {
-            self.log
-                .push(format!("crash in pass at step {}", crash_at.unwrap()));
+            let step = crashed_at.unwrap();
+            self.crashed[step_index(step)] = true;
+            self.log.push(format!("crash in pass at {step:?}"));
             self.process = None;
         } else {
+            self.model.saved = self.model.live;
             self.log.push("pass".to_owned());
+            self.clock_check();
+            self.passed_check(closed_before);
         }
+    }
+
+    /// Checks what a whole pass leaves: no file of the oldest day directory that the period no
+    /// longer keeps, and of the run's closed open files only those past the pass's bound.
+    fn passed_check(&self, closed_before: usize) {
+        let context = self.log.join("\n");
+        let clock = self.model.clock().stamp();
+        if let Some(oldest) = day_directories(&self.path).first() {
+            for name in names(&self.path.join(oldest)) {
+                if let Some(stamp) = stamp_of_name(oldest, &name) {
+                    assert!(
+                        stamp + self.model.period >= clock,
+                        "{oldest}/{name} expired at {clock} but kept\n{context}"
+                    );
+                }
+            }
+        }
+        let closed = closed_count(self.process.as_ref().unwrap());
+        assert_eq!(
+            closed,
+            closed_before.saturating_sub(SEALS_PER_PASS_MAX),
+            "closed open files of the run left after a pass\n{context}"
+        );
     }
 
     /// Checks the recording as a reader takes it now.
     fn check(&mut self) {
-        let Some(process) = &self.process else {
+        if self.process.is_none() {
             return;
-        };
-        let clock = process.sealer.clock().stamp();
+        }
+        let clock = self.model.clock().stamp();
         let period = self.model.period;
         let read = read_seconds(&self.path, &|stamp| stamp + period < clock);
         check_read(&read, &self.model, clock, &self.log.join("\n"));
     }
 
-    /// Passes until no build is pending, then checks the hour and day files.
+    /// Sets the longest period, so nothing expires on the way, and starts the process again,
+    /// since a start looks for every ended hour and day the period keeps and a running process
+    /// only for those that end or gain a minute file; lets the current hour and day end, passes
+    /// until no build is pending, then checks the hour and day files.
     fn settle(&mut self) {
+        self.model.period = PERIOD_LONGEST;
+        period_set(&self.path, PERIOD_LONGEST);
+        self.process = None;
+        self.log
+            .push("settle: the longest period, and a start".to_owned());
         self.running();
-        for _ in 0..40 {
+        self.process.as_mut().unwrap().appender.close();
+        let wall_seconds = self.mac.wall_ns / SECOND_NS;
+        self.mac.wait(86_400 - wall_seconds % 86_400 + 3_600);
+        self.log.push("settle past the day's end".to_owned());
+        for _ in 0..60 {
             let mac = self.mac;
+            self.model.live = Some(self.model.clock().advanced(&mac));
             let process = self.process.as_mut().unwrap();
             process
                 .sealer
                 .pass(&mac.reading(), &mut super::no_steps)
                 .unwrap();
-            let cutoff = process
-                .sealer
-                .clock()
-                .stamp()
-                .saturating_sub(self.model.period);
-            self.model.deleted_below = self.model.deleted_below.max(cutoff);
+            self.model.saved = self.model.live;
+            self.mac.wait(60);
         }
         check_periods(&self.path, &self.log.join("\n"));
     }
+}
+
+/// The crash hook of a pass or a start: stops it at the first step that is `target`.
+fn crash_hook(
+    step: Step,
+    target: Option<Step>,
+    crashed_at: &mut Option<Step>,
+) -> Result<(), Crash> {
+    if Some(step) == target {
+        *crashed_at = Some(step);
+        return Err(Crash);
+    }
+    Ok(())
+}
+
+/// A second's place on the retention clock, in whole seconds: its run's offset plus its
+/// continuous clock.
+fn place_of(offset_ns: i64, continuous_ns: u64) -> u64 {
+    u64::try_from(offset_ns + i64::try_from(continuous_ns).unwrap()).unwrap() / SECOND_NS
+}
+
+/// The stamp of a minute, hour or day file's name, none for any other name.
+fn stamp_of_name(date: &str, name: &str) -> Option<u64> {
+    match name_parse(date, name) {
+        Ok(
+            FileName::Minute { stamp, .. }
+            | FileName::Hour { stamp, .. }
+            | FileName::Day { stamp, .. },
+        ) => Some(stamp),
+        _ => None,
+    }
+}
+
+/// The day directories of the recording at `path`, oldest first.
+fn day_directories(path: &Path) -> Vec<String> {
+    let mut days: Vec<String> = names(path)
+        .into_iter()
+        .filter(|name| crate::names::day_of_date(name).is_ok())
+        .collect();
+    days.sort();
+    days
+}
+
+/// The largest stamp in the names of the newest day directory, zero where there is none.
+fn newest_stamp(path: &Path) -> u64 {
+    let Some(newest) = day_directories(path).pop() else {
+        return 0;
+    };
+    names(&path.join(&newest))
+        .iter()
+        .filter_map(|name| stamp_of_name(&newest, name))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The open files of `process`'s run below the one it appends to, which it has closed.
+fn closed_count(process: &Process) -> usize {
+    let parts: Vec<u32> = names(&process.recording.path().join("open"))
+        .iter()
+        .filter_map(|name| match name_parse("open", name) {
+            Ok(FileName::Open { run, part, .. }) if run == process.run => Some(part),
+            _ => None,
+        })
+        .collect();
+    let current = parts.iter().max().copied();
+    parts.iter().filter(|part| Some(**part) != current).count()
 }
 
 /// The part of the file the process appends to now, none before its first second.
@@ -243,8 +490,9 @@ fn check_read(read: &BTreeMap<Named, u32>, model: &Model, clock: u64, context: &
     }
 }
 
-/// Checks that each hour file holds every minute of its hour that has a minute file, and each
-/// day file every hour of its day that has an hour file, taking the newer of two.
+/// Checks, once every hour and day with files has ended, that each has its hour or day file,
+/// that each hour file holds every minute of its hour that has a minute file, and that each day
+/// file holds every hour of its day that has an hour file, taking the newer of two.
 fn check_periods(path: &Path, context: &str) {
     let mut minutes: BTreeMap<u64, u64> = BTreeMap::new();
     let mut hours: BTreeMap<u64, (u64, String, String)> = BTreeMap::new();
@@ -272,6 +520,18 @@ fn check_periods(path: &Path, context: &str) {
             }
             _ => {}
         }
+    }
+    for hour in minutes.keys() {
+        assert!(
+            hours.contains_key(hour),
+            "hour {hour} has minute files and no hour file\n{context}"
+        );
+    }
+    for day in hours.keys().map(|hour| hour / 24) {
+        assert!(
+            days.contains_key(&day),
+            "day {day} has hour files and no day file\n{context}"
+        );
     }
     for (hour, (_, date, name)) in &hours {
         let places = places_of(path, date, name, Period::Hour);
@@ -323,9 +583,11 @@ fn tear(path: &Path, process: &Process) {
     file.write_all(&[0x30, 0, 0, 0, 9, 9, 9, 9, 2]).unwrap();
 }
 
-fn drive(seed: u64, operations: u64) {
+/// Drives a recording through `operations` operations from `seed`, and gives back the steps a
+/// crash has come at, `crashed` and this seed's.
+fn drive(seed: u64, operations: u64, crashed: [bool; STEPS.len()]) -> [bool; STEPS.len()] {
     let scratch = Scratch::new("model");
-    let mut driven = Driven::new(&scratch, seed);
+    let mut driven = Driven::new(&scratch, seed, crashed);
     driven.running();
     for _operation in 0..operations {
         match driven.choices.below(20) {
@@ -381,15 +643,26 @@ fn drive(seed: u64, operations: u64) {
         .filter(|name| extension(name) == "tmp")
         .count();
     assert_eq!(leftovers, 0, "{}", driven.log.join("\n"));
+    driven.crashed
 }
 
 #[test]
 fn no_second_is_lost_duplicated_or_read_twice_through_steps_reboots_and_crashes() {
-    // Goal: whatever the clocks and crashes do, a reader takes every second the period keeps
-    // once, and each hour and day file holds every period of it that has a file.
+    // Goal: whatever the clocks and crashes do, the retention clock is the one the spec states,
+    // a reader takes every second the period keeps once, a pass seals and deletes what it
+    // should, and each ended hour and day with files has its file, holding every period of it
+    // that has a file.
     // Method: drive the recording through 300 operations from each of eight fixed seeds,
-    // checking it as a reader after many, and settle it at the end.
+    // crashing at each step in turn, checking it after many, and settle it at the end; then
+    // check that a crash came at every step.
+    let mut crashed = [false; STEPS.len()];
     for seed in 1..=8_u64 {
-        drive(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 300);
+        crashed = drive(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 300, crashed);
     }
+
+    let missed: Vec<Step> = STEPS
+        .into_iter()
+        .filter(|step| !crashed[step_index(*step)])
+        .collect();
+    assert!(missed.is_empty(), "no crash came at {missed:?}");
 }
