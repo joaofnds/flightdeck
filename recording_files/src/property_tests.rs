@@ -1022,3 +1022,170 @@ fn the_name_parser_survives_any_names() {
         });
     }
 }
+
+#[test]
+fn the_facts_decoder_survives_any_bytes() {
+    // Goal: a header's machine facts, however damaged, decode to facts within their bounds or
+    // are refused, never a panic.
+    // Method: decode random bytes, cuts and flipped bits of encoded facts, and encoded facts
+    // with one varint replaced by an edge value, from a fixed seed.
+    use crate::bounds::FACTS_BYTES_MAX;
+    use crate::facts::{Facts, Level, facts_decode, facts_encode};
+    let facts = Facts {
+        model: Some(b"Mac17,8"),
+        chip: Some(b"Apple M5 Pro"),
+        architecture: Some(b"arm64"),
+        cpu_cores: Some(18),
+        gpu_cores: Some(20),
+        memory_bytes: Some(48 << 30),
+        levels: Some([
+            Level {
+                name: b"Super",
+                logical_cpus: 6,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 12,
+            },
+        ]),
+        boot_wall_ns: Some(1_764_000_000_123_456_789),
+    };
+    let mut valid = vec![0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut valid).unwrap();
+    valid.truncate(length);
+    let mut random = Random(0xFAC7);
+
+    for case in 0..CASES * 10 {
+        let bytes = match random.below(4) {
+            0 => varint_mutated(&valid, &mut random).unwrap_or_else(|| valid.clone()),
+            _ => damaged(&valid, &mut random),
+        };
+        survives(case, &bytes, |bytes| {
+            if let Ok(decoded) = facts_decode(bytes) {
+                let mut again = vec![0; FACTS_BYTES_MAX];
+                assert!(
+                    facts_encode(&decoded, &mut again).is_ok(),
+                    "case {case} decoded facts its encoder refuses"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn the_clock_reader_reads_any_damaged_clock_file_as_a_lost_clock() {
+    // Goal: a clock file changed in any way dates nothing from its bytes: the read gives the
+    // lost clock, at the wall clock and no lower than the newest stamp, never a panic.
+    // Method: write random bytes, cuts, flipped bits and edge bytes of a saved clock file, from
+    // a fixed seed, and read each.
+    use crate::directory::Directory;
+    use crate::directory::tests::Scratch;
+    use crate::retention::{Clock, ClockReading};
+    let scratch = Scratch::new("clock-property");
+    let root = Directory::open(&scratch.0).unwrap();
+    let saved_at = ClockReading {
+        boot: 7,
+        continuous_ns: 100 * 1_000_000_000,
+        wall_ns: 1_796_000_000 * 1_000_000_000,
+    };
+    Clock::started_at(&saved_at).write(&root).unwrap();
+    let valid = std::fs::read(scratch.0.join("clock")).unwrap();
+    let now = ClockReading {
+        boot: 7,
+        continuous_ns: 160 * 1_000_000_000,
+        wall_ns: 1_795_000_000 * 1_000_000_000,
+    };
+    let newest_stamp = 1_795_500_000;
+    let lost = Clock::lost(&now, newest_stamp);
+    let mut random = Random(0xC10C);
+
+    for case in 0..CASES {
+        let mut bytes = damaged(&valid, &mut random);
+        if random.below(2) == 0 {
+            bytes = valid.clone();
+            mutate(&mut bytes, &mut random);
+        }
+        std::fs::write(scratch.0.join("clock"), &bytes).unwrap();
+        survives(case, &bytes, |bytes| {
+            let read = Clock::read(&root, &now, newest_stamp).unwrap();
+            if bytes != valid.as_slice() {
+                assert_eq!(read, lost, "case {case} read a changed clock as a value");
+            }
+        });
+    }
+}
+
+#[test]
+fn the_period_reader_gives_a_period_in_range_or_refuses_any_text() {
+    // Goal: a period file the app or a hand wrote gives a period from a minute to ten years, or
+    // is refused, never a made-up period and never a panic.
+    // Method: write texts built from digits, signs, spaces, line ends and multibyte characters,
+    // from a fixed seed, and read each.
+    use crate::directory::Directory;
+    use crate::directory::tests::Scratch;
+    use crate::retention::RetentionPeriod;
+    const PIECES: [&str; 12] = [
+        "0",
+        "1",
+        "6",
+        "9",
+        "86400",
+        "\n",
+        " ",
+        "+",
+        "-",
+        "é",
+        "99999999999",
+        "\0",
+    ];
+    let scratch = Scratch::new("period-property");
+    let root = Directory::open(&scratch.0).unwrap();
+    let mut random = Random(0x9E71);
+
+    for case in 0..CASES * 5 {
+        let text: String = (0..random.below(8))
+            .map(|_| PIECES[random.below(PIECES.len())])
+            .collect();
+        std::fs::write(scratch.0.join("period"), &text).unwrap();
+        survives(case, text.as_bytes(), |_| {
+            if let Ok(period) = RetentionPeriod::read(&root) {
+                assert!(
+                    (60..=10 * 366 * 86_400).contains(&period.seconds()),
+                    "case {case} read {text:?} as {} s",
+                    period.seconds()
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn the_directory_entry_decoder_survives_any_bytes() {
+    // Goal: a listing's buffer, however the kernel or a damaged disk filled it, decodes into an
+    // entry within the buffer that moves the listing forward, or is refused, never a panic.
+    // Method: decode random bytes and a valid `dirent64` with one byte changed, from a fixed
+    // seed, and check each entry's length and name against the bytes.
+    use crate::directory::entry_decode;
+    let mut valid = vec![0_u8; 32];
+    valid[16..18].copy_from_slice(&32_u16.to_ne_bytes());
+    valid[18..20].copy_from_slice(&4_u16.to_ne_bytes());
+    valid[21..25].copy_from_slice(b"open");
+    let mut random = Random(0xD1E7);
+
+    for case in 0..CASES * 10 {
+        let mut bytes = damaged(&valid, &mut random);
+        if random.below(2) == 0 {
+            bytes = valid.clone();
+            mutate(&mut bytes, &mut random);
+        }
+        survives(case, &bytes, |bytes| {
+            if let Ok((length, name)) = entry_decode(bytes) {
+                assert!(length > 21, "case {case} moves the listing by {length}");
+                assert!(length <= bytes.len(), "case {case} ends past its buffer");
+                if let Some(name) = name {
+                    assert!(21 + name.len() < length, "case {case} names past its entry");
+                }
+            }
+        });
+    }
+}
