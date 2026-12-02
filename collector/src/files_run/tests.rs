@@ -100,3 +100,23 @@ fn a_start_that_fails_for_want_of_space_says_the_disk_is_full() {
 
     assert_eq!(super::stopped_line(&error), "stopped: the disk is full");
 }
+
+#[test]
+fn a_recording_path_past_the_builder_s_bound_says_so() {
+    // Goal: a recording whose path the builder cannot be given stops with that reason, not the
+    // text of an error kind.
+    // Method: ask for the builder of a recording whose path passes the bound, and its line.
+    let path = "a".repeat(recording_files::lifecycle::RECORDING_PATH_BYTES_MAX + 1);
+
+    let refused = super::run_builder(std::path::Path::new(&path))
+        .err()
+        .unwrap();
+
+    assert_eq!(
+        super::stopped_line(&refused),
+        format!(
+            "stopped: the recording's path passes {} bytes",
+            recording_files::lifecycle::RECORDING_PATH_BYTES_MAX
+        )
+    );
+}

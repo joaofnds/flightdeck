@@ -120,8 +120,14 @@ impl Drop for Sealing<'_> {
 
 /// The builder of hour and day files, the helper `recording_build`, for the recording at `path`,
 /// or the reason it cannot build, which the start reports, so a run never records with every
-/// build failing.
+/// build failing. The messages of its errors are allocated as the start fails, ending the run,
+/// which the memory rule allows.
 fn run_builder(path: &Path) -> io::Result<ChildBuild> {
+    if path.as_os_str().len() > RECORDING_PATH_BYTES_MAX {
+        return Err(io::Error::other(format!(
+            "the recording's path passes {RECORDING_PATH_BYTES_MAX} bytes"
+        )));
+    }
     let program = collector::helpers::helper("recording_build")?;
     let executable = std::fs::metadata(&program)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
@@ -131,12 +137,6 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
             program.display()
         ));
         return Err(io::Error::other("the builder program is missing"));
-    }
-    if path.as_os_str().len() > RECORDING_PATH_BYTES_MAX {
-        diagnostics::error(format_args!(
-            "collector: the recording's path passes {RECORDING_PATH_BYTES_MAX} bytes"
-        ));
-        return Err(io::ErrorKind::InvalidInput.into());
     }
     ChildBuild::new(&program, BUILD_DEADLINE, stop::Stop::requested)
 }
