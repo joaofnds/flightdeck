@@ -77,7 +77,7 @@ fn main() {
                 files_run::tell(&[&files_run::stopped_text(&usage)]);
                 2
             }
-            Ok((path, seconds)) => match files_run::run(&path, seconds) {
+            Ok(options) => match files_run::run(&options) {
                 Ok(()) => 0,
                 Err(error) => {
                     diagnostics::error(format_args!("collector: {error}"));

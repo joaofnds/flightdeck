@@ -71,6 +71,9 @@ unsafe extern "C" {
 pub struct ChildBuild {
     program: Vec<u8>,
     deadline: Duration,
+    /// Whether the run has stopped, which ends a build under way and starts none, so a stop
+    /// waits for no build. A function rather than a flag, since a signal handler sets the stop.
+    stopped: fn() -> bool,
     arguments_max: usize,
     bytes: Vec<u8>,
     bytes_capacity: usize,
@@ -94,8 +97,9 @@ unsafe impl Send for ChildBuild {}
 
 impl ChildBuild {
     /// A builder that runs the program at `program`, `recording_build` beside the collector,
-    /// and kills a build that takes longer than `deadline`.
-    pub fn new(program: &Path, deadline: Duration) -> io::Result<Self> {
+    /// and kills a build that takes longer than `deadline`, or that is under way when `stopped`
+    /// says the run has stopped.
+    pub fn new(program: &Path, deadline: Duration, stopped: fn() -> bool) -> io::Result<Self> {
         let mut path = program.as_os_str().as_bytes().to_vec();
         if path.len() > PATH_BYTES_MAX || path.contains(&0) {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -126,6 +130,7 @@ impl ChildBuild {
         Ok(Self {
             program: path,
             deadline,
+            stopped,
             arguments_max,
             bytes: Vec::with_capacity(bytes_capacity),
             bytes_capacity,
@@ -205,8 +210,8 @@ impl ChildBuild {
         Ok(())
     }
 
-    /// Waits for the builder `pid` until the deadline, reading its report as it comes, and
-    /// kills it there, giving its wait status.
+    /// Waits for the builder `pid` until the deadline or a stop of the run, reading its report
+    /// as it comes, and kills it there, giving its wait status.
     fn wait(&mut self, pid: i32) -> io::Result<c_int> {
         let started = Instant::now();
         let looks = self
@@ -229,7 +234,7 @@ impl ChildBuild {
                 }
             }
             self.report_read();
-            if started.elapsed() >= self.deadline {
+            if started.elapsed() >= self.deadline || (self.stopped)() {
                 break;
             }
             std::thread::sleep(EXIT_LOOK);
@@ -239,10 +244,10 @@ impl ChildBuild {
         let killed = unsafe { kill(pid, SIGKILL) } == 0;
         let status = wait_blocking(pid)?;
         self.report_read();
-        if killed {
-            Err(io::ErrorKind::TimedOut.into())
-        } else {
-            Ok(status)
+        match (killed, (self.stopped)()) {
+            (true, true) => Err(io::ErrorKind::Interrupted.into()),
+            (true, false) => Err(io::ErrorKind::TimedOut.into()),
+            (false, _) => Ok(status),
         }
     }
 
@@ -286,6 +291,9 @@ impl Drop for ChildBuild {
 
 impl Build for ChildBuild {
     fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
+        if (self.stopped)() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         self.arguments(recording, request)?;
         self.report_clear();
         let mut pid = 0;

@@ -15,7 +15,7 @@ fn a_pass_names_its_boot_by_the_boot_session_as_todays_retention_does() {
     assert_eq!(expected, reading.boot);
 }
 
-fn options_of(arguments: &[&str]) -> Option<Result<(std::path::PathBuf, Option<u64>), String>> {
+fn options_of(arguments: &[&str]) -> Option<Result<super::FilesOptions, String>> {
     let arguments: Vec<String> = arguments.iter().map(|&text| text.to_owned()).collect();
     super::options(&arguments)
 }
@@ -45,7 +45,30 @@ fn the_files_mode_takes_a_recording_and_its_seconds() {
     // Method: parse `--files a --seconds 5`.
     let parsed = options_of(&["--files", "a", "--seconds", "5"]);
 
-    assert_eq!(parsed, Some(Ok(("a".into(), Some(5)))));
+    assert_eq!(
+        parsed,
+        Some(Ok(super::FilesOptions {
+            path: "a".into(),
+            seconds: Some(5),
+            until_input_ends: false,
+        }))
+    );
+}
+
+#[test]
+fn the_files_mode_takes_a_stop_at_the_end_of_its_input() {
+    // Goal: the app that starts the process can tie the process's life to its own.
+    // Method: parse `--until-input-ends` after the recording.
+    let parsed = options_of(&["--files", "a", "--until-input-ends"]);
+
+    assert_eq!(
+        parsed,
+        Some(Ok(super::FilesOptions {
+            path: "a".into(),
+            seconds: None,
+            until_input_ends: true,
+        }))
+    );
 }
 
 #[test]

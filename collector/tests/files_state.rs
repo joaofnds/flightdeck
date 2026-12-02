@@ -7,11 +7,22 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
 
+    use std::os::unix::process::CommandExt;
+
     use collector::files::told::PROTOCOL;
+    use model::programs::Program;
+    use recording_files::lifecycle::{
+        Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Outcome, Recording, Run, Sealer,
+        Shared, no_steps,
+    };
+    use recording_files::retention::ClockReading;
+    use recording_files::second::{Second, Tick};
+
+    const SECOND_NS: u64 = 1_000_000_000;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
@@ -110,6 +121,155 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_process_whose_input_ends_stops_and_seals_its_last_file() {
+        // Goal: the recording process ends with the app that started it however the app ends,
+        // since the app holds the process's input open and the kernel closes it when the app
+        // goes, and the process seals its last file as it stops.
+        // Method: start a process told to stop when its piped input ends, wait for it to record,
+        // close the input, and wait for the process to exit.
+        let scratch = Scratch::new("input");
+        let recording = scratch.0.join("recording");
+        let mut running = Running::start_held(&recording);
+        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
+
+        drop(running.input.take());
+        let status = running.exit_within(Duration::from_secs(10));
+
+        assert!(status.is_some_and(|status| status.success()), "{status:?}");
+        assert_eq!(entries_in(&recording.join("open")), 0);
+    }
+
+    #[test]
+    fn a_process_whose_input_ends_while_it_builds_leaves_no_builder() {
+        // Goal: the recording process and the builder it started both end when the app's end of
+        // the input closes, so an app that ends leaves no process, a build under way included.
+        // Method: leave an open file of an ended hour, so the next start builds that hour, with a
+        // builder that writes without end, `yes`, beside a copy of the collector; start that
+        // collector in a group of its own, close its input once the builder runs, and look for
+        // any process left in the group.
+        let scratch = Scratch::new("input-build");
+        let recording = scratch.0.join("recording");
+        open_file_of_an_ended_hour(&recording);
+        let collector = collector_beside_a_hanging_builder(&scratch.0);
+        let mut command = Command::new(&collector);
+        command
+            .arg("--files")
+            .arg(&recording)
+            .arg("--until-input-ends")
+            .stdin(Stdio::piped());
+        let mut running = Running::started(&mut command);
+        let group = running.child.id();
+        assert!(builder_runs_in(group), "no builder started");
+
+        drop(running.input.take());
+        let status = running.exit_within(Duration::from_secs(10));
+        let emptied = group_empties(group);
+
+        assert!(status.is_some_and(|status| status.success()), "{status:?}");
+        assert!(emptied, "a process of the group outlived the stop");
+    }
+
+    /// A copy of the collector in `directory` with `yes`, which writes without end, beside it
+    /// under the builder's name, so every build hangs until it is killed. `yes` is linked, not
+    /// copied, since macOS kills a copy of a program of its own at its start.
+    fn collector_beside_a_hanging_builder(directory: &Path) -> PathBuf {
+        let collector = directory.join("collector");
+        std::fs::copy(COLLECTOR, &collector).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/yes", directory.join("recording_build")).unwrap();
+        collector
+    }
+
+    /// Whether a builder runs in the process group `group` within ten seconds.
+    fn builder_runs_in(group: u32) -> bool {
+        group_meets(group, |commands| {
+            commands
+                .iter()
+                .any(|command| command.ends_with("/recording_build"))
+        })
+    }
+
+    /// Whether the process group `group` holds no process within ten seconds.
+    fn group_empties(group: u32) -> bool {
+        group_meets(group, <[String]>::is_empty)
+    }
+
+    /// Whether the commands of the processes of `group` meet `met` within ten seconds.
+    fn group_meets(group: u32, met: impl Fn(&[String]) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let listed = Command::new("ps")
+                .args(["-o", "comm=", "-g"])
+                .arg(group.to_string())
+                .output()
+                .unwrap();
+            let commands: Vec<String> = String::from_utf8(listed.stdout)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            if met(&commands) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Writes, into a new recording at `path`, the open file of a run that ended without a seal
+    /// in the hour before this one, an hour that has ended and has no hour file.
+    fn open_file_of_an_ended_hour(path: &Path) {
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let past = ClockReading {
+            boot: 1,
+            continuous_ns: 3_600 * SECOND_NS,
+            wall_ns: (now_s / 3_600 - 1) * 3_600 * SECOND_NS + 600 * SECOND_NS,
+        };
+        let recording = Recording::open(path).unwrap();
+        let run = Run {
+            identity: [7; 16],
+            boot: past.boot,
+            shared: Shared::new(),
+        };
+        let builder = ChildBuild::new(Path::new("/usr/bin/false"), BUILD_DEADLINE, never).unwrap();
+        let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
+        let start = AppenderStart {
+            retention_offset_ns: sealer.clock().offset_ns(),
+            facts: b"Mac17,8",
+        };
+        let mut appender = Appender::new(&recording, run, &start).unwrap();
+        let mut second = Second::new();
+        for tick in 0..2 {
+            second.clear();
+            second.tick = Tick {
+                tick,
+                wall_ns: past.wall_ns + tick * SECOND_NS,
+                continuous_ns: past.continuous_ns + tick * SECOND_NS,
+                awake_ns: past.continuous_ns + tick * SECOND_NS,
+                elapsed_ns: (tick > 0).then_some(SECOND_NS),
+                sources: 0,
+            };
+            let outcome = appender.append(&second, |_| Program {
+                executable_name: b"tool",
+                app_path: None,
+            });
+            assert_eq!(outcome, Outcome::Written);
+        }
+    }
+
+    /// A run that never stops.
+    fn never() -> bool {
+        false
+    }
+
+    /// The entries of the directory at `path`.
+    fn entries_in(path: &Path) -> usize {
+        std::fs::read_dir(path).unwrap().count()
+    }
+
     /// A collector on `recording` for `seconds` ticks.
     fn timed(recording: &Path, seconds: u64) -> Command {
         let mut command = Command::new(COLLECTOR);
@@ -126,16 +286,33 @@ mod tests {
     struct Running {
         child: Child,
         lines: Receiver<String>,
+        /// The input the process stops at the end of, where it was started so.
+        input: Option<ChildStdin>,
     }
 
     impl Running {
         fn start(recording: &Path) -> Self {
-            let mut child = Command::new(COLLECTOR)
+            Self::started(Command::new(COLLECTOR).arg("--files").arg(recording))
+        }
+
+        /// A process that stops when its input, which the test holds, ends.
+        fn start_held(recording: &Path) -> Self {
+            let mut command = Command::new(COLLECTOR);
+            command
                 .arg("--files")
                 .arg(recording)
+                .arg("--until-input-ends")
+                .stdin(Stdio::piped());
+            Self::started(&mut command)
+        }
+
+        fn started(command: &mut Command) -> Self {
+            let mut child = command
+                .process_group(0)
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
+            let input = child.stdin.take();
             let stdout = child.stdout.take().unwrap();
             let (sender, lines) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -145,7 +322,23 @@ mod tests {
                     }
                 }
             });
-            Self { child, lines }
+            Self {
+                child,
+                lines,
+                input,
+            }
+        }
+
+        /// How the process exited, where it did within `limit`.
+        fn exit_within(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
+            let deadline = Instant::now() + limit;
+            while Instant::now() < deadline {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    return Some(status);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            None
         }
 
         /// The next line the process writes within `limit`, or `None` where none came, since the
@@ -166,11 +359,20 @@ mod tests {
 
     impl Drop for Running {
         fn drop(&mut self) {
-            // A collector that has exited refuses the kill, which leaves nothing to do.
-            if self.child.kill().is_ok() {
-                self.child.wait().unwrap();
-            }
+            // Each collector runs in a group of its own, so a builder it started goes with it. A
+            // group that is gone refuses the kill, which leaves nothing to do.
+            let group = i32::try_from(self.child.id()).unwrap();
+            // SAFETY: the group is the one the test started its collector in, which is not yet
+            // reaped, so its id names no other group.
+            unsafe { killpg(group, SIGKILL) };
+            self.child.wait().unwrap();
         }
+    }
+
+    const SIGKILL: i32 = 9;
+
+    unsafe extern "C" {
+        fn killpg(group: i32, signal: i32) -> i32;
     }
 
     /// Writes zeros to `path` until the disk refuses more.

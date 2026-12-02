@@ -31,8 +31,12 @@ mod tests {
         // and waits for.
         // Method: record from 10:58 to 11:01 with `recording_build` as the builder, and pass.
         let scratch = scratch("builder");
-        let builder =
-            ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")), DEADLINE).unwrap();
+        let builder = ChildBuild::new(
+            Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            DEADLINE,
+            never,
+        )
+        .unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -56,7 +60,7 @@ mod tests {
         // Goal: a failed build leaves the hour to its minute files and says so.
         // Method: record as above with a builder program that exits 1.
         let scratch = scratch("failing-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE).unwrap();
+        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -83,7 +87,7 @@ mod tests {
         // deadline of half a second.
         let scratch = scratch("hanging-builder");
         let builder =
-            ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500)).unwrap();
+            ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500), never).unwrap();
         let started = Instant::now();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
@@ -101,6 +105,47 @@ mod tests {
     }
 
     #[test]
+    fn a_build_under_way_when_the_run_stops_ends_its_builder_at_once() {
+        // Goal: a stop of the recording process, whether the app quit or ended, waits for no
+        // build, so the process seals its last file within the app's wait and leaves no builder.
+        // Method: record as above with a builder that writes without end, `yes`, and a deadline
+        // of a minute, and stop the run half a second into the pass.
+        let scratch = scratch("abandoned-builder");
+        let builder = ChildBuild::new(Path::new("/usr/bin/yes"), DEADLINE, stopped).unwrap();
+        let started = Instant::now();
+        let stopping = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+
+        let (hour_files, notices) = record_and_pass(&scratch, builder);
+
+        let took = started.elapsed();
+        stopping.join().unwrap();
+        assert!(hour_files.is_empty());
+        assert!(matches!(
+            notices[..],
+            [Notice::BuildFailed {
+                error: std::io::ErrorKind::Interrupted,
+                ..
+            }]
+        ));
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    /// Whether the run of the test of an abandoned build has stopped.
+    static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn stopped() -> bool {
+        STOPPED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A run that never stops.
+    fn never() -> bool {
+        false
+    }
+
+    #[test]
     fn the_builder_process_reports_what_it_left_out() {
         // Goal: what a builder process leaves out reaches the recording process, which reports
         // it, rather than a count it made up (docs/recording-format.md, Building one).
@@ -115,8 +160,12 @@ mod tests {
             continuous_ns: 3_600 * SECOND_NS,
             wall_ns: (START - 28 * 60) * SECOND_NS,
         };
-        let builder =
-            ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")), DEADLINE).unwrap();
+        let builder = ChildBuild::new(
+            Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            DEADLINE,
+            never,
+        )
+        .unwrap();
         let run = run_of(&now);
         let mut sealer = sealer_started(&recording, &run, builder, &now);
         let mut appender = appender_of(&recording, &run, &sealer);

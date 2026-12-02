@@ -1,8 +1,9 @@
-//! The collector's files mode, in test builds only: `collector --files PATH [--seconds N]`
-//! records into the recording at `PATH` as docs/recording-format.md lays it out, with no ring,
-//! no recorder and no persister. The acquisition thread appends each tick's second to the open
-//! file, and a seal thread passes once a minute. Nothing the app runs passes `--files`, and a
-//! release build has no such flag, until the switch.
+//! The collector's files mode, in test builds only:
+//! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording at
+//! `PATH` as docs/recording-format.md lays it out, with no ring, no recorder and no persister.
+//! The acquisition thread appends each tick's second to the open file, and a seal thread passes
+//! once a minute. Only a test build's app passes `--files`, and a release build has no such
+//! flag, until the switch.
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -38,9 +39,17 @@ const TICK_PERIOD_NS: u64 = 1_000_000_000;
 const PASS_PERIOD: Duration = Duration::from_secs(60);
 const STOP_LOOK: Duration = Duration::from_millis(200);
 
-/// Records into the recording at `path` for `seconds` ticks, or until a stop is requested.
-pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
+/// Records into the recording `options` names for its ticks, or until a stop is requested or,
+/// where it asks, the standard input ends.
+pub fn run(options: &FilesOptions) -> io::Result<()> {
+    let path = options.path.as_path();
+    let seconds = options.seconds;
     let _stop = stop::Stop::install()?;
+    if options.until_input_ends {
+        std::thread::Builder::new()
+            .name("input".to_owned())
+            .spawn(input_watch)?;
+    }
     let timebase = Timebase::read()?;
     let recording = match Recording::open(path) {
         Ok(recording) => recording,
@@ -129,7 +138,46 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
         ));
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    ChildBuild::new(&program, BUILD_DEADLINE)
+    ChildBuild::new(&program, BUILD_DEADLINE, stop::Stop::requested)
+}
+
+/// Reads the standard input, which the app that started the process holds open and never
+/// writes, until it ends, and then stops the process as a quit does, with SIGTERM, so the process
+/// ends with the app however the app ends: the kernel closes the app's end of the pipe whether
+/// the app quits, crashes or is killed. The thread is the process's for its life.
+fn input_watch() {
+    // <signal.h> of the macOS 27.2 SDK.
+    const SIGTERM: i32 = 15;
+    unsafe extern "C" {
+        fn getpid() -> i32;
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let mut ignored = [0_u8; 64];
+    // SAFETY: descriptor 0 stays open for the process's life, and the `ManuallyDrop` never
+    // closes it.
+    let mut input = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(0) });
+    for _read in 0..u64::MAX {
+        match io::Read::read(&mut *input, &mut ignored) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => {
+                diagnostics::error(format_args!("collector: reading the app's input: {error}"));
+                break;
+            }
+        }
+    }
+    diagnostics::error(format_args!(
+        "collector: the app's input ended, so the run stops"
+    ));
+    // SAFETY: the process signals itself, and its stop handler is installed before this thread
+    // starts.
+    if unsafe { kill(getpid(), SIGTERM) } != 0 {
+        diagnostics::error(format_args!(
+            "collector: stopping at the end of the app's input failed with {}",
+            io::Error::last_os_error()
+        ));
+    }
 }
 
 /// What the acquisition thread keeps from tick to tick.
@@ -405,29 +453,50 @@ fn run_identity() -> io::Result<[u8; 16]> {
     Ok(run)
 }
 
-/// The recording `--files` names in `arguments`, and the ticks `--seconds` asks for, where the
-/// arguments ask for the files mode. Each flag is given at most once, and `--seconds` asks for
-/// at least one tick.
-pub fn options(arguments: &[String]) -> Option<Result<(PathBuf, Option<u64>), String>> {
+/// What a run of the files mode is asked to do.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FilesOptions {
+    /// The recording the run records into.
+    pub path: PathBuf,
+    /// The ticks the run records, or `None` for no end of its own.
+    pub seconds: Option<u64>,
+    /// Whether the run stops when its standard input ends, which the app that starts it asks.
+    pub until_input_ends: bool,
+}
+
+/// The options of the files mode in `arguments`, where they ask for it: the recording `--files`
+/// names, the ticks `--seconds` asks for, and `--until-input-ends`. Each flag is given at most
+/// once, and `--seconds` asks for at least one tick.
+pub fn options(arguments: &[String]) -> Option<Result<FilesOptions, String>> {
     if !arguments.iter().any(|argument| argument == "--files") {
         return None;
     }
-    let usage = || "usage: collector --files PATH [--seconds N], N at least 1".to_owned();
+    let usage = || {
+        "usage: collector --files PATH [--seconds N] [--until-input-ends], N at least 1".to_owned()
+    };
     let mut path = None;
     let mut seconds = None;
-    for pair in arguments.chunks(2) {
-        match pair {
-            [flag, value] if flag == "--files" && path.is_none() => {
-                path = Some(PathBuf::from(value));
-            }
-            [flag, value] if flag == "--seconds" && seconds.is_none() => {
-                match value.parse::<u64>() {
-                    Ok(count) if count > 0 => seconds = Some(count),
+    let mut until_input_ends = false;
+    let mut words = arguments.iter();
+    for _word in 0..arguments.len() {
+        let Some(flag) = words.next() else {
+            break;
+        };
+        match flag.as_str() {
+            "--files" if path.is_none() => path = words.next().map(PathBuf::from),
+            "--seconds" if seconds.is_none() => {
+                match words.next().map(|value| value.parse::<u64>()) {
+                    Some(Ok(count)) if count > 0 => seconds = Some(count),
                     _ => return Some(Err(usage())),
                 }
             }
+            "--until-input-ends" if !until_input_ends => until_input_ends = true,
             _ => return Some(Err(usage())),
         }
     }
-    Some(path.ok_or_else(usage).map(|path| (path, seconds)))
+    Some(path.ok_or_else(usage).map(|path| FilesOptions {
+        path,
+        seconds,
+        until_input_ends,
+    }))
 }
