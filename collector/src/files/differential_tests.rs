@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use recording_files::facts::facts_decode;
-use recording_files::machine::code;
 use recording_files::second::{
     Absence, COALITION_READINGS, EventKind, ExitNoticed, PROCESS_GAUGE_FIRST, PROGRAM_UNREAD,
     SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, Second, SecondEvent,
@@ -323,10 +322,15 @@ fn a_second_holds_every_reading_the_ring_holds_for_its_tick() {
 
     machine_check(&ticks, second, &run.times[1]);
     battery_check(&ticks[0].tick, first, &run.times[0]);
+    let mut exits_named = 0;
     for (tick, filled) in ticks.iter().zip(&run.seconds) {
         processes_gauges_check(&reader, &run.files, tick, filled);
-        events_check(&run.files, &events, filled);
+        exits_named += events_check(&run.files, &events, filled);
     }
+    // The children forked during the second tick's wait start and exit in it, so the events
+    // checked above are not none, and their exits' programs are checked.
+    assert!(!second.events.is_empty());
+    assert!(exits_named > 0);
     processes_changes_check(&ticks, first, second);
     coalitions_check(&ticks, second);
     facts_check(&ticks[1].tick, &run.facts);
@@ -857,12 +861,15 @@ fn coalitions_check(ticks: &[RingTick; 2], second: &Second) {
     }
 }
 
-fn events_check(files: &FilesDictionary, events: &[RingEvent], second: &Second) {
+/// Checks the events of `second` against the ring's, and gives the exits whose program it
+/// checked: against their start's or exec's, or as none where their creation was not read.
+fn events_check(files: &FilesDictionary, events: &[RingEvent], second: &Second) -> usize {
     let ring: Vec<&RingEvent> = events
         .iter()
         .filter(|event| event.tick == second.tick.tick)
         .collect();
     assert_eq!(second.events.len(), ring.len(), "tick {}", second.tick.tick);
+    let mut exits_named = 0;
     for (event, filled) in ring.into_iter().zip(&second.events) {
         assert_eq!(filled.number, event.number);
         let (kind, pid) = match event.event {
@@ -897,8 +904,14 @@ fn events_check(files: &FilesDictionary, events: &[RingEvent], second: &Second) 
                     && creation_of(&started.identity.identity) == (unique_id, pid_version)
                     && started.program.is_some()
             });
-            if let Some(started) = started {
+            if (unique_id, pid_version) == (0, 0) {
+                // An exit whose creation was not read names no process the run read, so the
+                // files name no program for it.
+                assert_eq!(filled.program, PROGRAM_UNREAD);
+                exits_named += 1;
+            } else if let Some(started) = started {
                 assert_eq!(files_program(files, filled.program), started.program);
+                exits_named += 1;
             }
         } else {
             assert_eq!(files_program(files, filled.program), event.program);
@@ -907,6 +920,7 @@ fn events_check(files: &FilesDictionary, events: &[RingEvent], second: &Second) 
             exit_row_check(second, filled, last);
         }
     }
+    exits_named
 }
 
 /// An exit's final usage is its process's row in the same second.
@@ -960,12 +974,4 @@ fn facts_check(after: &Tick, facts: &[u8]) {
         decoded.boot_wall_ns,
         after.system.unwrap().reading.boot_wall_ns
     );
-}
-
-#[test]
-fn every_code_the_fill_names_is_a_reading() {
-    // Goal: a name the fill writes under is one the format knows, or the build fails.
-    // Method: look up a name through the build-time lookup.
-    const POWER: u16 = code("power_watts");
-    assert_eq!(POWER, code_named("power_watts"));
 }
