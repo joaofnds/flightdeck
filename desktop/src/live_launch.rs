@@ -240,10 +240,15 @@ fn reopening(root: PathBuf, options: &Options, controlled: bool) -> Option<backg
 }
 
 /// Whether the window is the user's own, on the screen until they close it. A window under
-/// the control socket is isolated from preferences, and a timed run quits to report how
-/// it ran.
+/// the control socket is isolated from preferences, a timed run quits to report how it ran, and
+/// a test build's window over recording files keeps out of the user's folder.
 fn personal(options: &Options, controlled: bool) -> bool {
     if controlled {
+        return false;
+    }
+
+    #[cfg(debug_assertions)]
+    if options.source.files.is_some() {
         return false;
     }
 
@@ -444,18 +449,12 @@ fn session(
     if let Some(files) = &options.source.files {
         return Ok(collection::Session::Files(Box::new(
             recording_process::RecordingProcess::new(recording_process::Configuration {
-                binary: files_binary(),
+                binary: recording_process::collector_of_this_build(),
                 recording: files.clone(),
             }),
         )));
     }
     Ok(lifecycle::CollectorSession::new(run_configuration(root, options)?).into())
-}
-
-/// The collector of the root workspace's test build, the only build with `--files`.
-#[cfg(debug_assertions)]
-fn files_binary() -> PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/collector")
 }
 
 /// The collector configuration of the window `run` opens.

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use collector::files::told::PROTOCOL;
+
 use super::{Action, Policy};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -8,7 +10,7 @@ const SECOND: Duration = Duration::from_secs(1);
 fn a_new_policy_starts_the_process_at_once() {
     // Goal: opening the app starts the recording without a wait.
     // Method: step a new policy at its first moment.
-    let mut policy = Policy::new();
+    let policy = Policy::new();
 
     let action = policy.step(Duration::ZERO);
 
@@ -20,7 +22,7 @@ fn an_exit_starts_the_process_again_a_second_later() {
     // Goal: a recording process that exits is started again after a second.
     // Method: let a process run a minute and exit, then step just before and at a second on.
     let mut policy = running_since(Duration::ZERO);
-    policy.exited(60 * SECOND, "exit status: 1");
+    policy.exited(60 * SECOND, "exited with code 1");
 
     let early = policy.step(Duration::from_millis(60_999));
     let due = policy.step(61 * SECOND);
@@ -31,40 +33,35 @@ fn an_exit_starts_the_process_again_a_second_later() {
 
 #[test]
 fn each_exit_in_a_row_doubles_the_wait_up_to_five_minutes() {
-    // Goal: a process that keeps exiting is started ever less often, never less than every five
-    // minutes.
+    // Goal: a process that keeps exiting is started ever less often, and waits never more than
+    // five minutes between starts.
     // Method: let eleven runs of a minute each exit, and measure each wait before the start.
-    let mut policy = running_since(Duration::ZERO);
+    let mut policy = Policy::new();
     let mut now = Duration::ZERO;
     let mut waits = Vec::new();
 
     for _exit in 0..11 {
-        now += 60 * SECOND;
-        policy.exited(now, "exit status: 1");
-        let exited_at = now;
-        now = started_when_due(&mut policy, now);
-        waits.push(now.checked_sub(exited_at).unwrap().as_secs());
+        let started = started_when_due(&mut policy, now);
+        waits.push(started.checked_sub(now).unwrap().as_secs());
+        now = started + 60 * SECOND;
+        policy.exited(now, "exited with code 1");
     }
 
-    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    assert_eq!(waits, [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
 }
 
 #[test]
-fn a_run_longer_than_the_longest_wait_starts_the_waits_again_at_a_second() {
-    // Goal: a process that recorded for a while and then exits is started again within a
+fn a_run_of_the_longest_wait_starts_the_waits_again_at_a_second() {
+    // Goal: a process that recorded for five minutes and then exits is started again within a
     // second, however often it exited before.
-    // Method: let three runs of a minute exit, then a run of six minutes, and step a second on.
-    let mut policy = running_since(Duration::ZERO);
+    // Method: let three runs of a minute exit, then a run of exactly five minutes, and step a
+    // second on.
+    let mut policy = Policy::new();
     let mut now = Duration::ZERO;
-    for _exit in 0..3 {
-        now += 60 * SECOND;
-        policy.exited(now, "exit status: 1");
-        now += 10 * SECOND;
-        assert_eq!(policy.step(now), Action::Start);
-        policy.started(now);
+    for run_seconds in [60, 60, 60, 300] {
+        now = started_when_due(&mut policy, now) + run_seconds * SECOND;
+        policy.exited(now, "exited with code 1");
     }
-    now += 6 * 60 * SECOND;
-    policy.exited(now, "exit status: 1");
 
     let action = policy.step(now + SECOND);
 
@@ -75,11 +72,11 @@ fn a_run_longer_than_the_longest_wait_starts_the_waits_again_at_a_second() {
 fn three_exits_each_within_ten_seconds_of_their_start_stop_the_recording_with_its_reason() {
     // Goal: a process that cannot record is not started over and over, and the app says why,
     // in the process's own words.
-    // Method: let three runs each exit five seconds after their start, the last having written
-    // its reason, and read the status.
-    let mut policy = quick_exits(3, "stopped: another recording process holds the lock");
+    // Method: let three runs each exit five seconds after their start, each having written its
+    // reason, and read the status.
+    let policy = quick_exits(3, "stopped: another recording process holds the lock");
 
-    let status = policy.status();
+    let status = policy.status(Duration::from_secs(3_600));
     let action = policy.step(Duration::from_secs(3_600));
 
     assert_eq!(
@@ -95,8 +92,8 @@ fn three_exits_each_within_ten_seconds_of_their_start_stop_the_recording_with_it
 #[test]
 fn two_quick_exits_start_the_process_again() {
     // Goal: two quick exits are not yet a recording that cannot start.
-    // Method: let two runs each exit five seconds after their start, and step a minute on.
-    let mut policy = quick_exits(2, "stopped: the disk is full");
+    // Method: let two runs each exit five seconds after their start, and step an hour on.
+    let policy = quick_exits(2, "stopped: the disk is full");
 
     let action = policy.step(Duration::from_secs(3_600));
 
@@ -107,17 +104,16 @@ fn two_quick_exits_start_the_process_again() {
 fn an_exit_ten_seconds_or_more_after_its_start_ends_the_count_of_quick_exits() {
     // Goal: only exits in a row each within ten seconds of their start stop the recording.
     // Method: let two runs exit quickly, one exit after ten seconds, then two quick ones.
-    let mut policy = running_since(Duration::ZERO);
+    let mut policy = Policy::new();
     let mut now = Duration::ZERO;
     for run_seconds in [5, 5, 10, 5, 5] {
-        now += run_seconds * SECOND;
-        policy.exited(now, "exit status: 1");
-        now = started_when_due(&mut policy, now);
+        now = started_when_due(&mut policy, now) + run_seconds * SECOND;
+        policy.exited(now, "exited with code 1");
     }
 
-    let status = policy.status();
+    let action = policy.step(now + 600 * SECOND);
 
-    assert_eq!(status, Some(("Starting the recording".to_owned(), false)));
+    assert_eq!(action, Action::Start);
 }
 
 #[test]
@@ -127,38 +123,32 @@ fn a_process_that_wrote_no_reason_stops_with_how_it_exited() {
     let mut policy = quick_exits(2, "stopped: the disk is full");
     let now = started_when_due(&mut policy, Duration::from_secs(10));
 
-    policy.exited(now + 5 * SECOND, "signal: 9 (SIGKILL)");
+    policy.exited(now + 5 * SECOND, "ended on signal 9");
 
     assert_eq!(
-        policy.status(),
+        policy.status(now + 5 * SECOND),
         Some((
-            "Recording stopped: the recording process exited with signal: 9 (SIGKILL)".to_owned(),
+            "Recording stopped: the recording process ended on signal 9".to_owned(),
             true
         ))
     );
 }
 
 #[test]
-fn a_process_that_paused_and_then_stopped_with_a_reason_shows_that_reason() {
-    // Goal: the reason shown is the one the process gave for stopping, not for its pause.
-    // Method: let three runs each pause, write a reason to stop, and exit quickly.
-    let mut policy = running_since(Duration::ZERO);
-    let mut now = Duration::ZERO;
-    for exit in 0..3 {
-        if exit > 0 {
-            now = started_when_due(&mut policy, now);
-        }
-        policy.told("paused: the disk is full");
-        policy.told("stopped: the seal thread ended");
-        now += 5 * SECOND;
-        policy.exited(now, "exit status: 1");
-    }
+fn a_process_that_paused_and_then_was_killed_stops_with_how_it_exited() {
+    // Goal: a pause's reason is never shown as the reason a process stopped, since a process
+    // killed while paused said nothing of why it stopped.
+    // Method: let three runs each pause and then be killed five seconds after their start.
+    let policy = quick_exits(3, "paused: the disk is full");
 
-    let status = policy.status();
+    let status = policy.status(Duration::from_secs(3_600));
 
     assert_eq!(
         status,
-        Some(("Recording stopped: the seal thread ended".to_owned(), true))
+        Some((
+            "Recording stopped: the recording process exited with code 1".to_owned(),
+            true
+        ))
     );
 }
 
@@ -166,38 +156,61 @@ fn a_process_that_paused_and_then_stopped_with_a_reason_shows_that_reason() {
 fn a_reason_past_its_bound_is_cut_at_a_character() {
     // Goal: no line of the process grows what the app keeps past its bound, and a cut never
     // splits a character.
-    // Method: let three runs exit quickly with a reason of 600 two-byte characters.
-    let policy = quick_exits(3, &format!("stopped: {}", "é".repeat(600)));
+    // Method: let three runs exit quickly with a reason of 600 three-byte characters, so the
+    // bound of 512 bytes falls inside a character.
+    let policy = quick_exits(3, &format!("stopped: {}", "€".repeat(600)));
 
-    let status = policy.status();
+    let status = policy.status(Duration::from_secs(3_600));
 
     assert_eq!(
         status,
-        Some((format!("Recording stopped: {}", "é".repeat(256)), true))
+        Some((format!("Recording stopped: {}", "€".repeat(170)), true))
     );
 }
 
 #[test]
-fn retry_starts_a_stopped_recording_at_once_with_the_count_cleared() {
+fn retry_starts_a_stopped_recording_at_once_with_three_tries_again() {
     // Goal: the user can start a stopped recording again, and it gets three tries again.
-    // Method: stop a recording by three quick exits, retry, and let two more runs exit quickly.
+    // Method: stop a recording by three quick exits, retry, let two runs exit quickly, and step
+    // when the third start is due.
     let mut policy = quick_exits(3, "stopped: the data directory is refused");
-    let now = Duration::from_secs(600);
+    let mut now = Duration::from_secs(600);
 
     policy.retry(now);
     let action = policy.step(now);
-    policy.started(now);
-    policy.exited(now + 5 * SECOND, "exit status: 1");
-    let retried_status = policy.status();
+    for _exit in 0..2 {
+        now = started_when_due(&mut policy, now) + 5 * SECOND;
+        policy.exited(now, "exited with code 1");
+    }
+    let third = policy.step(now + 2 * SECOND);
 
     assert_eq!(action, Action::Start);
+    assert_eq!(third, Action::Start);
+}
+
+#[test]
+fn a_restart_counts_down_its_wait() {
+    // Goal: the notice of a coming restart says how long is left, not how long the wait was.
+    // Method: let a run of a minute exit twice in a row, so the wait is two seconds, and read
+    // the status at the exit and a second after it.
+    let mut policy = Policy::new();
+    let mut now = Duration::ZERO;
+    for _exit in 0..2 {
+        now = started_when_due(&mut policy, now) + 60 * SECOND;
+        policy.exited(now, "exited with code 1");
+    }
+
+    let at_exit = policy.status(now);
+    let a_second_on = policy.status(now + SECOND);
+
+    let reason = "the recording process exited with code 1";
     assert_eq!(
-        retried_status,
-        Some((
-            "Recording restarts in 1 s: the recording process exited with exit status: 1"
-                .to_owned(),
-            false
-        ))
+        at_exit,
+        Some((format!("Recording restarts in 2 s: {reason}"), false))
+    );
+    assert_eq!(
+        a_second_on,
+        Some((format!("Recording restarts in 1 s: {reason}"), false))
     );
 }
 
@@ -209,7 +222,28 @@ fn a_process_that_says_it_records_shows_no_notice() {
 
     policy.told("recording");
 
-    assert_eq!(policy.status(), None);
+    assert_eq!(policy.status(SECOND), None);
+}
+
+#[test]
+fn a_process_that_says_nothing_for_ten_seconds_shows_that() {
+    // Goal: a recording process that never says it records, such as a stuck one, does not
+    // leave the window saying it is starting for ever.
+    // Method: start a process that greets the app and says nothing more, and read the status
+    // just before and at ten seconds.
+    let policy = running_since(Duration::ZERO);
+
+    let before = policy.status(Duration::from_millis(9_999));
+    let at_ten = policy.status(10 * SECOND);
+
+    assert_eq!(before, Some(("Starting the recording".to_owned(), false)));
+    assert_eq!(
+        at_ten,
+        Some((
+            "Starting the recording: the recording process has said nothing for 10 s".to_owned(),
+            false
+        ))
+    );
 }
 
 #[test]
@@ -221,9 +255,9 @@ fn a_full_disk_shows_the_recording_paused_until_the_process_says_it_records_agai
     policy.told("recording");
 
     policy.told("paused: the disk is full");
-    let paused = policy.status();
+    let paused = policy.status(SECOND);
     policy.told("recording");
-    let resumed = policy.status();
+    let resumed = policy.status(SECOND);
 
     assert_eq!(
         paused,
@@ -239,41 +273,90 @@ fn a_line_the_policy_does_not_know_changes_nothing() {
     let mut policy = running_since(Duration::ZERO);
     policy.told("recording");
 
-    policy.told("running 1 test");
+    let action = policy.told("running 1 test");
 
-    assert_eq!(policy.status(), None);
+    assert_eq!(action, Action::None);
+    assert_eq!(policy.status(SECOND), None);
 }
 
-/// A policy whose process started at `now`.
+#[test]
+fn a_process_of_another_build_is_ended_and_stops_the_recording_with_that_reason() {
+    // Goal: a collector of another build, which speaks no protocol or another, is not started
+    // over and over, and the user learns why.
+    // Method: let a started process write `recording` first, end it as the policy asks, and
+    // read the status.
+    let mut policy = Policy::new();
+    assert_eq!(policy.step(Duration::ZERO), Action::Start);
+    policy.started(Duration::ZERO);
+
+    let action = policy.told("recording");
+    policy.exited(SECOND, "ended on signal 15");
+
+    assert_eq!(action, Action::End);
+    assert_eq!(
+        policy.status(SECOND),
+        Some((
+            "Recording stopped: the recording process is of another build of Flightdeck: its \
+             first line was \"recording\""
+                .to_owned(),
+            true
+        ))
+    );
+}
+
+#[test]
+fn a_refused_process_stops_the_recording_at_its_first_exit() {
+    // Goal: a recording process the app cannot follow is stopped with the reason at once, not
+    // after three tries, since every try would be refused the same way.
+    // Method: refuse a running process once, end it, and step a minute on.
+    let mut policy = running_since(Duration::ZERO);
+
+    policy.refuse("the app cannot read the recording process: a line is not text");
+    policy.exited(SECOND, "ended on signal 15");
+    let action = policy.step(60 * SECOND);
+
+    assert_eq!(action, Action::None);
+    assert_eq!(
+        policy.status(60 * SECOND),
+        Some((
+            "Recording stopped: the app cannot read the recording process: a line is not text"
+                .to_owned(),
+            true
+        ))
+    );
+}
+
+/// A policy whose process started at `now` and named its protocol.
 fn running_since(now: Duration) -> Policy {
     let mut policy = Policy::new();
     assert_eq!(policy.step(now), Action::Start);
     policy.started(now);
+    assert_eq!(policy.told(PROTOCOL), Action::None);
     policy
 }
 
 /// A policy after `count` runs that each exited five seconds after their start, each having
-/// written `line` before it exited, and each started again as soon as the policy asked.
+/// named its protocol and written `line` before it exited, and each started as soon as the
+/// policy asked.
 fn quick_exits(count: u32, line: &str) -> Policy {
-    let mut policy = running_since(Duration::ZERO);
+    let mut policy = Policy::new();
     let mut now = Duration::ZERO;
-    for exit in 0..count {
-        if exit > 0 {
-            now = started_when_due(&mut policy, now);
-        }
-        policy.told(line);
+    for _exit in 0..count {
+        now = started_when_due(&mut policy, now);
+        assert_eq!(policy.told(line), Action::None);
         now += 5 * SECOND;
-        policy.exited(now, "exit status: 1");
+        policy.exited(now, "exited with code 1");
     }
     policy
 }
 
 /// Steps the policy a second at a time from `now` until it asks for a start, starts the process
-/// then, and gives that moment.
+/// then, lets it name its protocol, and gives that moment.
 fn started_when_due(policy: &mut Policy, mut now: Duration) -> Duration {
     for _second in 0..600 {
         if policy.step(now) == Action::Start {
             policy.started(now);
+            assert_eq!(policy.told(PROTOCOL), Action::None);
             return now;
         }
         now += SECOND;

@@ -2,7 +2,9 @@ use collector::recording::format::{READER_PROTOCOL, WRITER_PROTOCOL};
 use collector::recording::private::{FileLock, PrivateDirectory, atomic_write, create_private_dir};
 use collector::recording::{bootstrap, identity_text, random_identity};
 
-use super::{delete_older_recording, probe_configuration, run_configuration, start};
+use super::{
+    delete_older_recording, preferences_path, probe_configuration, run_configuration, start,
+};
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -182,4 +184,17 @@ fn opens_the_window_at_the_range_the_launch_named() {
     assert_eq!(Some(Range::Last(3600)), start(&hour).named_range);
     assert_eq!(Some(Range::History), start(&history).named_range);
     assert_eq!(None, start(&unnamed).named_range);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_over_recording_files_keeps_no_preferences() {
+    // Goal: a test build's window over recording files never reads or writes the user's
+    // preferences, which live in the folder of the user's own recording.
+    // Method: find where a launch with `--files` keeps its preferences.
+    let options = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);
+
+    let path = preferences_path(&options, false);
+
+    assert_eq!(path, None);
 }

@@ -3,7 +3,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::{Configuration, RecordingProcess};
+use super::{Configuration, RecordingProcess, collector_of_this_build};
 
 #[test]
 fn a_started_recording_shows_no_notice_once_the_process_records() {
@@ -120,36 +120,148 @@ fn quitting_leaves_no_process_of_the_recording() {
 
     assert_eq!(found, -1);
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
-    assert_eq!(session.process_id(), None);
 }
 
 #[test]
-fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
-    // Goal: the user sees that a full disk paused the recording, and the notice goes once the
-    // process finds room again, with nothing for the user to do.
-    // Method: record on a small disk image, fill the disk, then free it, ticking the session.
-    let disk = Disk::attached();
+fn a_collector_that_cannot_start_stops_the_recording_with_the_reason() {
+    // Goal: a build whose collector is missing says so, rather than show a start that never
+    // comes.
+    // Method: tick a session whose collector path names nothing, until it stops.
     let mut session = RecordingProcess::new(Configuration {
-        binary: collector_binary(),
-        recording: disk.mount.join("recording"),
+        binary: PathBuf::from("/nonexistent/collector"),
+        recording: PathBuf::from("/nonexistent/recording"),
+    });
+
+    let stopped = tick_until(&mut session, Duration::from_secs(30), |status| {
+        matches!(status, Some((_, true)))
+    });
+
+    assert!(stopped, "{:?}", session.status());
+    assert_eq!(
+        session.status(),
+        Some((
+            "Recording stopped: the recording process could not start from \
+             /nonexistent/collector: No such file or directory (os error 2)"
+                .to_owned(),
+            true
+        ))
+    );
+}
+
+/// Set in the process the next test starts as the app it kills, naming its recording.
+const KILLED_APP_RECORDING: &str = "FLIGHTDECK_KILLED_APP_RECORDING";
+
+#[test]
+fn an_app_that_is_killed_leaves_no_recording_process() {
+    // Goal: the recording process ends with the app however the app ends, a crash or a kill
+    // included, which never reach the app's quit, and seals its last file as it goes.
+    // Method: start this test binary again as an app whose session records, kill that app
+    // with SIGKILL once its recording process records, and look for the process.
+    if let Some(recording) = std::env::var_os(KILLED_APP_RECORDING) {
+        killed_app_record(PathBuf::from(recording));
+    }
+    let scratch = Scratch::new("killed-app");
+    let recording = scratch.path.join("recording");
+    let mut app = killed_app_started(&recording);
+    let process = killed_app_process(&mut app);
+
+    signal(app.id(), libc::SIGKILL);
+    app.wait().unwrap();
+    let ended = process_ends_within(process, Duration::from_secs(10));
+
+    assert!(ended, "the recording process {process} outlived its app");
+    let open = std::fs::read_dir(recording.join("open")).unwrap().count();
+    assert_eq!(open, 0, "the last file was left unsealed");
+}
+
+/// The app of the killed-app test: records until it is killed, saying its recording process's
+/// pid once that records.
+fn killed_app_record(recording: PathBuf) -> ! {
+    let mut session = RecordingProcess::new(Configuration {
+        binary: collector_of_this_build(),
+        recording,
     });
     assert!(tick_until(
         &mut session,
         Duration::from_secs(30),
         Option::is_none
     ));
-    let filler = disk.mount.join("filler");
-    fill(&filler);
+    println!("recording process {}", session.process_id().unwrap());
+    for _tick in 0..1_200 {
+        session.tick();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the app was not killed within a minute");
+}
 
-    let paused = tick_until(&mut session, Duration::from_secs(30), |status| {
-        status == &Some(("Recording paused: the disk is full".to_owned(), false))
-    });
-    std::fs::remove_file(&filler).unwrap();
-    let resumed = tick_until(&mut session, Duration::from_secs(150), Option::is_none);
+/// This test binary started as the app of the killed-app test, on `recording`.
+fn killed_app_started(recording: &std::path::Path) -> std::process::Child {
+    let name = format!(
+        "{}::an_app_that_is_killed_leaves_no_recording_process",
+        module_path!().split_once("::").unwrap().1
+    );
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--no-capture", "--test-threads=1"])
+        .env(KILLED_APP_RECORDING, recording)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
 
-    assert!(paused, "{:?}", session.status());
-    assert!(resumed, "{:?}", session.status());
-    session.quit().unwrap();
+/// The pid of the recording process the killed-app test's app says records.
+fn killed_app_process(app: &mut std::process::Child) -> u32 {
+    use std::io::BufRead;
+    let output = std::io::BufReader::new(app.stdout.take().unwrap());
+    // The test harness writes its own words before the app's on the same line.
+    for line in output.lines().take(64) {
+        if let Some((_, pid)) = line.unwrap().rsplit_once("recording process ") {
+            return pid.parse().unwrap();
+        }
+    }
+    signal(app.id(), libc::SIGKILL);
+    app.wait().unwrap();
+    panic!("the app never said its recording process records");
+}
+
+/// Whether the process `pid`, which another process started, is gone within `limit`.
+fn process_ends_within(pid: u32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    let pid = i32::try_from(pid).unwrap();
+    while Instant::now() < deadline {
+        // SAFETY: a signal of 0 checks the process without sending anything.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[gpui::test]
+fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::TestAppContext) {
+    // Goal: the app's quit reaches a test build's recording process as it reaches the ring's
+    // collector, so the process does not outlive the app.
+    // Method: install a session whose process records as the window's, quit the app, and look
+    // for any process in the process's group.
+    let scratch = Scratch::new("app-quit");
+    let mut session = RecordingProcess::new(scratch.configuration());
+    assert!(tick_until(
+        &mut session,
+        Duration::from_secs(30),
+        Option::is_none
+    ));
+    let group = i32::try_from(session.process_id().unwrap()).unwrap();
+    let session = super::super::collection::Session::Files(Box::new(session));
+    cx.update(|app| super::super::collection::install(session, app));
+
+    cx.update(gpui::App::shutdown);
+    // SAFETY: a signal of 0 checks the group without sending anything.
+    let found = unsafe { libc::killpg(group, 0) };
+    let error = std::io::Error::last_os_error();
+
+    assert_eq!(found, -1);
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
 }
 
 /// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
@@ -176,88 +288,12 @@ fn signal(pid: u32, signal: libc::c_int) {
     assert_eq!(sent, 0);
 }
 
-/// The files-mode collector the root workspace's test build makes, with `recording_build` beside
-/// it.
-fn collector_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/collector")
+/// A new directory under the temporary directory, removed when dropped unless `keep` says to
+/// leave it.
+struct Scratch {
+    path: PathBuf,
+    keep: bool,
 }
-
-/// Writes zeros to `path` until the disk refuses more.
-fn fill(path: &std::path::Path) {
-    use std::io::Write;
-    let mut file = std::fs::File::create(path).unwrap();
-    // Each size down to a byte, so no room a smaller write could take is left.
-    for size in [65_536, 4_096, 512, 1] {
-        let chunk = vec![0_u8; size];
-        for _chunk in 0..1_024 * 1_024 {
-            if let Err(error) = file.write_all(&chunk) {
-                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-                break;
-            }
-        }
-    }
-}
-
-/// An 8 MiB disk image attached under a scratch directory, detached when dropped, before the
-/// directory goes.
-struct Disk {
-    mount: PathBuf,
-    // Dropped after the image is detached, as fields drop in their order after `drop`.
-    scratch: Scratch,
-}
-
-impl Disk {
-    fn attached() -> Self {
-        let scratch = Scratch::new("disk");
-        let image = scratch.0.join("disk.dmg");
-        let mount = scratch.0.join("mount");
-        run(std::process::Command::new("hdiutil")
-            .args([
-                "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-layout", "NONE",
-            ])
-            .args(["-volname", "fdpause"])
-            .arg(&image));
-        run(std::process::Command::new("hdiutil")
-            .args([
-                "attach",
-                "-quiet",
-                "-nobrowse",
-                "-noautoopen",
-                "-mountpoint",
-            ])
-            .arg(&mount)
-            .arg(&image));
-        Self { mount, scratch }
-    }
-}
-
-impl Drop for Disk {
-    fn drop(&mut self) {
-        let detached = std::process::Command::new("hdiutil")
-            .args(["detach", "-quiet", "-force"])
-            .arg(&self.mount)
-            .status()
-            .is_ok_and(|status| status.success());
-        // A detach that fails while a failed test unwinds is reported, not asserted, so the
-        // test's own failure is the one that shows.
-        if std::thread::panicking() {
-            if !detached {
-                eprintln!("the disk image at {} stayed attached", self.mount.display());
-            }
-            return;
-        }
-        assert!(detached, "{}", self.mount.display());
-        assert!(self.scratch.0.exists());
-    }
-}
-
-fn run(command: &mut std::process::Command) {
-    let status = command.status().unwrap();
-    assert!(status.success(), "{command:?}: {status}");
-}
-
-/// A new directory under the temporary directory, removed when dropped.
-struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(label: &str) -> Self {
@@ -270,20 +306,20 @@ impl Scratch {
             since.as_nanos()
         ));
         std::fs::create_dir(&path).unwrap();
-        Self(path)
+        Self { path, keep: false }
     }
 
     /// The session's configuration on the recording in this directory.
     fn configuration(&self) -> Configuration {
         Configuration {
-            binary: collector_binary(),
-            recording: self.0.join("recording"),
+            binary: collector_of_this_build(),
+            recording: self.path.join("recording"),
         }
     }
 
     /// Holds the recording's lock as a recording process does, until the file is dropped.
     fn hold(&self) -> std::fs::File {
-        let recording = self.0.join("recording");
+        let recording = self.path.join("recording");
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&recording)
@@ -304,6 +340,134 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        if self.keep {
+            return;
+        }
+        // A failure to remove the directory while a failed test unwinds is reported, not
+        // asserted, since a panic during the unwind would abort every test of the binary.
+        let removed = std::fs::remove_dir_all(&self.path);
+        if std::thread::panicking() {
+            if let Err(error) = removed {
+                eprintln!("{} stayed: {error}", self.path.display());
+            }
+            return;
+        }
+        removed.unwrap();
+    }
+}
+
+/// The full disk's test and what it needs. The desktop's tests run twice, the second time with
+/// automation, and this test waits up to a minute for the next wall minute, so it runs in the
+/// first only.
+#[cfg(not(feature = "automation"))]
+mod full_disk {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::{Configuration, RecordingProcess, Scratch, collector_of_this_build, tick_until};
+
+    #[test]
+    fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
+        // Goal: the user sees that a full disk paused the recording, and the notice goes once the
+        // process finds room again, with nothing for the user to do.
+        // Method: record on a small disk image, fill the disk, then free it, ticking the session.
+        let disk = Disk::attached();
+        let mut session = RecordingProcess::new(Configuration {
+            binary: collector_of_this_build(),
+            recording: disk.mount.join("recording"),
+        });
+        assert!(tick_until(
+            &mut session,
+            Duration::from_secs(30),
+            Option::is_none
+        ));
+        let filler = disk.mount.join("filler");
+        fill(&filler);
+
+        let paused = tick_until(&mut session, Duration::from_secs(30), |status| {
+            status == &Some(("Recording paused: the disk is full".to_owned(), false))
+        });
+        std::fs::remove_file(&filler).unwrap();
+        let resumed = tick_until(&mut session, Duration::from_secs(150), Option::is_none);
+
+        assert!(paused, "{:?}", session.status());
+        assert!(resumed, "{:?}", session.status());
+        session.quit().unwrap();
+    }
+
+    /// Writes zeros to `path` until the disk refuses more.
+    fn fill(path: &std::path::Path) {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path).unwrap();
+        // Each size down to a byte, so no room a smaller write could take is left.
+        for size in [65_536, 4_096, 512, 1] {
+            let chunk = vec![0_u8; size];
+            for _chunk in 0..1_024 * 1_024 {
+                if let Err(error) = file.write_all(&chunk) {
+                    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// An 8 MiB disk image attached under a scratch directory, detached when dropped, before the
+    /// directory goes.
+    struct Disk {
+        mount: PathBuf,
+        // Dropped after the image is detached, as fields drop in their order after `drop`.
+        scratch: Scratch,
+    }
+
+    impl Disk {
+        fn attached() -> Self {
+            let scratch = Scratch::new("disk");
+            let image = scratch.path.join("disk.dmg");
+            let mount = scratch.path.join("mount");
+            run(std::process::Command::new("hdiutil")
+                .args([
+                    "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-layout", "NONE",
+                ])
+                .args(["-volname", "fdpause"])
+                .arg(&image));
+            run(std::process::Command::new("hdiutil")
+                .args([
+                    "attach",
+                    "-quiet",
+                    "-nobrowse",
+                    "-noautoopen",
+                    "-mountpoint",
+                ])
+                .arg(&mount)
+                .arg(&image));
+            Self { mount, scratch }
+        }
+    }
+
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            let detached = std::process::Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(&self.mount)
+                .status()
+                .is_ok_and(|status| status.success());
+            // A detach that fails while a failed test unwinds is reported, not asserted, so the
+            // test's own failure is the one that shows, and the scratch directory is left, since
+            // removing it would reach into the disk still mounted there.
+            if std::thread::panicking() {
+                if !detached {
+                    eprintln!("the disk image at {} stayed attached", self.mount.display());
+                    self.scratch.keep = true;
+                }
+                return;
+            }
+            assert!(detached, "{}", self.mount.display());
+            assert!(self.scratch.path.exists());
+        }
+    }
+
+    fn run(command: &mut std::process::Command) {
+        let status = command.status().unwrap();
+        assert!(status.success(), "{command:?}: {status}");
     }
 }

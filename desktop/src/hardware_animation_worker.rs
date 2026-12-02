@@ -425,17 +425,8 @@ fn wait(receiver: &Receiver<()>, timeout: Option<Duration>) -> bool {
 }
 
 fn bound_error(mut error: String) -> String {
-    if error.len() > ERROR_BYTES_MAX {
-        let mut boundary = ERROR_BYTES_MAX;
-        for _ in 0..4 {
-            if error.is_char_boundary(boundary) {
-                break;
-            }
-            boundary -= 1;
-        }
-        error.truncate(boundary);
-    }
-
+    let boundary = collector::text_cut(&error, ERROR_BYTES_MAX).len();
+    error.truncate(boundary);
     error
 }
 

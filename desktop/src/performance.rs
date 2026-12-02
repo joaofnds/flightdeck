@@ -118,7 +118,7 @@ impl Options {
         #[cfg(feature = "automation")]
         options.source.validate_attach()?;
         #[cfg(debug_assertions)]
-        options.source.validate_files()?;
+        options.validate_files()?;
         Ok(options)
     }
 
@@ -128,6 +128,39 @@ impl Options {
 
     pub fn smoke(&self) -> bool {
         self.mode == RunMode::Smoke
+    }
+
+    /// A launch with `--files` opens a window that follows a test build's recording process on
+    /// those files, and reads the recording `--recording` names, since it does not read the files
+    /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder,
+    /// so a test build never touches the user's recording or preferences.
+    #[cfg(debug_assertions)]
+    fn validate_files(&self) -> Result<(), String> {
+        let Some(files) = &self.source.files else {
+            return Ok(());
+        };
+        let Some(recording) = &self.source.recording else {
+            return Err("--files requires --recording".to_owned());
+        };
+        if self.source.start_collector {
+            return Err("--files starts the recording process in place of the collector".into());
+        }
+        if self.source.reference || self.source.probe != ProbeMode::None {
+            return Err("--files opens a live window, never a reference or a probe".to_owned());
+        }
+        if self.mode != RunMode::Interactive {
+            return Err("--files opens a live window, never a check or a smoke run".to_owned());
+        }
+        let own = users_own_folder()?;
+        for path in [files, recording] {
+            if path_lexical(path)?.starts_with(&own) {
+                return Err(format!(
+                    "--files and --recording stay out of {}, the user's own",
+                    own.display()
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn validate_seconds(&self) -> Result<(), &'static str> {
@@ -274,21 +307,6 @@ impl Source {
             }
             if self.start_collector {
                 return Err("--attach-live cannot start a collector");
-            }
-        }
-        Ok(())
-    }
-
-    /// The window of a recording process on files reads the recording `--recording` names, since
-    /// it does not read the files yet, so no such window opens over the user's own recording.
-    #[cfg(debug_assertions)]
-    fn validate_files(&self) -> Result<(), &'static str> {
-        if self.files.is_some() {
-            if self.recording.is_none() {
-                return Err("--files requires --recording");
-            }
-            if self.start_collector {
-                return Err("--files starts the recording process in place of the collector");
             }
         }
         Ok(())
@@ -444,6 +462,40 @@ impl Performance {
     }
 }
 
+/// The folder Flightdeck keeps the user's own recording and preferences in.
+#[cfg(debug_assertions)]
+fn users_own_folder() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
+    Ok(std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck"))
+}
+
+/// `path` made absolute from the working directory, with `.` and `..` taken out by their
+/// names alone, so it is compared without touching the file system it names.
+#[cfg(debug_assertions)]
+fn path_lexical(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use std::path::Component;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("the working directory is unavailable: {error}"))?
+            .join(path)
+    };
+    let mut lexical = std::path::PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                lexical.push(component);
+            }
+        }
+    }
+    Ok(lexical)
+}
+
 /// Prints the flags and ends the process, as `--help` asks.
 fn parse_argument_help() -> ! {
     println!(
@@ -452,9 +504,10 @@ fn parse_argument_help() -> ! {
          [--reference [--scrub]\n\
          [--hardware] [--smoke] [--minutes 15|60] [--seconds 1..300]\n\
          [--replay ACTIONS.json]] [--check]\n\
-         [--control SOCKET] (automation builds: hidden window, socket commands)\n\
-         [--files PATH --recording PATH] (test builds: the recording process on files)"
+         [--control SOCKET] (automation builds: hidden window, socket commands)"
     );
+    #[cfg(debug_assertions)]
+    println!("[--files PATH --recording PATH] (test builds: the recording process on files)");
     println!("--live-soak [--recording PATH] [--seconds 5..1800; default 900]");
     std::process::exit(0);
 }
@@ -465,8 +518,9 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn a_test_build_records_files_where_files_names_them() {
-        // Goal: a test build starts the recording process on the files `--files` names.
+    fn a_test_build_takes_the_files_files_names() {
+        // Goal: a test build is given the files `--files` names, which it starts the recording
+        // process on.
         // Method: parse a launch with `--files` and the recording its window reads.
         let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
 
@@ -502,7 +556,75 @@ mod tests {
 
         let parsed = Options::parse_arguments(&arguments.map(str::to_owned));
 
-        assert!(parsed.is_err());
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some("--files starts the recording process in place of the collector".to_owned())
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    macro_rules! files_refused_with {
+        ($($name:ident: $flags:expr, $message:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a launch with `--files` opens only the live window it follows, never a
+                // reference, a probe, a check or a smoke run, which would ignore it.
+                // Method: parse `--files` with the other flag.
+                let mut arguments = vec!["--files", "/a", "--recording", "/b"];
+                arguments.extend($flags);
+                let arguments: Vec<String> = arguments.into_iter().map(str::to_owned).collect();
+
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(parsed.err().map(|error| error.to_string()), Some($message.into()));
+            }
+        )*};
+    }
+
+    #[cfg(debug_assertions)]
+    files_refused_with! {
+        files_with_a_reference_are_refused: ["--reference"],
+            "--files opens a live window, never a reference or a probe";
+        files_with_a_live_check_are_refused: ["--live-check", "--seconds", "5"],
+            "--files opens a live window, never a reference or a probe";
+        files_with_a_live_soak_are_refused: ["--live-soak"],
+            "--files opens a live window, never a reference or a probe";
+        files_with_a_check_are_refused: ["--check"],
+            "--files opens a live window, never a check or a smoke run";
+    }
+
+    #[cfg(debug_assertions)]
+    macro_rules! files_in_the_users_folder_refused {
+        ($($name:ident: $files:expr, $recording:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a test build never records into, or opens a window over, the user's own
+                // recording or anything else in their Flightdeck folder.
+                // Method: parse a launch whose path lies in that folder, written plainly or
+                // through `..`. Nothing at the path is opened.
+                let home = std::env::var("HOME").unwrap();
+                let own = format!("{home}/Library/Application Support/Flightdeck");
+                let files = $files.replace("{own}", &own);
+                let recording = $recording.replace("{own}", &own);
+                let arguments = ["--files", &files, "--recording", &recording].map(str::to_owned);
+
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some(format!("--files and --recording stay out of {own}, the user's own"))
+                );
+            }
+        )*};
+    }
+
+    #[cfg(debug_assertions)]
+    files_in_the_users_folder_refused! {
+        files_in_the_users_recording_are_refused: "{own}/flightdeck.recording", "/scratch/ring";
+        a_window_over_the_users_recording_is_refused:
+            "/scratch/files", "{own}/flightdeck.recording";
+        a_path_into_the_users_folder_through_a_parent_is_refused:
+            "{own}/../Flightdeck/files", "/scratch/ring";
     }
 
     #[cfg(feature = "automation")]
