@@ -1182,6 +1182,37 @@ document measured above, at most once every 5 ms, took the minute holding a 30-s
 the probe. The files mode, like today's collector, rescans after every wake, and whether the
 interval brings it under the gate at a steady 1,000 was not measured.
 
+**What a rescan costs, and why the gate fails while every fork rescans.** *Measured* on
+2026-12-02 on the build of 0bf59649, the seal in the builder process. A wake that carries a fork
+rescans once, and at a steady 1,000 forks a second each fork comes in a wake of its own, so the
+recording process listed every pid 988 to 1,042 times a second. The rescan's CPU is nearly all
+the listing: `sample` of the files mode at 1,000 forks a second put 373 of the main thread's
+850 busy samples in `proc_listallpids` and 25 in comparing the listing with the known pids. A
+listing walks every process the kernel holds, about 1,070 on this Mac, and a probe that only
+listed (a C program run from a scratch directory, nothing kept) took:
+
+| Listing | Per call |
+|---|---|
+| back to back, nothing else running | 9.4 to 10.4 µs |
+| once a millisecond, nothing else running | 43.6 µs |
+| once a millisecond, beside one process forking 1,000 times a second | 19.4 µs |
+| `proc_listchildpids` of one parent, back to back | 9.0 to 9.2 µs |
+
+A listing spaced a millisecond apart pays a cache miss for most of the processes it walks, and
+listing one parent's children walks them all too, so no narrower listing is cheaper. In the
+collector the rescan cost 19.9 µs in slice 5's runs, 25.5 µs and 28.4 µs in two runs this evening
+while this Mac was in use, and 120 µs at 100 forks a second, where the core idles between forks. At
+1,000 forks a second the recording process spent 33.7 to 35.2 ms a second on everything but the
+scans, of which 18 to 20 ms went on each fork's other work (its events 8.5, its start read 5.9, its
+watch 3.6 and its exit read 2.6 ms a second in the run of 6.48%). The gate's 50 ms a second leaves
+the scans about 15 ms, 15 µs a rescan, which only a listing back to back on a warm cache meets.
+While every wake that carries a fork rescans, a steady 1,000 forks a second costs this Mac 2.0 to
+3.0% of a core in listings alone, and the recording process took 5.34% to 6.48% in three runs, and
+6.02% in a fourth under `sample`. Nothing else a fork costs is large enough to make up the
+difference: the meter's two clock reads around each measured step cost 115 to 137 ns each, 1.4 to
+1.6 µs a fork, and the watch reads a process's creation once more after its start read has read it,
+about 1 µs.
+
 **Memory under forking.** The recording process's peak footprint reached 64.5 MB at 1,000 forks a
 second and 63.6 MB at 1,528, under the 64 MiB cap of 67.1 MB by 2.6 MB at the closest. The pid
 tables are touched as far as the pids a run meets, and a run that forks a thousand times a
@@ -1207,6 +1238,21 @@ run of 20 seconds at 1,744 a second, this Mac forked 44,130 times in 19 ticks ag
 33,100 from the generators, and the recording process missed 4,177 of 47,262, 3,191 of them dropped
 because a tick's events passed the 16,384 the tracker keeps a tick (`EVENTS_PER_TICK_MAX`), the
 same bound today's collector reads under.
+
+**Why a collector misses processes while every fork rescans.** One thread waits for process events
+and reads each tick, so the tracker hears nothing while the tick is read: a child that starts, exits
+and is reaped inside that time is in no listing and sends no event. A probe that timed, in the build
+of 0bf59649, each gap from the end of one wait for events to the start of the next put that time at
+24.0 ms a tick on average, 29.5 ms at most, in the files mode at 100 forks a second, and at 20.3 ms,
+24.7 ms at most, in today's collector; the files mode also fills and appends the second there. A
+child of `forkrate` lives 6 ms and is reaped within about 10 ms, so a collector misses about the
+forks of the tick's gap less those 10 ms: at 100 a second, about 1.4 a second in the files mode and
+1.0 in today's collector, 84 and 62 a minute against the 75 to 88 and 39 to 44 above. The same pair
+this evening, run while this Mac was in use, missed 75 of 6,429 in the files mode and 216 of 7,046
+in today's collector, so runs a few minutes apart differ by more than the two collectors do. The gap
+is the cause in both: a collector that kept hearing events while it read the tick, on a thread of
+its own or by taking the events between the tick's reads, would miss only the children whose whole
+life fell inside one read, which is not built.
 
 **An hour of a heavy build.** The recording process recorded for an hour
 (`collector --files DIR --seconds 3600`, from 17:11Z) while a clean `cargo build --release
