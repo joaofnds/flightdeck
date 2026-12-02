@@ -1086,6 +1086,19 @@ hour so far, rewritten at each seal, would make it one file. The long ranges' li
 names a day to find one day file; day files kept in a directory of their own would make it one
 listing, which a year's 271 ms needs most. Neither is built.
 
+### The recording process's footprint
+
+*Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `footprint -p` on the collector's files
+mode, `collector --files PATH --seconds 135`, built optimized with assertions on, recording into a
+new recording beside 1,030 processes, at a load average from 1.75 to 2.89 throughout: 28 MB at
+its peak, after two seal passes. An earlier run of 150 seconds beside 1,033 processes, at a load
+of up to 5.6, peaked at 25 MB. So the recording process, acquisition included and with no ring,
+stays under the 64 MiB cap with about 36 MiB to spare at this Mac's load. The builder process is
+apart from it and measured above. The second the files mode fills holds the tick's clocks, the
+CPUs' tick counts, the memory readings and every process's readings; IOReport, SMC, battery, disk,
+interface, coalition and event readings are not filled yet, so the figure leaves out their share
+of the encoder's buffers, which the measurement at 28,384 processes bounds at 48.1 MB.
+
 ## Recommended pipeline
 
 1. A Rust collector runs under the app, which runs as the user's launch agent from a plist it
