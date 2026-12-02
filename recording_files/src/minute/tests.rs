@@ -648,3 +648,39 @@ fn processes_and_events_out_of_order_read_back() {
     assert_eq!(read.events, open.events);
     assert_eq!(read.seconds, open.seconds);
 }
+
+/// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
+/// as the seal that decoded the whole minute wrote them before the seal that holds a chunk of it
+/// replaced it.
+const SEALED_BEFORE: [(&str, usize, u32); 4] = [
+    ("sixty seconds of twelve processes", 9_608, 36_733_129),
+    ("withheld readings", 4_855, 1_457_135_573),
+    ("400 whole-Mac series a second", 37_057, 3_226_500_825),
+    ("sixty seconds of 2,000 processes", 474_491, 3_636_240_030),
+];
+
+#[test]
+fn a_seal_writes_the_bytes_the_whole_minute_seal_wrote() {
+    // Goal: sealing a chunk of a minute at a time changes no byte of the minute file, so the
+    // format and every file sealed before stay as they were.
+    // Method: seal the open files the other seal tests use, and one of 2,000 processes, which
+    // takes more than one pass over the open file, and compare each file's length and CRC32C
+    // with those the whole-minute seal wrote.
+    let opens = [
+        open_minute(60, 12),
+        open_minute_withholding(),
+        open_minute_of_series(60, 10, 400),
+        open_minute(60, 2_000),
+    ];
+
+    let written: Vec<(&str, usize, u32)> = SEALED_BEFORE
+        .iter()
+        .zip(&opens)
+        .map(|((name, _, _), open)| {
+            let bytes = sealed(open);
+            (*name, bytes.len(), crate::crc::crc32c(&bytes))
+        })
+        .collect();
+
+    assert_eq!(written, SEALED_BEFORE);
+}
