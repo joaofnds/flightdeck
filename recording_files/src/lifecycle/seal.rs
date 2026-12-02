@@ -13,23 +13,26 @@ use super::{
     Shared, Step, Steps, TRIES_MAX,
 };
 use crate::convert::usize_from_u64;
-use crate::directory::{Directory, Listed, Listing, Synced, file_sync};
+use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
 use crate::minute::MinuteEncoder;
 use crate::names::{
-    FileName, Name, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
-    minute_name, minute_temp_name, name_parse, temporary_parse,
+    FileName, Name, date_name, day_of_date, minute_name, minute_temp_name, name_parse, period_name,
+    period_temp_name, temporary_parse,
 };
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{LeftOut, Period, PeriodName};
-use crate::retention::{Clock, ClockReading, RetentionPeriod, stamp_of};
+use crate::retention::{Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, stamp_of};
 
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+const MINUTES_PER_DAY: u64 = 1_440;
+const SECONDS_PER_HOUR: u64 = 3_600;
+const HOURS_PER_DAY: u64 = 24;
 /// The most notices a sealer keeps until its caller reads them.
 const NOTICES_MAX: usize = 64;
 /// The bytes of the reserve the process deletes when a delete fails for want of space.
 const RESERVE_BYTES: usize = 1024 * 1024;
 static RESERVE_ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 const RESERVE_CHUNKS: usize = RESERVE_BYTES / RESERVE_ZEROS.len();
+const _: () = assert!(RESERVE_CHUNKS * RESERVE_ZEROS.len() == RESERVE_BYTES);
 
 /// What a pass met that its caller reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +137,7 @@ impl From<Crash> for Failure {
 
 /// Seals a recording's open files and keeps its hour and day files and retention, through
 /// buffers and lists taken at its start.
-pub struct Sealer<B: Build> {
+pub struct Sealer<Builder: Build> {
     root: Directory,
     open: Directory,
     path: PathBuf,
@@ -142,7 +145,7 @@ pub struct Sealer<B: Build> {
     boot: u128,
     shared: Arc<Shared>,
     clock: Clock,
-    builder: B,
+    builder: Builder,
     listing: Listing,
     reader: OpenFileReader,
     decoded: DecodedFile,
@@ -164,7 +167,7 @@ pub struct Sealer<B: Build> {
     foreign: usize,
 }
 
-impl<B: Build> Sealer<B> {
+impl<Builder: Build> Sealer<Builder> {
     /// Takes a recording after a start of the process at `now` in boot `boot`: deletes each
     /// temporary file in `open/`, seals or deletes each open file a crash or a quit left, keeps
     /// the newer of two hour or day files of one period, and finds the ended hours and days that
@@ -172,7 +175,7 @@ impl<B: Build> Sealer<B> {
     pub fn start(
         recording: &Recording,
         run: Run,
-        builder: B,
+        builder: Builder,
         now: &ClockReading,
         steps: Steps<'_>,
     ) -> Result<Self, Failure> {
@@ -181,7 +184,12 @@ impl<B: Build> Sealer<B> {
         Ok(sealer)
     }
 
-    fn new(recording: &Recording, run: Run, builder: B, now: &ClockReading) -> io::Result<Self> {
+    fn new(
+        recording: &Recording,
+        run: Run,
+        builder: Builder,
+        now: &ClockReading,
+    ) -> io::Result<Self> {
         let Run {
             identity: run,
             boot,
@@ -209,7 +217,7 @@ impl<B: Build> Sealer<B> {
             pending_days: Vec::with_capacity(PENDING_DAYS_MAX),
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             notices: Vec::with_capacity(NOTICES_MAX),
-            hour_last: now.wall_ns / NANOSECONDS_PER_SECOND / 3_600,
+            hour_last: wall_hour(now),
             foreign: 0,
             root,
         };
@@ -243,11 +251,11 @@ impl<B: Build> Sealer<B> {
     /// One pass of the seal thread at `now`.
     pub fn pass(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         self.clock = self.clock.advanced_to(now);
-        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
+        let now_hour = wall_hour(now);
         if self.hour_last < now_hour {
             // The hour of the last pass has ended, though no minute of it may be sealed after.
-            pending_add(&mut self.pending_hours, self.hour_last, false);
-            pending_add(&mut self.pending_days, self.hour_last / 24, false);
+            pending_push(&mut self.pending_hours, self.hour_last);
+            pending_push(&mut self.pending_days, self.hour_last / HOURS_PER_DAY);
         }
         self.hour_last = now_hour;
         self.opens_list();
@@ -430,7 +438,7 @@ impl<B: Build> Sealer<B> {
             self.decoded.run,
             self.decoded.part,
         );
-        let day = self.day_directory(wall_minute / 1_440)?;
+        let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         if self.minute_present(&day, wall_minute, run, part)? {
             // A crash after the rename left the open file, so this start finishes the seal.
             self.minute_sealed(&day, wall_minute / 60)?;
@@ -492,7 +500,7 @@ impl<B: Build> Sealer<B> {
         run: [u8; 16],
         part: u32,
     ) -> io::Result<bool> {
-        let date = date_name(wall_minute / 1_440);
+        let date = date_name(wall_minute / MINUTES_PER_DAY);
         let mut present = false;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             if let Ok(FileName::Minute {
@@ -517,16 +525,27 @@ impl<B: Build> Sealer<B> {
         let count = self.period_stamps(day, Period::Hour, hour, &mut stamps)?;
         if count > 0 {
             let mut days = [0_u64; 8];
-            let days_count = self.period_stamps(day, Period::Day, hour / 24, &mut days)?;
+            let wall_day = hour / HOURS_PER_DAY;
+            let days_count = self.period_stamps(day, Period::Day, wall_day, &mut days)?;
             for &stamp in &days[..days_count] {
-                day.remove(&day_name(stamp))?;
+                let name = PeriodName {
+                    start: wall_day,
+                    stamp,
+                };
+                day.remove(&period_name(Period::Day, name))?;
             }
             for &stamp in &stamps[..count] {
-                day.remove(&hour_name(hour, stamp))?;
+                let name = PeriodName { start: hour, stamp };
+                day.remove(&period_name(Period::Hour, name))?;
             }
             sync_noted(day, &mut self.notices)?;
         }
-        pending_add(&mut self.pending_hours, hour, count > 0);
+        if count > 0 {
+            // The hour had its file, so it is written again in this pass.
+            pending_first(&mut self.pending_hours, hour);
+        } else {
+            pending_push(&mut self.pending_hours, hour);
+        }
         Ok(())
     }
 
@@ -538,10 +557,7 @@ impl<B: Build> Sealer<B> {
         start: u64,
         stamps: &mut [u64],
     ) -> io::Result<usize> {
-        let date = date_name(match period {
-            Period::Hour => start / 24,
-            Period::Day => start,
-        });
+        let date = date_name(period_day(period, start));
         let mut count = 0_usize;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
             let stamp = match (name_parse(date.as_str(), name), period) {
@@ -562,7 +578,7 @@ impl<B: Build> Sealer<B> {
 
     /// Writes the file of the first pending hour that has ended.
     fn build_pending_hour(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
-        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
+        let now_hour = wall_hour(now);
         let Some(index) = (0..self.pending_hours.len())
             .find(|&index| self.hour_ended(self.pending_hours[index].start, now_hour))
         else {
@@ -572,7 +588,7 @@ impl<B: Build> Sealer<B> {
         match self.build(Period::Hour, hour, steps) {
             Ok(left_out) => {
                 self.pending_hours.remove(index);
-                pending_add(&mut self.pending_days, hour / 24, false);
+                pending_push(&mut self.pending_days, hour / HOURS_PER_DAY);
                 self.left_out_noted(Period::Hour, hour, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
@@ -588,7 +604,7 @@ impl<B: Build> Sealer<B> {
                         period: Period::Hour,
                         start: hour,
                     });
-                    pending_add(&mut self.pending_days, hour / 24, false);
+                    pending_push(&mut self.pending_days, hour / HOURS_PER_DAY);
                 }
             }
         }
@@ -597,7 +613,7 @@ impl<B: Build> Sealer<B> {
 
     /// Writes the file of the first pending day that has ended and has no pending hour.
     fn build_pending_day(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
-        let now_day = now.wall_ns / NANOSECONDS_PER_SECOND / 86_400;
+        let now_day = wall_hour(now) / HOURS_PER_DAY;
         let Some(index) = (0..self.pending_days.len())
             .find(|&index| self.day_ended(self.pending_days[index].start, now_day))
         else {
@@ -644,7 +660,7 @@ impl<B: Build> Sealer<B> {
         let held = self
             .opens
             .iter()
-            .any(|open| self.seal_coming(open) && open.minute_of_day / 60 == hour % 24);
+            .any(|open| self.seal_coming(open) && open.minute_of_day / 60 == hour % HOURS_PER_DAY);
         hour < now_hour && !current && !held
     }
 
@@ -660,11 +676,11 @@ impl<B: Build> Sealer<B> {
         let current = self
             .shared
             .current_minute()
-            .is_some_and(|minute| minute / 1_440 == day);
+            .is_some_and(|minute| minute / MINUTES_PER_DAY == day);
         let hour_pending = self
             .pending_hours
             .iter()
-            .any(|pending| pending.start / 24 == day);
+            .any(|pending| pending.start / HOURS_PER_DAY == day);
         let held = self.opens.iter().any(|open| self.seal_coming(open));
         day < now_day && !current && !hour_pending && !held
     }
@@ -672,12 +688,9 @@ impl<B: Build> Sealer<B> {
     /// Builds the file of `period` starting at `start` from the files of its day's directory,
     /// renames it in, and deletes the files it replaces.
     fn build(&mut self, period: Period, start: u64, steps: Steps<'_>) -> Result<LeftOut, Failure> {
-        let day_number = match period {
-            Period::Hour => start / 24,
-            Period::Day => start,
-        };
+        let day_number = period_day(period, start);
         let date = date_name(day_number);
-        let day = match self.root.open_dir(&date) {
+        let day = match self.root.open_directory(&date) {
             Ok(day) => day,
             // A day with no directory has no input left, so there is nothing to build.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LeftOut::default()),
@@ -689,14 +702,12 @@ impl<B: Build> Sealer<B> {
         }
         let mut replaced = [0_u64; 8];
         let replaced_count = self.period_stamps(&day, period, start, &mut replaced)?;
-        let temporary = match period {
-            Period::Hour => hour_temp_name(start, stamp),
-            Period::Day => day_temp_name(start, stamp),
-        };
+        let name = PeriodName { start, stamp };
+        let temporary = period_temp_name(period, name);
         self.remove_quietly(&temporary)?;
         let request = BuildRequest {
             period,
-            name: PeriodName { start, stamp },
+            name,
             date: &date,
             inputs: &self.inputs,
             inputs_past_bound,
@@ -717,23 +728,21 @@ impl<B: Build> Sealer<B> {
             let mut days = [0_u64; 8];
             let count = self.period_stamps(&day, Period::Day, day_number, &mut days)?;
             for &old in &days[..count] {
-                day.remove(&day_name(old))?;
+                let old_name = PeriodName {
+                    start: day_number,
+                    stamp: old,
+                };
+                day.remove(&period_name(Period::Day, old_name))?;
             }
         }
-        let final_name = match period {
-            Period::Hour => hour_name(start, stamp),
-            Period::Day => day_name(stamp),
-        };
-        self.open.rename(&temporary, &day, &final_name)?;
+        self.open
+            .rename(&temporary, &day, &period_name(period, name))?;
         steps(Step::PeriodRenamed(period))?;
         sync_noted(&day, &mut self.notices)?;
         for &old in &replaced[..replaced_count] {
             if old != stamp {
-                let old_name = match period {
-                    Period::Hour => hour_name(start, old),
-                    Period::Day => day_name(old),
-                };
-                day.remove(&old_name)?;
+                let old_name = PeriodName { start, stamp: old };
+                day.remove(&period_name(period, old_name))?;
             }
         }
         steps(Step::PeriodReplacedDeleted(period))?;
@@ -749,10 +758,7 @@ impl<B: Build> Sealer<B> {
         period: Period,
         start: u64,
     ) -> io::Result<(u64, u64)> {
-        let date = date_name(match period {
-            Period::Hour => start / 24,
-            Period::Day => start,
-        });
+        let date = date_name(period_day(period, start));
         self.inputs_kept.clear();
         let kept = &mut self.inputs_kept;
         let room = period.inputs_max();
@@ -809,7 +815,7 @@ impl<B: Build> Sealer<B> {
         for index in 0..self.days.len() {
             let day_number = self.days[index];
             let date = date_name(day_number);
-            let day = match self.root.open_dir(&date) {
+            let day = match self.root.open_directory(&date) {
                 Ok(day) => day,
                 // A day deleted since the listing holds nothing to delete.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -853,11 +859,11 @@ impl<B: Build> Sealer<B> {
             if kept || deleted >= DELETIONS_PER_PASS_MAX {
                 return Ok(());
             }
-            match self.root.remove_dir(&date) {
+            match self.root.remove_directory(&date) {
                 Ok(()) => {}
                 // A name the process does not write is left, or a file came in after the
                 // listing, so the day keeps it and the next day may hold expired files.
-                Err(error) if error.raw_os_error() == Some(66) => {}
+                Err(error) if error.raw_os_error() == Some(ENOTEMPTY) => {}
                 Err(error) => {
                     self.notice(Notice::Failed {
                         step: PassStep::DayDelete,
@@ -893,7 +899,7 @@ impl<B: Build> Sealer<B> {
             return 0;
         };
         let date = date_name(newest);
-        let day = match self.root.open_dir(&date) {
+        let day = match self.root.open_directory(&date) {
             Ok(day) => day,
             Err(error) => {
                 self.notice(Notice::Failed {
@@ -923,8 +929,8 @@ impl<B: Build> Sealer<B> {
     /// newer of two files of one hour or day. It stops at the first day whose every hour with
     /// minute files has its hour file and that, once ended, has its day file.
     fn discover(&mut self, now: &ClockReading) {
-        let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
-        let now_day = now_hour / 24;
+        let now_hour = wall_hour(now);
+        let now_day = now_hour / HOURS_PER_DAY;
         // A period that does not read is reported, and no hour or day is then taken as expired,
         // so the start builds every ended one it finds and retention deletes nothing.
         let period = match RetentionPeriod::read(&self.root) {
@@ -961,14 +967,14 @@ impl<B: Build> Sealer<B> {
                 complete = false;
                 let ended = hour < now_hour;
                 if ended && kept(minutes) {
-                    pending_add(&mut self.pending_hours, hour, false);
+                    pending_push(&mut self.pending_hours, hour);
                 }
             }
             let day_ended = day_number < now_day;
             if day_ended && !found.day_file && found.hour_stamp_max > 0 {
                 complete = false;
                 if kept(found.hour_stamp_max) {
-                    pending_add(&mut self.pending_days, day_number, false);
+                    pending_push(&mut self.pending_days, day_number);
                 }
             }
             if complete {
@@ -986,7 +992,7 @@ impl<B: Build> Sealer<B> {
     /// deleted.
     fn day_found(&mut self, day_number: u64) -> io::Result<DayFound> {
         let date = date_name(day_number);
-        let day = self.root.open_dir(&date)?;
+        let day = self.root.open_directory(&date)?;
         let mut found = DayFound {
             minute_stamps: [0; 24],
             hour_files: [false; 24],
@@ -1009,7 +1015,11 @@ impl<B: Build> Sealer<B> {
                     let hour = usize_from_u64(wall_hour % 24);
                     if found.hour_files[hour] && deletions.len() < deletions.capacity() {
                         let older = hour_stamps[hour].min(stamp);
-                        deletions.push(hour_name(wall_hour, older));
+                        let name = PeriodName {
+                            start: wall_hour,
+                            stamp: older,
+                        };
+                        deletions.push(period_name(Period::Hour, name));
                     }
                     found.hour_files[hour] = true;
                     hour_stamps[hour] = hour_stamps[hour].max(stamp);
@@ -1019,7 +1029,11 @@ impl<B: Build> Sealer<B> {
                     if let Some(other) = day_stamp
                         && deletions.len() < deletions.capacity()
                     {
-                        deletions.push(day_name(stamp.min(other)));
+                        let name = PeriodName {
+                            start: day_number,
+                            stamp: stamp.min(other),
+                        };
+                        deletions.push(period_name(Period::Day, name));
                     }
                     found.day_file = true;
                     day_stamp = Some(day_stamp.map_or(stamp, |other: u64| other.max(stamp)));
@@ -1038,12 +1052,12 @@ impl<B: Build> Sealer<B> {
     /// The directory of `day`, made, and the recording's directory synced, where it is new.
     fn day_directory(&mut self, day: u64) -> io::Result<Directory> {
         let date = date_name(day);
-        match self.root.make_dir(&date) {
+        match self.root.make_directory(&date) {
             Ok(()) => sync_noted(&self.root, &mut self.notices)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
-        self.root.open_dir(&date)
+        self.root.open_directory(&date)
     }
 
     /// Deletes `name` from `open/` where it is there.
@@ -1187,29 +1201,53 @@ fn inputs_keep(kept: &mut Vec<(InputKey, Name)>, room: usize, input: (InputKey, 
     true
 }
 
-/// Adds `start` to `pending` where it is not there, first where it is to be built in this
-/// pass, and otherwise last, dropping the oldest where the list is full.
-fn pending_add(pending: &mut Vec<Pending>, start: u64, first: bool) {
-    if let Some(index) = pending.iter().position(|entry| entry.start == start) {
-        if first {
-            let entry = pending.remove(index);
-            pending.insert(0, entry);
-        }
+/// Adds `start` to the end of `pending` where it is not there, dropping the oldest where the
+/// list is full.
+fn pending_push(pending: &mut Vec<Pending>, start: u64) {
+    if pending.iter().any(|entry| entry.start == start) {
         return;
     }
-    if pending.len() == pending.capacity() {
-        let oldest = pending
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, entry)| entry.start)
-            .map_or(0, |(index, _)| index);
+    pending_room_make(pending);
+    pending.push(Pending { start, tries: 0 });
+}
+
+/// Puts `start` first in `pending`, moving it where it is there and otherwise adding it,
+/// dropping the oldest where the list is full, so it is built in this pass.
+fn pending_first(pending: &mut Vec<Pending>, start: u64) {
+    let entry = if let Some(index) = pending.iter().position(|entry| entry.start == start) {
+        pending.remove(index)
+    } else {
+        pending_room_make(pending);
+        Pending { start, tries: 0 }
+    };
+    pending.insert(0, entry);
+}
+
+/// Drops the oldest entry of `pending` where it is full, so one more fits.
+fn pending_room_make(pending: &mut Vec<Pending>) {
+    if pending.len() < pending.capacity() {
+        return;
+    }
+    let oldest = pending
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| entry.start)
+        .map(|(index, _)| index);
+    if let Some(oldest) = oldest {
         pending.remove(oldest);
     }
-    let entry = Pending { start, tries: 0 };
-    if first {
-        pending.insert(0, entry);
-    } else {
-        pending.push(entry);
+}
+
+/// The wall hour of `now`, in hours since the epoch, UTC.
+fn wall_hour(now: &ClockReading) -> u64 {
+    now.wall_ns / NANOSECONDS_PER_SECOND / SECONDS_PER_HOUR
+}
+
+/// The wall day of the hour or day file of `period` starting at `start`.
+fn period_day(period: Period, start: u64) -> u64 {
+    match period {
+        Period::Hour => start / HOURS_PER_DAY,
+        Period::Day => start,
     }
 }
 

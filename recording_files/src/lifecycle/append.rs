@@ -14,9 +14,8 @@ use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::names::open_name;
 use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
+use crate::retention::NANOSECONDS_PER_SECOND;
 use crate::second::Second;
-
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 /// What every open file's header carries besides who the run is.
 #[derive(Clone, Copy, Debug)]

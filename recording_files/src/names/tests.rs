@@ -267,10 +267,11 @@ mod when_a_header_is_checked_against_its_name {
 
 mod written {
     use super::super::{
-        FileName, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
-        minute_name, minute_temp_name, name_parse, open_name, temporary_parse,
+        FileName, date_name, day_of_date, minute_name, minute_temp_name, name_parse, open_name,
+        period_name, period_temp_name, temporary_parse,
     };
     use super::run_bytes;
+    use crate::period::{Period, PeriodName};
 
     #[test]
     fn a_written_minute_name_parses_back_to_its_minute_run_part_and_stamp() {
@@ -298,8 +299,28 @@ mod written {
         let day = day_of_date("2026-12-01").unwrap();
         let date = date_name(day);
 
-        let hour = name_parse(date.as_str(), hour_name(day * 24 + 12, 7).as_str());
-        let whole = name_parse(date.as_str(), day_name(9).as_str());
+        let hour = name_parse(
+            date.as_str(),
+            period_name(
+                Period::Hour,
+                PeriodName {
+                    start: day * 24 + 12,
+                    stamp: 7,
+                },
+            )
+            .as_str(),
+        );
+        let whole = name_parse(
+            date.as_str(),
+            period_name(
+                Period::Day,
+                PeriodName {
+                    start: day,
+                    stamp: 9,
+                },
+            )
+            .as_str(),
+        );
         let open = name_parse(
             "open",
             open_name(day * 1_440 + 601, run_bytes(), 0).as_str(),
@@ -379,8 +400,8 @@ mod written {
     temporary_cases! {
         a_seal_s_temporary_name_parses_as_no_file:
             |day| minute_temp_name(day * 1_440, run_bytes(), 1, 5);
-        an_hour_build_s_temporary_name_parses_as_no_file: |day| hour_temp_name(day * 24, 5);
-        a_day_build_s_temporary_name_parses_as_no_file: |day| day_temp_name(day, 5);
+        an_hour_build_s_temporary_name_parses_as_no_file: |day| period_temp_name(Period::Hour, PeriodName { start: day * 24, stamp: 5 });
+        a_day_build_s_temporary_name_parses_as_no_file: |day| period_temp_name(Period::Day, PeriodName { start: day, stamp: 5 });
     }
 
     macro_rules! written_back_cases {
@@ -416,8 +437,20 @@ mod written {
         let day = day_of_date("2026-12-01").unwrap();
         let names = [
             minute_temp_name(day * 1_440 + 604, run_bytes(), 1, 5),
-            hour_temp_name(day * 24 + 13, 5),
-            day_temp_name(day, 5),
+            period_temp_name(
+                Period::Hour,
+                PeriodName {
+                    start: day * 24 + 13,
+                    stamp: 5,
+                },
+            ),
+            period_temp_name(
+                Period::Day,
+                PeriodName {
+                    start: day,
+                    stamp: 5,
+                },
+            ),
         ];
 
         for name in names {

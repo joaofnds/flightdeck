@@ -49,7 +49,7 @@ fn a_file_it_creates_has_mode_600_and_a_directory_mode_700() {
     let scratch = Scratch::new("modes");
     let root = Directory::open(&scratch.0).unwrap();
 
-    root.make_dir(&name("day")).unwrap();
+    root.make_directory(&name("day")).unwrap();
     drop(root.create_file(&name("file")).unwrap());
 
     let directory = std::fs::metadata(scratch.0.join("day")).unwrap();
@@ -128,15 +128,15 @@ fn renames_into_another_directory_and_removes_a_file_and_an_empty_directory() {
     let scratch = Scratch::new("rename");
     let root = Directory::open(&scratch.0).unwrap();
     let date = date_name(20_000);
-    root.make_dir(&date).unwrap();
-    let day = root.open_dir(&date).unwrap();
+    root.make_directory(&date).unwrap();
+    let day = root.open_directory(&date).unwrap();
     drop(root.create_file(&name(".minute.tmp")).unwrap());
 
     root.rename(&name(".minute.tmp"), &day, &name("minute"))
         .unwrap();
     let moved = scratch.0.join(date.as_str()).join("minute").exists();
     day.remove(&name("minute")).unwrap();
-    root.remove_dir(&date).unwrap();
+    root.remove_directory(&date).unwrap();
 
     assert!(moved);
     assert!(!scratch.0.join(date.as_str()).exists());

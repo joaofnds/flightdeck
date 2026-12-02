@@ -24,6 +24,9 @@ const O_NOFOLLOW: c_int = 0x0100;
 const O_DIRECTORY: c_int = 0x0010_0000;
 const O_CLOEXEC: c_int = 0x0100_0000;
 const AT_REMOVEDIR: c_int = 0x0080;
+const ENOTTY: i32 = 25;
+/// `ENOTEMPTY`: a directory to delete still holds a name.
+pub const ENOTEMPTY: i32 = 66;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
 /// `F_FULLFSYNC`: the drive writes its cache out before the call returns.
@@ -85,13 +88,13 @@ impl Directory {
     }
 
     /// Opens the directory `name` within this one, refusing a link.
-    pub fn open_dir(&self, name: &Name) -> io::Result<Self> {
+    pub fn open_directory(&self, name: &Name) -> io::Result<Self> {
         let file = self.open_at(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0)?;
         Ok(Self { file })
     }
 
     /// Makes the directory `name`, mode 700.
-    pub fn make_dir(&self, name: &Name) -> io::Result<()> {
+    pub fn make_directory(&self, name: &Name) -> io::Result<()> {
         // SAFETY: the name is NUL-ended and outlives the call.
         let status = unsafe { mkdirat(self.raw(), name.c_str().as_ptr(), DIRECTORY_MODE) };
         checked(status)
@@ -133,12 +136,12 @@ impl Directory {
 
     /// Deletes the file `name`.
     pub fn remove(&self, name: &Name) -> io::Result<()> {
-        self.remove_c(name.c_str(), 0)
+        self.remove_named(name.c_str(), 0)
     }
 
     /// Deletes the empty directory `name`.
-    pub fn remove_dir(&self, name: &Name) -> io::Result<()> {
-        self.remove_c(name.c_str(), AT_REMOVEDIR)
+    pub fn remove_directory(&self, name: &Name) -> io::Result<()> {
+        self.remove_named(name.c_str(), AT_REMOVEDIR)
     }
 
     /// Syncs the directory's entries to the disk.
@@ -156,7 +159,7 @@ impl Directory {
         Ok(file)
     }
 
-    fn remove_c(&self, name: &CStr, flags: c_int) -> io::Result<()> {
+    fn remove_named(&self, name: &CStr, flags: c_int) -> io::Result<()> {
         // SAFETY: the name is NUL-ended and outlives the call.
         let status = unsafe { unlinkat(self.raw(), name.as_ptr(), flags) };
         checked(status)
@@ -186,7 +189,7 @@ pub fn file_sync(file: &File) -> io::Result<Synced> {
         return Ok(Synced::Full);
     }
     let error = io::Error::last_os_error();
-    if error.kind() != io::ErrorKind::Unsupported && error.raw_os_error() != Some(25) {
+    if error.kind() != io::ErrorKind::Unsupported && error.raw_os_error() != Some(ENOTTY) {
         return Err(error);
     }
     // SAFETY: `fsync` takes a descriptor we own.
@@ -238,7 +241,7 @@ impl Listing {
     ) -> io::Result<Listed> {
         // A listing reads from a descriptor of its own, so it starts at the directory's first
         // entry whatever another listing read.
-        let own = directory.open_dir(&Name::text("."))?;
+        let own = directory.open_directory(&Name::text("."))?;
         let mut base = 0_i64;
         let mut count = 0_usize;
         let mut listed = Listed::default();

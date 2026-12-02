@@ -11,7 +11,7 @@ use crate::read_at::ReadAt;
 #[cfg(test)]
 mod tests;
 
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+pub(crate) const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 const CLOCK_MAGIC: [u8; 8] = *b"FDCLOCK2";
 /// The clock file: its magic, value, boot, continuous and wall clocks, and the CRC32C of what
 /// comes before it.

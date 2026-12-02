@@ -7,7 +7,7 @@
 //! them through any order of clock steps, reboots and crashes.
 use std::fs::File;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -88,7 +88,7 @@ impl Recording {
     /// checks that it is a private directory the user owns, takes its lock, makes `open/` where
     /// it is new, and checks `open/` and each day directory.
     pub fn open(path: &Path) -> Result<Self, StartRefusal> {
-        let made = match std::fs::DirBuilder::new().mode_700().create(path) {
+        let made = match std::fs::DirBuilder::new().mode(0o700).create(path) {
             Ok(()) => true,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(StartRefusal::Io(error)),
@@ -108,7 +108,7 @@ impl Recording {
             Err(error) => return Err(StartRefusal::Io(error)),
         };
         let open_name = Name::text("open");
-        let open_made = match root.make_dir(&open_name) {
+        let open_made = match root.make_directory(&open_name) {
             Ok(()) => {
                 root.sync()?;
                 true
@@ -117,7 +117,7 @@ impl Recording {
             Err(error) => return Err(StartRefusal::Io(error)),
         };
         let open = root
-            .open_dir(&open_name)
+            .open_directory(&open_name)
             .map_err(|_| StartRefusal::DirectoryRefused)?;
         if open_made {
             inherited_clear(&open)?;
@@ -183,7 +183,7 @@ fn days_private(root: &Directory) -> io::Result<bool> {
         }
     })?;
     for day in days {
-        let directory = match root.open_dir(&date_name(day)) {
+        let directory = match root.open_directory(&date_name(day)) {
             Ok(directory) => directory,
             // A day directory retention deleted since the listing is no longer a question, and
             // a file named as a date is a name the process did not write, which it leaves alone.
@@ -202,17 +202,6 @@ fn days_private(root: &Directory) -> io::Result<bool> {
         }
     }
     Ok(true)
-}
-
-trait DirBuilderPrivate {
-    fn mode_700(&mut self) -> &mut Self;
-}
-
-impl DirBuilderPrivate for std::fs::DirBuilder {
-    fn mode_700(&mut self) -> &mut Self {
-        use std::os::unix::fs::DirBuilderExt;
-        self.mode(0o700)
-    }
 }
 
 /// Who a run is, and what its appender tells its sealer: the one value both take, so the two

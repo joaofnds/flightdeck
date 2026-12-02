@@ -4,7 +4,7 @@
 use crate::Refusal;
 use crate::minute::MinuteHeader;
 use crate::open_file::DecodedFile;
-use crate::period::{Period, PeriodHeader};
+use crate::period::{Period, PeriodHeader, PeriodName};
 
 #[cfg(test)]
 mod tests;
@@ -95,7 +95,11 @@ pub fn temporary_parse(file: &str) -> Result<Name, Refusal> {
     let written = if let Some(rest) = inner.strip_suffix(".day") {
         let date = rest.get(..10).ok_or(Refusal)?;
         let stamp = rest.get(10..).and_then(|rest| rest.strip_prefix('-'));
-        day_temp_name(day_of_date(date)?, stamp_parse(stamp.ok_or(Refusal)?)?)
+        let name = PeriodName {
+            start: day_of_date(date)?,
+            stamp: stamp_parse(stamp.ok_or(Refusal)?)?,
+        };
+        period_temp_name(Period::Day, name)
     } else {
         // A minute's or an hour's temporary name is its name in a day's directory, and the
         // epoch's date stands for the day the name leaves out.
@@ -106,7 +110,13 @@ pub fn temporary_parse(file: &str) -> Result<Name, Refusal> {
                 part,
                 stamp,
             } => minute_temp_name(wall_minute, run, part, stamp),
-            FileName::Hour { wall_hour, stamp } => hour_temp_name(wall_hour, stamp),
+            FileName::Hour { wall_hour, stamp } => period_temp_name(
+                Period::Hour,
+                PeriodName {
+                    start: wall_hour,
+                    stamp,
+                },
+            ),
             FileName::Day { .. } | FileName::Open { .. } => return Err(Refusal),
         }
     };
@@ -237,8 +247,20 @@ impl FileName {
                 part,
                 stamp,
             } => minute_name(wall_minute, run, part, stamp),
-            Self::Hour { wall_hour, stamp } => hour_name(wall_hour, stamp),
-            Self::Day { stamp, .. } => day_name(stamp),
+            Self::Hour { wall_hour, stamp } => period_name(
+                Period::Hour,
+                PeriodName {
+                    start: wall_hour,
+                    stamp,
+                },
+            ),
+            Self::Day { wall_day, stamp } => period_name(
+                Period::Day,
+                PeriodName {
+                    start: wall_day,
+                    stamp,
+                },
+            ),
             Self::Open {
                 minute_of_day,
                 run,
@@ -337,7 +359,8 @@ impl Name {
     #[must_use]
     pub fn text(text: &str) -> Self {
         assert!(!text.is_empty());
-        assert!(!text.bytes().any(|byte| byte == b'/' || byte == 0));
+        assert!(text.bytes().all(|byte| byte != b'/'));
+        assert!(text.bytes().all(|byte| byte != 0));
         Self::written(&[Part::Text(text)])
     }
 
@@ -487,46 +510,48 @@ fn minute_name_written(
     ])
 }
 
-/// The name of the hour file of `wall_hour`, an hour since the epoch, in its date's directory.
+/// The name of the hour or day file `name` names, in its date's directory: an hour's by its
+/// hour of the day and stamp, a day's by its stamp alone.
 #[must_use]
-pub fn hour_name(wall_hour: u64, stamp: u64) -> Name {
-    Name::written(&[
-        Part::Padded(wall_hour % 24, 2),
-        Part::Text("Z-"),
-        Part::Decimal(stamp),
-        Part::Text(".hour"),
-    ])
+pub fn period_name(period: Period, name: PeriodName) -> Name {
+    match period {
+        Period::Hour => Name::written(&[
+            Part::Padded(name.start % 24, 2),
+            Part::Text("Z-"),
+            Part::Decimal(name.stamp),
+            Part::Text(".hour"),
+        ]),
+        Period::Day => Name::written(&[
+            Part::Text("day-"),
+            Part::Decimal(name.stamp),
+            Part::Text(".day"),
+        ]),
+    }
 }
 
-/// The name a build writes an hour file under in `open/`, before it is renamed in.
+/// The name a build writes the hour or day file `name` names under in `open/`, before it is
+/// renamed in: a day's carries its date, since `open/` holds the builds of every day.
 #[must_use]
-pub fn hour_temp_name(wall_hour: u64, stamp: u64) -> Name {
-    Name::written(&[
-        Part::Text("."),
-        Part::Padded(wall_hour % 24, 2),
-        Part::Text("Z-"),
-        Part::Decimal(stamp),
-        Part::Text(".hour.tmp"),
-    ])
-}
-
-/// The name of a day file in its date's directory.
-#[must_use]
-pub fn day_name(stamp: u64) -> Name {
-    Name::written(&[Part::Text("day-"), Part::Decimal(stamp), Part::Text(".day")])
-}
-
-/// The name a build writes the day file of `wall_day` under in `open/`.
-#[must_use]
-pub fn day_temp_name(wall_day: u64, stamp: u64) -> Name {
-    let date = date_name(wall_day);
-    Name::written(&[
-        Part::Text("."),
-        Part::Text(date.as_str()),
-        Part::Text("-"),
-        Part::Decimal(stamp),
-        Part::Text(".day.tmp"),
-    ])
+pub fn period_temp_name(period: Period, name: PeriodName) -> Name {
+    match period {
+        Period::Hour => Name::written(&[
+            Part::Text("."),
+            Part::Padded(name.start % 24, 2),
+            Part::Text("Z-"),
+            Part::Decimal(name.stamp),
+            Part::Text(".hour.tmp"),
+        ]),
+        Period::Day => {
+            let date = date_name(name.start);
+            Name::written(&[
+                Part::Text("."),
+                Part::Text(date.as_str()),
+                Part::Text("-"),
+                Part::Decimal(name.stamp),
+                Part::Text(".day.tmp"),
+            ])
+        }
+    }
 }
 
 /// The name `YYYY-MM-DD` of the directory of `wall_day`, a day since 1970-01-01, UTC.
