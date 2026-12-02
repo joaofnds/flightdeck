@@ -507,7 +507,9 @@ not parse fails the build. A build never stalls the list: a failed build is retr
 seals, then reported, dropped from the list, and left to the files it would have read. The
 recording process waits for a builder at most 120 s, about ten times the slowest build measured,
 a day of 18,500 processes a second in 12.5 s, then kills it, and the build counts as a failed try,
-so a builder that hangs holds no seal, retention or stop for longer than that.
+so a builder that hangs holds no seal or retention for longer than that. A stop of the process
+kills a build under way at once and starts none, so a stop waits for no build and the next start
+builds it again.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -870,46 +872,68 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 
 ## How the app runs the recording process
 
-In a test build, `flightdeck --files PATH --recording PATH` starts `collector --files PATH` in
-place of the ring's collector. The window still reads the recording `--recording` names, since
-it reads no files until their reader is built, so no window over files opens on the user's own
-recording.
+In a test build, `flightdeck --files PATH --recording PATH` starts
+`collector --files PATH --until-input-ends` in place of the ring's collector. The window still
+reads the recording `--recording` names, since it reads no files until their reader is built. The
+app refuses either path where it lies in the user's own Flightdeck folder, taken apart by its
+names alone so nothing there is opened, and such a window keeps out of the user's preferences, so
+a test build never touches the user's recording. It refuses `--files` beside a reference, a probe,
+a check or a smoke run, which would ignore it. The collector it starts is the root workspace's
+test build, in the target directory `CARGO_TARGET_DIR` names where it is set;
+`just desktop-files FILES RECORDING` builds both and runs the window.
 
-- **What the process tells the app.** One line on its standard output at each change, written in
-  one unbuffered write so it arrives whole and allocates nothing:
+- **What the process tells the app.** One line on its standard output at each change, each at
+  most 512 bytes with its newline (`PIPE_BUF`), laid out on the stack and written at once, so it
+  arrives whole and allocates nothing. Where the output is a pipe, a write that finds it full
+  gives up and is reported, so an app that stops reading never stops a tick. The words live in
+  one module of the collector, `collector::files::told`, which both sides use:
+  - `flightdeck recording process 1`, first, naming the protocol;
   - `recording`, once its first second is written, and again when appending resumes;
   - `paused: the disk is full`, when a full disk stops appending;
   - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
     process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
-    `EDQUOT`), or the error's own words.
+    `EDQUOT`, at start too), or the error's own words, cut to fit the line.
 
-  A line of any other form changes nothing the app shows.
+  The process writes each pause and resume to its diagnostics as well. Past the first line, a line
+  of any other form changes nothing the app shows.
+- **What the app refuses.** A first line of another protocol, from a collector of another build, a
+  line past 512 bytes or not text, a failed read of the pipe, a reader thread that did not start,
+  and a failed `waitid` each make the app end the process and stop the recording at once with
+  that reason, since every try would be refused the same way. The app reads each line within the
+  bound and keeps at most 64 unread, so what it holds of the process has a bound.
 - **Why a pipe.** The state the app most needs to show, paused, comes exactly when the disk is
   full, so the channel must need no disk: a file in the recording could not be written then. A
   Unix socket in the recording needs no disk either, and outlives an app that restarts while the
   process runs, but macOS bounds a socket's path at 104 bytes while the recording's path may run
-  to 1,024. In a test build the app is the process's parent and its quit ends the process, so no
-  app restarts while the process lives. Once launchd starts the process instead, the app is no
-  longer its parent, and that step settles a channel that outlives the app, under the same rule
+  to 1,024. In a test build the process ends with the app, so no app restarts while the process
+  lives: the app holds the write end of a pipe on the process's standard input and never writes
+  it, and the process, given `--until-input-ends`, stops itself with `SIGTERM` when its input
+  ends. The kernel closes the app's end whether the app quits, crashes or is killed, so no way
+  the app ends leaves the process recording. Once launchd starts the process instead, the app is
+  no longer its parent, and that step settles a channel that outlives the app, under the same rule
   that it needs no disk.
 - **Starts and restarts.** The app starts the process at launch, in a process group of its own,
   which every builder it starts joins. After an exit it starts it again 1 s later, the wait
   doubling with each exit in a row up to 5 minutes. A run that lasts 5 minutes starts the waits
-  again at 1 s, since a process that recorded that long was not failing to start.
+  again at 1 s, since a process that recorded that long was not failing to start. While it waits,
+  the window counts the wait down. A started process that has said nothing past its protocol for
+  10 s shows that.
 - **Stopped.** Three exits in a row, each within 10 s of its start, stop the recording, since a
-  process that cannot start fails every start. The window shows "Recording stopped:" with the
+  process that cannot start fails every start. A start that fails, such as a collector that is
+  not there, is such an exit, with its reason. The window shows "Recording stopped:" with the
   reason the process wrote last, or how it exited where it wrote none, such as a kill, and a
-  Retry, which starts it at once with three tries again. Each reason the app keeps is cut to 512
-  bytes, so no line grows the app's memory.
+  Retry, which starts it at once with three tries again. A pause's reason is never taken for the
+  reason a process stopped. Each reason the app keeps is cut to 512 bytes at a character.
 - **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
   full", and the notice goes once the process says it records again.
-- **Quit.** The app's quit sends the group `SIGTERM`, waits up to 5 s for the process to seal its
-  last file, then sends the group `SIGKILL`, so no process of it, a builder included, outlives the
-  app. A seal cut short is finished by the next start's recovery. The app finds an exit without
-  reaping the process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the
-  group's id names no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose
-  only member has exited and waits to be reaped, so the app reads both as no process left to
-  signal.
+- **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
+  way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
+  `SIGKILL`, so no process of it, a builder included, outlives the app. Every path out of the quit
+  kills and reaps, an error on the way included. A seal cut short is finished by the next start's
+  recovery, and a build cut short is built again then. The app finds an exit without reaping the
+  process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the group's id names
+  no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose only member has
+  exited and waits to be reaped, so the app reads both as no process left to signal.
 
 ## Sizes
 

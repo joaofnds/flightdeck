@@ -32,7 +32,7 @@ mod tests {
         // Method: record two seconds and read what the process wrote on its standard output.
         let scratch = Scratch::new("records");
 
-        let output = timed(&scratch.0.join("recording"), 2).output().unwrap();
+        let output = timed(&scratch.path.join("recording"), 2).output().unwrap();
 
         assert!(output.status.success());
         assert_eq!(
@@ -46,7 +46,7 @@ mod tests {
         // Goal: a process that cannot take the recording says why, so the app can show it.
         // Method: start a process on a recording another process is recording into.
         let scratch = Scratch::new("held");
-        let recording = scratch.0.join("recording");
+        let recording = scratch.path.join("recording");
         let first = Running::start(&recording);
         assert_eq!(first.line_past_greeting(), Some("recording".to_owned()));
 
@@ -64,7 +64,7 @@ mod tests {
         // Goal: a process refused its recording directory says why, so the app can show it.
         // Method: start a process on a recording directory of mode 755.
         let scratch = Scratch::new("refused");
-        let recording = scratch.0.join("recording");
+        let recording = scratch.path.join("recording");
         std::fs::DirBuilder::new()
             .mode(0o755)
             .create(&recording)
@@ -129,7 +129,7 @@ mod tests {
         // Method: start a process told to stop when its piped input ends, wait for it to record,
         // close the input, and wait for the process to exit.
         let scratch = Scratch::new("input");
-        let recording = scratch.0.join("recording");
+        let recording = scratch.path.join("recording");
         let mut running = Running::start_held(&recording);
         assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
 
@@ -149,9 +149,9 @@ mod tests {
         // collector in a group of its own, close its input once the builder runs, and look for
         // any process left in the group.
         let scratch = Scratch::new("input-build");
-        let recording = scratch.0.join("recording");
+        let recording = scratch.path.join("recording");
         open_file_of_an_ended_hour(&recording);
-        let collector = collector_beside_a_hanging_builder(&scratch.0);
+        let collector = collector_beside_a_hanging_builder(&scratch.path);
         let mut command = Command::new(&collector);
         command
             .arg("--files")
@@ -390,8 +390,12 @@ mod tests {
         }
     }
 
-    /// A new directory under the temporary directory, removed when dropped.
-    struct Scratch(PathBuf);
+    /// A new directory under the temporary directory, removed when dropped unless `keep` says to
+    /// leave it.
+    struct Scratch {
+        path: PathBuf,
+        keep: bool,
+    }
 
     impl Scratch {
         fn new(label: &str) -> Self {
@@ -404,13 +408,25 @@ mod tests {
                 since.as_nanos()
             ));
             std::fs::create_dir(&path).unwrap();
-            Self(path)
+            Self { path, keep: false }
         }
     }
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            if self.keep {
+                return;
+            }
+            // A failure to remove the directory while a failed test unwinds is reported, not
+            // asserted, since a panic during the unwind would abort every test of the binary.
+            let removed = std::fs::remove_dir_all(&self.path);
+            if std::thread::panicking() {
+                if let Err(error) = removed {
+                    eprintln!("{} stayed: {error}", self.path.display());
+                }
+                return;
+            }
+            removed.unwrap();
         }
     }
 
@@ -424,8 +440,8 @@ mod tests {
     impl Disk {
         fn attached(label: &str, size: &str) -> Self {
             let scratch = Scratch::new(label);
-            let image = scratch.0.join("disk.dmg");
-            let mount = scratch.0.join("mount");
+            let image = scratch.path.join("disk.dmg");
+            let mount = scratch.path.join("mount");
             run(Command::new("hdiutil")
                 .args([
                     "create", "-quiet", "-size", size, "-fs", "HFS+", "-layout", "NONE",
@@ -462,15 +478,17 @@ mod tests {
                 }
             }
             // A detach that fails while a failed test unwinds is reported, not asserted, so the
-            // test's own failure is the one that shows.
+            // test's own failure is the one that shows, and the scratch directory is left, since
+            // removing it would reach into the disk still mounted there.
             if std::thread::panicking() {
                 if !detached {
                     eprintln!("the disk image at {} stayed attached", self.mount.display());
+                    self.scratch.keep = true;
                 }
                 return;
             }
             assert!(detached, "{}", self.mount.display());
-            assert!(self.scratch.0.exists());
+            assert!(self.scratch.path.exists());
         }
     }
 

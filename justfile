@@ -177,6 +177,11 @@ desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features automation \
         -- --deny warnings
 
+# Run a test build's window, recording into FILES and charting RECORDING, built from one commit.
+desktop-files files recording: sweep
+    cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
+    cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}} --recording {{recording}}
+
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, which needs recording_build beside it.
 desktop-test: sweep
