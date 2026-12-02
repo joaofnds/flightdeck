@@ -28,12 +28,17 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Use --bundle [--release] or --bundle --check [--release]".into()),
     };
 
-    let output = executable
-        .parent()
-        .ok_or("Executable has no directory")?
-        .parent()
-        .ok_or("Profile has no directory")?
-        .join("Flightdeck.app");
+    let profile = executable.parent().ok_or("Executable has no directory")?;
+    // A test build's bundle stays beside its own build, so packaging a release never replaces
+    // the executable a test build's registered agent runs.
+    let output = if cfg!(debug_assertions) {
+        profile.join("Flightdeck.app")
+    } else {
+        profile
+            .parent()
+            .ok_or("Profile has no directory")?
+            .join("Flightdeck.app")
+    };
     let inputs = Inputs {
         executable,
         output,

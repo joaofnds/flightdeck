@@ -43,6 +43,21 @@ bundle identity="build": sweep
     target/release/flightdeck --bundle {{ if identity == "release" { "--release" } else { "" } }}
     target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
 
+# A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
+# never takes over an installed Flightdeck's agent, and on a recording of its own, so it never
+# records the user's. It starts now and at every login until `just agent-unregister`.
+# Register a test build of the app as a launch agent recording `recording`.
+agent-register recording: sweep
+    cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister
+    cargo build --locked --manifest-path desktop/Cargo.toml --bin flightdeck
+    target/debug/flightdeck --bundle
+    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register \
+        --recording "{{ recording }}" --start-collector
+
+# Remove the test build's launch agent and its plist.
+agent-unregister:
+    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-unregister
+
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
 # Package the app and check that the bundle carries the very executables the build made.

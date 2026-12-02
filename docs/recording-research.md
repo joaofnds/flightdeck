@@ -925,10 +925,11 @@ For the cask, the trial supports these steps:
 - the plist in `zap trash:`.
 
 It argues against `uninstall launchctl:`, which asks for a password and removes the agent at
-every upgrade. The build removes the agent with an `uninstall script:` that runs the app with an
-argument that boots out its agent and deletes its plist. Homebrew runs it after `uninstall quit:`
-and outside the sandbox, and on upgrade as well, before the new build's postflight registers the
-agent again. None of these cask steps has been run through `brew`.
+every upgrade. An `uninstall script:` that runs the app's own executable fails the uninstall
+where the user deleted the app, so the build removes the agent with `/bin/launchctl bootout` and
+`/bin/rm` instead, and lets neither step, nor the postflight, fail the install, the upgrade or
+the uninstall. [The switch's cask](architecture.md#running-from-login-as-a-launch-agent) gives
+the steps and the reasons. None of these cask steps has been run through `brew`.
 
 The trial left one entry it could not remove without root. `launchctl print gui/$UID` still
 lists `"dev.flightdeck.trial.agent" => enabled` among the user's launchd overrides, kept in
