@@ -92,7 +92,13 @@ list without end.
   startup table of 4,096 dates. A listing that passes its bound is reported, and the process works
   on the entries it has read.
 - A reader stops at the bound, reports it, and draws what lies past it as a gap.
-- A name that does not parse is skipped by readers and left alone by the process.
+- A name that does not parse is skipped by readers and left alone by the process: it is never
+  deleted, opened or asserted on, and holds no retention back. A start counts such names in
+  `open/`, Finder's `.DS_Store` among them, and reports how many it found. Of the dot names in
+  `open/`, a start deletes only the temporary names a seal or a build writes. A name that is not
+  UTF-8, which APFS refuses with `EILSEQ` and another file system may hold, is skipped and counted
+  by the listing, so it ends no listing. Every name the process acts on is parsed and written
+  back from its fields, so no listed name is used as it came.
 
 ## What one second holds
 
@@ -254,11 +260,15 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 
 ### When a write fails
 
-- **A short write or a failed write** (`ENOSPC`, `EIO`) leaves a torn record. The process
-  truncates the open file back to the end of its last whole second, with `ftruncate`, before it
-  appends again, so nothing after the tear is lost to recovery. That second is a gap.
-- **A full disk** ends no process. It stops appending, and its seconds are a gap. The process
-  reports that the recording is paused, checks the free space each minute, and resumes on its own.
+- **A short write or a failed write** of any kind leaves a torn record. The process truncates the
+  open file back to the end of its last whole second, with `ftruncate`, and places its next write
+  there, before it appends again, so the next record follows the last whole one with no hole and
+  nothing after the tear is lost to recovery. That second is a gap, which the process reports, and
+  no failed write ends it. Where the truncate itself fails, the file takes no further second, and
+  the next second opens a new part, since recovery stops at the tear.
+- **A full disk** (`ENOSPC`, or `EDQUOT` for a full quota) ends no process. It stops appending, and
+  its seconds are a gap. The process reports that the recording is paused, checks the free space
+  each minute, and resumes on its own.
 
 ## The minute file
 
@@ -447,9 +457,16 @@ holds no open file.
 - Each pass also keeps waiting the hour the pass before it ran in, once it has ended, and its day,
   since a run may seal no minute of an hour after its start, as when the Mac sleeps from the
   hour's start to past its end.
-- An open file's name gives only its minute of the day, so an unsealed open file of the run, or
-  the file it appends to, in the same hour of any day holds an hour from ending, and a closed open
-  file of the run holds a day from ending.
+- An open file's name gives only its minute of the day, so the file the run appends to, and a
+  closed open file of the run that a seal will still try, in the same hour of any day hold an hour
+  from ending, and the file the run appends to and a closed open file of the run that a seal will
+  still try hold a day from ending. The appender shares a file's minute before it makes the file,
+  and closes a file before it clears the minute, so every file of the run is one or the other
+  whenever a pass lists it.
+- An open file whose seal was dropped after three tries holds nothing, and neither does another
+  run's open file, which the start has tried: its hour and its day are built without it, as a day
+  is built without an hour whose build was dropped, so one file that cannot be sealed stops no
+  build for the rest of a run.
 - A wall clock that went back can leave an ended hour in an older day directory that the start's
   newest-first search does not reach. Readers then read that hour from its minute files until they
   expire.
@@ -479,9 +496,18 @@ A day file exists only for an ended day: one whose wall day is before the curren
 
 An hour build reads at most 120 minute files of the hour, and a day build at most 48 hour files of
 the day. An input that fails its checks, belongs to another period, comes past the bound, or names
-runs past the run table's room, is left out and counted, so a page can say so. A build never stalls
-the list: a failed build is retried at the next two seals, then reported, dropped from the list,
-and left to the files it would have read.
+runs past the run table's room, is left out and counted, so a page can say so. The recording
+process lists every input of the period, keeps the first up to the bound in the order of their
+places, then their runs and parts, the newer of two hour files of one hour first, and passes the builder
+the count it left out, which the file's header adds to its own (`--inputs-past-bound`). So the
+inputs a file holds are the same whatever order the directory lists them in, and the file's stamp
+is the largest of every input listed. The builder prints what it left out on one line, which the
+recording process reads through a pipe it made at its start and reports; a report that does not
+parse fails the build. A build never stalls the list: a failed build is retried at the next two
+seals, then reported, dropped from the list, and left to the files it would have read. The
+recording process waits for a builder at most 120 s, about ten times the slowest build measured,
+a day of 18,500 processes a second in 12.5 s, then kills it, and the build counts as a failed try,
+so a builder that hangs holds no seal, retention or stop for longer than that.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -733,7 +759,9 @@ A crash after the rename leaves the open file beside its minute file, and the ne
 the seal from step 5, so no hour or day file outlives a crash without a minute it should hold.
 
 **When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
-rename keeps the open file, deletes the temporary file and reports the failure. The open file is
+rename keeps the open file, deletes the temporary file and reports the failure. An open file whose
+header names another file than its name does, such as a copy under another part's name, is never
+sealed, and fails as a seal does, so it is tried no more than three times. The open file is
 deleted only after the minute file and its directory are synced. The seal is tried again at the
 next two seals, then the open file is reported and left until the next start, which tries it once
 more as a recovery.
@@ -770,11 +798,20 @@ A start, after it takes the lock:
 2. for each open file, keeps the minute file and deletes the open file where both exist, matching
    minute, run and part, and otherwise seals the open file up to its last whole second. An open file
    with no whole second is deleted, since an empty minute is not saved;
-3. writes the hour files of ended hours and then the day files of ended days, as under Which hours
-   get a file and Which days get a file, which covers an hour or day whose last seal came before a
-   quit or a crash;
-4. keeps, where it finds two hour files of one hour, or two day files of one day, the one with the
-   larger stamp.
+3. finds the ended hours and days that have no file, as under Which hours get a file and Which
+   days get a file, which covers an hour or day whose last seal came before a quit or a crash, and
+   writes one ended hour's file and then one ended day's, as a seal does, so a process that exits
+   before its first pass still leaves them;
+4. keeps, where it finds two hour files of one hour, or two day files of one day, in the days its
+   search visits, the one with the larger stamp. Two such files are left only by a crash between
+   a build's rename and its delete, readers take the one with the larger stamp, and retention
+   deletes the older, so the start lists no further day to find them.
+
+A start does not build when `recording_build` is not beside the collector, or when the
+recording's path passes the 1,024 bytes a builder is given: it stops with the reason, rather than
+record with every build failing. A period that does not read at a start is reported, and the start
+then takes no hour or day as expired, so it builds every ended one it finds and deletes nothing.
+Each step of a pass that fails is reported with the step it was, and the pass goes on without it.
 
 ## Retention
 
@@ -810,8 +847,9 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   minutes' stamps, and a day file's the largest of its hours'.
 - **Deleting.** At each seal the process deletes each minute, hour and day file whose stamp is
   older than the retention period, reading no file to decide, and each day directory left empty. It
-  lists day directories oldest name first and stops at the first that keeps a file, or after 4,096
-  deletions, so each seal stays bounded. A wall clock that went back can leave a younger file in an
+  lists day directories oldest name first and stops at the first that keeps a file whose stamp the
+  period keeps, or after 4,096 deletions, so each seal stays bounded. A name the process does not
+  write is left, so a day directory that holds only such names stays, and the next day is listed. A wall clock that went back can leave a younger file in an
   older day directory, which stops retention there for up to one retention period. Stopping only
   keeps files longer, which errs on the side of the user's readings.
 - **How long a shortened period takes.** Cutting ten years to one day leaves about 5.36 million
@@ -953,7 +991,10 @@ would pass the cap, which binds the recording process and not the builder.
 **Pages a spike touched.** A buffer reused every tick stays touched as far as the largest second or
 file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_FREE_REUSABLE)` after
 each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
-instead of staying as its high-water mark. That is not built yet.
+instead of staying as its high-water mark. That is not built yet: the peaks measured below are
+under the cap, and the marks need a release on each of the seal's buffer owners (the reader, the
+decoded file, the encoder's column writer and row tables), which is left for the measurements of
+the format's last step.
 
 **The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
 ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
