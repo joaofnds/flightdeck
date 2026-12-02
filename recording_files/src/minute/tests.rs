@@ -6,8 +6,9 @@ use super::{MinuteEncoder, MinuteFile, SPANS};
 use crate::allocator_count::allocator_calls_in;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::second::{
-    Absence, Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
-    Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
+    Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, ProcessIdentity,
+    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
+    USER_NS, Usage,
 };
 use crate::summary::Name;
 
@@ -81,11 +82,9 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
     if offset == 10 {
         second.events.push(SecondEvent {
             number: 3,
-            kind: 1,
+            kind: EventKind::Start { coalition: 5 },
             identity: second.processes[0].identity,
             program: 0,
-            coalition: 5,
-            noticed: 2,
         });
     }
 }

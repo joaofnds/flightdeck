@@ -16,8 +16,8 @@ use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::crc::crc32c;
 use crate::interner::{Interned, Interner, InternerRoom};
 use crate::second::{
-    COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, ProcessIdentity,
-    Second, SecondCoalition, SecondProcess, Series, Usage,
+    COALITION_READINGS, PROCESS_GAUGE_FIRST, PROCESS_GAUGES, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, Second, SecondCoalition, SecondProcess, Series, Usage,
 };
 use crate::varint::Writer;
 
@@ -326,7 +326,7 @@ impl OpenFileWriter {
         let entries = entries.chain(second.events.iter().map(|event| event.program));
         let mut count = 0_usize;
         let mut bytes = 0_usize;
-        for entry in entries {
+        for entry in entries.filter(|&entry| entry != PROGRAM_UNREAD) {
             if self.programs[entry_index(entry)] == 0 {
                 count = count.strict_add(1);
                 bytes = bytes.strict_add(program_bytes(programs(entry)));
@@ -408,10 +408,10 @@ impl OpenFileWriter {
             written = written.strict_add(self.item(sink, |writer| {
                 writer.byte(ITEM_EVENT)?;
                 writer.unsigned(event.number)?;
-                writer.byte(event.kind)?;
+                writer.byte(event.kind.code())?;
                 writer.unsigned(u64::from(number))?;
-                writer.unsigned(event.coalition)?;
-                writer.byte(event.noticed)
+                writer.unsigned(event.kind.coalition())?;
+                writer.byte(event.kind.noticed_code())
             })?);
         }
         self.counts.events = self.counts.events.strict_add(second.events.len());
@@ -458,6 +458,9 @@ impl OpenFileWriter {
         entry: u32,
         programs: &impl Fn(u32) -> Program<'names>,
     ) -> (u32, Option<Program<'names>>) {
+        if entry == PROGRAM_UNREAD {
+            return (PROGRAM_LEFT_OUT, None);
+        }
         let slot = self.programs[entry_index(entry)];
         if slot == PROGRAM_LEFT_OUT {
             return (PROGRAM_LEFT_OUT, None);

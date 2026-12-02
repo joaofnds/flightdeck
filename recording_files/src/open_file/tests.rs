@@ -6,8 +6,9 @@ use model::programs::Program;
 use super::{Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::allocator_count::allocator_calls_in;
 use crate::second::{
-    Absence, Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
-    Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick, USER_NS, Usage,
+    Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
+    ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series,
+    THREADS, Tick, USER_NS, Usage,
 };
 
 const MINUTE: u64 = 29_000_000;
@@ -180,11 +181,9 @@ fn a_second_reads_back_as_it_was_written() {
     });
     second.events.push(SecondEvent {
         number: 9,
-        kind: 2,
+        kind: EventKind::Exit(ExitNoticed::OnExit),
         identity: identity(77),
         program: 1_005,
-        coalition: 41,
-        noticed: 1,
     });
     writer.append(&second, programs, &mut sink).unwrap();
 
@@ -209,9 +208,9 @@ fn a_second_reads_back_as_it_was_written() {
         (event.number, event.kind, event.coalition, event.noticed),
         (
             written_event.number,
-            written_event.kind,
-            written_event.coalition,
-            written_event.noticed
+            written_event.kind.code(),
+            written_event.kind.coalition(),
+            written_event.kind.noticed_code()
         )
     );
     assert_eq!(

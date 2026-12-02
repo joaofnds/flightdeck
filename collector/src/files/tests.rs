@@ -1,11 +1,17 @@
-use recording_files::second::{Absence, Second};
+use recording_files::bounds::RUN_PROGRAMS_MAX;
+use recording_files::second::{
+    Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, Second, SecondProcess,
+};
 
-use super::{FilesDictionary, Room, SecondFill, UNIDENTIFIED};
+use super::fill::ProcessesRead;
+use super::{FilesDictionary, Room, SecondFill};
 use crate::processes::{Process, Task, Usage};
 use crate::programs::ProgramDictionary;
 use crate::ring::{
-    IdentityObservation, ProcessCreation, ProcessIdentity, ProgramBytes, UsageAvailability,
+    IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessCreation,
+    ProcessIdentity, ProgramBytes, ProgramReference, UsageAvailability,
 };
+use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
 fn intern(dictionary: &mut FilesDictionary, name: &[u8], app: Option<&[u8]>) -> u32 {
     let mut reference = None;
@@ -33,10 +39,6 @@ fn the_same_program_takes_one_entry_and_another_its_own() {
     let tool = intern(&mut dictionary, b"Helper", None);
 
     assert_eq!(helper, again);
-    assert_eq!(
-        [helper, other, tool].map(|entry| entry != UNIDENTIFIED),
-        [true; 3]
-    );
     assert_ne!(helper, other);
     assert_ne!(helper, tool);
     assert_ne!(other, tool);
@@ -45,31 +47,31 @@ fn the_same_program_takes_one_entry_and_another_its_own() {
         Some(&b"/Applications/Zed.app"[..])
     );
     assert_eq!(dictionary.program(tool).app_path, None);
-    assert_eq!(
-        dictionary.program(UNIDENTIFIED).executable_name,
-        b"unidentified"
-    );
+}
+
+fn usage(user_ns: u64, start: u64) -> Usage {
+    Usage {
+        awake_ns_at_start: start,
+        user_ns,
+        system_ns: 0,
+        energy_nj: 0,
+        instructions: 0,
+        super_instructions: 0,
+        cycles: 0,
+        idle_wakeups: 0,
+        interrupt_wakeups: 0,
+        pageins: 0,
+        resident_bytes: 4096,
+        footprint_bytes: 4096,
+        disk_read_bytes: 0,
+        disk_written_bytes: 0,
+    }
 }
 
 fn process(pid: i32, user_ns: u64) -> Process {
     Process {
         pid,
-        usage: Usage {
-            awake_ns_at_start: 0,
-            user_ns,
-            system_ns: 0,
-            energy_nj: 0,
-            instructions: 0,
-            super_instructions: 0,
-            cycles: 0,
-            idle_wakeups: 0,
-            interrupt_wakeups: 0,
-            pageins: 0,
-            resident_bytes: 4096,
-            footprint_bytes: 4096,
-            disk_read_bytes: 0,
-            disk_written_bytes: 0,
-        },
+        usage: usage(user_ns, 0),
         task: Task {
             threads: 2,
             faults: 0,
@@ -80,41 +82,108 @@ fn process(pid: i32, user_ns: u64) -> Process {
     }
 }
 
-fn identity(pid: i32, unique_id: u64) -> IdentityObservation {
-    IdentityObservation {
-        pid,
-        usage: UsageAvailability::Measured,
-        identity: ProcessIdentity::Measured {
-            creation: ProcessCreation {
-                unique_id,
-                pid_version: 0,
-            },
-            program: crate::ring::ProgramReference::files_entry(1),
-        },
+fn creation(unique_id: u64, pid_version: i32) -> ProcessCreation {
+    ProcessCreation {
+        unique_id,
+        pid_version,
     }
 }
 
-/// The user time a row holds after `fill` pushes `read` for tick `tick`, or why it holds none.
-fn user_time(
+fn measured(creation: ProcessCreation, program: u32) -> ProcessIdentity {
+    ProcessIdentity::Measured {
+        creation,
+        program: ProgramReference::files_entry(program),
+    }
+}
+
+fn observed(pid: i32, identity: ProcessIdentity) -> IdentityObservation {
+    IdentityObservation {
+        pid,
+        usage: UsageAvailability::Measured,
+        identity,
+    }
+}
+
+/// One tick of the processes a test reads: live readings with their identities, and events
+/// with theirs.
+#[derive(Default)]
+struct TickRead {
+    processes: Vec<Process>,
+    identities: Vec<IdentityObservation>,
+    events: Vec<Event>,
+    event_identities: Vec<EventIdentity>,
+}
+
+impl TickRead {
+    fn live(mut self, read: Process, identity: ProcessIdentity) -> Self {
+        self.identities.push(observed(read.pid, identity));
+        self.processes.push(read);
+        self
+    }
+
+    fn exec(mut self, pid: i32, identity: ProcessIdentity) -> Self {
+        self.events.push(Event::Exec { pid });
+        self.event_identities.push(EventIdentity {
+            pid,
+            creation: EventCreation::Program(identity),
+        });
+        self
+    }
+
+    fn exit(mut self, pid: i32, ended: ProcessCreation, last: Usage) -> Self {
+        self.events.push(Event::Exit {
+            pid,
+            last: Ok(last),
+            noticed: Noticed::OnExit,
+        });
+        self.event_identities.push(EventIdentity {
+            pid,
+            creation: EventCreation::Exit(Ok(ended)),
+        });
+        self
+    }
+}
+
+fn fill() -> SecondFill {
+    SecondFill::with_room(Room {
+        cpus: 1,
+        coalitions: 1,
+    })
+}
+
+/// The second `fill` makes of `read` at tick `tick`.
+fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
+    let mut second = Second::new();
+    let read = ProcessesRead {
+        processes: &read.processes,
+        identities: &read.identities,
+        events: &read.events,
+        event_identities: &read.event_identities,
+    };
+    fill.processes_fill(&mut second, &read, tick, &|reference| {
+        reference.files_number().unwrap()
+    });
+    second
+}
+
+/// The user time `row` holds, or why it holds none.
+fn user_time(row: &SecondProcess) -> Result<i64, Option<Absence>> {
+    if row.usage.has(0) {
+        Ok(row.usage.values[0])
+    } else {
+        Err(row.usage.absences[0])
+    }
+}
+
+/// The user time of the one row `fill` pushes for `read` under `identity` at tick `tick`.
+fn live_user_time(
     fill: &mut SecondFill,
-    read: &Process,
-    unique_id: u64,
+    read: Process,
+    identity: ProcessIdentity,
     tick: u64,
 ) -> Result<i64, Option<Absence>> {
-    let mut second = Second::new();
-    fill.process_push(
-        &mut second,
-        read,
-        Some(&identity(read.pid, unique_id)),
-        tick,
-        &|reference| reference.files_number().unwrap(),
-    );
-    let usage = second.processes[0].usage;
-    if usage.has(0) {
-        Ok(usage.values[0])
-    } else {
-        Err(usage.absences[0])
-    }
+    let second = second_of(fill, &TickRead::default().live(read, identity), tick);
+    user_time(&second.processes[0])
 }
 
 #[test]
@@ -123,20 +192,272 @@ fn a_counter_is_its_change_since_the_tick_before_of_the_same_creation() {
     // new creation under the pid, or a counter that went back (docs/recording-format.md, What
     // one second holds).
     // Method: push one pid's rows over ticks 0, 1, 3, 4 with a new creation at 4 and back at 5.
-    let mut fill = SecondFill::with_room(Room {
-        cpus: 1,
-        coalitions: 1,
-    });
+    let mut fill = fill();
+    let seven = measured(creation(7, 0), 1);
+    let eight = measured(creation(8, 0), 1);
 
-    let first = user_time(&mut fill, &process(42, 100), 7, 0);
-    let next = user_time(&mut fill, &process(42, 150), 7, 1);
-    let after_gap = user_time(&mut fill, &process(42, 170), 7, 3);
-    let new_creation = user_time(&mut fill, &process(42, 10), 8, 4);
-    let went_back = user_time(&mut fill, &process(42, 5), 8, 5);
+    let first = live_user_time(&mut fill, process(42, 100), seven, 0);
+    let next = live_user_time(&mut fill, process(42, 150), seven, 1);
+    let after_gap = live_user_time(&mut fill, process(42, 170), seven, 3);
+    let new_creation = live_user_time(&mut fill, process(42, 10), eight, 4);
+    let went_back = live_user_time(&mut fill, process(42, 5), eight, 5);
 
     assert_eq!(first, Err(Some(Absence::NoBaseline)));
     assert_eq!(next, Ok(50));
     assert_eq!(after_gap, Err(Some(Absence::NoBaseline)));
-    assert_eq!(new_creation, Err(Some(Absence::OtherCreation)));
+    assert_eq!(new_creation, Err(Some(Absence::NoBaseline)));
     assert_eq!(went_back, Err(Some(Absence::WentBack)));
+}
+
+#[test]
+fn a_process_of_another_start_under_the_same_creation_has_no_change() {
+    // Goal: a counter's change is taken only since a read of the same process, which its start
+    // tells where the creation agrees, as the App rule does (model/src/apps.rs, derive_deltas).
+    // Method: read one creation at ticks 1 and 2 with another start at tick 2.
+    let mut fill = fill();
+    let seven = measured(creation(7, 0), 1);
+    let mut restarted = process(42, 150);
+    restarted.usage.awake_ns_at_start = 9;
+
+    live_user_time(&mut fill, process(42, 100), seven, 1).unwrap_err();
+    let changed = live_user_time(&mut fill, restarted, seven, 2);
+
+    assert_eq!(changed, Err(Some(Absence::OtherCreation)));
+}
+
+#[test]
+fn an_exec_keeps_the_process_s_change_and_withholds_its_app_s_share() {
+    // Goal: across an exec the App rule keeps a process's changes known and gives its App none
+    // of them, since they cannot be split between its two programs (model/src/apps.rs).
+    // Method: read pid 42 running program 1, then after an exec running program 2.
+    let mut fill = fill();
+    let before = TickRead::default().live(process(42, 100), measured(creation(7, 0), 1));
+    let after = TickRead::default().live(process(42, 150), measured(creation(7, 1), 2));
+
+    second_of(&mut fill, &before, 1);
+    let second = second_of(&mut fill, &after, 2);
+
+    let row = &second.processes[0];
+    assert_eq!(user_time(row), Ok(50));
+    assert_eq!(row.program, 2);
+    assert_eq!(row.attribution, Attribution::WithheldAcrossExec);
+}
+
+#[test]
+fn a_process_running_one_program_gives_its_app_its_changes() {
+    // Goal: the App takes the changes of a process that ran one program at both ticks.
+    // Method: read pid 42 running program 1 at two ticks.
+    let mut fill = fill();
+    let read =
+        |user_ns| TickRead::default().live(process(42, user_ns), measured(creation(7, 0), 1));
+
+    second_of(&mut fill, &read(100), 1);
+    let second = second_of(&mut fill, &read(150), 2);
+
+    assert_eq!(second.processes[0].attribution, Attribution::App);
+}
+
+macro_rules! unread_programs {
+    ($($name:ident: $read:expr => $kept:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a process whose program was not read belongs to no App, and its row keeps
+            // why, as the ring keeps it, never a made-up program.
+            // Method: read a process whose identity names no program for one reason.
+            let mut fill = fill();
+            let identity = ProcessIdentity::Unavailable {
+                creation: Some(creation(7, 0)),
+                reason: $read,
+            };
+
+            let second = second_of(&mut fill, &TickRead::default().live(process(42, 1), identity), 1);
+
+            let row = &second.processes[0];
+            assert_eq!(row.program, PROGRAM_UNREAD);
+            assert_eq!(row.attribution, Attribution::ProgramUnread($kept));
+        }
+    )*};
+}
+
+unread_programs! {
+    a_refused_program_read_keeps_its_reason:
+        IdentityUnavailable::Refused => ProgramUnavailable::Refused;
+    a_full_dictionary_keeps_its_reason:
+        IdentityUnavailable::Exhausted => ProgramUnavailable::Exhausted;
+}
+
+#[test]
+fn a_process_whose_creation_was_not_read_has_no_change() {
+    // Goal: the App rule finds a process's read at the tick before by its creation, so a process
+    // whose creation was not read has none, and its counters are withheld as without a
+    // baseline (model/src/apps.rs, Processes::find).
+    // Method: read pid 42 with no creation at two ticks.
+    let mut fill = fill();
+    let unread = ProcessIdentity::Unavailable {
+        creation: None,
+        reason: IdentityUnavailable::Gone,
+    };
+
+    live_user_time(&mut fill, process(42, 100), unread, 1).unwrap_err();
+    let next = live_user_time(&mut fill, process(42, 150), unread, 2);
+
+    assert_eq!(next, Err(Some(Absence::NoBaseline)));
+}
+
+#[test]
+fn a_pid_reused_within_a_tick_keeps_the_exited_process_s_change_and_the_new_one_s_baseline() {
+    // Goal: where a process exits and macOS gives its pid to a new process within one tick,
+    // the exit's change is taken since the old process's read, and the new process's next
+    // change since its own.
+    // Method: read pid 42 at tick 1; at tick 2 read a new creation at pid 42 and the old one's
+    // exit; at tick 3 read the new one again.
+    let mut fill = fill();
+    let first = TickRead::default().live(process(42, 100), measured(creation(7, 0), 1));
+    let reused = TickRead::default()
+        .live(process(42, 5), measured(creation(9, 0), 2))
+        .exit(42, creation(7, 0), usage(130, 0));
+    let again = TickRead::default().live(process(42, 8), measured(creation(9, 0), 2));
+
+    second_of(&mut fill, &first, 1);
+    let second = second_of(&mut fill, &reused, 2);
+    let third = second_of(&mut fill, &again, 3);
+
+    let exit = &second.processes[1];
+    assert_eq!(exit.identity.unique_id, 7);
+    assert_eq!(user_time(exit), Ok(30));
+    assert_eq!(exit.program, 1);
+    assert_eq!(user_time(&third.processes[0]), Ok(3));
+}
+
+#[test]
+fn an_exit_after_an_exec_in_its_tick_names_the_exec_s_program_and_withholds_its_app_s_share() {
+    // Goal: an exit's program is the one an exec of its tick named, as the App rule's exit
+    // program reads it, so its App takes none of a change that spans the exec.
+    // Method: read pid 42 running program 1, then a tick holding its exec into program 2 and
+    // its exit.
+    let mut fill = fill();
+    let before = TickRead::default().live(process(42, 100), measured(creation(7, 0), 1));
+    let ended = TickRead::default()
+        .exec(42, measured(creation(7, 1), 2))
+        .exit(42, creation(7, 1), usage(150, 0));
+
+    second_of(&mut fill, &before, 1);
+    let second = second_of(&mut fill, &ended, 2);
+
+    let exit = &second.processes[0];
+    assert_eq!(exit.program, 2);
+    assert_eq!(user_time(exit), Ok(50));
+    assert_eq!(exit.attribution, Attribution::WithheldAcrossExec);
+    assert_eq!(second.events[1].program, 2);
+}
+
+/// The program bytes of the `index`th of a run's distinct tools.
+fn tool(index: usize) -> Vec<u8> {
+    format!("tool-{index:08}").into_bytes()
+}
+
+fn intern_result(
+    dictionary: &mut FilesDictionary,
+    name: &[u8],
+) -> Result<u32, IdentityAvailability> {
+    let mut reference = None;
+    dictionary.intern_program(
+        &ProgramBytes {
+            executable_name: name,
+            app_path: None,
+        },
+        &mut reference,
+    )?;
+    Ok(reference.unwrap().files_number().unwrap())
+}
+
+#[test]
+fn a_reclaim_frees_the_programs_no_read_named_since_the_last_and_keeps_the_rest() {
+    // Goal: the dictionary holds the programs the run names now, so a program no process ran
+    // since the last open file began gives its room back, and one still running keeps its
+    // number and its name.
+    // Method: intern two programs, reclaim, name one again, reclaim, and intern a third.
+    let mut dictionary = FilesDictionary::new();
+    let kept = intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
+    intern(&mut dictionary, b"gone", None);
+    dictionary.reclaim(&Second::new());
+
+    intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
+    dictionary.reclaim(&Second::new());
+    let kept_name = dictionary.program(kept).executable_name.to_vec();
+    let gone_again = intern(&mut dictionary, b"gone", None);
+    let kept_again = intern(&mut dictionary, b"kept", Some(b"/Applications/Kept.app"));
+
+    assert_eq!(kept_name, b"kept");
+    assert_eq!(kept_again, kept);
+    assert_ne!(gone_again, kept);
+    assert_eq!(dictionary.program(gone_again).executable_name, b"gone");
+}
+
+#[test]
+fn a_reclaim_keeps_the_programs_the_new_file_s_first_second_names() {
+    // Goal: a freed number is never taken again while the open file's program table names it,
+    // so a reclaim keeps every program of the second the new file began with, such as an
+    // exit's, named from an earlier read.
+    // Method: intern a program, reclaim with a second whose row names it, and intern another.
+    let mut dictionary = FilesDictionary::new();
+    let named = intern(&mut dictionary, b"exited", None);
+    dictionary.reclaim(&Second::new());
+    let mut second = Second::new();
+    second.processes.push(SecondProcess {
+        identity: recording_files::second::ProcessIdentity {
+            pid: 42,
+            unique_id: 7,
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program: named,
+        usage: recording_files::second::Usage::read([0; recording_files::second::PROCESS_READINGS]),
+        attribution: Attribution::App,
+    });
+
+    dictionary.reclaim(&second);
+    let other = intern(&mut dictionary, b"other", None);
+
+    assert_ne!(other, named);
+    assert_eq!(dictionary.program(named).executable_name, b"exited");
+}
+
+#[test]
+fn a_run_naming_many_more_programs_than_the_bound_over_time_never_runs_out() {
+    // Goal: a long run that names more distinct programs than the dictionary holds, a few
+    // at a time, as test binaries with hashed names do, keeps naming them and never grows its
+    // memory (coding-style.md, Memory).
+    // Method: intern three times the entry bound of distinct programs, 1,000 a minute with a
+    // reclaim at each, and one program that runs throughout.
+    let mut dictionary = FilesDictionary::new();
+    let arena = dictionary.arena_capacity();
+    let throughout = intern(&mut dictionary, b"launchd", None);
+
+    for minute in 0..3 * RUN_PROGRAMS_MAX / 1_000 {
+        for index in 0..1_000 {
+            intern_result(&mut dictionary, &tool(minute * 1_000 + index)).unwrap();
+        }
+        assert_eq!(intern(&mut dictionary, b"launchd", None), throughout);
+        dictionary.reclaim(&Second::new());
+    }
+
+    assert_eq!(dictionary.arena_capacity(), arena);
+}
+
+#[test]
+fn a_dictionary_full_of_programs_still_running_refuses_another_and_grows_nothing() {
+    // Goal: past its bound the dictionary refuses a program, which the process's row keeps as
+    // its program's reason, rather than growing.
+    // Method: intern the entry bound of distinct programs with no reclaim, then one more.
+    let mut dictionary = FilesDictionary::new();
+    let arena = dictionary.arena_capacity();
+    for index in 0..RUN_PROGRAMS_MAX {
+        intern_result(&mut dictionary, &tool(index)).unwrap();
+    }
+
+    let refused = intern_result(&mut dictionary, b"one-more");
+
+    assert_eq!(refused, Err(IdentityAvailability::Exhausted));
+    assert_eq!(dictionary.arena_capacity(), arena);
 }

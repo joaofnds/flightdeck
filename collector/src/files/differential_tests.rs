@@ -7,12 +7,12 @@ use std::time::Duration;
 use recording_files::facts::facts_decode;
 use recording_files::machine::code;
 use recording_files::second::{
-    Absence, COALITION_READINGS, EVENT_EXEC, EVENT_EXIT, EVENT_START, NOTICED_ALREADY_EXITED,
-    NOTICED_ON_EXIT, PROCESS_GAUGE_FIRST, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT,
-    SOURCE_SMC, SOURCE_SYSTEM, Second, SecondEvent, SecondProcess, Series,
+    Absence, COALITION_READINGS, EventKind, ExitNoticed, PROCESS_GAUGE_FIRST, PROGRAM_UNREAD,
+    SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, Second, SecondEvent,
+    SecondProcess, Series,
 };
 
-use super::{FilesDictionary, SecondFill, UNIDENTIFIED, facts_encode_of};
+use super::{FilesDictionary, SecondFill, facts_encode_of};
 use crate::clock::{self, Timebase};
 use crate::collector::Collector;
 use crate::cost::Meter;
@@ -700,7 +700,7 @@ fn ring_program(
 
 /// The program of files entry `number`, as bytes, none for the unidentified entry.
 fn files_program(files: &FilesDictionary, number: u32) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
-    (number != UNIDENTIFIED).then(|| {
+    (number != PROGRAM_UNREAD).then(|| {
         let program = files.program(number);
         (
             program.executable_name.to_vec(),
@@ -725,7 +725,7 @@ fn live_rows(second: &Second) -> &[SecondProcess] {
     let exits = second
         .events
         .iter()
-        .filter(|event| event.kind == EVENT_EXIT)
+        .filter(|event| matches!(event.kind, EventKind::Exit(_)))
         .count();
     &second.processes[..second.processes.len() - exits]
 }
@@ -865,32 +865,29 @@ fn events_check(files: &FilesDictionary, events: &[RingEvent], second: &Second) 
     assert_eq!(second.events.len(), ring.len(), "tick {}", second.tick.tick);
     for (event, filled) in ring.into_iter().zip(&second.events) {
         assert_eq!(filled.number, event.number);
-        let (kind, pid, coalition, noticed) = match event.event {
-            Event::Start { pid, coalition } => (EVENT_START, pid, coalition.unwrap_or(0), 0),
-            Event::Exec { pid } => (EVENT_EXEC, pid, 0, 0),
+        let (kind, pid) = match event.event {
+            Event::Start { pid, coalition } => (
+                EventKind::Start {
+                    coalition: coalition.unwrap_or(0),
+                },
+                pid,
+            ),
+            Event::Exec { pid } => (EventKind::Exec, pid),
             Event::Exit { pid, noticed, .. } => {
                 let noticed = match noticed {
-                    Noticed::OnExit => NOTICED_ON_EXIT,
-                    Noticed::AlreadyExited => NOTICED_ALREADY_EXITED,
+                    Noticed::OnExit => ExitNoticed::OnExit,
+                    Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
                 };
-                (EVENT_EXIT, pid, 0, noticed)
+                (EventKind::Exit(noticed), pid)
             }
         };
-        assert_eq!(
-            (
-                filled.kind,
-                filled.identity.pid,
-                filled.coalition,
-                filled.noticed
-            ),
-            (kind, pid, coalition, noticed)
-        );
+        assert_eq!((filled.kind, filled.identity.pid), (kind, pid));
         let (unique_id, pid_version) = creation_of(&event.identity.identity);
         assert_eq!(
             (filled.identity.unique_id, filled.identity.pid_version),
             (unique_id, pid_version)
         );
-        if kind == EVENT_EXIT {
+        if matches!(kind, EventKind::Exit(_)) {
             // The ring names no program for an exit. The files name the one the process's
             // start or exec named, where the run saw it.
             let started = events.iter().rev().find(|started| {

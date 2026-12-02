@@ -352,7 +352,7 @@ impl Observation {
     fn program_read(&self) -> ProgramRead {
         ProgramRead {
             creation: self.creation,
-            program: self.program,
+            program: self.program.ok(),
         }
     }
 }
@@ -998,7 +998,8 @@ fn derive_process(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgramRead {
     pub creation: Option<Creation>,
-    pub program: Result<u32, ProgramUnavailable>,
+    /// The program's entry, none where it was not read.
+    pub program: Option<u32>,
 }
 
 /// Why no App takes what a process spent from `previous`, its read at the tick before where
@@ -1009,7 +1010,7 @@ pub fn derive_app_attribution(
     previous: Option<&ProgramRead>,
     selected: &ProgramRead,
 ) -> Option<Unavailable> {
-    if selected.program.is_err() {
+    if selected.program.is_none() {
         return Some(Unavailable::Program);
     }
     match previous {
@@ -1044,10 +1045,10 @@ fn derive_same_program(previous: &ProgramRead, selected: &ProgramRead) -> bool {
     if previous.creation != selected.creation {
         return false;
     }
-    let Ok(program) = selected.program else {
+    let Some(program) = selected.program else {
         return false;
     };
-    previous.program == Ok(program)
+    previous.program == Some(program)
 }
 
 /// How much the process's counters grew from `previous` to `now`, its usage at the selected

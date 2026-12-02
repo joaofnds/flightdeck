@@ -18,8 +18,9 @@ use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
-    Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
-    SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
+    Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, ProcessIdentity,
+    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS,
+    Usage,
 };
 use crate::summary::MEASURES;
 use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
@@ -132,11 +133,9 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         });
         second.events.push(SecondEvent {
             number: offset,
-            kind: 1,
+            kind: EventKind::Start { coalition: 9 },
             identity: second.processes[0].identity,
             program: 0,
-            coalition: 9,
-            noticed: 0,
         });
         writer.append(&second, programs, &mut bytes).unwrap();
     }

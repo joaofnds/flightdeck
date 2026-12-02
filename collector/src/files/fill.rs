@@ -2,22 +2,24 @@
 //! What one second holds): every reading the ring takes, counters as their change since the tick
 //! before of the run and gauges as read. Each table takes its room at startup, in zeroed memory
 //! macOS gives untouched, so a run touches the pages of what it reads and allocates nothing after.
+use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
 use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_COALITIONS_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{CORE_STATE_STRIDE, DISKS_MAX, INTERFACES_MAX, STATES_MAX, code};
 use recording_files::second::{
-    Absence, Attribution, COALITION_READINGS, EVENT_EXEC, EVENT_EXIT, EVENT_START, Label,
-    MachineValue, NOTICED_ALREADY_EXITED, NOTICED_ON_EXIT, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
-    ProcessIdentity, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM,
-    Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, Usage,
+    Absence, Attribution, COALITION_READINGS, EventKind, ExitNoticed, Label, MachineValue,
+    PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
+    SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, Second,
+    SecondCoalition, SecondEvent, SecondProcess, Series, Tick, Usage,
 };
 
-use super::UNIDENTIFIED;
 use crate::collector::Collector;
 use crate::ioreport::ACTIVE_STATES_MAX;
 use crate::processes::{Process, Unreadable};
-use crate::ring::{IdentityObservation, ObservationTimes, ProcessCreation, ProgramReference};
-use crate::tracker::{Event, EventCreation, Noticed};
+use crate::ring::{
+    IdentityObservation, IdentityUnavailable, ObservationTimes, ProcessCreation, ProgramReference,
+};
+use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity, Noticed};
 
 /// The largest pid macOS gives, `PID_MAX` of `sys/proc_internal.h`, plus one.
 const PIDS: usize = 100_000;
@@ -63,16 +65,25 @@ pub struct SecondFill {
     event_number: u64,
 }
 
-/// Each pid's counters, creation, program and tick at its last read, and the creation and
+/// Each pid's counters, creation, start, program and tick at its last read, the creation and
 /// program of its last start or exec, which name the program of a process that exits before a
-/// tick reads it.
+/// tick reads it, and its row in the tick's second. Each table is in zeroed memory, so a run
+/// touches the pages of the pids it meets.
 struct ProcessTables {
     counters: Vec<i64>,
     unique_ids: Vec<u64>,
+    pid_versions: Vec<i32>,
+    starts: Vec<u64>,
     programs: Vec<u32>,
     read_at: Vec<u64>,
     started_unique_ids: Vec<u64>,
     started_programs: Vec<u32>,
+    started_at: Vec<u64>,
+    rows: Vec<u32>,
+    rows_at: Vec<u64>,
+    /// The reads live reads of other creations took the place of in this tick, at most one an
+    /// event, since only an exit of the tick reads them.
+    replaced: Vec<Replaced>,
 }
 
 /// An interface the run met: its index and name, which together name it, and its counters at
@@ -130,10 +141,16 @@ impl SecondFill {
             processes: ProcessTables {
                 counters: vec![0; PIDS * COUNTERS],
                 unique_ids: vec![0; PIDS],
+                pid_versions: vec![0; PIDS],
+                starts: vec![0; PIDS],
                 programs: vec![0; PIDS],
                 read_at: vec![0; PIDS],
                 started_unique_ids: vec![0; PIDS],
                 started_programs: vec![0; PIDS],
+                started_at: vec![0; PIDS],
+                rows: vec![0; PIDS],
+                rows_at: vec![0; PIDS],
+                replaced: Vec::with_capacity(EVENTS_PER_TICK_MAX),
             },
             previous: None,
             cpus: vec![[0; 4]; room.cpus],
@@ -184,12 +201,13 @@ impl SecondFill {
         self.machine_fill(&mut machine, collector, times);
         let left_out = machine.left_out;
         machine.gauge(code("machine_values_left_out"), 0, Some(left_out));
-        let observations = collector.identities.observations();
-        for process in &collector.processes.readings {
-            let identity = observation_of(observations, process.pid);
-            self.process_push(second, process, identity, tick, &program_number);
-        }
-        self.events_fill(second, collector, tick, &program_number);
+        let read = ProcessesRead {
+            processes: &collector.processes.readings,
+            identities: collector.identities.observations(),
+            events: collector.events(),
+            event_identities: collector.event_identities(),
+        };
+        self.processes_fill(second, &read, tick, &program_number);
         self.coalitions_fill(second, collector, tick);
         self.previous = Some((tick, times.continuous_ns));
     }
@@ -506,9 +524,26 @@ impl SecondFill {
         slot.at = machine.tick + 1;
     }
 
+    /// Fills `second`'s processes and events from what the tick `tick` read of them, whose
+    /// identities name their programs in the dictionary `program_number` numbers them in.
+    pub(crate) fn processes_fill(
+        &mut self,
+        second: &mut Second,
+        read: &ProcessesRead<'_>,
+        tick: u64,
+        program_number: &impl Fn(ProgramReference) -> u32,
+    ) {
+        self.processes.replaced.clear();
+        for process in read.processes {
+            let identity = observation_of(read.identities, process.pid);
+            self.processes_fill_live(second, process, identity, tick, program_number);
+        }
+        self.processes_fill_events(second, read, tick, program_number);
+    }
+
     /// Pushes `process`'s row: its counters as changes since the tick before, where the same
-    /// creation was read then, and its gauges as read.
-    pub(crate) fn process_push(
+    /// creation was read then, its gauges as read, and whether its App takes its changes.
+    fn processes_fill_live(
         &mut self,
         second: &mut Second,
         process: &Process,
@@ -522,173 +557,188 @@ impl SecondFill {
         if pid_index >= PIDS || second.processes.len() == second.processes.capacity() {
             return;
         }
-        let (creation, program) = match identity.map(|observation| &observation.identity) {
-            Some(crate::ring::ProcessIdentity::Measured { creation, program }) => {
-                (Some(*creation), program_number(*program))
-            }
-            Some(crate::ring::ProcessIdentity::Unavailable { creation, .. }) => {
-                (*creation, UNIDENTIFIED)
-            }
-            None => (None, UNIDENTIFIED),
-        };
+        let identity = identity.map_or(IdentityObservation::EMPTY.identity, |observation| {
+            observation.identity
+        });
+        let (creation, program) = program_of_identity(identity, program_number);
+        let start = process.usage.awake_ns_at_start;
         let read = readings_of(process);
-        let values = self
-            .processes
-            .usage(pid_index, creation, &read, tick, Absence::Overflow);
-        self.processes.programs[pid_index] = program;
+        let tables = &mut self.processes;
+        let previous = tables.previous(pid_index, creation, tick);
+        if previous.is_none() && tables.read_at[pid_index] == tick {
+            tables.replace(pid_index);
+        }
+        let values = tables.usage(pid_index, previous, start, &read, Absence::Overflow);
+        let attribution = attribution_of(previous, creation, program);
+        tables.remember(pid_index, creation, start, program.ok(), tick);
+        let identity = identity_of(process.pid, creation, start);
+        tables.row_index(pid_index, second.processes.len(), tick);
         second.processes.push(SecondProcess {
-            identity: identity_of(process.pid, creation, process.usage.awake_ns_at_start),
-            program,
+            identity,
+            program: program.unwrap_or(PROGRAM_UNREAD),
             usage: values,
-            attribution: Attribution::App,
+            attribution,
         });
     }
 
     /// Each event of the tick, and for each exit the row of its final usage.
-    fn events_fill(
+    fn processes_fill_events(
         &mut self,
         second: &mut Second,
-        collector: &Collector,
+        read: &ProcessesRead<'_>,
         tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) {
-        for (event, source) in collector.events().iter().zip(collector.event_identities()) {
+        assert_eq!(read.events.len(), read.event_identities.len());
+        for (event, source) in read.events.iter().zip(read.event_identities) {
             self.event_number += 1;
             if second.events.len() == second.events.capacity() {
                 continue;
             }
-            let filled = match event {
-                Event::Start { pid, coalition } => {
-                    let (identity, program) =
-                        self.started(second, *pid, source.creation, program_number);
-                    SecondEvent {
-                        number: self.event_number,
-                        kind: EVENT_START,
-                        identity,
-                        program,
+            let (kind, (identity, program)) = match event {
+                Event::Start { pid, coalition } => (
+                    EventKind::Start {
                         coalition: coalition.unwrap_or(0),
-                        noticed: 0,
-                    }
-                }
-                Event::Exec { pid } => {
-                    let (identity, program) =
-                        self.started(second, *pid, source.creation, program_number);
-                    SecondEvent {
-                        number: self.event_number,
-                        kind: EVENT_EXEC,
-                        identity,
-                        program,
-                        coalition: 0,
-                        noticed: 0,
-                    }
-                }
+                    },
+                    self.processes_fill_started(
+                        second,
+                        *pid,
+                        source.creation,
+                        tick,
+                        program_number,
+                    ),
+                ),
+                Event::Exec { pid } => (
+                    EventKind::Exec,
+                    self.processes_fill_started(
+                        second,
+                        *pid,
+                        source.creation,
+                        tick,
+                        program_number,
+                    ),
+                ),
                 Event::Exit { pid, last, noticed } => {
                     let EventCreation::Exit(creation) = source.creation else {
                         unreachable!("an exit's identity is an exit's");
                     };
-                    let (identity, program) =
-                        self.exit_push(second, *pid, creation.ok(), last, tick);
-                    SecondEvent {
-                        number: self.event_number,
-                        kind: EVENT_EXIT,
-                        identity,
-                        program,
-                        coalition: 0,
-                        noticed: match noticed {
-                            Noticed::OnExit => NOTICED_ON_EXIT,
-                            Noticed::AlreadyExited => NOTICED_ALREADY_EXITED,
-                        },
-                    }
+                    let noticed = match noticed {
+                        Noticed::OnExit => ExitNoticed::OnExit,
+                        Noticed::AlreadyExited => ExitNoticed::AlreadyExited,
+                    };
+                    (
+                        EventKind::Exit(noticed),
+                        self.processes_fill_exit(second, *pid, creation, last, tick),
+                    )
                 }
             };
-            second.events.push(filled);
+            second.events.push(SecondEvent {
+                number: self.event_number,
+                kind,
+                identity,
+                program,
+            });
         }
     }
 
     /// The identity and program of a start's or an exec's process, with its start where the
-    /// tick read the process.
-    fn started(
+    /// tick read the process, remembered so its exit can name its program.
+    fn processes_fill_started(
         &mut self,
         second: &Second,
         pid: i32,
         creation: EventCreation,
+        tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) -> (ProcessIdentity, u32) {
-        let (creation, program) = match creation {
-            EventCreation::Program(crate::ring::ProcessIdentity::Measured {
-                creation,
-                program,
-            }) => (Some(creation), program_number(program)),
-            EventCreation::Program(crate::ring::ProcessIdentity::Unavailable {
-                creation, ..
-            }) => (creation, UNIDENTIFIED),
-            EventCreation::NotApplicable => (None, UNIDENTIFIED),
+        let identity = match creation {
+            EventCreation::Program(identity) => identity,
+            EventCreation::NotApplicable => IdentityObservation::EMPTY.identity,
             EventCreation::Exit(_) => unreachable!("a start's identity is a program's"),
         };
+        let (creation, program) = program_of_identity(identity, program_number);
+        let read = identity_of(pid, creation, 0);
         let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
-        if let (Some(index), Some(creation)) = (pid_index, creation) {
+        let Some(index) = pid_index else {
+            return (read, program.unwrap_or(PROGRAM_UNREAD));
+        };
+        if let (Some(creation), Ok(program)) = (creation, program) {
             self.processes.started_unique_ids[index] = creation.unique_id;
             self.processes.started_programs[index] = program;
+            self.processes.started_at[index] = tick + 1;
         }
-        let read = identity_of(pid, creation, 0);
-        let start = second
+        let start = self
             .processes
-            .iter()
-            .find(|row| {
-                (
-                    row.identity.pid,
-                    row.identity.unique_id,
-                    row.identity.pid_version,
-                ) == (read.pid, read.unique_id, read.pid_version)
-            })
+            .row_of(second, index, tick)
+            .filter(|row| same_process(&row.identity, &read))
             .map_or(0, |row| row.identity.start_awake_ns);
-        (identity_of(pid, creation, start), program)
+        (
+            identity_of(pid, creation, start),
+            program.unwrap_or(PROGRAM_UNREAD),
+        )
     }
 
     /// Pushes the row of an exit's final usage and returns its identity and program: the
-    /// program the run last read the pid run where it is the same creation.
-    fn exit_push(
+    /// program the process's exec or start of this tick named, or else the one the run last
+    /// read it run, or else the one an earlier start or exec named.
+    fn processes_fill_exit(
         &mut self,
         second: &mut Second,
         pid: i32,
-        creation: Option<ProcessCreation>,
+        creation: Result<ProcessCreation, IdentityUnavailable>,
         last: &Result<crate::processes::Usage, Unreadable>,
         tick: u64,
     ) -> (ProcessIdentity, u32) {
-        let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
-        let program = match (pid_index, creation) {
-            (Some(index), Some(creation)) => self.processes.program_of(index, creation),
-            _ => UNIDENTIFIED,
-        };
         let start = last.as_ref().map_or(0, |usage| usage.awake_ns_at_start);
-        let identity = identity_of(pid, creation, start);
+        let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
+        let identity = identity_of(pid, creation.ok(), start);
+        let Some(index) = pid_index else {
+            return (identity, PROGRAM_UNREAD);
+        };
+        let ended = creation.ok();
+        let program = match ended {
+            Some(ended) => self.processes.exit_program(index, ended, tick),
+            None => None,
+        };
+        let row = self
+            .processes
+            .row_of(second, index, tick)
+            .is_some_and(|row| row.identity == identity);
         let mut values = Usage::read([0; PROCESS_READINGS]);
-        match (last, pid_index) {
-            (Ok(usage), Some(index)) => {
+        let mut previous = None;
+        match last {
+            Ok(usage) => {
                 let read = exit_readings(usage);
-                values = self
-                    .processes
-                    .usage(index, creation, &read, tick, Absence::Gone);
-                self.processes.read_at[index] = 0;
+                let tables = &mut self.processes;
+                previous = ended.and_then(|ended| tables.previous_exited(index, ended, tick));
+                values = tables.usage_exited(previous, start, &read);
             }
-            (Ok(_), None) | (Err(Unreadable::Gone), _) => {
+            Err(Unreadable::Gone) => {
                 for reading in 0..PROCESS_READINGS {
                     values.withhold(reading, Absence::ExitUnknown);
                 }
             }
-            (Err(Unreadable::Refused), _) => {
+            Err(Unreadable::Refused) => {
                 for reading in 0..PROCESS_READINGS {
                     values.withhold(reading, Absence::Refused);
                 }
             }
         }
-        let duplicate = second.processes.iter().any(|row| row.identity == identity);
-        if !duplicate && second.processes.len() < second.processes.capacity() {
+        // No read named the program of a process that exited before one could.
+        let program = match creation {
+            Err(reason) => Err(program_unavailable(reason)),
+            Ok(_) => program.ok_or(ProgramUnavailable::Gone),
+        };
+        let attribution = attribution_of(previous, ended, program);
+        let program = program.unwrap_or(PROGRAM_UNREAD);
+        if !row && second.processes.len() < second.processes.capacity() {
+            self.processes
+                .row_index(index, second.processes.len(), tick);
             second.processes.push(SecondProcess {
                 identity,
                 program,
                 usage: values,
-                attribution: Attribution::App,
+                attribution,
             });
         }
         (identity, program)
@@ -745,62 +795,316 @@ impl SecondFill {
 }
 
 impl ProcessTables {
-    /// The program of the process `creation` names at pid `index`: the one its last read ran,
-    /// or else the one its start or exec named, or the unidentified entry.
-    fn program_of(&self, index: usize, creation: ProcessCreation) -> u32 {
-        if self.unique_ids[index] == creation.unique_id {
-            self.programs[index]
-        } else if self.started_unique_ids[index] == creation.unique_id {
-            self.started_programs[index]
-        } else {
-            UNIDENTIFIED
+    /// The read of the process `creation` names at pid `index` at the tick before, as the App
+    /// rule finds it: a read at that tick of the same unique id, where the creation was read.
+    fn previous(
+        &self,
+        index: usize,
+        creation: Option<ProcessCreation>,
+        tick: u64,
+    ) -> Option<Previous> {
+        let creation = creation?;
+        let read_before = self.read_at[index] != 0 && self.read_at[index] == tick;
+        if !read_before || self.unique_ids[index] != creation.unique_id {
+            return None;
         }
+        Some(Previous {
+            row: PreviousRow::Table(index),
+            creation: ProcessCreation {
+                unique_id: self.unique_ids[index],
+                pid_version: self.pid_versions[index],
+            },
+            start: self.starts[index],
+            program: self.programs[index],
+        })
     }
 
-    /// A process's readings, counters as changes since its read at the tick before where the
-    /// same creation was read then, a reading `read` lacks withheld for `missing`, and remembers
-    /// them for the next tick.
+    /// The read at the tick before of the exited process `ended` at pid `index`: the pid's own
+    /// where it is of the same unique id, or else the one a live read of another creation took
+    /// its place from in this tick.
+    fn previous_exited(&self, index: usize, ended: ProcessCreation, tick: u64) -> Option<Previous> {
+        if let Some(previous) = self.previous(index, Some(ended), tick) {
+            return Some(previous);
+        }
+        let pid = u32_of(index);
+        let place = self
+            .replaced
+            .iter()
+            .position(|replaced| replaced.pid == pid && replaced.unique_id == ended.unique_id)?;
+        let replaced = &self.replaced[place];
+        Some(Previous {
+            row: PreviousRow::Replaced(place),
+            creation: ProcessCreation {
+                unique_id: replaced.unique_id,
+                pid_version: replaced.pid_version,
+            },
+            start: replaced.start,
+            program: replaced.program,
+        })
+    }
+
+    /// Keeps the read at pid `index`, which a live read of another creation is about to take
+    /// the place of, for an exit of it later in the tick. Past the room, the exit has no
+    /// baseline.
+    fn replace(&mut self, index: usize) {
+        if self.replaced.len() == self.replaced.capacity() {
+            return;
+        }
+        let row = index * COUNTERS;
+        let mut counters = [0; COUNTERS];
+        counters.copy_from_slice(&self.counters[row..row + COUNTERS]);
+        self.replaced.push(Replaced {
+            pid: u32_of(index),
+            unique_id: self.unique_ids[index],
+            pid_version: self.pid_versions[index],
+            start: self.starts[index],
+            program: self.programs[index],
+            counters,
+        });
+    }
+
+    /// A live process's readings, counters as changes since `previous`, where its start agrees,
+    /// a reading `read` lacks withheld as past an `i64`, and keeps them for the next tick.
     fn usage(
         &mut self,
-        pid_index: usize,
-        creation: Option<ProcessCreation>,
+        index: usize,
+        previous: Option<Previous>,
+        start: u64,
         read: &[Option<i64>; PROCESS_READINGS],
-        tick: u64,
         missing: Absence,
     ) -> Usage<PROCESS_READINGS> {
-        let now = read.map(|value| value.unwrap_or(0));
-        let unique_id = creation.map_or(0, |creation| creation.unique_id);
-        let mut values = Usage::read(now);
-        for (reading, value) in read.iter().enumerate() {
-            if value.is_none() {
-                values.withhold(reading, missing);
+        let row = index * COUNTERS;
+        let mut before = [0; COUNTERS];
+        before.copy_from_slice(&self.counters[row..row + COUNTERS]);
+        let values = usage_since(
+            previous.map(|previous| (previous, before)),
+            start,
+            read,
+            missing,
+        );
+        for (counter, value) in read[..COUNTERS].iter().enumerate() {
+            if let Some(value) = value {
+                self.counters[row + counter] = *value;
             }
         }
-        let baseline = self.read_at[pid_index] != 0 && self.read_at[pid_index] == tick;
-        let same = creation.is_some() && self.unique_ids[pid_index] == unique_id;
-        let row = pid_index * COUNTERS;
-        let counters = &mut self.counters[row..row + COUNTERS];
-        for (counter, before) in counters.iter_mut().enumerate() {
-            let absence = if !baseline {
-                Some(Absence::NoBaseline)
-            } else if !same {
-                Some(Absence::OtherCreation)
-            } else {
-                None
-            };
-            if values.has(counter) {
-                match (absence, now[counter].checked_sub(*before)) {
-                    (Some(absence), _) => values.withhold(counter, absence),
-                    (None, Some(change)) if change >= 0 => values.values[counter] = change,
-                    (None, _) => values.withhold(counter, Absence::WentBack),
-                }
-                *before = now[counter];
-            }
-        }
-        self.unique_ids[pid_index] = unique_id;
-        self.read_at[pid_index] = tick + 1;
         values
     }
+
+    /// An exited process's readings, counters as changes since `previous`. The pid's own read
+    /// is forgotten, since its process is gone.
+    fn usage_exited(
+        &mut self,
+        previous: Option<Previous>,
+        start: u64,
+        read: &[Option<i64>; PROCESS_READINGS],
+    ) -> Usage<PROCESS_READINGS> {
+        let before = match previous.map(|previous| previous.row) {
+            Some(PreviousRow::Table(index)) => {
+                let row = index * COUNTERS;
+                self.read_at[index] = 0;
+                let mut before = [0; COUNTERS];
+                before.copy_from_slice(&self.counters[row..row + COUNTERS]);
+                Some(before)
+            }
+            Some(PreviousRow::Replaced(place)) => Some(self.replaced[place].counters),
+            None => None,
+        };
+        let baseline = previous.zip(before);
+        usage_since(baseline, start, read, Absence::Gone)
+    }
+
+    /// Remembers the creation, start and program of the process read live at pid `index`.
+    fn remember(
+        &mut self,
+        index: usize,
+        creation: Option<ProcessCreation>,
+        start: u64,
+        program: Option<u32>,
+        tick: u64,
+    ) {
+        self.unique_ids[index] = creation.map_or(0, |creation| creation.unique_id);
+        self.pid_versions[index] = creation.map_or(0, |creation| creation.pid_version);
+        self.starts[index] = start;
+        self.programs[index] = program.unwrap_or(PROGRAM_UNREAD);
+        self.read_at[index] = tick + 1;
+    }
+
+    /// The program of the exited process `ended` at pid `index`: the one its exec or start of
+    /// this tick named, or else the one the run last read it run, or else the one an earlier
+    /// start or exec named, as the App rule's exit program reads them, none where no read
+    /// named it.
+    fn exit_program(&self, index: usize, ended: ProcessCreation, tick: u64) -> Option<u32> {
+        let started = self.started_unique_ids[index] == ended.unique_id;
+        if started && self.started_at[index] == tick + 1 {
+            return Some(self.started_programs[index]);
+        }
+        if self.read_at[index] != 0 && self.unique_ids[index] == ended.unique_id {
+            return known(self.programs[index]);
+        }
+        let pid = u32_of(index);
+        if let Some(replaced) = self
+            .replaced
+            .iter()
+            .find(|replaced| replaced.pid == pid && replaced.unique_id == ended.unique_id)
+        {
+            return known(replaced.program);
+        }
+        started.then_some(self.started_programs[index])
+    }
+
+    /// Notes that the row of pid `index` in this tick's second is `row`.
+    fn row_index(&mut self, index: usize, row: usize, tick: u64) {
+        self.rows[index] = u32_of(row);
+        self.rows_at[index] = tick + 1;
+    }
+
+    /// The row the tick pushed last for pid `index`, if it pushed one.
+    fn row_of<'second>(
+        &self,
+        second: &'second Second,
+        index: usize,
+        tick: u64,
+    ) -> Option<&'second SecondProcess> {
+        (self.rows_at[index] == tick + 1).then(|| &second.processes[usize_of(self.rows[index])])
+    }
+}
+
+/// A process's read at the tick before, which its changes are taken since: in the pid's own
+/// tables, or in the reads a live read of another creation took the place of this tick.
+#[derive(Clone, Copy)]
+struct Previous {
+    row: PreviousRow,
+    creation: ProcessCreation,
+    start: u64,
+    program: u32,
+}
+
+#[derive(Clone, Copy)]
+enum PreviousRow {
+    Table(usize),
+    Replaced(usize),
+}
+
+/// A pid's read that a live read of another creation took the place of in this tick.
+#[derive(Clone, Copy)]
+struct Replaced {
+    pid: u32,
+    unique_id: u64,
+    pid_version: i32,
+    start: u64,
+    program: u32,
+    counters: [i64; COUNTERS],
+}
+
+/// What a tick read of its processes: each live process's reading and identity, in order of
+/// pid, and the tick's events with the identity each named.
+pub(crate) struct ProcessesRead<'tick> {
+    pub processes: &'tick [Process],
+    pub identities: &'tick [IdentityObservation],
+    pub events: &'tick [Event],
+    pub event_identities: &'tick [EventIdentity],
+}
+
+/// A process's readings, counters as changes since `baseline`, the read at the tick before and
+/// its counters, where it is of the same start, gauges as read, and a reading `read` lacks
+/// withheld for `missing`.
+fn usage_since(
+    baseline: Option<(Previous, [i64; COUNTERS])>,
+    start: u64,
+    read: &[Option<i64>; PROCESS_READINGS],
+    missing: Absence,
+) -> Usage<PROCESS_READINGS> {
+    let now = read.map(|value| value.unwrap_or(0));
+    let mut values = Usage::read(now);
+    for (reading, value) in read.iter().enumerate() {
+        if value.is_none() {
+            values.withhold(reading, missing);
+        }
+    }
+    for counter in 0..COUNTERS {
+        if !values.has(counter) {
+            continue;
+        }
+        match baseline {
+            None => values.withhold(counter, Absence::NoBaseline),
+            Some((previous, _)) if previous.start != start => {
+                values.withhold(counter, Absence::OtherCreation);
+            }
+            Some((_, before)) => match now[counter].checked_sub(before[counter]) {
+                Some(change) if change >= 0 => values.values[counter] = change,
+                Some(_) | None => values.withhold(counter, Absence::WentBack),
+            },
+        }
+    }
+    values
+}
+
+/// Whether a process's App takes its changes, by the App rule: `previous` is its read at the
+/// tick before, and `creation` and `program` its read now.
+fn attribution_of(
+    previous: Option<Previous>,
+    creation: Option<ProcessCreation>,
+    program: Result<u32, ProgramUnavailable>,
+) -> Attribution {
+    let unread = program.err();
+    let previous = previous.map(|previous| ProgramRead {
+        creation: Some(model_creation(previous.creation)),
+        program: known(previous.program),
+    });
+    let selected = ProgramRead {
+        creation: creation.map(model_creation),
+        program: program.ok(),
+    };
+    match (derive_app_attribution(previous.as_ref(), &selected), unread) {
+        (None, None) => Attribution::App,
+        (Some(Unavailable::Exec), None) => Attribution::WithheldAcrossExec,
+        (Some(Unavailable::Program), Some(reason)) => Attribution::ProgramUnread(reason),
+        (rule, unread) => unreachable!("the App rule gives {rule:?} for a program {unread:?}"),
+    }
+}
+
+fn model_creation(creation: ProcessCreation) -> Creation {
+    Creation {
+        unique_id: creation.unique_id,
+        pid_version: creation.pid_version,
+    }
+}
+
+/// A program entry the fill keeps, none where it is the unread program's.
+fn known(program: u32) -> Option<u32> {
+    (program != PROGRAM_UNREAD).then_some(program)
+}
+
+/// The creation and program entry an identity names, or why its program was not read.
+fn program_of_identity(
+    identity: crate::ring::ProcessIdentity,
+    program_number: &impl Fn(ProgramReference) -> u32,
+) -> (Option<ProcessCreation>, Result<u32, ProgramUnavailable>) {
+    match identity {
+        crate::ring::ProcessIdentity::Measured { creation, program } => {
+            (Some(creation), Ok(program_number(program)))
+        }
+        crate::ring::ProcessIdentity::Unavailable { creation, reason } => {
+            (creation, Err(program_unavailable(reason)))
+        }
+    }
+}
+
+/// Why an identity names no program, as the App rule names it.
+fn program_unavailable(reason: IdentityUnavailable) -> ProgramUnavailable {
+    match reason {
+        IdentityUnavailable::Refused => ProgramUnavailable::Refused,
+        IdentityUnavailable::Gone => ProgramUnavailable::Gone,
+        IdentityUnavailable::Unsupported => ProgramUnavailable::Unsupported,
+        IdentityUnavailable::Changed => ProgramUnavailable::Changed,
+        IdentityUnavailable::Invalid => ProgramUnavailable::Invalid,
+        IdentityUnavailable::Exhausted => ProgramUnavailable::Exhausted,
+    }
+}
+
+/// Whether two identities name one process: its pid, unique id and pid version.
+fn same_process(left: &ProcessIdentity, right: &ProcessIdentity) -> bool {
+    (left.pid, left.unique_id, left.pid_version) == (right.pid, right.unique_id, right.pid_version)
 }
 
 /// The values of one second's whole-Mac readings and labels as the fill pushes them, counting

@@ -2,6 +2,8 @@
 //! collector fills each tick and an open file's reader gives back.
 use std::ops::Range;
 
+pub use model::apps::ProgramUnavailable;
+
 use crate::bounds::{
     LABEL_TEXT_BYTES_MAX, LABELS_MAX, MACHINE_VALUES_PER_SECOND_MAX, SECOND_COALITIONS_MAX,
     SECOND_EVENTS_MAX, SECOND_PROCESSES_MAX,
@@ -101,13 +103,15 @@ impl Absence {
     }
 }
 
-/// Whether a process's changes go to its App, apart from the process's own readings, since
-/// across an exec the App rule keeps the process's changes known and withholds only its App's
-/// share (`derive_process` in `model/src/apps.rs`).
+/// Whether a process's changes go to its App, apart from the process's own readings, or why
+/// not, by the App rule (`derive_app_attribution` in `model/src/apps.rs`): across an exec the
+/// rule keeps the process's changes known and withholds only its App's share, and a process
+/// whose program was not read belongs to no App, for the reason its read gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attribution {
     App,
     WithheldAcrossExec,
+    ProgramUnread(ProgramUnavailable),
 }
 
 impl Attribution {
@@ -115,17 +119,33 @@ impl Attribution {
         match self {
             Self::App => 0,
             Self::WithheldAcrossExec => 1,
+            Self::ProgramUnread(ProgramUnavailable::Refused) => 2,
+            Self::ProgramUnread(ProgramUnavailable::Gone) => 3,
+            Self::ProgramUnread(ProgramUnavailable::Unsupported) => 4,
+            Self::ProgramUnread(ProgramUnavailable::Changed) => 5,
+            Self::ProgramUnread(ProgramUnavailable::Invalid) => 6,
+            Self::ProgramUnread(ProgramUnavailable::Exhausted) => 7,
         }
     }
 
     pub(crate) fn from_code(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::App),
-            1 => Some(Self::WithheldAcrossExec),
-            _ => None,
-        }
+        Some(match code {
+            0 => Self::App,
+            1 => Self::WithheldAcrossExec,
+            2 => Self::ProgramUnread(ProgramUnavailable::Refused),
+            3 => Self::ProgramUnread(ProgramUnavailable::Gone),
+            4 => Self::ProgramUnread(ProgramUnavailable::Unsupported),
+            5 => Self::ProgramUnread(ProgramUnavailable::Changed),
+            6 => Self::ProgramUnread(ProgramUnavailable::Invalid),
+            7 => Self::ProgramUnread(ProgramUnavailable::Exhausted),
+            _ => return None,
+        })
     }
 }
+
+/// The program entry of a process or an event whose program was not read. A file names no
+/// program for it, so its process belongs to no App.
+pub const PROGRAM_UNREAD: u32 = u32::MAX;
 
 /// The readings of a process or a coalition in one second, each with its own presence: bit `i`
 /// of `present` says reading `i` is in `values`, and an absent one has its reason.
@@ -239,25 +259,62 @@ pub const SOURCE_BATTERY: u8 = 1 << 2;
 pub const SOURCE_DISKS: u8 = 1 << 3;
 pub const SOURCE_SYSTEM: u8 = 1 << 4;
 
-/// The kinds of event.
-pub const EVENT_START: u8 = 1;
-pub const EVENT_EXEC: u8 = 2;
-pub const EVENT_EXIT: u8 = 3;
-/// How an exit was noticed: as it happened, or after the process had exited. Zero for a start
-/// or an exec.
-pub const NOTICED_ON_EXIT: u8 = 1;
-pub const NOTICED_ALREADY_EXITED: u8 = 2;
-
-/// A fork, exec or exit the tick drained. A start's coalition is zero where it was not read. An
-/// exit's final usage is the row of its process in the same second.
+/// A fork, exec or exit the tick drained. An exit's final usage is the row of its process in
+/// the same second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecondEvent {
     pub number: u64,
-    pub kind: u8,
+    pub kind: EventKind,
     pub identity: ProcessIdentity,
     pub program: u32,
-    pub coalition: u64,
-    pub noticed: u8,
+}
+
+/// What an event is: a start, with its process's coalition, zero where the tracker read none,
+/// an exec, or an exit, with how it was noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Start { coalition: u64 },
+    Exec,
+    Exit(ExitNoticed),
+}
+
+/// How an exit was noticed: as it happened, or after the process had exited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitNoticed {
+    OnExit,
+    AlreadyExited,
+}
+
+impl EventKind {
+    /// The kind's code in a file: 1 a start, 2 an exec, 3 an exit.
+    #[must_use]
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Start { .. } => 1,
+            Self::Exec => 2,
+            Self::Exit(_) => 3,
+        }
+    }
+
+    /// The coalition a file holds for the event, a start's and zero for the others.
+    #[must_use]
+    pub fn coalition(self) -> u64 {
+        match self {
+            Self::Start { coalition } => coalition,
+            Self::Exec | Self::Exit(_) => 0,
+        }
+    }
+
+    /// How a file holds that the event was noticed: 1 an exit as it happened, 2 an exit after,
+    /// and 0 a start or an exec.
+    #[must_use]
+    pub fn noticed_code(self) -> u8 {
+        match self {
+            Self::Start { .. } | Self::Exec => 0,
+            Self::Exit(ExitNoticed::OnExit) => 1,
+            Self::Exit(ExitNoticed::AlreadyExited) => 2,
+        }
+    }
 }
 
 /// One second, as the collector fills it each tick into buffers sized at startup.

@@ -4,6 +4,7 @@
 //! startup and allocate nothing after (coding-style.md, Memory).
 use model::programs::Program;
 use recording_files::bounds::{NAME_BYTES_MAX, RUN_PROGRAMS_MAX};
+use recording_files::second::{PROGRAM_UNREAD, Second};
 
 use crate::programs::ProgramDictionary;
 use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
@@ -16,61 +17,81 @@ mod differential_tests;
 #[cfg(test)]
 mod tests;
 
-/// The bytes of program names a run's dictionary holds. A run past them leaves the programs it
-/// meets after unidentified, which the measurements size against the memory cap.
+/// The bytes of program names the dictionary holds at once. A reclaim at each new open file
+/// keeps only the programs of the minute before and of the file's first second, so the bound is
+/// what one minute names, which past it leaves a process's program unread for want of room.
 const ARENA_BYTES: usize = 16 * 1024 * 1024;
 /// The slots of the dictionary's table, twice its entries, so a probe ends within a few.
 const SLOTS: usize = 2 * RUN_PROGRAMS_MAX;
-/// The entry of the program of a process whose identity was not read.
-pub const UNIDENTIFIED: u32 = 0;
 const NO_APP_PATH: u16 = u16::MAX;
 
-/// An entry of the dictionary: where its names lie in the arena.
+// Every offset into the arena is below its size, so a `u32` holds it.
+const _: () = assert!(ARENA_BYTES <= 1 << 32);
+
+/// An entry of the dictionary: where its names lie in the arena, whether it holds a program, and
+/// whether a read named it since the last reclaim.
 #[derive(Clone, Copy, Default)]
 struct Entry {
     start: u32,
     executable_length: u16,
     app_path_length: u16,
+    held: bool,
+    named: bool,
+}
+
+impl Entry {
+    fn length(self) -> usize {
+        let app_path = if self.app_path_length == NO_APP_PATH {
+            0
+        } else {
+            usize::from(self.app_path_length)
+        };
+        usize::from(self.executable_length) + app_path
+    }
 }
 
 /// The run's programs, each an executable name and the path of its outermost `.app` bundle,
-/// numbered in the order the run met them.
+/// numbered for the open files to name, and reclaimed at each new open file, whose program table
+/// starts empty, so the dictionary holds the programs the run names now rather than every
+/// program it has met.
 pub struct FilesDictionary {
     arena: Vec<u8>,
     entries: Vec<Entry>,
     /// Each slot an entry's number plus one, or zero where empty.
     slots: Vec<u32>,
+    /// The numbers of entries a reclaim freed, which interning takes before new ones.
+    free: Vec<u32>,
+    /// The held entries in order of where their names lie, which a reclaim moves down.
+    order: Vec<u32>,
 }
 
 impl FilesDictionary {
     #[must_use]
     pub fn new() -> Self {
-        let mut dictionary = Self {
+        Self {
             arena: Vec::with_capacity(ARENA_BYTES),
             entries: Vec::with_capacity(RUN_PROGRAMS_MAX),
             slots: vec![0; SLOTS],
-        };
-        let mut reference = None;
-        let unidentified = ProgramBytes {
-            executable_name: b"unidentified",
-            app_path: None,
-        };
-        match dictionary.intern_program(&unidentified, &mut reference) {
-            Ok(()) => {}
-            Err(reason) => unreachable!("an empty dictionary takes a name: {reason:?}"),
+            free: Vec::with_capacity(RUN_PROGRAMS_MAX),
+            order: Vec::with_capacity(RUN_PROGRAMS_MAX),
         }
-        assert_eq!(
-            reference.and_then(|reference| reference.files_number()),
-            Some(UNIDENTIFIED)
-        );
-        dictionary
+    }
+
+    /// The bytes of names the dictionary has room for, which never grow.
+    #[cfg(test)]
+    fn arena_capacity(&self) -> usize {
+        self.arena.capacity()
     }
 
     /// The program of entry `number`.
     #[must_use]
     pub fn program(&self, number: u32) -> Program<'_> {
-        let entry = self.entries[usize_from(number)];
-        let start = usize_from(entry.start);
+        let entry = self.entries[crate::usize_from_u32(number)];
+        assert!(
+            entry.held,
+            "a second names only programs the dictionary holds"
+        );
+        let start = crate::usize_from_u32(entry.start);
         let executable_end = start + usize::from(entry.executable_length);
         let app_path = (entry.app_path_length != NO_APP_PATH).then(|| {
             &self.arena[executable_end..executable_end + usize::from(entry.app_path_length)]
@@ -81,9 +102,72 @@ impl FilesDictionary {
         }
     }
 
+    /// Frees every program no read named since the last reclaim and `second` does not name, and
+    /// moves the names of the rest together. The caller reclaims when a new open file begins,
+    /// after `second`, the file's first, is appended, since the file's program table then names
+    /// only `second`'s programs, so a freed number taken again names no program the file holds.
+    /// A process the run reads names its program at every tick, so no live process loses its.
+    pub fn reclaim(&mut self, second: &Second) {
+        let programs = second.processes.iter().map(|process| process.program);
+        let programs = programs.chain(second.events.iter().map(|event| event.program));
+        for program in programs.filter(|&program| program != PROGRAM_UNREAD) {
+            let entry = &mut self.entries[crate::usize_from_u32(program)];
+            assert!(entry.held);
+            entry.named = true;
+        }
+        self.order.clear();
+        for (number, entry) in self.entries.iter_mut().enumerate() {
+            if entry.held && !entry.named {
+                entry.held = false;
+                self.free.push(u32_from(number));
+            } else if entry.held {
+                self.order.push(u32_from(number));
+            }
+            entry.named = false;
+        }
+        assert!(self.free.len() <= self.free.capacity());
+        self.reclaim_compact();
+        self.reclaim_slots();
+    }
+
+    /// Moves the names of the held entries down the arena, in order of where they lie, so the
+    /// room freed entries took is whole again.
+    fn reclaim_compact(&mut self) {
+        let entries = &self.entries;
+        self.order
+            .sort_unstable_by_key(|&number| entries[crate::usize_from_u32(number)].start);
+        let mut end = 0_usize;
+        for &number in &self.order {
+            let entry = &mut self.entries[crate::usize_from_u32(number)];
+            let start = crate::usize_from_u32(entry.start);
+            let length = entry.length();
+            assert!(end <= start);
+            self.arena.copy_within(start..start + length, end);
+            entry.start = u32_from(end);
+            end += length;
+        }
+        self.arena.truncate(end);
+    }
+
+    /// Puts each held entry back in the table, which holds no freed one after.
+    fn reclaim_slots(&mut self) {
+        self.slots.fill(0);
+        for index in 0..self.order.len() {
+            let number = self.order[index];
+            let program = self.program(number);
+            let bytes = ProgramBytes {
+                executable_name: program.executable_name,
+                app_path: program.app_path,
+            };
+            let slot = self.slot_of(&bytes);
+            assert_eq!(self.slots[slot], 0);
+            self.slots[slot] = number + 1;
+        }
+    }
+
     /// The slot `bytes` lie in or would go in.
     fn slot_of(&self, bytes: &ProgramBytes) -> usize {
-        let mut slot = usize_from_u64(hash(bytes) % u64_from(SLOTS));
+        let mut slot = usize_from_u64(hash(bytes) % crate::u64_from_usize(SLOTS));
         for _probe in 0..SLOTS {
             let held = self.slots[slot];
             if held == 0 || same_program(&self.program(held - 1), bytes) {
@@ -114,26 +198,34 @@ impl ProgramDictionary for FilesDictionary {
         let slot = self.slot_of(bytes);
         let held = self.slots[slot];
         if held != 0 {
+            self.entries[crate::usize_from_u32(held - 1)].named = true;
             *program = Some(ProgramReference::files_entry(held - 1));
             return Ok(());
         }
         let length = bytes.executable_name.len() + app_path.len();
         let room = self.arena.capacity() - self.arena.len();
-        if self.entries.len() == self.entries.capacity() || length > room {
+        let numbers_left = self.free.len() + (self.entries.capacity() - self.entries.len());
+        if numbers_left == 0 || length > room {
             return Err(IdentityAvailability::Exhausted);
         }
-        let start = u32::try_from(self.arena.len()).map_err(|_| IdentityAvailability::Exhausted)?;
-        self.arena.extend_from_slice(bytes.executable_name);
-        self.arena.extend_from_slice(app_path);
-        let number =
-            u32::try_from(self.entries.len()).map_err(|_| IdentityAvailability::Exhausted)?;
-        self.entries.push(Entry {
-            start,
+        let entry = Entry {
+            start: u32_from(self.arena.len()),
             executable_length: u16_from(bytes.executable_name.len()),
             app_path_length: bytes
                 .app_path
                 .map_or(NO_APP_PATH, |path| u16_from(path.len())),
-        });
+            held: true,
+            named: true,
+        };
+        self.arena.extend_from_slice(bytes.executable_name);
+        self.arena.extend_from_slice(app_path);
+        let number = if let Some(number) = self.free.pop() {
+            self.entries[crate::usize_from_u32(number)] = entry;
+            number
+        } else {
+            crate::push_without_growing(&mut self.entries, entry);
+            u32_from(self.entries.len() - 1)
+        };
         self.slots[slot] = number + 1;
         *program = Some(ProgramReference::files_entry(number));
         Ok(())
@@ -164,16 +256,21 @@ fn hash(bytes: &ProgramBytes) -> u64 {
     hash
 }
 
-fn usize_from(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
+/// Narrows `value`, the slot of a hash below `SLOTS`.
 fn usize_from_u64(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
+    match usize::try_from(value) {
+        Ok(narrowed) => narrowed,
+        Err(error) => unreachable!("{error}"),
+    }
 }
 
-fn u64_from(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
+/// Narrows an entry's number or an arena offset, which `RUN_PROGRAMS_MAX` and `ARENA_BYTES` keep
+/// within a `u32`.
+fn u32_from(value: usize) -> u32 {
+    match u32::try_from(value) {
+        Ok(narrowed) => narrowed,
+        Err(error) => unreachable!("{error}"),
+    }
 }
 
 /// Narrows a name's length, which `NAME_BYTES_MAX` keeps below `u16::MAX`.
