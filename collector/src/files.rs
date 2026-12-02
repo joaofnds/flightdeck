@@ -9,8 +9,8 @@ use recording_files::second::{PROGRAM_UNREAD, Second};
 use crate::programs::ProgramDictionary;
 use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
 
-pub mod channel;
 mod fill;
+pub mod told;
 pub use fill::{Room, SecondFill, facts_encode_of};
 
 #[cfg(test)]

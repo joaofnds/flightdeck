@@ -450,7 +450,7 @@ fn session(
         return Ok(collection::Session::Files(Box::new(
             recording_process::RecordingProcess::new(recording_process::Configuration {
                 binary: collector::helpers::helper("collector")?,
-                recording: std::path::absolute(files)?,
+                recording: files.clone(),
             }),
         )));
     }

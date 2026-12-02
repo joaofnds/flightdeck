@@ -61,13 +61,12 @@ process replace all of them.
   `O_CREAT | O_EXCL | O_NOFOLLOW`. At start the process checks that the recording directory,
   `open/` and each day directory are directories the user owns, with mode 700 and no ACL entry,
   since an entry can let another user list and read what the mode keeps private. Anything else
-  refuses the start with the reason "the data directory is refused", and the process changes and
-  deletes nothing it found. A directory the process makes, the recording directory and `open/`, loses the entries it
+  stops it with the reason "the data directory is refused", and it changes and deletes nothing it
+  found. A directory the process makes, the recording directory and `open/`, loses the entries it
   inherited, so a folder whose ACL shares its contents does not share the recording, and what
   the process makes inside those inherits nothing.
 - **The lock.** The process opens `lock` and takes `flock(LOCK_EX | LOCK_NB)` before it touches
-  anything else of the recording. A refusal refuses the start with the reason "another recording
-  process holds the lock".
+  anything else. A refusal stops it with the reason "another recording process holds the lock".
   The kernel drops the lock when the process exits, by a crash too, so the file is never deleted
   and never read.
 - **The period** is the retention period in seconds, as decimal text, as today's
@@ -268,8 +267,8 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   no failed write ends it. Where the truncate itself fails, the file takes no further second, and
   the next second opens a new part, since recovery stops at the tear.
 - **A full disk** (`ENOSPC`, or `EDQUOT` for a full quota) ends no process. It stops appending, and
-  its seconds are a gap. The process serves that the recording is paused, checks the free space
-  each minute, and resumes on its own (How the app follows the recording process).
+  its seconds are a gap. The process tells the app that the recording is paused, checks the free
+  space each minute, and resumes on its own (How the app runs the recording process).
 
 ## The minute file
 
@@ -811,8 +810,8 @@ A start, after it takes the lock:
    deletes the older, so the start lists no further day to find them.
 
 A start does not build when `recording_build` is not beside the collector, or when the
-recording's path passes the 1,024 bytes a builder is given: it refuses the start with the reason,
-rather than record with every build failing. A period that does not read at a start is reported, and the start
+recording's path passes the 1,024 bytes a builder is given: it stops with the reason, rather than
+record with every build failing. A period that does not read at a start is reported, and the start
 then takes no hour or day as expired, so it builds every ended one it finds and deletes nothing.
 Each step of a pass that fails is reported with the step it was, and the pass goes on without it.
 
@@ -871,114 +870,72 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   its clock is advanced as that process would. Otherwise it stays as saved, so a recording copied
   last week still shows what it kept when it was copied.
 
-## How the app follows the recording process
+## How the app runs the recording process
 
-In a test build, `flightdeck --files PATH --recording PATH` follows the recording process of the
-files at `PATH`, and starts `collector --files PATH --until-input-ends` where none serves them, in
-place of the ring's collector. The window still reads the recording `--recording` names, since it
-reads no files until their reader is built. The app refuses either path where it lies in the
-user's own Flightdeck folder, taken apart by its names alone so nothing there is opened, and such
-a window keeps out of the user's preferences, so a test build never touches the user's recording.
-It refuses `--files` beside a reference, a probe, a check or a smoke run, which would ignore it.
-The app finds the collector as every program of Flightdeck finds the programs it starts
-(`collector::helpers`): in the bundle's `Contents/Helpers` for a packaged app, and beside its own
-executable otherwise, where a build of both workspaces puts every program of one profile.
-`just desktop-files FILES RECORDING` builds them in one profile and runs the window.
+In a test build, `flightdeck --files PATH --recording PATH` starts
+`collector --files PATH --until-input-ends` in place of the ring's collector. The window still
+reads the recording `--recording` names, since it reads no files until their reader is built. The
+app refuses either path where it lies in the user's own Flightdeck folder, taken apart by its
+names alone so nothing there is opened, and such a window keeps out of the user's preferences, so
+a test build never touches the user's recording. It refuses `--files` beside a reference, a probe,
+a check or a smoke run, which would ignore it. The app finds the collector as every program of
+Flightdeck finds the programs it starts (`collector::helpers`): in the bundle's `Contents/Helpers`
+for a packaged app, and beside its own executable otherwise, where a build of both workspaces
+puts every program of one profile. `just desktop-files FILES RECORDING` builds them in one
+profile and runs the window.
 
-- **The state channel.** The process serves its state on a Unix socket for its whole life, and
-  any number of clients, up to 8 at once, follow it there. The socket and a lock beside it lie in
-  the user's temporary directory, which `confstr(_CS_DARWIN_USER_TEMP_DIR)` gives alike to every
-  process of the user however it was started, named `flightdeck-recording-<hash>.socket` and
-  `.lock`, where the hash is the 64-bit FNV-1a of the recording's absolute path, so the processes
-  of two recordings never meet. The process names the channel from the path it was given, made
-  absolute, and the app gives it an absolute path, so both name one channel. A socket's path may
-  not pass 103 bytes, which this name in the temporary directory, about 49 bytes, keeps well
-  within. Where it would pass, the process cannot serve, and exits with code 4 rather than
-  truncate the name; the app, which names the channel the same way, shows the recording stopped
-  with the reason from the start. The words, the codes and the naming live in one module of the
-  collector, `collector::files::channel`, which both sides use.
-- **Why a socket in the temporary directory.** The channel must outlive whoever started the
-  process, since once launchd starts it the app is no longer its parent, so neither the process's
-  standard output nor an exit status can carry the state. It must need no disk, since the state
-  the app most needs to show, paused, comes exactly when the disk is full: a socket that is bound
-  takes no room to serve. It cannot lie in the recording, since the recording's path may run to
-  1,024 bytes, and since a refused recording directory is one the process does not touch. And it
-  is bound before the recording is opened, so whatever happens to the recording has a channel to
-  be served on. A socket launchd made and handed the process would exist only under launchd.
-- **Which process serves.** A start opens the channel's lock, with `O_NOFOLLOW`, and takes
-  `flock(LOCK_EX | LOCK_NB)` before it touches the socket, so two starts never remove each
-  other's socket; then it removes any socket a killed process left and binds its own. A start
-  that finds the lock held exits with code 3, which says another process serves the recording,
-  and the app follows that process. The kernel drops the lock when the process exits, by a crash
-  too. The lock file is never deleted, and a process that stops removes its socket.
-- **What the process serves.** To each client that connects, the line
-  `flightdeck recording process 2`, naming the protocol, then the state now, then each change,
-  one line each, at most 512 bytes with its newline, a newline in a reason sent as a space and a
-  reason past the bound cut at a character:
-  - `starting`, while the process opens and recovers the recording;
-  - `recording`, once a second is written, and again when appending resumes;
+- **What the process tells the app.** One line on its standard output at each change, each at
+  most 512 bytes with its newline (`PIPE_BUF`), laid out on the stack and written at once, so it
+  arrives whole and allocates nothing. Where the output is a pipe, a write that finds it full
+  gives up and is reported, so an app that stops reading never stops a tick. The words live in
+  one module of the collector, `collector::files::told`, which both sides use:
+  - `flightdeck recording process 1`, first, naming the protocol;
+  - `recording`, once its first second is written, and again when appending resumes;
   - `paused: the disk is full`, when a full disk stops appending;
-  - `refused: <reason>`, when the recording refuses the start: "the data directory is refused",
-    "another recording process holds the lock", "the disk is full" (`ENOSPC` or `EDQUOT`), the
-    builder missing, or the error's own words. The process serves the refusal until a client sends
-    `retry`, then starts the run again as a new process would, since a process started again
-    would meet the same refusal, and one that exited could tell no one why;
-  - `stopped: <reason>`, as its last line before it exits, where the reason is the error that
-    ended the run, or "the recording process ended as it was asked".
+  - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
+    process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
+    `EDQUOT`, at start too), or the error's own words, cut to fit the line.
 
-  The process writes each change to its diagnostics as well. A line of any other form changes
-  nothing a client shows, and a request of any other form changes nothing in the process.
-- **How the process serves.** A thread of the process serves the channel every 100 ms: it
-  accepts the clients waiting, sends each new one the protocol and the state, reads the requests
-  that arrived, and sends each client the state where it changed, so the acquisition thread only
-  copies a line in, under a lock held for that copy. Every socket is nonblocking: a client whose
-  socket has no room for a line at once is not reading and is let go, so no client holds up a
-  tick. A client of another user (`getpeereid`), a client past the 8, a request past 64 bytes and a
-  client that closes are let go too, so what the process holds for its clients has a bound. A
-  write to a client that went away fails with `EPIPE` (`SO_NOSIGPIPE`) rather than end the
-  process. A channel thread that ends stops the recording, which would go on with nothing to tell
-  of it.
-- **How the app follows.** At each tick the app reads the lines its connection holds, at most 64,
-  each within the bound, or connects where it follows no process. A connection that ends, at the
-  process's exit or because the process let the app go, is the kernel's word that the process no
-  longer serves it. The app starts its own process only where nothing serves the recording, so
-  while another app's process records, this app shows that process's state and starts none; once
-  that process ends, it starts its own at once. A first line of another protocol, from a collector
-  of another build, a line past the bound or not text, a failed read and a failed `waitid` each
-  make the app let go of the process, ending it where it is its own, and stop the recording with
-  that reason, since every try would meet the same.
-- **Ending with the app.** The app's own process ends with the app however the app ends: the app
-  holds the write end of a pipe on the process's standard input and never writes it, and the
-  process, given `--until-input-ends`, stops itself with `SIGTERM` when its input ends. The kernel
-  closes the app's end whether the app quits, crashes or is killed. This binds the process's life
-  to the app's, which the channel does not, and goes once launchd starts the process.
-- **Starts and restarts.** The app starts its process in a process group of its own, which every
-  builder it starts joins. After an exit it starts it again 1 s later, the wait doubling with each
-  exit in a row up to 5 minutes. A run that lasts 5 minutes starts the waits again at 1 s, since a
-  process that recorded that long was not failing to start. A start that exits with code 3 found
-  another process serving, which is no crash, so it counts toward no stop, but the next start waits
-  as after any exit, so a process that holds the channel and never answers does not make the app
-  start one process after another. While it waits, the window counts the wait down. A started
-  process that has not answered on its channel for 10 s shows that.
-- **Stopped.** Three exits in a row of the app's own process, each within 10 s of its start, stop
-  the recording, since a process that crashes as it starts crashes at every start. A start that
-  fails, such as a collector that is not there, is such an exit, with its reason. The window shows
-  "Recording stopped:" with the reason the process served last, or how it exited where it served
-  none, such as a kill, and a Retry, which starts it at once with three tries again. A refused
-  start shows the same notice with the refusal's reason, and its Retry asks the process that
-  serves it to start again. A pause's reason is never taken for the reason a process stopped.
-  Each reason the app keeps is cut to 512 bytes at a character.
-- **Paused.** While the process serves that it is paused, the window shows "Recording paused: the
-  disk is full", and the notice goes once the process serves that it records again.
-- **Quit.** The app's quit sends `SIGTERM` to its own process alone, which then ends any build
-  under way and starts none, so it seals its last file, waits up to 5 s for it, then sends the
-  group `SIGKILL`, so no process of it, a builder included, outlives the app. Every path out of the
-  quit kills and reaps, an error on the way included. A seal cut short is finished by the next
-  start's recovery, and a build cut short is built again then. The app finds an exit without
-  reaping the process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the
-  group's id names no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose
-  only member has exited and waits to be reaped, so the app reads both as no process left to
-  signal. A process another app started is that app's to end.
+  The process writes each pause and resume to its diagnostics as well. Past the first line, a line
+  of any other form changes nothing the app shows.
+- **What the app refuses.** A first line of another protocol, from a collector of another build, a
+  line past 512 bytes or not text, a failed read of the pipe, a reader thread that did not start,
+  and a failed `waitid` each make the app end the process and stop the recording at once with
+  that reason, since every try would be refused the same way. The app reads each line within the
+  bound and keeps at most 64 unread, so what it holds of the process has a bound.
+- **Why a pipe.** The state the app most needs to show, paused, comes exactly when the disk is
+  full, so the channel must need no disk: a file in the recording could not be written then. A
+  Unix socket in the recording needs no disk either, and outlives an app that restarts while the
+  process runs, but macOS bounds a socket's path at 104 bytes while the recording's path may run
+  to 1,024. In a test build the process ends with the app, so no app restarts while the process
+  lives: the app holds the write end of a pipe on the process's standard input and never writes
+  it, and the process, given `--until-input-ends`, stops itself with `SIGTERM` when its input
+  ends. The kernel closes the app's end whether the app quits, crashes or is killed, so no way
+  the app ends leaves the process recording. Once launchd starts the process instead, the app is
+  no longer its parent, and that step settles a channel that outlives the app, under the same rule
+  that it needs no disk.
+- **Starts and restarts.** The app starts the process at launch, in a process group of its own,
+  which every builder it starts joins. After an exit it starts it again 1 s later, the wait
+  doubling with each exit in a row up to 5 minutes. A run that lasts 5 minutes starts the waits
+  again at 1 s, since a process that recorded that long was not failing to start. While it waits,
+  the window counts the wait down. A started process that has said nothing past its protocol for
+  10 s shows that.
+- **Stopped.** Three exits in a row, each within 10 s of its start, stop the recording, since a
+  process that cannot start fails every start. A start that fails, such as a collector that is
+  not there, is such an exit, with its reason. The window shows "Recording stopped:" with the
+  reason the process wrote last, or how it exited where it wrote none, such as a kill, and a
+  Retry, which starts it at once with three tries again. A pause's reason is never taken for the
+  reason a process stopped. Each reason the app keeps is cut to 512 bytes at a character.
+- **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
+  full", and the notice goes once the process says it records again.
+- **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
+  way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
+  `SIGKILL`, so no process of it, a builder included, outlives the app. Every path out of the quit
+  kills and reaps, an error on the way included. A seal cut short is finished by the next start's
+  recovery, and a build cut short is built again then. The app finds an exit without reaping the
+  process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the group's id names
+  no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose only member has
+  exited and waits to be reaped, so the app reads both as no process left to signal.
 
 ## Sizes
 

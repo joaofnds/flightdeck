@@ -1,13 +1,11 @@
-//! What the collector's files mode serves on its recording's state channel for its whole life
-//! (docs/recording-format.md, How the app follows the recording process).
+//! What the collector's files mode tells the app that starts it, one line on its standard output
+//! at each change (docs/recording-format.md, What the process tells the app).
 
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    use std::os::unix::io::AsRawFd;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::Receiver;
@@ -15,9 +13,7 @@ mod tests {
 
     use std::os::unix::process::CommandExt;
 
-    use collector::files::channel::{
-        ChannelPaths, EXIT_SERVED_ELSEWHERE, PROTOCOL, RETRY, STARTING, channel_paths,
-    };
+    use collector::files::told::PROTOCOL;
     use model::programs::Program;
     use recording_files::lifecycle::{
         Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Outcome, Recording, Run, Sealer,
@@ -31,160 +27,117 @@ mod tests {
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
     #[test]
-    fn a_client_reads_that_the_process_records() {
-        // Goal: whoever follows the recording learns from the process itself that it records.
-        // Method: start a process on a new recording and follow its channel.
+    fn a_process_that_records_says_so_once() {
+        // Goal: the app learns from the process itself that the recording is under way.
+        // Method: record two seconds and read what the process wrote on its standard output.
         let scratch = Scratch::new("records");
-        let mut running = Running::start(&scratch.path.join("recording"));
 
-        let state = running.follow().state_past_starting();
+        let output = timed(&scratch.path.join("recording"), 2).output().unwrap();
 
-        assert_eq!(state.as_deref(), Some("recording"));
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nrecording\n")
+        );
     }
 
     #[test]
-    fn a_second_process_on_a_served_recording_exits_as_served_elsewhere() {
-        // Goal: a process started on a recording another process serves leaves it to that
-        // process, and says so by how it exits, so the app follows the one that serves.
-        // Method: start a second process on a recording a first one records into, then follow
-        // the first.
-        let scratch = Scratch::new("served");
+    fn a_second_process_on_a_held_recording_stops_with_the_lock_s_reason() {
+        // Goal: a process that cannot take the recording says why, so the app can show it.
+        // Method: start a process on a recording another process is recording into.
+        let scratch = Scratch::new("held");
         let recording = scratch.path.join("recording");
-        let mut first = Running::start(&recording);
-        assert_eq!(
-            first.follow().state_past_starting().as_deref(),
-            Some("recording")
-        );
+        let first = Running::start(&recording);
+        assert_eq!(first.line_past_greeting(), Some("recording".to_owned()));
 
-        let second = timed(&recording, 1).status().unwrap();
+        let output = timed(&recording, 1).output().unwrap();
 
-        assert_eq!(second.code(), Some(EXIT_SERVED_ELSEWHERE));
+        assert!(!output.status.success());
         assert_eq!(
-            first.follow().state_past_starting().as_deref(),
-            Some("recording")
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nstopped: another recording process holds the lock\n")
         );
     }
 
     #[test]
-    fn a_recording_others_may_open_is_served_as_refused() {
-        // Goal: a process refused its recording directory says why for as long as it lives,
-        // whoever follows it and whenever, rather than exit with the reason.
-        // Method: start a process on a recording directory of mode 755, and follow it twice.
+    fn a_recording_others_may_open_stops_the_process_with_the_refusal() {
+        // Goal: a process refused its recording directory says why, so the app can show it.
+        // Method: start a process on a recording directory of mode 755.
         let scratch = Scratch::new("refused");
         let recording = scratch.path.join("recording");
-        shared_directory(&recording);
-        let mut running = Running::start(&recording);
-        assert_eq!(
-            running.follow().state_past_starting().as_deref(),
-            Some("refused: the data directory is refused")
-        );
-
-        let later = running.follow().state_past_starting();
-
-        assert_eq!(
-            later.as_deref(),
-            Some("refused: the data directory is refused")
-        );
-    }
-
-    #[test]
-    fn a_retry_once_the_recording_is_private_records() {
-        // Goal: the app's Retry starts a refused recording again once the user has fixed it,
-        // with no new process.
-        // Method: refuse a recording of mode 755, make it 700, send a retry, and read on.
-        let scratch = Scratch::new("retry");
-        let recording = scratch.path.join("recording");
-        shared_directory(&recording);
-        let mut running = Running::start(&recording);
-        let client = running.follow();
-        assert_eq!(
-            client.state_past_starting().as_deref(),
-            Some("refused: the data directory is refused")
-        );
+        std::fs::DirBuilder::new()
+            .mode(0o755)
+            .create(&recording)
+            .unwrap();
         std::fs::set_permissions(
             &recording,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
 
-        client.retry();
+        let output = timed(&recording, 1).output().unwrap();
 
-        assert_eq!(client.state_past_starting().as_deref(), Some("recording"));
-    }
-
-    #[test]
-    fn a_recording_whose_lock_another_holds_is_served_as_refused() {
-        // Goal: a process meets a recording that a process it cannot see records into, such as
-        // one started on another path to it, and says why it does not record.
-        // Method: hold the recording's lock as a recording process does, then start a process.
-        let scratch = Scratch::new("held");
-        let recording = scratch.path.join("recording");
-        let _held = held(&recording);
-        let mut running = Running::start(&recording);
-
-        let state = running.follow().state_past_starting();
-
+        assert!(!output.status.success());
         assert_eq!(
-            state.as_deref(),
-            Some("refused: another recording process holds the lock")
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nstopped: the data directory is refused\n")
         );
     }
 
     #[test]
     fn a_full_disk_pauses_the_recording_and_room_a_minute_later_resumes_it() {
-        // Goal: whoever follows the recording learns from the process that a full disk paused
-        // it and that it resumed on its own once there was room.
-        // Method: record on a small disk image, fill the disk, then free it, and read the states
-        // the process serves at each change.
+        // Goal: the app learns from the process that a full disk paused the recording and that
+        // it resumed on its own once there was room.
+        // Method: record on a small disk image, fill the disk, then free it, and read the lines
+        // the process wrote at each change.
         let disk = Disk::attached("pause", "8m");
-        let mut running = Running::start(&disk.mount.join("recording"));
-        let client = running.follow();
-        assert_eq!(client.state_past_starting().as_deref(), Some("recording"));
+        let running = Running::start(&disk.mount.join("recording"));
+        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
         let filler = disk.mount.join("filler");
         fill(&filler);
 
-        let paused = client.state(Duration::from_secs(30));
+        let paused = running.line(Duration::from_secs(30));
         std::fs::remove_file(&filler).unwrap();
-        let resumed = client.state(Duration::from_secs(150));
+        let resumed = running.line(Duration::from_secs(150));
 
         assert_eq!(paused.as_deref(), Some("paused: the disk is full"));
         assert_eq!(resumed.as_deref(), Some("recording"));
     }
 
     #[test]
-    fn a_full_disk_at_start_is_served_as_refused() {
-        // Goal: a process that cannot make its recording for want of space says why.
+    fn a_full_disk_at_start_stops_the_process_with_its_reason() {
+        // Goal: a process that cannot make its recording for want of space says why, so the app
+        // can show it.
         // Method: fill a small disk image, then start a process on a new recording there.
         let disk = Disk::attached("start", "2m");
         fill(&disk.mount.join("filler"));
-        let mut running = Running::start(&disk.mount.join("recording"));
 
-        let state = running.follow().state_past_starting();
+        let output = timed(&disk.mount.join("recording"), 3).output().unwrap();
 
-        assert_eq!(state.as_deref(), Some("refused: the disk is full"));
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nstopped: the disk is full\n")
+        );
     }
 
     #[test]
-    fn a_process_whose_input_ends_stops_seals_its_last_file_and_removes_its_socket() {
+    fn a_process_whose_input_ends_stops_and_seals_its_last_file() {
         // Goal: the recording process ends with the app that started it however the app ends,
         // since the app holds the process's input open and the kernel closes it when the app
-        // goes, and it seals its last file and leaves no socket as it stops.
+        // goes, and the process seals its last file as it stops.
         // Method: start a process told to stop when its piped input ends, wait for it to record,
         // close the input, and wait for the process to exit.
         let scratch = Scratch::new("input");
         let recording = scratch.path.join("recording");
         let mut running = Running::start_held(&recording);
-        assert_eq!(
-            running.follow().state_past_starting().as_deref(),
-            Some("recording")
-        );
+        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
 
         drop(running.input.take());
         let status = running.exit_within(Duration::from_secs(10));
 
         assert!(status.is_some_and(|status| status.success()), "{status:?}");
         assert_eq!(entries_in(&recording.join("open")), 0);
-        assert!(!running.channel.socket.exists());
     }
 
     #[test]
@@ -205,7 +158,7 @@ mod tests {
             .arg(&recording)
             .arg("--until-input-ends")
             .stdin(Stdio::piped());
-        let mut running = Running::started(&mut command, &recording);
+        let mut running = Running::started(&mut command);
         let group = running.child.id();
         assert!(builder_runs_in(group), "no builder started");
 
@@ -328,50 +281,18 @@ mod tests {
         command
     }
 
-    /// A recording directory at `path` that other users may open.
-    fn shared_directory(path: &Path) {
-        std::fs::DirBuilder::new().mode(0o755).create(path).unwrap();
-        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-    }
-
-    /// The lock of a new recording at `path`, held as a recording process holds it while the
-    /// file lives.
-    fn held(path: &Path) -> std::fs::File {
-        const LOCK_EX: i32 = 2;
-        const LOCK_NB: i32 = 4;
-        unsafe extern "C" {
-            fn flock(descriptor: i32, operation: i32) -> i32;
-        }
-        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path.join("lock"))
-            .unwrap();
-        // SAFETY: `flock` takes the descriptor of the file just opened, which lives through it.
-        assert_eq!(unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) }, 0);
-        lock
-    }
-
-    /// A collector started by a test on a recording, killed and waited for when the test ends,
-    /// whether it passed or not, so none outlives its test, and its channel's files removed.
+    /// A collector started by a test with its standard output read line by line, killed and
+    /// waited for when the test ends, whether it passed or not, so none outlives its test.
     struct Running {
         child: Child,
+        lines: Receiver<String>,
         /// The input the process stops at the end of, where it was started so.
         input: Option<ChildStdin>,
-        channel: ChannelPaths,
     }
 
     impl Running {
         fn start(recording: &Path) -> Self {
-            Self::started(
-                Command::new(COLLECTOR).arg("--files").arg(recording),
-                recording,
-            )
+            Self::started(Command::new(COLLECTOR).arg("--files").arg(recording))
         }
 
         /// A process that stops when its input, which the test holds, ends.
@@ -382,52 +303,30 @@ mod tests {
                 .arg(recording)
                 .arg("--until-input-ends")
                 .stdin(Stdio::piped());
-            Self::started(&mut command, recording)
+            Self::started(&mut command)
         }
 
-        fn started(command: &mut Command, recording: &Path) -> Self {
-            let channel = channel_paths(recording).unwrap();
-            let mut child = command.process_group(0).spawn().unwrap();
+        fn started(command: &mut Command) -> Self {
+            let mut child = command
+                .process_group(0)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
             let input = child.stdin.take();
-            Self {
-                child,
-                input,
-                channel,
-            }
-        }
-
-        /// A client of the process's channel, connected once the process serves it, within
-        /// thirty seconds, which reads the protocol first.
-        fn follow(&mut self) -> Client {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            let stream = loop {
-                match UnixStream::connect(&self.channel.socket) {
-                    Ok(stream) => break stream,
-                    Err(error) => {
-                        assert!(Instant::now() < deadline, "no channel to follow: {error}");
-                        assert_eq!(self.child.try_wait().unwrap(), None, "the process exited");
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-            };
-            let reader = stream.try_clone().unwrap();
+            let stdout = child.stdout.take().unwrap();
             let (sender, lines) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                for line in BufReader::new(reader).lines() {
-                    let Ok(line) = line else {
-                        return;
-                    };
-                    if sender.send(line).is_err() {
+                for line in BufReader::new(stdout).lines() {
+                    if sender.send(line.unwrap()).is_err() {
                         return;
                     }
                 }
             });
-            let client = Client { stream, lines };
-            assert_eq!(
-                client.state(Duration::from_secs(30)).as_deref(),
-                Some(PROTOCOL)
-            );
-            client
+            Self {
+                child,
+                lines,
+                input,
+            }
         }
 
         /// How the process exited, where it did within `limit`.
@@ -441,6 +340,21 @@ mod tests {
             }
             None
         }
+
+        /// The next line the process writes within `limit`, or `None` where none came, since the
+        /// process wrote none or ended.
+        fn line(&self, limit: Duration) -> Option<String> {
+            self.lines.recv_timeout(limit).ok()
+        }
+
+        /// The line the process writes after the line naming its protocol, which it checks.
+        fn line_past_greeting(&self) -> Option<String> {
+            assert_eq!(
+                self.line(Duration::from_secs(30)).as_deref(),
+                Some(PROTOCOL)
+            );
+            self.line(Duration::from_secs(30))
+        }
     }
 
     impl Drop for Running {
@@ -452,42 +366,6 @@ mod tests {
             // reaped, so its id names no other group.
             unsafe { killpg(group, SIGKILL) };
             self.child.wait().unwrap();
-            for path in [&self.channel.socket, &self.channel.lock] {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => eprintln!("{} stayed: {error}", path.display()),
-                }
-            }
-        }
-    }
-
-    /// A test's connection to a process's channel, whose lines a thread of its own reads.
-    struct Client {
-        stream: UnixStream,
-        lines: Receiver<String>,
-    }
-
-    impl Client {
-        /// The next line the process serves within `limit`, or `None` where none came, since
-        /// the state did not change or the process ended.
-        fn state(&self, limit: Duration) -> Option<String> {
-            self.lines.recv_timeout(limit).ok()
-        }
-
-        /// The next state past the start, within thirty seconds.
-        fn state_past_starting(&self) -> Option<String> {
-            let state = self.state(Duration::from_secs(30));
-            if state.as_deref() == Some(STARTING) {
-                return self.state(Duration::from_secs(30));
-            }
-            state
-        }
-
-        fn retry(&self) {
-            (&self.stream)
-                .write_all(format!("{RETRY}\n").as_bytes())
-                .unwrap();
         }
     }
 

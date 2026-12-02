@@ -1,10 +1,9 @@
 //! The collector's files mode, in test builds only:
 //! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording at
-//! `PATH` as docs/recording-format.md lays it out, with no ring, no recorder and no persister,
-//! and serves its state on the recording's channel (`collector::files::channel`) for its whole
-//! life. The acquisition thread appends each tick's second to the open file, a seal thread
-//! passes once a minute, and a channel thread serves the state. Only a test build's app passes
-//! `--files`, and a release build has no such flag, until the switch.
+//! `PATH` as docs/recording-format.md lays it out, with no ring, no recorder and no persister.
+//! The acquisition thread appends each tick's second to the open file, and a seal thread passes
+//! once a minute. Only a test build's app passes `--files`, and a release build has no such
+//! flag, until the switch.
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -17,11 +16,7 @@ use collector::clock::{self, Timebase};
 use collector::collector::Collector;
 use collector::cost::Meter;
 use collector::diagnostics;
-use collector::files::channel::{
-    EXIT_SERVED_ELSEWHERE, EXIT_UNSERVED, PAUSED, RECORDING, REFUSED, STARTING, STOPPED,
-    channel_paths,
-};
-use collector::files::{FilesDictionary, SecondFill, facts_encode_of};
+use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::publication::Publication;
 use collector::ring::{ObservationTimes, ProgramReference};
 use collector::schedule::Schedule;
@@ -33,11 +28,9 @@ use recording_files::lifecycle::{
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
-use serve::{Bind, Served, Server};
 
 use crate::stop;
 
-mod serve;
 #[cfg(test)]
 mod tests;
 
@@ -45,102 +38,12 @@ const TICK_PERIOD_NS: u64 = 1_000_000_000;
 /// How often the seal thread passes, and how often it looks whether the run has stopped.
 const PASS_PERIOD: Duration = Duration::from_secs(60);
 const STOP_LOOK: Duration = Duration::from_millis(200);
-/// How often the channel thread serves the state, and how often a refused start looks for a
-/// retry or a stop.
-const CHANNEL_STEP: Duration = Duration::from_millis(100);
-
-/// Serves the state of the recording `options` names on its channel for the process's life, and
-/// records into it, giving the process's exit status: 0 for a run that ended as it was asked, 1
-/// for one that failed, and the channel's own where another process serves the recording or no
-/// process can. The channel is bound before the recording is touched, so whatever happens to the
-/// recording is served.
-pub fn serve(options: &FilesOptions) -> i32 {
-    let path = match std::path::absolute(&options.path) {
-        Ok(path) => path,
-        Err(error) => {
-            diagnostics::error(format_args!("collector: the recording's path: {error}"));
-            return EXIT_UNSERVED;
-        }
-    };
-    let state = Arc::new(Served::new());
-    let bound = channel_paths(&path).and_then(|paths| Server::bind(&paths, Arc::clone(&state)));
-    let server = match bound {
-        Ok(Bind::Bound(server)) => server,
-        Ok(Bind::Held) => {
-            diagnostics::error(format_args!(
-                "collector: another recording process serves the recording at {}",
-                path.display()
-            ));
-            return EXIT_SERVED_ELSEWHERE;
-        }
-        Err(error) => {
-            diagnostics::error(format_args!(
-                "collector: the recording's state cannot be served: {error}"
-            ));
-            return EXIT_UNSERVED;
-        }
-    };
-    let ending = Arc::new(AtomicBool::new(false));
-    let channel_thread = {
-        let ending = Arc::clone(&ending);
-        let state = Arc::clone(&state);
-        std::thread::Builder::new()
-            .name("channel".to_owned())
-            .spawn(move || channel_loop(server, &state, &ending))
-    };
-    let channel_thread = match channel_thread {
-        Ok(thread) => thread,
-        Err(error) => {
-            diagnostics::error(format_args!(
-                "collector: the recording's state channel did not start: {error}"
-            ));
-            return EXIT_UNSERVED;
-        }
-    };
-    let options = FilesOptions {
-        path,
-        seconds: options.seconds,
-        until_input_ends: options.until_input_ends,
-    };
-    let status = match run(&options, &state) {
-        Ok(()) => {
-            state.publish(&[STOPPED, "the recording process ended as it was asked"]);
-            0
-        }
-        Err(error) => {
-            diagnostics::error(format_args!("collector: {error}"));
-            state.publish(&[STOPPED, &reason_of(&error)]);
-            1
-        }
-    };
-    ending.store(true, Ordering::Release);
-    if channel_thread.join().is_err() {
-        diagnostics::error(format_args!("collector: the channel thread panicked"));
-    }
-    status
-}
-
-/// Serves the state at the channel's pace until `ending`, then once more, so a client reads the
-/// last state before the server removes its socket and lets every client go. The thread is
-/// the channel's for the process's life, and `state` says when it ends, by a return or a panic.
-fn channel_loop(mut server: Box<Server>, state: &Served, ending: &AtomicBool) {
-    let _serving = state.serving();
-    for _step in 0..u64::MAX {
-        let last = ending.load(Ordering::Acquire);
-        server.step();
-        if last {
-            return;
-        }
-        std::thread::sleep(CHANNEL_STEP);
-    }
-    unreachable!("the channel thread ran past its step bound");
-}
 
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
-/// where it asks, the standard input ends. A start the recording refuses is served with its
-/// reason until a client asks for a retry, since a process started again would meet the same
-/// refusal, and then the run starts again, as a new process would.
-fn run(options: &FilesOptions, state: &Served) -> io::Result<()> {
+/// where it asks, the standard input ends.
+pub fn run(options: &FilesOptions) -> io::Result<()> {
+    let path = options.path.as_path();
+    let seconds = options.seconds;
     let _stop = stop::Stop::install()?;
     if options.until_input_ends {
         std::thread::Builder::new()
@@ -148,53 +51,17 @@ fn run(options: &FilesOptions, state: &Served) -> io::Result<()> {
             .spawn(input_watch)?;
     }
     let timebase = Timebase::read()?;
+    let recording = match Recording::open(path) {
+        Ok(recording) => recording,
+        Err(StartRefusal::Io(error)) => return Err(error),
+        // The message is allocated as the run ends, which the memory rule allows.
+        Err(refusal) => return Err(io::Error::other(refusal.to_string())),
+    };
     let mut collector = Collector::new(timebase, Duration::ZERO)?;
     let mut meter = Meter::default();
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
     let facts_length = facts_encode_of(&collector, &mut facts);
-    for _start in 0..u64::MAX {
-        state.publish(&[STARTING]);
-        match run_start(&options.path, timebase, &facts[..facts_length]) {
-            Ok(started) => {
-                return record(
-                    started,
-                    &mut collector,
-                    meter,
-                    timebase,
-                    options.seconds,
-                    state,
-                );
-            }
-            Err(refusal) => {
-                let reason = refusal_reason(&refusal);
-                diagnostics::error(format_args!(
-                    "collector: the recording refused its start: {reason}"
-                ));
-                // A retry asked for before this refusal was served answers another.
-                state.retry_take();
-                state.publish(&[REFUSED, &reason]);
-                if !run_retry_wait(state)? {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    unreachable!("the files mode started past its start bound");
-}
-
-/// What a start opens and keeps for the run: the recording, whose lock it holds, its sealer and
-/// its appender.
-struct Started {
-    recording: Recording,
-    sealer: Sealer<ChildBuild>,
-    appender: Appender,
-}
-
-/// Opens the recording at `path`, recovers it, and opens the run's first file, or gives the
-/// reason the recording refused, which the process serves.
-fn run_start(path: &Path, timebase: Timebase, facts: &[u8]) -> Result<Started, StartRefusal> {
-    let recording = Recording::open(path)?;
     let now = reading(timebase)?;
     let run = Run {
         identity: run_identity()?,
@@ -202,56 +69,18 @@ fn run_start(path: &Path, timebase: Timebase, facts: &[u8]) -> Result<Started, S
         shared: Shared::new(),
     };
     let builder = run_builder(path)?;
-    let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
-        .map_err(start_error)?;
+    let mut sealer = match Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps) {
+        Ok(sealer) => sealer,
+        Err(failure) => return Err(start_error(failure)),
+    };
     sealer.notices(run_notice);
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
-        facts,
+        facts: &facts[..facts_length],
     };
-    let appender = Appender::new(&recording, run, &start)?;
-    Ok(Started {
-        recording,
-        sealer,
-        appender,
-    })
-}
-
-/// Waits for a client's retry, giving `true`, or for a stop, giving `false`, at the channel's
-/// pace. A channel that ended can bring no retry, so the run fails.
-fn run_retry_wait(state: &Served) -> io::Result<bool> {
-    for _look in 0..u64::MAX {
-        if stop::Stop::requested() {
-            return Ok(false);
-        }
-        if state.retry_take() {
-            return Ok(true);
-        }
-        if !state.is_served() {
-            return Err(io::Error::other("the state channel ended"));
-        }
-        std::thread::sleep(CHANNEL_STEP);
-    }
-    unreachable!("a refused start waited past its look bound");
-}
-
-/// Appends a second each tick of the run `started` opened until `seconds` ticks or a stop, while
-/// the seal thread passes once a minute, and then seals the run's last file.
-fn record(
-    started: Started,
-    collector: &mut Collector,
-    meter: Meter,
-    timebase: Timebase,
-    seconds: Option<u64>,
-    state: &Served,
-) -> io::Result<()> {
-    let Started {
-        recording,
-        mut sealer,
-        mut appender,
-    } = started;
+    let mut appender = Appender::new(&recording, run, &start)?;
     let mut acquisition = Acquisition {
-        fill: SecondFill::new(collector),
+        fill: SecondFill::new(&collector),
         dictionary: FilesDictionary::new(),
         publication: Publication::whole(),
         second: Second::new(),
@@ -269,27 +98,14 @@ fn record(
                 seal_loop(&mut sealer, timebase, &stopping)
             })?
     };
-    let threads = Threads {
-        sealing: &sealing,
-        state,
-    };
-    let recorded = acquisition.record(collector, &mut appender, timebase, seconds, &threads);
+    let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
     appender.close();
     stopping.store(true, Ordering::Release);
     let passes = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
-    // The recording's lock is held until its last file is sealed.
-    drop(recording);
     // A seal thread that ended ends the acquisition too, so its reason comes first.
     passes.and(recorded)
-}
-
-/// The threads the acquisition records beside, which it stops without, since the recording
-/// would go on with no seal behind it or with nothing to tell of it.
-struct Threads<'run> {
-    sealing: &'run AtomicBool,
-    state: &'run Served,
 }
 
 /// Clears the flag it holds when the seal thread ends, by a return or a panic, so the
@@ -376,19 +192,18 @@ struct Acquisition {
 
 impl Acquisition {
     /// Reads and appends a second each tick until `seconds` ticks, a stop, or the end of the
-    /// seal thread or of the channel, which `threads` says, publishing each change of the
-    /// recording's state.
+    /// seal thread, which `sealing` says.
     fn record(
         &mut self,
         collector: &mut Collector,
         appender: &mut Appender,
         timebase: Timebase,
         seconds: Option<u64>,
-        threads: &Threads,
+        sealing: &AtomicBool,
     ) -> io::Result<()> {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
-        let mut appending_last = None;
+        let mut told_last = None;
         let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
             let Some(times) = self.record_read(collector, timebase, schedule.deadline(tick))?
@@ -406,12 +221,9 @@ impl Acquisition {
                 self.dictionary.reclaim(&self.second);
                 wall_minute_last = Some(wall_minute);
             }
-            appending_last = record_outcome_report(tick, outcome, appending_last, threads.state);
-            if !threads.sealing.load(Ordering::Acquire) {
+            told_last = record_outcome_report(tick, outcome, told_last);
+            if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
-            }
-            if !threads.state.is_served() {
-                return Err(io::Error::other("the state channel ended"));
             }
             if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
                 return Ok(());
@@ -451,52 +263,40 @@ impl Acquisition {
     }
 }
 
-/// Reports a gap, and publishes the recording's state where `outcome` changes it from
-/// `appending_last`, giving the state now. The change goes to the diagnostics too, so the log
-/// keeps it whoever follows the channel.
-fn record_outcome_report(
-    tick: u64,
-    outcome: Outcome,
-    appending_last: Option<Appending>,
-    state: &Served,
-) -> Option<Appending> {
-    let appending = match outcome {
-        Outcome::Written => Appending::Recording,
-        Outcome::Paused => Appending::Paused,
+/// Reports a gap, and tells the app the recording's state where `outcome` changes it from the
+/// state it was last told, `told_last`, giving the state it has been told now. The change goes to
+/// the diagnostics too, so the log keeps it whatever the app does with the line.
+fn record_outcome_report(tick: u64, outcome: Outcome, told_last: Option<Told>) -> Option<Told> {
+    let told = match outcome {
+        Outcome::Written => Told::Recording,
+        Outcome::Paused => Told::Paused,
         Outcome::Gap { error, cleanup } => {
             diagnostics::error(format_args!(
                 "collector: tick {tick} is a gap, its write failed with {error:?}, and taking \
                  its file back to its last whole second failed with {cleanup:?}"
             ));
-            return appending_last;
+            return told_last;
         }
     };
-    if appending_last == Some(appending) {
-        return appending_last;
+    if told_last == Some(told) {
+        return told_last;
     }
-    match appending {
-        Appending::Recording => {
+    match told {
+        Told::Recording => {
             diagnostics::error(format_args!("collector: tick {tick} records"));
-            state.publish(&[RECORDING]);
+            tell(&[told::RECORDING]);
         }
-        Appending::Paused => {
+        Told::Paused => {
             diagnostics::error(format_args!(
                 "collector: tick {tick} paused the recording, the disk is full"
             ));
-            state.publish(&[PAUSED, "the disk is full"]);
+            tell(&[told::PAUSED, "the disk is full"]);
         }
     }
-    Some(appending)
+    Some(told)
 }
 
-/// Whether the acquisition's last append was written or paused.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Appending {
-    Recording,
-    Paused,
-}
-
-/// The error of a start whose recovery failed with `failure`, keeping the kind of a failed
+/// The error that ends a run whose start failed with `failure`, keeping the kind of a failed
 /// step, so a full disk at start reads as one.
 pub fn start_error(failure: Failure) -> io::Error {
     match failure {
@@ -505,24 +305,83 @@ pub fn start_error(failure: Failure) -> io::Error {
     }
 }
 
-/// Why the recording refused a start, as the process serves it.
-fn refusal_reason(refusal: &StartRefusal) -> String {
-    match refusal {
-        StartRefusal::Io(error) => reason_of(error),
-        StartRefusal::DirectoryRefused | StartRefusal::LockHeld => refusal.to_string(),
-    }
-}
-
-/// The reason `error` gives as the process serves it, a full disk in those words. Its message is
-/// allocated as a start is refused or the run ends, which the memory rule allows.
-fn reason_of(error: &io::Error) -> String {
+/// The line, without its newline, that tells the app why the run ended with `error`, the last
+/// the process writes. Its message is allocated as the run ends, which the memory rule allows.
+pub fn stopped_line(error: &io::Error) -> String {
     if matches!(
         error.kind(),
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
     ) {
-        return "the disk is full".to_owned();
+        return stopped_text("the disk is full");
     }
-    error.to_string()
+    stopped_text(&error.to_string())
+}
+
+/// The line, without its newline, that tells the app the process stops for `reason`, cut so the
+/// line with its newline fits one write to a pipe.
+pub fn stopped_text(reason: &str) -> String {
+    let line = format!("{}{}", told::STOPPED, reason.replace('\n', " "));
+    collector::text_cut(&line, told::LINE_BYTES_MAX - 1).to_owned()
+}
+
+/// What the app was last told of the recording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Recording,
+    Paused,
+}
+
+/// Makes writes to the standard output give up rather than wait where it is a pipe, which the
+/// app that started the process reads, so an app that stops reading never stops a tick. A
+/// terminal's descriptor is left as it is, since the shell shares it.
+pub fn told_output_prepare() -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    // <sys/fcntl.h> of the macOS 27.2 SDK.
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const O_NONBLOCK: i32 = 0x0004;
+    unsafe extern "C" {
+        fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+    }
+    // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
+    // closes it.
+    let output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+    if !output.metadata()?.file_type().is_fifo() {
+        return Ok(());
+    }
+    // SAFETY: `fcntl` reads and sets the status flags of descriptor 1, which is open.
+    let flags = unsafe { fcntl(1, F_GETFL) };
+    if flags < 0 || unsafe { fcntl(1, F_SETFL, flags | O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Writes the line made of `parts` and a newline to the standard output, where the app that
+/// started the process reads what it is doing. The line is laid out on the stack and written
+/// at once, so it arrives whole and writing it allocates nothing, unlike `std::io::stdout`, whose
+/// buffer is made at its first use. A line the pipe has no room for, since the app is not
+/// reading, is dropped and reported, and the recording goes on, since an app that stopped
+/// reading is no reason to stop recording.
+pub fn tell(parts: &[&str]) {
+    let mut line = [0_u8; told::LINE_BYTES_MAX];
+    let mut length = 0;
+    for part in parts {
+        assert!(!part.contains('\n'));
+        let end = length + part.len();
+        assert!(end < told::LINE_BYTES_MAX);
+        line[length..end].copy_from_slice(part.as_bytes());
+        length = end;
+    }
+    line[length] = b'\n';
+    // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
+    // closes it.
+    let mut output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+    if let Err(error) = io::Write::write_all(&mut *output, &line[..=length]) {
+        diagnostics::error(format_args!(
+            "collector: telling the app failed with {error}"
+        ));
+    }
 }
 
 /// The entry a program reference names in the run's own dictionary, the only dictionary the
