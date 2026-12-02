@@ -42,6 +42,17 @@ fn a_program_outside_a_bundle_finds_its_helper_beside_it() {
 }
 
 #[test]
+fn a_program_in_a_macos_directory_outside_a_bundle_finds_its_helper_beside_it() {
+    // Goal: only a bundle's Contents/MacOS counts as a bundle, as the bundle's own check says.
+    // Method: look up a helper for an executable in a MacOS directory with no Contents above it.
+    let executable = Path::new("/checkout/MacOS/flightdeck");
+
+    let helper = helper_of(executable, "collector").unwrap();
+
+    assert_eq!(helper, Path::new("/checkout/MacOS/collector"));
+}
+
+#[test]
 fn a_program_with_no_directory_is_refused() {
     // Goal: a lookup never makes up a place for a helper.
     // Method: look up a helper for an executable path with no parent.

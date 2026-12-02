@@ -197,9 +197,9 @@ fn run_burst_arguments(options: &Options) -> [String; 5] {
     .map(|number| number.to_string())
 }
 
-/// Finds the `followprobe` built beside this program, in the same target directory.
+/// Finds the `followprobe` built beside this program, as every program finds its helpers.
 fn run_followprobe_path() -> io::Result<PathBuf> {
-    let path = std::env::current_exe()?.with_file_name("followprobe");
+    let path = collector::helpers::helper("followprobe")?;
 
     match fs::exists(&path) {
         Ok(true) => Ok(path),

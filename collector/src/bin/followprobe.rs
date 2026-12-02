@@ -390,7 +390,7 @@ fn start_generator(probe: &Probe, pid_file: &Path) -> io::Result<Child> {
     let per_generator = probe.per_second / probe.generators;
     assert!(per_generator > 0);
 
-    let forkrate = std::env::current_exe()?.with_file_name("forkrate");
+    let forkrate = collector::helpers::helper("forkrate")?;
     Command::new(forkrate)
         .arg(per_generator.to_string())
         .arg(probe.seconds.to_string())

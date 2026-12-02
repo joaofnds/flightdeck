@@ -19,15 +19,12 @@ impl Fixture {
         std::fs::create_dir(&root).unwrap();
         let inputs = Inputs {
             executable: root.join("flightdeck"),
-            collector: root.join("collector"),
-            persister: root.join("persister"),
-            recorder: root.join("recorder"),
             output: root.join("Flightdeck.app"),
         };
         write_executable(&inputs.executable, b"app");
-        write_executable(&inputs.collector, b"collector");
-        write_executable(&inputs.persister, b"persister");
-        write_executable(&inputs.recorder, b"recorder");
+        write_executable(&root.join("collector"), b"collector");
+        write_executable(&root.join("persister"), b"persister");
+        write_executable(&root.join("recorder"), b"recorder");
         Self { root, inputs }
     }
 }
@@ -90,7 +87,7 @@ fn missing_collector_leaves_the_output_untouched() {
     // Goal: a missing helper cannot publish a bundle that fails after distribution.
     // Method: remove its isolated source before assembling and check the output boundary.
     let fixture = Fixture::new();
-    std::fs::remove_file(&fixture.inputs.collector).unwrap();
+    std::fs::remove_file(fixture.root.join("collector")).unwrap();
 
     let result = create_from(&fixture.inputs);
 
@@ -106,7 +103,7 @@ fn missing_persister_preserves_an_existing_bundle() {
     std::fs::create_dir(&fixture.inputs.output).unwrap();
     let previous = fixture.inputs.output.join("previous");
     std::fs::write(&previous, b"accepted bundle").unwrap();
-    std::fs::remove_file(&fixture.inputs.persister).unwrap();
+    std::fs::remove_file(fixture.root.join("persister")).unwrap();
 
     let result = create_from(&fixture.inputs);
 
@@ -121,7 +118,7 @@ fn nonexecutable_collector_cannot_be_packaged() {
     // Method: remove every execution bit and inspect the output after preflight refusal.
     let fixture = Fixture::new();
     std::fs::set_permissions(
-        &fixture.inputs.collector,
+        fixture.root.join("collector"),
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();

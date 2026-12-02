@@ -228,17 +228,15 @@ fn artwork_load() -> Result<Artwork, String> {
 fn artwork_path(name: &str) -> PathBuf {
     match std::env::current_exe() {
         Ok(executable) => {
-            if let Some(parent) = executable.parent() {
-                if parent.file_name().is_some_and(|name| name == "MacOS") {
-                    let bundled = parent.join("../Resources").join(name);
-                    if bundled.is_file() {
-                        return bundled;
-                    }
-                    eprintln!(
-                        "Schematic bundle resource unavailable: {}",
-                        bundled.display()
-                    );
+            if let Some(contents) = collector::helpers::bundle_contents(&executable) {
+                let bundled = contents.join("Resources").join(name);
+                if bundled.is_file() {
+                    return bundled;
                 }
+                eprintln!(
+                    "Schematic bundle resource unavailable: {}",
+                    bundled.display()
+                );
             }
         }
         Err(error) => eprintln!("Locating schematic executable: {error}"),

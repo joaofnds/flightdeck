@@ -2,7 +2,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use collector::helpers::{BUNDLE_HELPERS, helper_of};
+use collector::helpers::{bundle_contents, helper_of};
 
 pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
@@ -10,7 +10,7 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
 
     if arguments == ["--bundle", "--check"] {
         validate_bundle(&executable)?;
-        println!("Validated packaged Flightdeck and both recording helpers");
+        println!("Validated packaged Flightdeck and its helpers");
         return Ok(());
     }
 
@@ -24,14 +24,7 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .ok_or("Profile has no directory")?
         .join("Flightdeck.app");
-    // The build puts the helpers of one profile beside the app, where the app finds them.
-    let inputs = Inputs {
-        collector: helper_of(&executable, "collector")?,
-        persister: helper_of(&executable, "persister")?,
-        recorder: helper_of(&executable, "recorder")?,
-        executable,
-        output,
-    };
+    let inputs = Inputs { executable, output };
 
     create_from(&inputs)?;
     println!("{}", inputs.output.display());
@@ -39,13 +32,15 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The app's executable, beside which the build put the helpers of its profile, and the bundle
+/// to make of them.
 struct Inputs {
     executable: PathBuf,
-    collector: PathBuf,
-    persister: PathBuf,
-    recorder: PathBuf,
     output: PathBuf,
 }
+
+/// The programs the packaged app starts, which the bundle carries in `Contents/Helpers`.
+const HELPERS: [&str; 3] = ["collector", "persister", "recorder"];
 
 const RESOURCES: [(&str, &[u8]); 3] = [
     ("Info.plist", include_bytes!("../Info.plist")),
@@ -62,23 +57,24 @@ const RESOURCES: [(&str, &[u8]); 3] = [
 fn create_from(inputs: &Inputs) -> io::Result<()> {
     validate_name(&inputs.executable)?;
     validate_executable(&inputs.executable)?;
-    validate_executable(&inputs.collector)?;
-    validate_executable(&inputs.persister)?;
-    validate_executable(&inputs.recorder)?;
+    for name in HELPERS {
+        validate_executable(&helper_of(&inputs.executable, name)?)?;
+    }
 
     let contents = inputs.output.join("Contents");
+    let packaged = contents.join("MacOS/flightdeck");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
-    let helpers = contents.join(BUNDLE_HELPERS);
-    std::fs::create_dir_all(&helpers)?;
-    create_from_executable(&inputs.executable, &contents.join("MacOS/flightdeck"))?;
-    create_from_executable(&inputs.collector, &helpers.join("collector"))?;
-    create_from_executable(&inputs.persister, &helpers.join("persister"))?;
-    create_from_executable(&inputs.recorder, &helpers.join("recorder"))?;
+    create_from_executable(&inputs.executable, &packaged)?;
+    for name in HELPERS {
+        let helper = helper_of(&packaged, name)?;
+        std::fs::create_dir_all(helper.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        create_from_executable(&helper_of(&inputs.executable, name)?, &helper)?;
+    }
     for (name, bytes) in RESOURCES {
         std::fs::write(contents.join(name), bytes)?;
     }
-    validate_bundle(&contents.join("MacOS/flightdeck"))
+    validate_bundle(&packaged)
 }
 
 /// Copies an executable beside its place and renames it over the old one. macOS kills a
@@ -94,26 +90,17 @@ fn create_from_executable(source: &Path, target: &Path) -> io::Result<()> {
 fn validate_bundle(executable: &Path) -> io::Result<()> {
     validate_name(executable)?;
     validate_executable(executable)?;
-    let directory = executable.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if directory.file_name() != Some(std::ffi::OsStr::new("MacOS")) {
+    let Some(contents) = bundle_contents(executable) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Bundle validation must run from Contents/MacOS/flightdeck",
         ));
-    }
-
-    let contents = directory.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if contents.file_name() != Some(std::ffi::OsStr::new("Contents")) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Missing bundle Contents",
-        ));
-    }
+    };
 
     // The helpers are checked where the packaged app looks for them.
-    validate_executable(&helper_of(executable, "collector")?)?;
-    validate_executable(&helper_of(executable, "persister")?)?;
-    validate_executable(&helper_of(executable, "recorder")?)?;
+    for name in HELPERS {
+        validate_executable(&helper_of(executable, name)?)?;
+    }
 
     for (name, expected) in RESOURCES {
         let path = contents.join(name);
