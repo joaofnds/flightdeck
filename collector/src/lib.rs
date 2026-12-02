@@ -6,6 +6,7 @@ pub mod collector;
 pub mod cost;
 pub mod diagnostics;
 pub mod disks;
+pub mod files;
 pub mod gpu_memory;
 mod identity_report;
 pub mod interfaces;

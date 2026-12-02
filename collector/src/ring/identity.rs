@@ -45,6 +45,34 @@ pub struct ProgramReference {
     number: u64,
 }
 
+/// The owner a reference into a recording files' dictionary carries, which no ring handle takes,
+/// since a handle's owner is never all ones.
+const FILES_OWNER: u64 = u64::MAX;
+
+impl ProgramReference {
+    /// The reference of entry `number` of a dictionary the recording's files own.
+    #[must_use]
+    pub fn files_entry(number: u32) -> Self {
+        Self {
+            generation: 0,
+            identity: [0; 6],
+            owner: FILES_OWNER,
+            number: u64::from(number),
+        }
+    }
+
+    /// The entry of a dictionary the recording's files own that this reference names, none for
+    /// a reference into a ring.
+    #[must_use]
+    pub fn files_number(&self) -> Option<u32> {
+        if self.owner == FILES_OWNER && self.generation == 0 {
+            u32::try_from(self.number).ok()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityObservation {
     pub pid: i32,

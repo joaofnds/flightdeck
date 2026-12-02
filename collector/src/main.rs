@@ -1,3 +1,5 @@
+#[cfg(debug_assertions)]
+mod files_run;
 mod owner;
 mod stop;
 
@@ -56,6 +58,28 @@ unsafe extern "C" {
 }
 
 fn main() {
+    // A test build records into the recording's files when asked to; a release build has no
+    // such mode until the switch.
+    #[cfg(debug_assertions)]
+    if let Ok(arguments) = collector::arguments("collector")
+        && let Some(files) = files_run::options(&arguments)
+    {
+        diagnostics::install(Role::Collector);
+        let status = match files {
+            Err(usage) => {
+                diagnostics::error(format_args!("{usage}"));
+                2
+            }
+            Ok((path, seconds)) => match files_run::run(&path, seconds) {
+                Ok(()) => 0,
+                Err(error) => {
+                    diagnostics::error(format_args!("collector: {error}"));
+                    1
+                }
+            },
+        };
+        diagnostics::exit(status);
+    }
     // Public startup becomes the recording controller before any diagnostics thread exists.
     // Only a worker bearing the current cohort authority enters acquisition directly.
     let parsed = collector::arguments("collector")
