@@ -567,18 +567,22 @@ pub fn boot_identity() -> io::Result<Identity> {
         return Err(io::Error::last_os_error());
     }
     if length > bytes.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "boot identity length",
-        ));
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    let text = std::str::from_utf8(&bytes[..length]).map_err(io::Error::other)?;
-    let compact: String = text
-        .trim_end_matches('\0')
-        .chars()
-        .filter(|c| *c != '-')
-        .collect();
-    parse_identity(&compact)
+    // The UUID's 32 hex digits, its hyphens and the NUL after it left out, gathered in place so
+    // the seal thread's read at each pass allocates nothing.
+    let mut digits = [0_u8; 32];
+    let mut count = 0_usize;
+    for &byte in bytes[..length].iter().filter(|&&byte| byte != b'-' && byte != 0) {
+        if count == digits.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        digits[count] = byte;
+        count += 1;
+    }
+    let text = std::str::from_utf8(&digits[..count])
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    parse_identity(text)
 }
 
 pub(crate) fn write_atomic(root: &Path, name: &str, text: &str) -> io::Result<()> {
@@ -613,6 +617,20 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(0, valid);
         assert_eq!(0, refused);
+    }
+
+    #[test]
+    fn the_boot_identity_reads_without_allocating() {
+        // Goal: the seal thread names its boot at every pass, which the collector's memory rule
+        // lets allocate nothing.
+        // Method: count the allocator calls of a second read, after a first gave the value.
+        let first = boot_identity().unwrap();
+
+        let calls = allocator_calls_in(|| {
+            assert_eq!(first, boot_identity().unwrap());
+        });
+
+        assert_eq!(0, calls);
     }
 
     #[test]
