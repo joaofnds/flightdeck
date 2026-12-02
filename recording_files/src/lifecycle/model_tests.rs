@@ -187,7 +187,7 @@ impl Driven {
         };
         let clock = process.sealer.clock().stamp();
         let period = self.model.period;
-        let read = read_seconds(&self.path, &|stamp| stamp + period < clock, &mut || {});
+        let read = read_seconds(&self.path, &|stamp| stamp + period < clock);
         check_read(&read, &self.model, clock, &self.log.join("\n"));
     }
 

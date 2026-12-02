@@ -123,7 +123,7 @@ fn a_pass_seals_each_ended_minute_and_leaves_the_current_open() {
 
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
 
-    let read = read_seconds(&path, &|_| false, &mut || {});
+    let read = read_seconds(&path, &|_| false);
     let minute_files = files(&path)
         .iter()
         .filter(|(_, name)| extension(name) == "minute")
@@ -152,7 +152,7 @@ fn a_start_after_a_crash_mid_record_seals_the_minute_up_to_its_last_whole_second
 
     let started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
 
-    let read = read_seconds(&path, &|_| false, &mut || {});
+    let read = read_seconds(&path, &|_| false);
     assert_eq!(read.len(), 5);
     assert!(read.keys().all(|&(file_run, _, _)| file_run == run(1)));
     assert!(names(&path.join("open")).is_empty());
@@ -518,7 +518,7 @@ fn a_write_error_other_than_a_full_disk_is_a_gap_and_appending_goes_on() {
     let refused = process.appender.append(&second, super::harness::programs);
     seconds(&mut process, &mut mac, 3, 2, 1);
 
-    let read = read_seconds(&path, &|_| false, &mut || {});
+    let read = read_seconds(&path, &|_| false);
     let ticks: Vec<u64> = read.keys().map(|&(_, _, tick)| tick).collect();
     assert!(matches!(refused, Outcome::Gap { .. }), "{refused:?}");
     assert_eq!(ticks, [0, 1, 3, 4]);

@@ -173,16 +173,10 @@ pub(super) type OpenListing = Vec<(String, u64, [u8; 16], u32)>;
 /// The seconds a reader takes from the recording at `path`, each with how many times it took
 /// it, reading `open/` first and the day directories after, a minute file in place of the open
 /// file of its minute, run and part, and no minute file `expired` says the period no longer
-/// keeps. `between` runs after the listing of `open/` and before the day directories are
-/// listed, as a seal could.
-pub(super) fn read_seconds(
-    path: &Path,
-    expired: &dyn Fn(u64) -> bool,
-    between: &mut dyn FnMut(),
-) -> BTreeMap<Named, u32> {
+/// keeps.
+pub(super) fn read_seconds(path: &Path, expired: &dyn Fn(u64) -> bool) -> BTreeMap<Named, u32> {
     for _attempt in 0..3 {
         let opens = open_listing(path);
-        between();
         if let Some(seconds) = read_after(path, &opens, expired) {
             return seconds;
         }
