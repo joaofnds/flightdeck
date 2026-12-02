@@ -215,6 +215,25 @@ fn a_restart_counts_down_its_wait() {
 }
 
 #[test]
+fn a_restart_whose_wait_has_passed_shows_the_restart_under_way() {
+    // Goal: once a restart is due, the notice says it is under way rather than "in 0 s", since
+    // the window reads the status between the app's ticks, after the wait ends and before the
+    // next tick starts the process.
+    // Method: let a run of a minute exit, so the wait is a second, and read the status as the
+    // wait ends and later, before any start.
+    let mut policy = Policy::new();
+    let now = started_when_due(&mut policy, Duration::ZERO) + 60 * SECOND;
+    policy.exited(now, "exited with code 1");
+
+    let as_due = policy.status(now + SECOND);
+    let past_due = policy.status(now + 3 * SECOND / 2);
+
+    let notice = "Restarting the recording: the recording process exited with code 1";
+    assert_eq!(as_due, Some((notice.to_owned(), false)));
+    assert_eq!(past_due, Some((notice.to_owned(), false)));
+}
+
+#[test]
 fn a_process_that_says_it_records_shows_no_notice() {
     // Goal: a recording under way leaves the window as it is.
     // Method: let a started process write that it is recording, and read the status.

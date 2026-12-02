@@ -224,13 +224,22 @@ impl Policy {
             State::Waiting {
                 until,
                 reason: Some(reason),
-            } => {
-                let left = until.saturating_sub(now).as_millis().div_ceil(1_000);
-                Some((format!("Recording restarts in {left} s: {reason}"), false))
-            }
+            } => Some((status_restart(until.saturating_sub(now), reason), false)),
             State::Stopped { reason } => Some((format!("Recording stopped: {reason}"), true)),
         }
     }
+}
+
+/// The notice of a restart, for `reason`, with `left` of its wait to go. The whole seconds left
+/// round up, so the count reaches 1 s and never 0 s. Once the wait is over the restart is due,
+/// and the window, which reads this between the app's ticks, says it is under way until the
+/// next tick starts the process.
+fn status_restart(left: Duration, reason: &str) -> String {
+    if left.is_zero() {
+        return format!("Restarting the recording: {reason}");
+    }
+    let left_seconds = left.as_millis().div_ceil(1_000);
+    format!("Recording restarts in {left_seconds} s: {reason}")
 }
 
 /// The notice of a process that has run for `ran` and not yet said it records.
