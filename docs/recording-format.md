@@ -1025,7 +1025,10 @@ The upper bound compresses the uncompressed process rows only 1.5 times. The sum
 about 14 bytes compressed and an idle one's about 1.
 
 So the 1.5 GB budget holds at rest with about a third to spare, and a day of heavy builds passes
-it. The measurements record an hour of a heavy build to settle it. Inside the format, the lever is a
+it by this estimate. *Measured* on an hour of clean release builds run back to back, 177 forks a
+second (recording-research.md, Where a heavy day's bytes go): minute files of 564 KB on average
+and an hour file of 21.8 MB, a day of 1.34 GB, once each row's absences were stored once and the
+process table and events as changes. Inside the format, the lever is a
 longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
 the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
 changes the minute file, so it is the owner's decision if the measurement calls for it.

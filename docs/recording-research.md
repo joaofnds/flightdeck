@@ -1284,6 +1284,67 @@ workload, so the load average ran from 1.07 to 37.09, past the benchmark rule. T
   c7281434 a reading a file holds no column of reads as none, and the three minutes build with
   nothing left out.
 
+### Where a heavy day's bytes go
+
+*Measured* on 2026-12-02 on this Mac (M5 Pro, macOS 27.2.1) with `recording_sizes`
+(`recording_files/src/bin/recording_sizes.rs`), which sums each file's columns by group from its
+directory without reading them, beside the installed app's collector.
+
+**Why a sealed minute was larger than its open file.** Each process reading had a column of its
+absent rows' places and reasons, the places absolute. A process first read, gone or exited has every
+counter absent for one reason, so a heavy minute wrote the same places eighteen times. Of the
+1.70 MB 17:42Z minute of the hour above, the eighteen absences columns took 820 KB, the process
+table 232 KB and the events 184 KB, the last two written a row at a time with absolute pids, unique
+ids, starts and event numbers. Under one process forking 1,000 times a second nearly every row is
+such a process: an open file of 2,186 KB of the files mode, captured before its seal, sealed to
+4,249 KB, of which absences took 2,565 KB, the process table 761 KB and the events 515 KB.
+
+**The change** (docs/recording-format.md, The minute file): one absences column for processes
+and one for coalitions, each row with an absent reading written once, as its place's gap from the
+row before, a bitmap of its absent readings and their reasons; the process table, the events and
+the attributions each value as its change from the one before. The same open files, sealed by the
+builder before and after:
+
+| Open files | Before | After |
+|---|---|---|
+| Four minutes beside clean release builds, 3,279 KB | 3,177 KB | 2,168 KB |
+| One minute at 1,000 forks a second, 2,186 KB | 4,249 KB | 654 KB |
+
+Each value the files held is held still; a test reads every row, reason, identity and event back
+(`recording_files/src/minute/tests.rs`).
+
+**An hour of heavy builds after the change.** The files mode of 6fed9368, optimized with
+assertions on, recorded `collector --files DIR --seconds 3720` from 21:02Z while a clean
+`cargo build --release --workspace` of this repository ran back to back 28 times under
+`nice -n 10`. This Mac forked 638,339 times, 177 a second, against the 127 of the hour above.
+- Minute files: 62 whole minutes of 564 KB on average, 1.10 MB at most, against 0.92 MB on
+  average the hour above.
+- The hour file of 21Z's 58 minutes: 21.1 MB, so 21.8 MB for an hour, of which frames took
+  17.6 MB, rankings 2.3 MB and whole-Mac summaries 0.95 MB.
+- A day at this rate: 1,440 minute files of 564 KB, 0.81 GB, and 24 hour files of 21.8 MB,
+  0.52 GB, 1.34 GB kept, under the 1.5 GB budget.
+- Writes: the recording process wrote 2.9 MB to disk in the hour by its own count, since an open
+  file is deleted at its seal before the system writes most of it out, and the builder wrote the
+  files it sealed and built, 35.1 MB of minute files and the 21.1 MB hour file. A day at this rate
+  writes 1.42 GB. Were every open file written out whole, as the 3,279 KB of the four captured
+  minutes suggest, about 0.8 MB a minute more, a day would write 2.6 GB, under the 4 GiB budget.
+
+**Generated files** (`recording_bench generate`, 1,000 processes, each changing value drawn at
+random): a minute file of 318 KB, 658 KB and 1.08 MB at 5, 25 and 60% changing, and a day of
+0.67, 1.19 and 1.80 GB, against 323 KB, 664 KB and 1.09 MB before. The generator's processes live
+the whole day, so no row is absent and the change moves them little. Its 60% day stays past the
+budget, since its values are random draws that compress worse than a real build's counters; the
+real heavy hour is the figure under the budget.
+
+**What remains, not built.** An hour file names each highest by its value, elapsed time, offset,
+run, part and tick, the last five properties of the second, written again for each App or group,
+measure and span. The elapsed time of a second, a nanosecond count with milliseconds of jitter,
+compresses least. Rebuilt from the same 58 minute files with each highest named by its offset
+alone, the bytes a table of the hour's seconds and an index into it would take, the hour file took
+7.06 MB against 21.1 MB, so a day would keep about 0.99 GB and the tables' few kilobytes an hour. Naming the highests of a
+minute's summaries the same way, by their second's index in the minute's seconds column, took four
+heavy minutes from 2,168 KB to 2,107 KB, 3%.
+
 ### Where the recording process's memory goes
 
 *Measured* on 2026-12-02 on this Mac (M5 Pro, macOS 27.2.1) with a build of 6eeb4fd3 optimized
