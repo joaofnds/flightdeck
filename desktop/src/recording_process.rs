@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use collector::files::told;
@@ -25,9 +25,10 @@ mod tests;
 /// state, so the app, which takes them every tick, never falls this far behind, and each line is
 /// at most `told::LINE_BYTES_MAX`, so what they hold has a bound.
 const LINES_MAX: usize = 64;
-/// How long a quit lets the process seal its last file before its group is killed.
+/// How long the app lets a process it asked to stop seal its last file before its group is
+/// killed.
 const QUIT_LIMIT: Duration = Duration::from_secs(5);
-/// How long the app waits, once the process has exited, for the last line it wrote.
+/// How long the app takes the lines of a process that has ended, waiting for the last it wrote.
 const LAST_LINE_LIMIT: Duration = Duration::from_secs(1);
 const WAIT_INTERVAL: Duration = Duration::from_millis(20);
 
@@ -53,15 +54,31 @@ pub(super) struct RecordingProcess {
     reports: SelfReports,
 }
 
-/// A recording process, the input it stops at the end of, which only the app holds, and what it
+/// A recording process, the input it stops at the end of, which only the app holds, what it
 /// writes on its standard output, which a thread of its own reads, so a tick never waits on the
-/// pipe.
+/// pipe, and how far the app has come in ending it, which each tick takes a step further, so a
+/// tick never waits on the process either.
 struct Running {
     child: Child,
     /// Never written. Its end, at the app's quit or at the app's death, which the kernel brings
     /// about, stops the process.
     _input: ChildStdin,
     heard: Receiver<Heard>,
+    ending: Ending,
+}
+
+/// How far the app has come in ending a process, in the order it goes. The process's group is
+/// killed while the process is not yet reaped, so the group's id names no other process.
+enum Ending {
+    /// The app follows the process.
+    Following,
+    /// The app asked the process alone to stop at `asked`, with SIGTERM, so it seals its last
+    /// file and ends its builds, and kills its group once it has exited or `QUIT_LIMIT` passed.
+    Asked { asked: Duration },
+    /// The process exited, or its group was killed, at `since`, and the app takes the lines it
+    /// wrote last until the reader reaches the end of the pipe or `LAST_LINE_LIMIT` passes, and
+    /// then reaps it once it has exited.
+    Draining { since: Duration },
 }
 
 /// What the reader of the process's output passes on.
@@ -82,15 +99,26 @@ impl RecordingProcess {
         }
     }
 
-    /// Takes what the process wrote and whether it exited, ends one the app cannot follow, and
-    /// starts one where the policy says.
+    /// Takes what the process wrote and whether it exited, takes the ending of one that exited
+    /// or that the app cannot follow a step further, and starts one where the policy says.
     pub fn tick(&mut self) {
         let now = self.began.elapsed();
         if let Some(mut running) = self.running.take() {
-            if self.tick_running(&mut running) {
-                self.running = Some(running);
+            let reapable = match running.ending {
+                Ending::Following => {
+                    self.tick_following(now, &mut running);
+                    false
+                }
+                Ending::Asked { asked } => {
+                    self.tick_asked(now, asked, &mut running);
+                    false
+                }
+                Ending::Draining { since } => tick_drained(now, since, &running, &mut self.policy),
+            };
+            if reapable {
+                self.reap(now, running);
             } else {
-                self.end(now, running);
+                self.running = Some(running);
             }
         }
         if self.policy.step(now) == Action::Start {
@@ -106,16 +134,12 @@ impl RecordingProcess {
         self.policy.retry(self.began.elapsed());
     }
 
-    #[cfg(test)]
-    pub fn process_id(&self) -> Option<u32> {
-        self.running.as_ref().map(|running| running.child.id())
-    }
-
     pub fn reports(&self) -> &SelfReports {
         &self.reports
     }
 
-    /// Ends the running process as `running_end` does, so the quit leaves no process behind.
+    /// Ends the running process as `running_end` does, so the quit leaves no process behind. The
+    /// app is ending, so the quit waits for the process, as no tick does.
     pub fn quit(&mut self) -> io::Result<()> {
         match self.running.take() {
             Some(running) => running_end(running).map(|_how| ()),
@@ -123,33 +147,68 @@ impl RecordingProcess {
         }
     }
 
-    /// Gives the policy what `running` wrote, and whether it still runs and the app follows it.
-    /// A process that exited or that the app stops following is left to `end`, which reaps it.
-    fn tick_running(&mut self, running: &mut Running) -> bool {
+    /// Gives the policy what the followed process wrote, and asks a process the policy stops
+    /// following to stop, or kills the group of one that exited or that the app cannot observe.
+    fn tick_following(&mut self, now: Duration, running: &mut Running) {
         if tick_heard(running, &mut self.policy) == Action::End {
-            return false;
+            self.ending_ask(now, running);
+            return;
         }
         match exited_unreaped(running.child.id()) {
-            Ok(false) => true,
-            Ok(true) => {
-                tick_last_heard(running, &mut self.policy);
-                false
-            }
+            Ok(false) => {}
+            Ok(true) => self.ending_kill(now, running),
             Err(error) => {
                 self.policy.refuse(&format!(
                     "Flightdeck cannot observe its recording process: {error}"
                 ));
-                false
+                self.ending_kill(now, running);
             }
         }
     }
 
-    /// Ends `running`, which the policy has stopped following or which exited, and tells the
-    /// policy how it exited.
-    fn end(&mut self, now: Duration, running: Running) {
-        let how = match running_end(running) {
-            Ok(how) => how,
-            Err(error) => format!("could not be ended: {error}"),
+    /// Kills the group of a process asked at `asked` to stop, once it has exited or `QUIT_LIMIT`
+    /// has passed.
+    fn tick_asked(&mut self, now: Duration, asked: Duration, running: &mut Running) {
+        match exited_unreaped(running.child.id()) {
+            Ok(false) if now.saturating_sub(asked) < QUIT_LIMIT => {}
+            Ok(_) => self.ending_kill(now, running),
+            Err(error) => {
+                self.policy.refuse(&format!(
+                    "Flightdeck cannot observe its recording process: {error}"
+                ));
+                self.ending_kill(now, running);
+            }
+        }
+    }
+
+    /// Asks the process alone to stop, with SIGTERM, or kills its group where it cannot be asked.
+    fn ending_ask(&mut self, now: Duration, running: &mut Running) {
+        match running_ask(running.child.id()) {
+            Ok(()) => running.ending = Ending::Asked { asked: now },
+            Err(error) => {
+                eprintln!("Flightdeck could not ask its recording process to stop: {error}");
+                self.ending_kill(now, running);
+            }
+        }
+    }
+
+    /// Kills the process's group, a builder it started included, and goes on to take its last
+    /// lines. A group that cannot be killed stops the recording with that reason once the
+    /// process is reaped, since a builder may outlive it.
+    fn ending_kill(&mut self, now: Duration, running: &mut Running) {
+        if let Err(error) = running_kill(running) {
+            self.policy.refuse(&format!(
+                "Flightdeck could not end its recording process's group: {error}"
+            ));
+        }
+        running.ending = Ending::Draining { since: now };
+    }
+
+    /// Reaps `running`, which has exited, and tells the policy how it exited.
+    fn reap(&mut self, now: Duration, mut running: Running) {
+        let how = match running.child.wait() {
+            Ok(status) => exit_described(status),
+            Err(error) => format!("could not be reaped: {error}"),
         };
         self.policy.exited(now, &how);
     }
@@ -184,18 +243,18 @@ impl RecordingProcess {
         let reader = std::thread::Builder::new()
             .name("recording-lines".to_owned())
             .spawn(move || start_read(output, &sender));
-        let running = Running {
+        let mut running = Running {
             child,
             _input: input,
             heard,
+            ending: Ending::Following,
         };
         if let Err(error) = reader {
             self.policy.refuse(&format!(
                 "Flightdeck cannot read its recording process, since its reader did not start: \
                  {error}"
             ));
-            self.end(now, running);
-            return;
+            self.ending_ask(now, &mut running);
         }
         self.running = Some(running);
     }
@@ -262,21 +321,40 @@ fn tick_heard(running: &Running, policy: &mut Policy) -> Action {
     Action::None
 }
 
-/// Gives the policy the lines an exited process wrote last, its reason among them, waiting a
-/// moment for the reader to reach the end of the pipe.
-fn tick_last_heard(running: &Running, policy: &mut Policy) {
-    let deadline = Instant::now() + LAST_LINE_LIMIT;
-    for _heard in 0..LINES_MAX {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match running.heard.recv_timeout(left) {
-            Ok(heard) => {
-                if tick_heard_one(heard, policy) == Action::End {
-                    return;
-                }
-            }
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+/// Gives the policy the lines a process that ended since `since` wrote last, its reason among
+/// them, and gives whether it can be reaped: the reader has reached the end of the pipe or
+/// `LAST_LINE_LIMIT` has passed, and the process has exited. A process the app cannot observe is
+/// reaped as it stands, since nothing else would end the wait.
+fn tick_drained(now: Duration, since: Duration, running: &Running, policy: &mut Policy) -> bool {
+    let read = tick_drained_lines(running, policy);
+    if !read && now.saturating_sub(since) < LAST_LINE_LIMIT {
+        return false;
+    }
+    match exited_unreaped(running.child.id()) {
+        Ok(exited) => exited,
+        Err(error) => {
+            policy.refuse(&format!(
+                "Flightdeck cannot observe its recording process: {error}"
+            ));
+            true
         }
     }
+}
+
+/// Gives the policy the lines the reader has passed on so far, up to its bound, and gives
+/// whether the reader has reached the end of the pipe. The policy has stopped following the
+/// process, so what it asks of these lines is already under way.
+fn tick_drained_lines(running: &Running, policy: &mut Policy) -> bool {
+    for _heard in 0..LINES_MAX {
+        match running.heard.try_recv() {
+            Ok(heard) => {
+                tick_heard_one(heard, policy);
+            }
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => return true,
+        }
+    }
+    false
 }
 
 fn tick_heard_one(heard: Heard, policy: &mut Policy) -> Action {
@@ -298,21 +376,17 @@ fn tick_heard_one(heard: Heard, policy: &mut Policy) -> Action {
 /// the way included, so no failure leaves the process running.
 fn running_end(mut running: Running) -> io::Result<String> {
     let pid = running.child.id();
-    let asked = running_end_ask(pid);
-    let killed = group_signal(pid, libc::SIGKILL);
-    if killed.is_err()
-        && let Err(error) = running.child.kill()
-    {
-        eprintln!("Flightdeck could not kill its recording process: {error}");
-    }
+    let asked = running_ask(pid).and_then(|()| running_end_wait(pid));
+    let killed = running_kill(&mut running);
     let reaped = running.child.wait();
     asked?;
     killed?;
     Ok(exit_described(reaped?))
 }
 
-/// Asks the process `pid` alone to stop, and waits up to `QUIT_LIMIT` for it to exit.
-fn running_end_ask(pid: u32) -> io::Result<()> {
+/// Asks the process `pid` alone to stop, with SIGTERM. A process that has already exited, and
+/// waits to be reaped, needs no asking.
+fn running_ask(pid: u32) -> io::Result<()> {
     let process = i32::try_from(pid).map_err(io::Error::other)?;
     // SAFETY: the process is this app's child, not yet reaped, so its pid names no other.
     if unsafe { libc::kill(process, libc::SIGTERM) } != 0 {
@@ -321,6 +395,11 @@ fn running_end_ask(pid: u32) -> io::Result<()> {
             return Err(error);
         }
     }
+    Ok(())
+}
+
+/// Waits up to `QUIT_LIMIT` for the process `pid` to exit, which only a quit does.
+fn running_end_wait(pid: u32) -> io::Result<()> {
     let waits = QUIT_LIMIT.as_millis() / WAIT_INTERVAL.as_millis();
     for _wait in 0..waits {
         if exited_unreaped(pid)? {
@@ -329,6 +408,18 @@ fn running_end_ask(pid: u32) -> io::Result<()> {
         std::thread::sleep(WAIT_INTERVAL);
     }
     Ok(())
+}
+
+/// Kills the group of `running`, which is not yet reaped, or, where the group cannot be
+/// signalled, the process alone, giving the group's error.
+fn running_kill(running: &mut Running) -> io::Result<()> {
+    let killed = group_signal(running.child.id(), libc::SIGKILL);
+    if killed.is_err()
+        && let Err(error) = running.child.kill()
+    {
+        eprintln!("Flightdeck could not kill its recording process: {error}");
+    }
+    killed
 }
 
 /// How a process that exited with `status` ended, as the window says it.

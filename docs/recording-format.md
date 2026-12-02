@@ -902,19 +902,20 @@ profile and runs the window.
 - **What the app refuses.** A first line of another protocol, from a collector of another build, a
   line past 512 bytes or not text, a failed read of the pipe, a reader thread that did not start,
   and a failed `waitid` each make the app end the process and stop the recording at once with
-  that reason, since every try would be refused the same way. The app reads each line within the
-  bound and keeps at most 64 unread, so what it holds of the process has a bound.
+  that reason, since every try would be refused the same way. The app ends it as a quit does,
+  below, but takes each step at a tick of the window and waits at none, so a process slow to
+  seal, or one that ignores `SIGTERM`, never holds up the window. The app reads each line within
+  the bound and keeps at most 64 unread, so what it holds of the process has a bound.
 - **Why a pipe.** The state the app most needs to show, paused, comes exactly when the disk is
   full, so the channel must need no disk: a file in the recording could not be written then. A
   Unix socket in the recording needs no disk either, and outlives an app that restarts while the
   process runs, but macOS bounds a socket's path at 104 bytes while the recording's path may run
-  to 1,024. In a test build the process ends with the app, so no app restarts while the process
-  lives: the app holds the write end of a pipe on the process's standard input and never writes
-  it, and the process, given `--until-input-ends`, stops itself with `SIGTERM` when its input
-  ends. The kernel closes the app's end whether the app quits, crashes or is killed, so no way
-  the app ends leaves the process recording. Once launchd starts the process instead, the app is
-  no longer its parent, and that step settles a channel that outlives the app, under the same rule
-  that it needs no disk.
+  to 1,024. Nor does a socket's reach past the app buy anything: launchd keeps the app running,
+  and the app starts the process and is its parent for the process's whole life, which ends with
+  the app's, so no app restarts while the process lives. The app holds the write end of a pipe on
+  the process's standard input and never writes it, and the process, given `--until-input-ends`,
+  stops itself with `SIGTERM` when its input ends. The kernel closes the app's end whether the
+  app quits, crashes or is killed, so no way the app ends leaves the process recording.
 - **Starts and restarts.** The app starts the process at launch, in a process group of its own,
   which every builder it starts joins. After an exit it starts it again 1 s later, the wait
   doubling with each exit in a row up to 5 minutes. A run that lasts 5 minutes starts the waits
@@ -931,7 +932,9 @@ profile and runs the window.
   full", and the notice goes once the process says it records again.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
   way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
-  `SIGKILL`, so no process of it, a builder included, outlives the app. Every path out of the quit
+  `SIGKILL`, so no process of it, a builder included, outlives the app. The app is ending, so only
+  its quit waits on the process. After an exit, the app kills the group and takes the lines the
+  process wrote last for up to 1 s, at its ticks, before it reaps it. Every path out of the quit
   kills and reaps, an error on the way included. A seal cut short is finished by the next start's
   recovery, and a build cut short is built again then. The app finds an exit without reaping the
   process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the group's id names

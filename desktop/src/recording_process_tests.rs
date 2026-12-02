@@ -82,7 +82,7 @@ fn a_killed_recording_process_is_started_again() {
         Duration::from_secs(30),
         Option::is_none
     ));
-    let first = session.process_id().unwrap();
+    let first = leader_of(&scratch.path.join("recording"));
 
     signal(first, libc::SIGKILL);
     let restarted = tick_until(&mut session, Duration::from_secs(30), |status| {
@@ -96,8 +96,72 @@ fn a_killed_recording_process_is_started_again() {
 
     assert!(restarted, "{:?}", session.status());
     assert!(recording, "{:?}", session.status());
-    assert_ne!(session.process_id(), Some(first));
+    assert_ne!(leader_of(&scratch.path.join("recording")), first);
     session.quit().unwrap();
+}
+
+/// Set in the process the next test starts as its app, naming its recording.
+const LET_GO_APP_RECORDING: &str = "FLIGHTDECK_LET_GO_APP_RECORDING";
+
+#[test]
+fn a_process_the_app_lets_go_is_ended_without_holding_up_a_tick() {
+    // Goal: ending a process the app cannot follow never holds up the window's tick, even while
+    // the process does not stop when asked, and the recording then stops with the reason and no
+    // process left.
+    // Method: start this test binary again as an app that ignores SIGTERM, which the processes
+    // it starts inherit, with `yes` as its recording process, whose first line names no
+    // protocol. That app times each tick until the recording stops.
+    if let Some(recording) = std::env::var_os(LET_GO_APP_RECORDING) {
+        let_go_app_record(std::path::Path::new(&recording));
+        return;
+    }
+    let scratch = Scratch::new("let-go");
+
+    let status = test_app(
+        "a_process_the_app_lets_go_is_ended_without_holding_up_a_tick",
+        LET_GO_APP_RECORDING,
+        &scratch.path.join("recording"),
+    )
+    .stdout(std::process::Stdio::null())
+    .status()
+    .unwrap();
+
+    assert!(status.success(), "{status}");
+}
+
+/// The app of the let-go test, which checks what its ticks did.
+fn let_go_app_record(recording: &std::path::Path) {
+    // SAFETY: setting a signal's disposition to ignore touches no memory. This process runs
+    // this one test, so only its recording process inherits the disposition.
+    let previous = unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    assert_ne!(previous, libc::SIG_ERR);
+    let mut session = RecordingProcess::new(Configuration {
+        binary: PathBuf::from("/usr/bin/yes"),
+        recording: recording.to_path_buf(),
+    });
+
+    let ticks = ticks_until(&mut session, Duration::from_secs(30), |status| {
+        matches!(status, Some((_, true)))
+    });
+
+    assert!(ticks.met, "{:?}", session.status());
+    assert!(
+        ticks.longest < Duration::from_secs(1),
+        "{:?}",
+        ticks.longest
+    );
+    assert_eq!(
+        session.status(),
+        Some((
+            format!(
+                "Recording stopped: the recording process is of another build of Flightdeck: \
+                 its first line was \"--files {} --until-input-ends\"",
+                recording.display()
+            ),
+            true
+        ))
+    );
+    assert_eq!(leaders_of(recording), Vec::<u32>::new());
 }
 
 #[test]
@@ -111,7 +175,7 @@ fn quitting_leaves_no_process_of_the_recording() {
         Duration::from_secs(30),
         Option::is_none
     ));
-    let group = i32::try_from(session.process_id().unwrap()).unwrap();
+    let group = i32::try_from(leader_of(&scratch.path.join("recording"))).unwrap();
 
     session.quit().unwrap();
     // SAFETY: a signal of 0 checks the group without sending anything.
@@ -163,7 +227,8 @@ fn an_app_that_is_killed_leaves_no_recording_process() {
     let scratch = Scratch::new("killed-app");
     let recording = scratch.path.join("recording");
     let mut app = killed_app_started(&recording);
-    let process = killed_app_process(&mut app);
+    killed_app_recording(&mut app);
+    let process = leader_of(&recording);
 
     signal(app.id(), libc::SIGKILL);
     app.wait().unwrap();
@@ -174,8 +239,11 @@ fn an_app_that_is_killed_leaves_no_recording_process() {
     assert_eq!(open, 0, "the last file was left unsealed");
 }
 
-/// The app of the killed-app test: records until it is killed, saying its recording process's
-/// pid once that records.
+/// What the app of the killed-app test says once its recording process records.
+const KILLED_APP_RECORDS: &str = "the killed app's recording process records";
+
+/// The app of the killed-app test: records until it is killed, saying so once its recording
+/// process records.
 fn killed_app_record(recording: PathBuf) -> ! {
     let mut session = RecordingProcess::new(Configuration {
         binary: collector_built(),
@@ -186,7 +254,7 @@ fn killed_app_record(recording: PathBuf) -> ! {
         Duration::from_secs(30),
         Option::is_none
     ));
-    println!("recording process {}", session.process_id().unwrap());
+    println!("{KILLED_APP_RECORDS}");
     for _tick in 0..1_200 {
         session.tick();
         std::thread::sleep(Duration::from_millis(50));
@@ -196,32 +264,75 @@ fn killed_app_record(recording: PathBuf) -> ! {
 
 /// This test binary started as the app of the killed-app test, on `recording`.
 fn killed_app_started(recording: &std::path::Path) -> std::process::Child {
-    let name = format!(
-        "{}::an_app_that_is_killed_leaves_no_recording_process",
-        module_path!().split_once("::").unwrap().1
-    );
-    std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name, "--no-capture", "--test-threads=1"])
-        .env(KILLED_APP_RECORDING, recording)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap()
+    test_app(
+        "an_app_that_is_killed_leaves_no_recording_process",
+        KILLED_APP_RECORDING,
+        recording,
+    )
+    .stdout(std::process::Stdio::piped())
+    .spawn()
+    .unwrap()
 }
 
-/// The pid of the recording process the killed-app test's app says records.
-fn killed_app_process(app: &mut std::process::Child) -> u32 {
+/// This test binary, to run the test `test` of this module alone as an app on `recording`,
+/// which it names in the environment `variable`.
+fn test_app(test: &str, variable: &str, recording: &std::path::Path) -> std::process::Command {
+    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", &name, "--no-capture", "--test-threads=1"])
+        .env(variable, recording)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+/// Waits for the killed-app test's app to say its recording process records.
+fn killed_app_recording(app: &mut std::process::Child) {
     use std::io::BufRead;
     let output = std::io::BufReader::new(app.stdout.take().unwrap());
     // The test harness writes its own words before the app's on the same line.
     for line in output.lines().take(64) {
-        if let Some((_, pid)) = line.unwrap().rsplit_once("recording process ") {
-            return pid.parse().unwrap();
+        if line.unwrap().ends_with(KILLED_APP_RECORDS) {
+            return;
         }
     }
     signal(app.id(), libc::SIGKILL);
     app.wait().unwrap();
     panic!("the app never said its recording process records");
+}
+
+/// The recording process on `recording`, found from outside the app as `leaders_of` finds it,
+/// waiting up to 10 s for it to appear.
+fn leader_of(recording: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let leaders = leaders_of(recording);
+        if let [leader] = leaders.as_slice() {
+            return *leader;
+        }
+        assert!(leaders.is_empty(), "{leaders:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no process records on {}", recording.display());
+}
+
+/// The processes on `recording`, found from outside the app as any observer would: those that
+/// lead a group of their own and whose arguments name the recording, since a recording process's
+/// builders join its group.
+fn leaders_of(recording: &std::path::Path) -> Vec<u32> {
+    let found = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-f", "--"])
+        .arg(recording)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(found.stdout).unwrap();
+    listed
+        .lines()
+        .map(|line| line.parse::<i32>().unwrap())
+        // SAFETY: `getpgid` reads the group of the pid it is given and writes nothing.
+        .filter(|&pid| unsafe { libc::getpgid(pid) } == pid)
+        .map(|pid| u32::try_from(pid).unwrap())
+        .collect()
 }
 
 /// Whether the process `pid`, which another process started, is gone within `limit`.
@@ -251,7 +362,7 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
         Duration::from_secs(30),
         Option::is_none
     ));
-    let group = i32::try_from(session.process_id().unwrap()).unwrap();
+    let group = i32::try_from(leader_of(&scratch.path.join("recording"))).unwrap();
     let session = super::super::collection::Session::Files(Box::new(session));
     cx.update(|app| super::super::collection::install(session, app));
 
@@ -288,15 +399,36 @@ fn tick_until(
     limit: Duration,
     done: impl Fn(&Option<(String, bool)>) -> bool,
 ) -> bool {
+    ticks_until(session, limit, done).met
+}
+
+/// What `ticks_until` saw: whether the status met its condition, and the longest tick.
+struct Ticks {
+    met: bool,
+    longest: Duration,
+}
+
+/// Ticks `session` every 50 ms until its status meets `done` or `limit` passes, timing each tick.
+fn ticks_until(
+    session: &mut RecordingProcess,
+    limit: Duration,
+    done: impl Fn(&Option<(String, bool)>) -> bool,
+) -> Ticks {
     let deadline = Instant::now() + limit;
+    let mut longest = Duration::ZERO;
     while Instant::now() < deadline {
+        let tick = Instant::now();
         session.tick();
+        longest = longest.max(tick.elapsed());
         if done(&session.status()) {
-            return true;
+            return Ticks { met: true, longest };
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    false
+    Ticks {
+        met: false,
+        longest,
+    }
 }
 
 fn signal(pid: u32, signal: libc::c_int) {
