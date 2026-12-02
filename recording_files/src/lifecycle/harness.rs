@@ -142,7 +142,7 @@ impl Process {
         let sealer = Sealer::start(
             &recording,
             run_of.clone(),
-            InProcessBuild,
+            InProcessBuild::new(),
             &mac.reading(),
             steps,
         )?;

@@ -514,7 +514,7 @@ recording process waits for a builder at most 120 s, about ten times the slowest
 a day of 18,500 processes a second in 12.5 s, then kills it, and the build counts as a failed try,
 so a builder that hangs holds no seal or retention for longer than that. A stop of the process
 kills a build under way at once and starts none, so a stop waits for no build and the next start
-builds it again.
+builds it again. A seal is not a build: a stop still seals the run's last file, under Sealing.
 
 Both builds are one builder (`recording_files::period::PeriodBuilder`), which takes all its room
 when it is made and allocates nothing after (coding-style.md, Memory), run in the builder process
@@ -753,7 +753,7 @@ names and valid names with one character changed.
 ## Sealing
 
 **A seal** turns an open file into a minute file:
-1. write the minute file under a temporary name in `open/`;
+1. write the minute file under a temporary name in `open/`, beside the open file;
 2. `fcntl(F_FULLFSYNC)` on it;
 3. rename it into its day directory, first making the day directory and syncing the recording
    directory where the day is new;
@@ -766,25 +766,41 @@ names and valid names with one character changed.
 A crash after the rename leaves the open file beside its minute file, and the next start finishes
 the seal from step 5, so no hour or day file outlives a crash without a minute it should hold.
 
-**When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
-rename keeps the open file, deletes the temporary file and reports the failure. An open file whose
+**When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC`, a builder
+process that fails or is killed, or a failed rename keeps the open file, deletes every temporary
+file of it, whatever stamp its name holds, and reports the failure. An open file whose
 header names another file than its name does, such as a copy under another part's name, is never
 sealed, and fails as a seal does, so it is tried no more than three times. The open file is
 deleted only after the minute file and its directory are synced. The seal is tried again at the
 next two seals, then the open file is reported and left until the next start, which tries it once
 more as a recovery.
 
-**Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
-tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
-first, then starts the builder process for at most one pending hour file, then for at most one
-pending day file, waiting for each to exit, then runs retention. The acquisition thread only
-appends.
+**Which thread seals, and which process.** A seal thread, apart from the acquisition thread, so a
+seal never delays a tick. Once a minute it has the builder process seal at most four open files
+that the acquisition thread has left, oldest first, then starts the builder process for at most
+one pending hour file, then for at most one pending day file, waiting for each to exit, then runs
+retention. The acquisition thread only appends.
 
-**How a seal transposes.** The seal reads the open file back through a 1 MiB buffer, decompressing
-one piece at a time, in three passes: one counts each process's and coalition's seconds and fills
-every whole-Mac column, one fills every process reading into the staging in process order, and one
-does the same for coalitions and the events. It then encodes and compresses each column from the
-staging and writes it.
+A seal runs in the builder process, `recording_build --period minute` (What the recording process
+allocates), as hour and day builds do, so the recording process never holds the room a seal of a
+busy minute takes. The seal thread reads the open file's header record alone, checks the name
+against it, and finishes a seal a crash left after its rename, as before. It gives the builder the
+open file, the recording process's boot and its retention clock's stamp. The builder reads the
+open file up to its last whole second, stamps the minute as Retention says, writes the minute file
+under its temporary name beside the open file, replacing one an earlier try left there, syncs it,
+and prints on one line what it did: `sealed: empty` for a file with no whole second, which the
+seal thread deletes, `sealed: past range` for a newest second past the clock's range, which fails
+as a misnamed file does, or `sealed: stamp N place N sync full` or `plain`. The seal thread then
+raises its clock to the place where the minute is of another boot, renames the file in and goes on
+from step 3. A stop of the process seals the run's last file all the same, and the seal thread
+waits for a seal at most 4 s, within the 5 s an app's quit waits, then kills the builder, so the
+open file is kept for the next try or the next start.
+
+**How a seal transposes.** The builder reads the open file back through a 1 MiB buffer,
+decompressing one piece at a time, in three passes: one counts each process's and coalition's
+seconds and fills every whole-Mac column, one fills every process reading into the staging in
+process order, and one does the same for coalitions and the events. It then encodes and compresses
+each column from the staging and writes it.
 
 **What a seal costs**, *estimated*, for measurement. Decoding takes about 3 ms for each megabyte of
 uncompressed seconds a pass.
@@ -943,8 +959,9 @@ profile and runs the window.
 - **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
   full", and the notice goes once the process says it records again.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
-  way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
-  `SIGKILL`, so no process of it, a builder included, outlives the app. The app is ending, so only
+  way and starts none, and has the builder process seal its last file. The app waits up to 5 s
+  for it, then sends the group `SIGKILL`, so no process of it, a builder included, outlives the
+  app. The app is ending, so only
   its quit waits on the process. After an exit, the app kills the group and takes the lines the
   process wrote last for up to 1 s, at its ticks, before it reaps it. Every path out of the quit
   kills and reaps, an error on the way included. A seal cut short is finished by the next start's
@@ -1037,20 +1054,21 @@ in a directory of their own, which would make a long range one listing.
 
 ## What the recording process allocates
 
-The recording process keeps only the open file's writer, the seal and the listing. Hour and day
-builds run in a process of their own, `recording_build` (`recording_files::build_process`), which
-the recording process starts for one build and which exits after it. A builder takes room for the
-format's bounds, about 230 MB of address space, and its touched pages grow with the Apps a period
-names, so beside the writer and the seal it would pass the cap at a crowded hour. In its own process
-its pages go back to macOS when it exits, and a build that crashes on a damaged input costs that
-build alone, which the seal tries again (Which hours get a file).
+The recording process keeps only the open file's writer, the listing and a reader of an open
+file's header record. Seals and hour and day builds run in a process of their own,
+`recording_build` (`recording_files::build_process`), which the recording process starts for one
+seal or one build and which exits after it. A seal takes room for an open file at the format's
+bounds and the minute file's encoder, about 150 MiB of address space, of which a busy minute
+touches about 33 MiB, and a builder about 230 MB, whose touched pages grow with the Apps a period
+names, so either would pass the cap beside the writer. In its own process its pages go back to
+macOS when it exits, and a seal or a build that crashes on a damaged input costs that seal or
+build alone, which the seal thread tries again (When a seal step fails, Which hours get a file).
 
 **The recording process.** The `collector` binary allocates only at startup (coding-style.md,
 Memory). Every buffer is sized there, and is reused, never freed and allocated again. The tables
 sized for a file's bounds, the open file's process, coalition, series and label indexes and each
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
-so a file of a thousand processes touches the pages of a thousand. The seal's buffers are touched as
-far as the largest file they have sealed.
+so a file of a thousand processes touches the pages of a thousand.
 
 *Measured* on 2026-12-01 on generated minutes (recording-research.md, The recording's files
 measured), the peak footprint of `recording_bench seal`, which writes and seals three minutes
@@ -1078,12 +1096,11 @@ format's own bounds, columns of 32 MiB in each of its five column buffers, are n
 would pass the cap, which binds the recording process and not the builder.
 
 **Pages a spike touched.** A buffer reused every tick stays touched as far as the largest second or
-file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_FREE_REUSABLE)` after
-each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
-instead of staying as its high-water mark. That is not built yet, and the marks need a release on
-each of the seal's buffer owners (the reader, the decoded file, the encoder's column writer and row
-tables). They would not bring the process under the cap alone: it passes the cap at the moment a
-busy minute is sealed (recording-research.md, Where the recording process's memory goes).
+file it has held. A seal's buffers live in the builder process, whose pages go back to macOS when
+it exits, so sealing a busy minute leaves nothing touched in the recording process. The recording
+process's own buffers, the second, the open file's indexes and the tables of each process, stay
+touched as far as their largest use, so what bounds the process is the sum of their room, not a
+run that measured under the cap.
 
 **The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
 ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
@@ -1097,8 +1114,9 @@ inference is mostly the shared-memory ring's pages that this format removes. So 
 the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB. It does
 not: *measured* on 2026-12-02 beside clean builds of this repository, the acquisition and the
 appender held about 47 MB and the seal of a busy minute about 33 MiB more (recording-research.md,
-Where the recording process's memory goes), so the process as built passes the cap. The run's
-program dictionary does not grow with the run: when a new open file begins, after its first
+Where the recording process's memory goes), so the process passed the cap. The seal now runs in
+the builder process, and the acquisition's and the appender's room is what remains to bound. The
+run's program dictionary does not grow with the run: when a new open file begins, after its first
 second, it frees each program no read named since the one before and
 that second does not name, as the open file's program table starts empty, so it holds what about
 a minute names. A process the run reads names its program every tick, so none it still runs

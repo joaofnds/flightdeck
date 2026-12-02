@@ -729,6 +729,80 @@ fn a_seal_whose_rename_fails_deletes_its_temporary_file() {
     );
 }
 
+/// A builder whose seals write their minute file and then fail, as a builder killed before it
+/// reported would, and whose builds are made in the test's process.
+struct TornSeal {
+    others: super::InProcessBuild,
+}
+
+impl super::Build for TornSeal {
+    fn build(
+        &mut self,
+        recording: &std::path::Path,
+        request: &super::BuildRequest<'_>,
+    ) -> std::io::Result<crate::period::LeftOut> {
+        self.others.build(recording, request)
+    }
+
+    fn seal(
+        &mut self,
+        recording: &std::path::Path,
+        request: &super::SealRequest<'_>,
+    ) -> std::io::Result<crate::build_process::Sealed> {
+        self.others.seal(recording, request)?;
+        Err(std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+#[test]
+fn a_seal_the_builder_did_not_finish_leaves_no_temporary_file() {
+    // Goal: a builder killed after it wrote the minute's temporary file, whose stamp the
+    // recording process never learned, leaves nothing in `open/` but the open file the seal
+    // tries again (docs/recording-format.md, When a seal step fails).
+    // Method: with a builder that writes the temporary file and then fails, close an open file
+    // and pass.
+    let scratch = Scratch::new("seal-torn");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let recording = Recording::open(&path).unwrap();
+    let run = super::Run {
+        identity: run(1),
+        boot: mac.boot,
+        shared: super::Shared::new(),
+    };
+    let builder = TornSeal {
+        others: super::InProcessBuild::new(),
+    };
+    let mut sealer = super::Sealer::start(
+        &recording,
+        run.clone(),
+        builder,
+        &mac.reading(),
+        &mut no_steps,
+    )
+    .unwrap();
+    let start = super::AppenderStart {
+        retention_offset_ns: sealer.clock().offset_ns(),
+        facts: b"Mac17,8",
+    };
+    let mut appender = super::Appender::new(&recording, run, &start).unwrap();
+    let mut second = Second::new();
+    for tick in 0..2 {
+        second_at(&mut second, &mac, tick, 3);
+        appender.append(&second, super::harness::programs);
+        mac.wait(60);
+    }
+
+    sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let left = names(&path.join("open"));
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(
+        left.iter().all(|name| extension(name) == "open"),
+        "{left:?}"
+    );
+}
+
 #[test]
 fn retention_deletes_hour_and_day_files_whose_stamps_have_passed() {
     // Goal: a summary file is deleted by its stamp as a minute file is (AC #3;
@@ -886,9 +960,10 @@ fn a_seal_pass_allocates_nothing() {
 }
 
 /// A builder whose builds of one hour fail, as one whose disk refuses its output would, and
-/// whose others are built in the test's process.
+/// whose other builds and seals are made in the test's process.
 struct FailingBuild {
     hour: u64,
+    others: super::InProcessBuild,
 }
 
 impl super::Build for FailingBuild {
@@ -900,7 +975,15 @@ impl super::Build for FailingBuild {
         if request.period == Period::Hour && request.name.start == self.hour {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
-        super::InProcessBuild.build(recording, request)
+        self.others.build(recording, request)
+    }
+
+    fn seal(
+        &mut self,
+        recording: &std::path::Path,
+        request: &super::SealRequest<'_>,
+    ) -> std::io::Result<crate::build_process::Sealed> {
+        self.others.seal(recording, request)
     }
 }
 
@@ -923,6 +1006,7 @@ fn a_build_that_fails_three_times_is_dropped_and_its_day_built_without_it() {
     };
     let builder = FailingBuild {
         hour: day_of_date("2026-12-01").unwrap() * 24 + 10,
+        others: super::InProcessBuild::new(),
     };
     let mut sealer = super::Sealer::start(
         &recording,

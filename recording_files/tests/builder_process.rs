@@ -1,5 +1,5 @@
-//! The builder process the sealer starts for each hour file, run as the recording process runs
-//! it: `recording_build` beside the test, or a program that fails.
+//! The builder process the sealer starts for each seal and each hour file, run as the recording
+//! process runs it: `recording_build` beside the test, or a program that fails.
 
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
@@ -9,11 +9,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use model::programs::Program;
+    use recording_files::build_process::Sealed;
     use recording_files::lifecycle::{
-        Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Run, Sealer, Shared,
-        no_steps,
+        Appender, AppenderStart, Build, BuildRequest, ChildBuild, Notice, Outcome, Recording, Run,
+        SEAL_DEADLINE, SealRequest, Sealer, Shared, no_steps,
     };
-    use recording_files::period::{Period, PeriodFile};
+    use recording_files::period::{LeftOut, Period, PeriodFile};
     use recording_files::retention::ClockReading;
     use recording_files::second::{
         Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Tick, Usage,
@@ -31,12 +32,7 @@ mod tests {
         // and waits for.
         // Method: record from 10:58 to 11:01 with `recording_build` as the builder, and pass.
         let scratch = scratch("builder");
-        let builder = ChildBuild::new(
-            Path::new(env!("CARGO_BIN_EXE_recording_build")),
-            DEADLINE,
-            never,
-        )
-        .unwrap();
+        let builder = recording_build(never);
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -60,7 +56,11 @@ mod tests {
         // Goal: a failed build leaves the hour to its minute files and says so.
         // Method: record as above with a builder program that exits 1.
         let scratch = scratch("failing-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
+        let builder = builds_by(ChildBuild::new(
+            Path::new("/usr/bin/false"),
+            DEADLINE,
+            never,
+        ));
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
 
@@ -86,8 +86,11 @@ mod tests {
         // Method: record as above with a builder program that writes without end, `yes`, and a
         // deadline of half a second.
         let scratch = scratch("hanging-builder");
-        let builder =
-            ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500), never).unwrap();
+        let builder = builds_by(ChildBuild::new(
+            Path::new("/usr/bin/yes"),
+            Duration::from_millis(500),
+            never,
+        ));
         let started = Instant::now();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
@@ -111,7 +114,11 @@ mod tests {
         // Method: record as above with a builder that writes without end, `yes`, and a deadline
         // of a minute, and stop the run half a second into the pass.
         let scratch = scratch("abandoned-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/yes"), DEADLINE, stopped).unwrap();
+        let builder = builds_by(ChildBuild::new(
+            Path::new("/usr/bin/yes"),
+            DEADLINE,
+            stopped,
+        ));
         let started = Instant::now();
         let stopping = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(500));
@@ -133,6 +140,111 @@ mod tests {
         assert!(took < Duration::from_secs(10), "{took:?}");
     }
 
+    #[test]
+    fn the_builder_process_seals_each_minute_beside_its_open_file() {
+        // Goal: the recording process seals no minute itself: the builder process writes each
+        // minute file the sealer renames into its day, and the open files are deleted after.
+        // Method: record from 10:58 to 11:01 with `recording_build` as the builder, pass, and
+        // list the day directory and `open/`.
+        let scratch = scratch("builder-seals");
+        let builder = recording_build(never);
+
+        record_and_pass(&scratch, builder);
+
+        let day = names_in(&scratch.join("recording/2026-12-01"));
+        let minutes = day
+            .iter()
+            .filter(|name| extension(name) == "minute")
+            .count();
+        assert_eq!(minutes, 3, "{day:?}");
+        let open = names_in(&scratch.join("recording/open"));
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(extension(&open[0]) == "open", "{open:?}");
+    }
+
+    #[test]
+    fn a_seal_runs_after_the_run_stops() {
+        // Goal: a stop ends any build under way and starts none, but still seals the run's last
+        // file, so a quit loses no minute (docs/recording-format.md, How the app runs the
+        // recording process).
+        // Method: record as above with a builder whose run has stopped, and pass.
+        let scratch = scratch("stopped-seals");
+        let builder = recording_build(always);
+
+        let (hour_files, notices) = record_and_pass(&scratch, builder);
+
+        let day = names_in(&scratch.join("recording/2026-12-01"));
+        let minutes = day
+            .iter()
+            .filter(|name| extension(name) == "minute")
+            .count();
+        assert_eq!(minutes, 3, "{day:?}");
+        assert!(hour_files.is_empty());
+        assert!(matches!(
+            notices[..],
+            [Notice::BuildFailed {
+                error: std::io::ErrorKind::Interrupted,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_seal_whose_builder_fails_leaves_the_open_file_and_no_temporary() {
+        // Goal: a seal the builder process cannot finish keeps every second for the next try
+        // (docs/recording-format.md, Sealing).
+        // Method: record as above with a builder program that exits 1, pass, and list `open/`.
+        let scratch = scratch("failing-seal");
+        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
+
+        let (_, notices) = record_and_pass(&scratch, builder);
+
+        let open = names_in(&scratch.join("recording/open"));
+        assert_eq!(open.len(), 4, "{open:?}");
+        assert!(
+            open.iter().all(|name| extension(name) == "open"),
+            "{open:?}"
+        );
+        let failed = notices
+            .iter()
+            .filter(|notice| matches!(notice, Notice::SealFailed { .. }))
+            .count();
+        assert_eq!(failed, 3, "{notices:?}");
+    }
+
+    #[test]
+    fn a_seal_past_its_deadline_is_killed_and_its_open_file_kept() {
+        // Goal: a builder that hangs holds a seal no longer than the seal's deadline, which a
+        // quit's wait allows, and its minute is kept for the next try.
+        // Method: record as above with a builder program that writes without end, `yes`, and
+        // time the pass.
+        let scratch = scratch("hanging-seal");
+        let builder = ChildBuild::new(Path::new("/usr/bin/yes"), DEADLINE, never).unwrap();
+        let started = Instant::now();
+
+        let (_, notices) = record_and_pass(&scratch, builder);
+
+        let took = started.elapsed();
+        assert!(matches!(
+            notices[..],
+            [
+                Notice::SealFailed {
+                    error: std::io::ErrorKind::TimedOut,
+                    ..
+                },
+                ..
+            ]
+        ));
+        let open = names_in(&scratch.join("recording/open"));
+        assert!(
+            open.iter().all(|name| extension(name) == "open"),
+            "{open:?}"
+        );
+        let seals = u32::try_from(notices.len()).unwrap();
+        assert!(took >= SEAL_DEADLINE, "{took:?}");
+        assert!(took < SEAL_DEADLINE * (seals + 1), "{took:?}");
+    }
+
     /// Whether the run of the test of an abandoned build has stopped.
     static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -143,6 +255,64 @@ mod tests {
     /// A run that never stops.
     fn never() -> bool {
         false
+    }
+
+    /// A run that has stopped.
+    fn always() -> bool {
+        true
+    }
+
+    /// `recording_build` beside the test, as the recording process runs it.
+    fn recording_build(stopped: fn() -> bool) -> ChildBuild {
+        ChildBuild::new(
+            Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            DEADLINE,
+            stopped,
+        )
+        .unwrap()
+    }
+
+    /// A builder whose builds `builds` makes and whose seals `recording_build` makes, so a test
+    /// of a failing build program still has its minutes sealed.
+    struct BuildsBy {
+        builds: ChildBuild,
+        seals: ChildBuild,
+    }
+
+    fn builds_by(builds: std::io::Result<ChildBuild>) -> BuildsBy {
+        BuildsBy {
+            builds: builds.unwrap(),
+            seals: recording_build(never),
+        }
+    }
+
+    impl Build for BuildsBy {
+        fn build(
+            &mut self,
+            recording: &Path,
+            request: &BuildRequest<'_>,
+        ) -> std::io::Result<LeftOut> {
+            self.builds.build(recording, request)
+        }
+
+        fn seal(&mut self, recording: &Path, request: &SealRequest<'_>) -> std::io::Result<Sealed> {
+            self.seals.seal(recording, request)
+        }
+    }
+
+    /// The part of `name` after its last dot.
+    fn extension(name: &str) -> &str {
+        name.rsplit('.').next().unwrap_or_default()
+    }
+
+    /// The names in `directory`, sorted.
+    fn names_in(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -160,12 +330,7 @@ mod tests {
             continuous_ns: 3_600 * SECOND_NS,
             wall_ns: (START - 28 * 60) * SECOND_NS,
         };
-        let builder = ChildBuild::new(
-            Path::new(env!("CARGO_BIN_EXE_recording_build")),
-            DEADLINE,
-            never,
-        )
-        .unwrap();
+        let builder = recording_build(never);
         let run = run_of(&now);
         let mut sealer = sealer_started(&recording, &run, builder, &now);
         let mut appender = appender_of(&recording, &run, &sealer);
@@ -201,7 +366,7 @@ mod tests {
 
     /// Records from 10:58 to 11:01 into a recording in `scratch` and passes once with `builder`,
     /// giving the hour files in its day directory and the pass's notices.
-    fn record_and_pass(scratch: &Path, builder: ChildBuild) -> (Vec<PathBuf>, Vec<Notice>) {
+    fn record_and_pass(scratch: &Path, builder: impl Build) -> (Vec<PathBuf>, Vec<Notice>) {
         let path = scratch.join("recording");
         let recording = Recording::open(&path).unwrap();
         let mut now = ClockReading {
@@ -224,7 +389,11 @@ mod tests {
 
         let mut notices = Vec::new();
         sealer.notices(|notice| notices.push(notice));
-        let hours = std::fs::read_dir(path.join("2026-12-01"))
+        let day = path.join("2026-12-01");
+        if !day.exists() {
+            return (Vec::new(), notices);
+        }
+        let hours = std::fs::read_dir(day)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|file| {
@@ -245,17 +414,21 @@ mod tests {
     }
 
     /// A sealer of `run` over `recording`, started at `now` with `builder`.
-    fn sealer_started(
+    fn sealer_started<Builder: Build>(
         recording: &Recording,
         run: &Run,
-        builder: ChildBuild,
+        builder: Builder,
         now: &ClockReading,
-    ) -> Sealer<ChildBuild> {
+    ) -> Sealer<Builder> {
         Sealer::start(recording, run.clone(), builder, now, &mut no_steps).unwrap()
     }
 
     /// The appender of `run` over `recording`, beside `sealer`.
-    fn appender_of(recording: &Recording, run: &Run, sealer: &Sealer<ChildBuild>) -> Appender {
+    fn appender_of<Builder: Build>(
+        recording: &Recording,
+        run: &Run,
+        sealer: &Sealer<Builder>,
+    ) -> Appender {
         let start = AppenderStart {
             retention_offset_ns: sealer.clock().offset_ns(),
             facts: b"Mac17,8",

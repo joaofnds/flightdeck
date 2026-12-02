@@ -1,6 +1,6 @@
 //! The seal thread's part (docs/recording-format.md, Sealing, Recovery, Which hours get a file,
-//! Which days get a file and Retention): once a minute it seals at most four open files the
-//! appender has left, oldest first, has the builder write at most one pending hour file and one
+//! Which days get a file and Retention): once a minute it has the builder seal at most four open
+//! files the appender has left, oldest first, and write at most one pending hour file and one
 //! pending day file, deletes what the retention period no longer keeps, and saves the clock. A
 //! start first recovers what a crash or a quit left.
 use std::io;
@@ -10,20 +10,19 @@ use std::sync::Arc;
 use super::{
     Build, BuildRequest, Crash, DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, DELETIONS_PER_PASS_MAX,
     OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, Run, SEALS_PER_PASS_MAX,
-    Shared, Step, Steps, TRIES_MAX,
+    SealRequest, Shared, Step, Steps, TRIES_MAX,
 };
+use crate::ReadError;
+use crate::build_process::{Sealed, Stamping};
 use crate::convert::usize_from_u64;
-use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
-use crate::minute::MinuteEncoder;
+use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced};
 use crate::names::{
     FileName, Name, date_name, day_of_date, minute_name, minute_temp_name, name_parse, period_name,
-    period_temp_name, temporary_parse,
+    period_temp_name, temporary_minute_parse, temporary_parse,
 };
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::{OpenFileReader, OpenIdentity};
 use crate::period::{LeftOut, Period, PeriodName};
-use crate::retention::{
-    Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, STAMP_MAX, stamp_of,
-};
+use crate::retention::{Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod};
 
 const MINUTES_PER_DAY: u64 = 1_440;
 const SECONDS_PER_HOUR: u64 = 3_600;
@@ -149,9 +148,8 @@ pub struct Sealer<Builder: Build> {
     clock: Clock,
     builder: Builder,
     listing: Listing,
+    /// Reads an open file's header alone, so the seal checks its name before the builder seals.
     reader: OpenFileReader,
-    decoded: DecodedFile,
-    encoder: MinuteEncoder,
     opens: Vec<OpenListed>,
     days: Vec<u64>,
     inputs: Vec<Name>,
@@ -208,8 +206,6 @@ impl<Builder: Build> Sealer<Builder> {
             builder,
             listing: Listing::new(),
             reader: OpenFileReader::new(),
-            decoded: DecodedFile::new(),
-            encoder: MinuteEncoder::new(),
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
             inputs: Vec::with_capacity(Period::Hour.inputs_max()),
@@ -405,57 +401,35 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
-    /// The stamp of the minute the decoded open file seals into, whose newest second was read
-    /// at `continuous_ns`: its place in the same boot, and the clock now in another.
-    fn seal_stamp(&mut self, continuous_ns: u64) -> Result<u64, Failure> {
-        let place = stamp_of(self.decoded.retention_offset_ns, continuous_ns);
-        if place > STAMP_MAX {
-            // No run of this clock places a second past its range, so the header is not one
-            // the process wrote, and a stamp from it would name no file of the recording.
-            self.notice(Notice::OpenFileMisnamed);
-            return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
-        }
-        if self.decoded.boot == self.boot {
-            return Ok(place);
-        }
-        // A recovery in another boot can only count the newest second as taken now. A wall
-        // clock set back before the reboot leaves the clock where the last pass saved it,
-        // behind the seconds the run placed after that pass, so the clock is first raised to
-        // the newest one's place, and no file is stamped older than a second it holds.
-        self.clock = self.clock.raised_to(place);
-        Ok(self.clock.stamp())
-    }
-
-    /// Seals the open file `name` of `open/` into a minute file, or deletes it where its minute
-    /// file is already in its day's directory or it holds no whole second.
+    /// Has the builder seal the open file `name` of `open/` into a minute file, or deletes it
+    /// where its minute file is already in its day's directory or it holds no whole second.
     fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
         let file = self.open.open_file(name)?;
-        let recovered = self.reader.read(&file, &mut self.decoded);
+        let identity = self.reader.identity(&file);
         drop(file);
-        if let Some(kind) = recovered.unreadable {
-            return Err(Failure::Io(kind.into()));
-        }
-        let Some(newest) = self.decoded.seconds.last() else {
-            // An open file with no whole second, or no whole header, holds nothing to save.
-            self.open.remove(name)?;
-            return Ok(());
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(ReadError::Unreadable(kind)) => return Err(Failure::Io(kind.into())),
+            Err(ReadError::Refused) => {
+                // An open file with no whole header holds nothing to save.
+                self.open.remove(name)?;
+                return Ok(());
+            }
         };
-        let named = name_parse("open", name.as_str()).and_then(|parsed| {
-            parsed.open_check(&self.decoded)?;
-            Ok(parsed)
-        });
+        let named =
+            name_parse("open", name.as_str()).and_then(|parsed| parsed.open_check(&identity));
         if named.is_err() {
             // A copy under another name is never sealed, and fails as a seal does, so it is
             // tried no more than three times.
             self.notice(Notice::OpenFileMisnamed);
             return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
         }
-        let stamp = self.seal_stamp(newest.tick.continuous_ns)?;
-        let (wall_minute, run, part) = (
-            self.decoded.wall_minute,
-            self.decoded.run,
-            self.decoded.part,
-        );
+        let OpenIdentity {
+            run,
+            part,
+            wall_minute,
+            ..
+        } = identity;
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         if self.minute_present(&day, wall_minute, run, part)? {
             // A crash after the rename left the open file, so this start finishes the seal.
@@ -464,15 +438,13 @@ impl<Builder: Build> Sealer<Builder> {
             sync_noted(&self.open, &mut self.notices)?;
             return Ok(());
         }
+        let Some(stamp) = self.seal_built(name, &identity)? else {
+            // An open file with no whole second holds nothing to save.
+            self.open.remove(name)?;
+            return Ok(());
+        };
+        steps(Step::MinuteWritten)?;
         let temporary = minute_temp_name(wall_minute, run, part, stamp);
-        self.remove_quietly(&temporary)?;
-        let written = self.minute_write(&temporary, stamp, steps);
-        if let Err(failure) = written {
-            if let Failure::Io(_) = failure {
-                self.remove_quietly(&temporary)?;
-            }
-            return Err(failure);
-        }
         let renamed = self.open.rename(
             &temporary,
             &day,
@@ -494,20 +466,70 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(())
     }
 
-    /// Writes the minute file of the decoded open file under `temporary` in `open/`, synced.
-    fn minute_write(
-        &mut self,
-        temporary: &Name,
-        stamp: u64,
-        steps: Steps<'_>,
-    ) -> Result<(), Failure> {
-        let mut out = self.open.create_file(temporary)?;
-        self.encoder.encode(&self.decoded, stamp, &mut out)?;
-        steps(Step::MinuteWritten)?;
-        if file_sync(&out)? == Synced::Plain {
-            self.notice(Notice::PlainSync);
+    /// Has the builder write the minute file of the open file `name`, whose header names
+    /// `identity`, beside it under its temporary name, synced, and gives its stamp, or `None`
+    /// where it holds no whole second. A minute of another boot raises the clock to its newest
+    /// second's place, so no file is stamped older than a second it holds. A seal that fails
+    /// leaves no temporary file of the open file behind.
+    fn seal_built(&mut self, name: &Name, identity: &OpenIdentity) -> Result<Option<u64>, Failure> {
+        let request = SealRequest {
+            open: &self.open,
+            name,
+            stamping: Stamping {
+                boot: self.boot,
+                clock_stamp: self.clock.stamp(),
+            },
+        };
+        let sealed = self.builder.seal(&self.path, &request);
+        match sealed {
+            Ok(Sealed::Empty) => Ok(None),
+            Ok(Sealed::PastRange) => {
+                self.notice(Notice::OpenFileMisnamed);
+                Err(Failure::Io(io::ErrorKind::InvalidData.into()))
+            }
+            Ok(Sealed::Written {
+                stamp,
+                place,
+                synced,
+            }) => {
+                if identity.boot != self.boot {
+                    self.clock = self.clock.raised_to(place);
+                }
+                if synced == Synced::Plain {
+                    self.notice(Notice::PlainSync);
+                }
+                Ok(Some(stamp))
+            }
+            Err(error) => {
+                self.temporaries_of_delete(identity);
+                Err(Failure::Io(error))
+            }
         }
-        Ok(())
+    }
+
+    /// Deletes each temporary minute file of `open/` that names the minute, run and part of
+    /// `identity`, whatever its stamp, so a seal the builder could not finish leaves none.
+    fn temporaries_of_delete(&mut self, identity: &OpenIdentity) {
+        self.deletions.clear();
+        let deletions = &mut self.deletions;
+        let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
+            let Ok((minute_of_day, run, part)) = temporary_minute_parse(name) else {
+                return;
+            };
+            let of_open = minute_of_day == identity.wall_minute % MINUTES_PER_DAY
+                && run == identity.run
+                && part == identity.part;
+            if of_open && deletions.len() < deletions.capacity() {
+                if let Ok(temporary) = temporary_parse(name) {
+                    deletions.push(temporary);
+                }
+            }
+        });
+        self.listed(listed);
+        for index in 0..self.deletions.len() {
+            let name = self.deletions[index];
+            remove_noted(&self.root, &self.open, &name, &mut self.notices);
+        }
     }
 
     /// Whether `day` holds the minute file of `wall_minute`, `run` and `part`.

@@ -1,7 +1,7 @@
 //! What the recording process does with its files (docs/recording-format.md, Sealing, Recovery,
 //! Retention, Which hours get a file and Which days get a file): the acquisition thread appends
-//! each second to the open file through an `Appender`, and the seal thread, once a minute, turns
-//! the open files the appender has left into minute files, has the builder process write the
+//! each second to the open file through an `Appender`, and the seal thread, once a minute, has
+//! the builder process turn the open files the appender has left into minute files and write the
 //! hour and day files of ended hours and days, and deletes what the retention period no longer
 //! keeps, through a `Sealer`. Both take every clock reading as an argument, so a test drives
 //! them through any order of clock steps, reboots and crashes.
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use crate::build_process::{MinuteSeal, Sealed, Stamping};
 use crate::directory::{Directory, Listing};
 use crate::names::{Name, date_name, day_of_date};
 use crate::period::{LeftOut, Period, PeriodName};
@@ -32,7 +33,7 @@ mod seal;
 mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
-pub use child::{BUILD_DEADLINE, ChildBuild, RECORDING_PATH_BYTES_MAX};
+pub use child::{BUILD_DEADLINE, ChildBuild, RECORDING_PATH_BYTES_MAX, SEAL_DEADLINE};
 pub use seal::{Failure, Notice, PassStep, Sealer};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
@@ -256,14 +257,44 @@ pub struct BuildRequest<'names> {
     pub output: &'names Name,
 }
 
-/// Builds one hour or day file: in production a builder process (`ChildBuild`), which exits
-/// after the build, and in a test the same build in the test's process.
-pub trait Build {
-    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut>;
+/// A seal of one open file of `open/`, which the sealer asks of the builder process.
+#[derive(Clone, Copy)]
+pub struct SealRequest<'names> {
+    /// The recording's `open/`, which the sealer holds open.
+    pub open: &'names Directory,
+    /// The open file's name in `open/`, beside which the seal writes the minute's temporary file.
+    pub name: &'names Name,
+    pub stamping: Stamping,
 }
 
-/// The build in this process, for tests and tools.
-pub struct InProcessBuild;
+/// Seals one open file and builds one hour or day file: in production a builder process
+/// (`ChildBuild`), which exits after the seal or the build, and in a test the same work in the
+/// test's process.
+pub trait Build {
+    fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut>;
+    fn seal(&mut self, recording: &Path, request: &SealRequest<'_>) -> io::Result<Sealed>;
+}
+
+/// The seals and builds in this process, for tests and tools, through a seal's room taken when
+/// it is made, so a seal allocates nothing after.
+pub struct InProcessBuild {
+    seal: MinuteSeal,
+}
+
+impl InProcessBuild {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            seal: MinuteSeal::new(),
+        }
+    }
+}
+
+impl Default for InProcessBuild {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Build for InProcessBuild {
     fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
@@ -281,6 +312,10 @@ impl Build for InProcessBuild {
             request.inputs_past_bound,
             &output,
         )
+    }
+
+    fn seal(&mut self, _recording: &Path, request: &SealRequest<'_>) -> io::Result<Sealed> {
+        self.seal.seal(request.open, request.name, request.stamping)
     }
 }
 
