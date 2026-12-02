@@ -348,6 +348,15 @@ struct Observation {
     state: ProcessState,
 }
 
+impl Observation {
+    fn program_read(&self) -> ProgramRead {
+        ProgramRead {
+            creation: self.creation,
+            program: self.program,
+        }
+    }
+}
+
 /// What a process had used and held when the collector read its usage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
@@ -975,15 +984,38 @@ fn derive_process(
     };
 
     if let Some(previous) = previous {
-        if !derive_same_program(previous, selected) {
-            process.app_attribution = Some(Unavailable::Exec);
-        }
         process.deltas = derive_deltas(previous, &now, selected.gpu_ns);
     }
-    if selected.program.is_err() {
-        process.app_attribution = Some(Unavailable::Program);
-    }
+    process.app_attribution = derive_app_attribution(
+        previous.map(Observation::program_read).as_ref(),
+        &selected.program_read(),
+    );
     process
+}
+
+/// A process's creation and program as one tick read them, which the App rule compares across
+/// two ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramRead {
+    pub creation: Option<Creation>,
+    pub program: Result<u32, ProgramUnavailable>,
+}
+
+/// Why no App takes what a process spent from `previous`, its read at the tick before where
+/// that tick holds one, to `selected`, none where its App takes it: its program was not read,
+/// or it ran another program at the tick before, which an exec makes.
+#[must_use]
+pub fn derive_app_attribution(
+    previous: Option<&ProgramRead>,
+    selected: &ProgramRead,
+) -> Option<Unavailable> {
+    if selected.program.is_err() {
+        return Some(Unavailable::Program);
+    }
+    match previous {
+        Some(previous) if !derive_same_program(previous, selected) => Some(Unavailable::Exec),
+        Some(_) | None => None,
+    }
 }
 
 /// A gauge of the process when its usage was last read: at the selected tick, or, for a
@@ -1008,7 +1040,7 @@ fn derive_last(
 
 /// Whether the process ran one program at both ticks, which its pid version and its program
 /// tell.
-fn derive_same_program(previous: &Observation, selected: &Observation) -> bool {
+fn derive_same_program(previous: &ProgramRead, selected: &ProgramRead) -> bool {
     if previous.creation != selected.creation {
         return false;
     }
