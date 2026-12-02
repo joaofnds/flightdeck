@@ -17,7 +17,7 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
 /// The CRC32C of the bytes `crc` covers followed by `bytes`, so a file read in pieces gives the
 /// CRC32C of its whole. The instructions' register starts and ends inverted.
 #[must_use]
-fn crc32c_append(crc: u32, bytes: &[u8]) -> u32 {
+pub(crate) fn crc32c_append(crc: u32, bytes: &[u8]) -> u32 {
     let (words, rest) = bytes.as_chunks::<8>();
     let mut register = !crc;
     for word in words {

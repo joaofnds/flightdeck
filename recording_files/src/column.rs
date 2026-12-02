@@ -13,9 +13,9 @@ use crate::bounds::{
     FILE_BYTES_MAX, FIRST_READ_BYTES, FRAMES_DECOMPRESSED_BYTES_MAX, FRAMES_STORED_BYTES_MAX,
     FRAMES_VALUES_MAX, HEADER_BYTES_MAX, NAME_BYTES_MAX, PREFIX_BYTES,
 };
-use crate::compression::{Compressor, Decompressor};
+use crate::compression::{Compressor, Decompressor, StreamCompressor};
 use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize};
-use crate::crc::crc32c;
+use crate::crc::{crc32c, crc32c_append};
 use crate::frames::{FramesWriter, INDEX_VALUES_PER_ROW};
 use crate::read_at::ReadAt;
 use crate::varint::{VARINT_BYTES_MAX, Writer};
@@ -155,17 +155,154 @@ struct Stored {
     decompressed_bytes: usize,
 }
 
-/// Writes a minute or hour file: the columns in the order of their ids after room left for the
-/// header, then the prefix and the header at the start. Its buffers are taken once.
-pub struct ColumnFileWriter {
-    compressor: Compressor,
-    raw: Vec<u8>,
-    frame: Vec<u8>,
+/// A file's header and directory as its columns are written: the columns in the order of their
+/// ids after room left for the header, then the prefix and the header at the start.
+struct Directory {
     header: Vec<u8>,
     entries: Vec<Entry>,
     column_count: usize,
     fields_length: usize,
     next_offset: u64,
+}
+
+impl Directory {
+    fn new() -> Self {
+        Self {
+            header: vec![0; HEADER_BYTES_MAX],
+            entries: Vec::with_capacity(COLUMNS_MAX),
+            column_count: 0,
+            fields_length: 0,
+            next_offset: 0,
+        }
+    }
+
+    /// Starts a file of `column_count` columns, whose header's fields `fields` writes.
+    fn begin(
+        &mut self,
+        column_count: usize,
+        fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        if column_count > COLUMNS_MAX {
+            return Err(Refusal);
+        }
+        let mut writer = Writer::new(&mut self.header[4..]);
+        fields(&mut writer)?;
+        self.fields_length = writer.length();
+        let header = self.header_length(column_count);
+        if header > HEADER_BYTES_MAX {
+            return Err(Refusal);
+        }
+        self.entries.clear();
+        self.column_count = column_count;
+        self.next_offset = u64_from_usize(PREFIX_BYTES.strict_add(header));
+        Ok(())
+    }
+
+    fn fields_rewrite(
+        &mut self,
+        fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        let mut writer = Writer::new(&mut self.header[4..]);
+        fields(&mut writer)?;
+        assert_eq!(
+            writer.length(),
+            self.fields_length,
+            "rewritten fields keep their length"
+        );
+        Ok(())
+    }
+
+    fn header_length(&self, column_count: usize) -> usize {
+        self.fields_length
+            .strict_add(4)
+            .strict_add(column_count.strict_mul(DIRECTORY_ENTRY_BYTES))
+    }
+
+    /// Checks that the next column is `id`, whose id must be greater than the last's.
+    fn next_check(&self, id: u64) {
+        assert!(self.entries.len() < self.column_count);
+        if let Some(last) = self.entries.last() {
+            assert!(
+                id > last.id,
+                "columns are written in the order of their ids"
+            );
+        }
+    }
+
+    /// Whether a column stored as `stored` fits its bounds, and `stored_bytes` more fit the file.
+    fn fits(&self, stored: Stored, stored_bytes: usize) -> bool {
+        let bounds = Bounds::of(stored.kind);
+        stored.value_count <= bounds.values
+            && stored.decompressed_bytes <= bounds.decompressed_bytes
+            && stored_bytes <= bounds.stored_bytes
+            && self.next_offset.strict_add(u64_from_usize(stored_bytes))
+                <= u64_from_usize(FILE_BYTES_MAX)
+    }
+
+    /// Writes a column's stored `bytes` at the next offset and its entry.
+    fn column_stored(
+        &mut self,
+        file: &mut impl WriteAt,
+        id: u64,
+        stored: Stored,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        if !self.fits(stored, bytes.len()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        file.write_all_at(bytes, self.next_offset)?;
+        self.entry_push(id, stored, bytes.len(), crc32c(bytes));
+        Ok(())
+    }
+
+    /// Adds the entry of a column of `stored_bytes` bytes at the next offset, whose CRC32C is
+    /// `crc`, and moves the next offset past it.
+    fn entry_push(&mut self, id: u64, stored: Stored, stored_bytes: usize, crc: u32) {
+        self.entries.push(Entry {
+            id,
+            stored: stored.kind,
+            form: stored.form,
+            value_count: u32_from_usize(stored.value_count),
+            offset: u32_from_u64(self.next_offset),
+            stored_bytes: u32_from_usize(stored_bytes),
+            decompressed_bytes: u32_from_usize(stored.decompressed_bytes),
+            crc,
+        });
+        self.next_offset = self.next_offset.strict_add(u64_from_usize(stored_bytes));
+    }
+
+    /// Writes the prefix and the header, now that every column is written, and returns the
+    /// file's length.
+    fn finish(&mut self, file: &mut impl WriteAt, magic: [u8; 8]) -> io::Result<u64> {
+        assert_eq!(self.entries.len(), self.column_count);
+        let fields = u32_from_usize(self.fields_length);
+        self.header[0..4].copy_from_slice(&fields.to_le_bytes());
+        let mut position = self.fields_length.strict_add(4);
+        for entry in &self.entries {
+            let end = position.strict_add(DIRECTORY_ENTRY_BYTES);
+            self.header[position..end].copy_from_slice(&entry.encode());
+            position = end;
+        }
+        let header = &self.header[..position];
+        let mut prefix = [0_u8; PREFIX_BYTES];
+        prefix[0..8].copy_from_slice(&magic);
+        prefix[8..12].copy_from_slice(&CONTAINER_VERSION.to_le_bytes());
+        let length = u32_from_usize(position);
+        prefix[12..16].copy_from_slice(&length.to_le_bytes());
+        prefix[16..20].copy_from_slice(&crc32c(header).to_le_bytes());
+        file.write_all_at(&prefix, 0)?;
+        file.write_all_at(header, u64_from_usize(PREFIX_BYTES))?;
+        Ok(self.next_offset)
+    }
+}
+
+/// Writes a minute or hour file, each column encoded whole and compressed in one call. Its
+/// buffers are taken once.
+pub struct ColumnFileWriter {
+    compressor: Compressor,
+    raw: Vec<u8>,
+    frame: Vec<u8>,
+    directory: Directory,
 }
 
 /// The ids of a frames index column and of the frames column it indexes.
@@ -190,11 +327,7 @@ impl ColumnFileWriter {
             compressor: Compressor::new(level, COLUMN_BYTES_MAX),
             raw: vec![0; COLUMN_BYTES_MAX],
             frame: vec![0; Compressor::output_bound(COLUMN_BYTES_MAX)],
-            header: vec![0; HEADER_BYTES_MAX],
-            entries: Vec::with_capacity(COLUMNS_MAX),
-            column_count: 0,
-            fields_length: 0,
-            next_offset: 0,
+            directory: Directory::new(),
         }
     }
 
@@ -204,20 +337,7 @@ impl ColumnFileWriter {
         column_count: usize,
         fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        if column_count > COLUMNS_MAX {
-            return Err(Refusal);
-        }
-        let mut writer = Writer::new(&mut self.header[4..]);
-        fields(&mut writer)?;
-        self.fields_length = writer.length();
-        let header = self.header_length(column_count);
-        if header > HEADER_BYTES_MAX {
-            return Err(Refusal);
-        }
-        self.entries.clear();
-        self.column_count = column_count;
-        self.next_offset = u64_from_usize(PREFIX_BYTES.strict_add(header));
-        Ok(())
+        self.directory.begin(column_count, fields)
     }
 
     /// Writes the header's fields again, after the columns, such as a count the columns' writes
@@ -226,20 +346,7 @@ impl ColumnFileWriter {
         &mut self,
         fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
-        let mut writer = Writer::new(&mut self.header[4..]);
-        fields(&mut writer)?;
-        assert_eq!(
-            writer.length(),
-            self.fields_length,
-            "rewritten fields keep their length"
-        );
-        Ok(())
-    }
-
-    fn header_length(&self, column_count: usize) -> usize {
-        self.fields_length
-            .strict_add(4)
-            .strict_add(column_count.strict_mul(DIRECTORY_ENTRY_BYTES))
+        self.directory.fields_rewrite(fields)
     }
 
     /// Writes the next column, whose id must be greater than the last's, with the values
@@ -252,13 +359,7 @@ impl ColumnFileWriter {
         values: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
     ) -> io::Result<()> {
         let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
-        assert!(self.entries.len() < self.column_count);
-        if let Some(last) = self.entries.last() {
-            assert!(
-                id > last.id,
-                "columns are written in the order of their ids"
-            );
-        }
+        self.directory.next_check(id);
         let mut writer = Writer::new(&mut self.raw);
         let value_count = values(&mut writer).map_err(refused)?;
         let raw_length = writer.length();
@@ -269,8 +370,8 @@ impl ColumnFileWriter {
                 value_count,
                 decompressed_bytes: raw_length,
             };
-            let (raw, entries) = (&self.raw[..raw_length], &mut self.entries);
-            Self::column_stored(file, id, stored, raw, (entries, &mut self.next_offset))
+            let raw = &self.raw[..raw_length];
+            self.directory.column_stored(file, id, stored, raw)
         } else {
             let length = self
                 .compressor
@@ -282,8 +383,8 @@ impl ColumnFileWriter {
                 value_count,
                 decompressed_bytes: raw_length,
             };
-            let (frame, entries) = (&self.frame[..length], &mut self.entries);
-            Self::column_stored(file, id, stored, frame, (entries, &mut self.next_offset))
+            let frame = &self.frame[..length];
+            self.directory.column_stored(file, id, stored, frame)
         }
     }
 
@@ -327,82 +428,247 @@ impl ColumnFileWriter {
             values: value_count,
             decompressed_bytes,
         } = counts;
-        assert!(self.entries.len() < self.column_count);
-        if let Some(last) = self.entries.last() {
-            assert!(
-                id > last.id,
-                "columns are written in the order of their ids"
-            );
-        }
+        self.directory.next_check(id);
         let stored_as = Stored {
             kind: STORED_FRAMES,
             form: FORM_SIGNED,
             value_count,
             decompressed_bytes,
         };
-        let entries = &mut self.entries;
-        Self::column_stored(
-            file,
-            id,
-            stored_as,
-            stored,
-            (entries, &mut self.next_offset),
-        )
+        self.directory.column_stored(file, id, stored_as, stored)
     }
 
-    /// Writes a column's stored `bytes` at the next offset and its entry.
-    fn column_stored(
-        file: &mut impl WriteAt,
-        id: u64,
-        stored: Stored,
-        bytes: &[u8],
-        (entries, next_offset): (&mut Vec<Entry>, &mut u64),
+    /// Writes the prefix and the header, now that every column is written, and returns the
+    /// file's length.
+    pub fn finish(&mut self, file: &mut impl WriteAt, magic: [u8; 8]) -> io::Result<u64> {
+        self.directory.finish(file, magic)
+    }
+}
+
+/// What a column holds before it is written: its bytes decompressed and its values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    pub bytes: usize,
+    pub values: usize,
+}
+
+/// Where a column's values go, a segment at a time: counted, or encoded and compressed into its
+/// file. A writer that never holds a whole column takes each column twice, once to measure it
+/// and once to write it, from the same values.
+pub trait Segments {
+    /// Takes the next values of the column, at most `bytes_max` bytes of them, which `encode`
+    /// writes and returns the count of.
+    fn segment(
+        &mut self,
+        bytes_max: usize,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
+    ) -> io::Result<()>;
+}
+
+/// The bytes a streamed column's values are encoded into before they are compressed, which
+/// bounds a segment too.
+pub const SEGMENT_CHUNK_BYTES: usize = 128 * 1024;
+
+/// Counts what a column's segments hold.
+pub struct Measure<'chunk> {
+    chunk: &'chunk mut [u8],
+    measured: Measured,
+}
+
+impl Measure<'_> {
+    #[must_use]
+    pub fn measured(&self) -> Measured {
+        self.measured
+    }
+}
+
+impl Segments for Measure<'_> {
+    fn segment(
+        &mut self,
+        bytes_max: usize,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
     ) -> io::Result<()> {
-        let bounds = Bounds::of(stored.kind);
-        if stored.value_count > bounds.values
-            || stored.decompressed_bytes > bounds.decompressed_bytes
-            || bytes.len() > bounds.stored_bytes
-            || next_offset.strict_add(u64_from_usize(bytes.len())) > u64_from_usize(FILE_BYTES_MAX)
-        {
+        assert!(bytes_max <= self.chunk.len());
+        let mut writer = Writer::new(&mut self.chunk[..bytes_max]);
+        let values =
+            encode(&mut writer).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        self.measured.bytes = self.measured.bytes.strict_add(writer.length());
+        self.measured.values = self.measured.values.strict_add(values);
+        Ok(())
+    }
+}
+
+/// Writes a minute file without holding a whole column: each column is measured first, then
+/// encoded a segment at a time into a chunk, which is compressed into the file as it fills. Its
+/// buffers, the chunk and the stream's context, are taken once.
+pub struct StreamedColumnWriter {
+    stream: StreamCompressor,
+    chunk: Vec<u8>,
+    directory: Directory,
+}
+
+impl StreamedColumnWriter {
+    /// A writer that compresses its columns at `level`.
+    #[must_use]
+    pub fn new(level: i32) -> Self {
+        Self {
+            stream: StreamCompressor::new(level, COLUMN_BYTES_MAX),
+            chunk: vec![0; SEGMENT_CHUNK_BYTES],
+            directory: Directory::new(),
+        }
+    }
+
+    /// Starts a file of `column_count` columns, whose header's fields `fields` writes.
+    pub fn begin(
+        &mut self,
+        column_count: usize,
+        fields: impl FnOnce(&mut Writer<'_>) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        self.directory.begin(column_count, fields)
+    }
+
+    /// Measures the column whose segments `segments` gives.
+    pub fn measure(
+        &mut self,
+        segments: impl FnOnce(&mut Measure<'_>) -> io::Result<()>,
+    ) -> io::Result<Measured> {
+        let mut measure = Measure {
+            chunk: &mut self.chunk,
+            measured: Measured::default(),
+        };
+        segments(&mut measure)?;
+        Ok(measure.measured)
+    }
+
+    /// Writes the next column, whose id must be greater than the last's, from the segments
+    /// `segments` gives, which must hold what `measured` says. Segments that hold anything else,
+    /// such as values read again from a file that changed, fail the column.
+    pub fn column<File: WriteAt>(
+        &mut self,
+        file: &mut File,
+        id: u64,
+        form: u8,
+        measured: Measured,
+        segments: impl FnOnce(&mut ColumnWrite<'_, File>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.directory.next_check(id);
+        let raw = measured.bytes < COLUMN_RAW_BELOW;
+        let stored = Stored {
+            kind: if raw { STORED_RAW } else { STORED_ZSTD },
+            form,
+            value_count: measured.values,
+            decompressed_bytes: measured.bytes,
+        };
+        if !self.directory.fits(stored, 0) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        file.write_all_at(bytes, *next_offset)?;
-        entries.push(Entry {
-            id,
-            stored: stored.kind,
-            form: stored.form,
-            value_count: u32_from_usize(stored.value_count),
-            offset: u32_from_u64(*next_offset),
-            stored_bytes: u32_from_usize(bytes.len()),
-            decompressed_bytes: u32_from_usize(stored.decompressed_bytes),
-            crc: crc32c(bytes),
-        });
-        *next_offset = next_offset.strict_add(u64_from_usize(bytes.len()));
+        if !raw {
+            self.stream
+                .begin(measured.bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        }
+        let mut write = ColumnWrite {
+            stream: &mut self.stream,
+            chunk: &mut self.chunk,
+            chunk_length: 0,
+            file,
+            offset: self.directory.next_offset,
+            stored_bytes: 0,
+            crc: 0,
+            raw,
+            taken: Measured::default(),
+        };
+        segments(&mut write)?;
+        let (stored_bytes, crc) = write.end()?;
+        if write.taken != measured || !self.directory.fits(stored, stored_bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.directory.entry_push(id, stored, stored_bytes, crc);
         Ok(())
     }
 
     /// Writes the prefix and the header, now that every column is written, and returns the
     /// file's length.
     pub fn finish(&mut self, file: &mut impl WriteAt, magic: [u8; 8]) -> io::Result<u64> {
-        assert_eq!(self.entries.len(), self.column_count);
-        let fields = u32_from_usize(self.fields_length);
-        self.header[0..4].copy_from_slice(&fields.to_le_bytes());
-        let mut position = self.fields_length.strict_add(4);
-        for entry in &self.entries {
-            let end = position.strict_add(DIRECTORY_ENTRY_BYTES);
-            self.header[position..end].copy_from_slice(&entry.encode());
-            position = end;
+        self.directory.finish(file, magic)
+    }
+}
+
+/// A column being written a segment at a time.
+pub struct ColumnWrite<'writer, File: WriteAt> {
+    stream: &'writer mut StreamCompressor,
+    chunk: &'writer mut [u8],
+    chunk_length: usize,
+    file: &'writer mut File,
+    offset: u64,
+    stored_bytes: usize,
+    crc: u32,
+    /// Whether the column is under 64 bytes, so it is stored raw from the chunk.
+    raw: bool,
+    taken: Measured,
+}
+
+impl<File: WriteAt> ColumnWrite<'_, File> {
+    /// Compresses the chunk's bytes into the file, the frame's last where `last`.
+    fn flush(&mut self, last: bool) -> io::Result<()> {
+        let Self {
+            stream,
+            chunk,
+            chunk_length,
+            file,
+            offset,
+            stored_bytes,
+            crc,
+            ..
+        } = self;
+        stream.feed(&chunk[..*chunk_length], last, |bytes| {
+            file.write_all_at(bytes, *offset)?;
+            *offset = offset.strict_add(u64_from_usize(bytes.len()));
+            *stored_bytes = stored_bytes.strict_add(bytes.len());
+            *crc = crc32c_append(*crc, bytes);
+            Ok(())
+        })?;
+        *chunk_length = 0;
+        Ok(())
+    }
+
+    /// Ends the column, and gives its stored length and CRC32C.
+    fn end(&mut self) -> io::Result<(usize, u32)> {
+        if self.raw {
+            if self.chunk_length >= COLUMN_RAW_BELOW {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let bytes = &self.chunk[..self.chunk_length];
+            self.file.write_all_at(bytes, self.offset)?;
+            return Ok((bytes.len(), crc32c(bytes)));
         }
-        let header = &self.header[..position];
-        let mut prefix = [0_u8; PREFIX_BYTES];
-        prefix[0..8].copy_from_slice(&magic);
-        prefix[8..12].copy_from_slice(&CONTAINER_VERSION.to_le_bytes());
-        let length = u32_from_usize(position);
-        prefix[12..16].copy_from_slice(&length.to_le_bytes());
-        prefix[16..20].copy_from_slice(&crc32c(header).to_le_bytes());
-        file.write_all_at(&prefix, 0)?;
-        file.write_all_at(header, u64_from_usize(PREFIX_BYTES))?;
-        Ok(self.next_offset)
+        self.flush(true)?;
+        Ok((self.stored_bytes, self.crc))
+    }
+}
+
+impl<File: WriteAt> Segments for ColumnWrite<'_, File> {
+    fn segment(
+        &mut self,
+        bytes_max: usize,
+        encode: impl FnOnce(&mut Writer<'_>) -> Result<usize, Refusal>,
+    ) -> io::Result<()> {
+        assert!(bytes_max <= self.chunk.len());
+        if self.chunk_length.strict_add(bytes_max) > self.chunk.len() {
+            if self.raw {
+                // A column measured under 64 bytes whose values now take more.
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.flush(false)?;
+        }
+        let mut writer = Writer::new(&mut self.chunk[self.chunk_length..][..bytes_max]);
+        let values =
+            encode(&mut writer).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let length = writer.length();
+        self.chunk_length = self.chunk_length.strict_add(length);
+        self.taken.bytes = self.taken.bytes.strict_add(length);
+        self.taken.values = self.taken.values.strict_add(values);
+        Ok(())
     }
 }
 

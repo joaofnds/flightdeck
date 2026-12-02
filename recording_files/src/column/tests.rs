@@ -1,4 +1,7 @@
-use super::{ColumnFile, ColumnFileWriter, FORM_SIGNED, FORM_UNSIGNED, open_checked};
+use super::{
+    ColumnFile, ColumnFileWriter, FORM_SIGNED, FORM_UNSIGNED, Segments, StreamedColumnWriter,
+    open_checked,
+};
 use crate::bounds::{DIRECTORY_ENTRY_BYTES, PREFIX_BYTES};
 use crate::compression::Decompressor;
 use crate::crc::crc32c;
@@ -401,4 +404,104 @@ fn a_file_that_cannot_be_read_is_unreadable_rather_than_refused() {
     let read = ColumnFile::new().read(&source, MAGIC);
 
     assert_eq!(read, Err(ReadError::Unreadable(std::io::ErrorKind::Other)));
+}
+
+/// The values of the streamed file's columns: one value, none, and 300,000 that take more than one
+/// chunk, each column's values as segments of at most 1,000.
+fn streamed_values(id: u64) -> Vec<i64> {
+    match id {
+        10 => vec![7],
+        20 => Vec::new(),
+        _ => (0..300_000).map(|value| value % 977 - 400).collect(),
+    }
+}
+
+/// Gives `values` to `segments` 1,000 at a time.
+fn segments_of(values: &[i64], segments: &mut impl Segments) -> std::io::Result<()> {
+    for chunk in values.chunks(1_000) {
+        segments.segment(1_000 * 10, |writer| {
+            for &value in chunk {
+                writer.signed(value)?;
+            }
+            Ok(chunk.len())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_streamed_column_is_the_column_one_call_writes() {
+    // Goal: a writer that never holds a whole column writes the same file as one that encodes
+    // each column whole, for a column stored raw, an empty one and one of several chunks.
+    // Method: write three columns with each writer, the streamed one measuring each column and
+    // then writing it in segments, and compare the two files.
+    let ids = [10, 20, 30];
+    let mut whole = ColumnFileWriter::new(3);
+    let mut whole_bytes = Vec::new();
+    whole.begin(ids.len(), |fields| fields.bytes(b"m")).unwrap();
+    for id in ids {
+        let values = streamed_values(id);
+        whole
+            .column(&mut whole_bytes, id, FORM_SIGNED, |writer| {
+                for &value in &values {
+                    writer.signed(value)?;
+                }
+                Ok(values.len())
+            })
+            .unwrap();
+    }
+    whole.finish(&mut whole_bytes, MAGIC).unwrap();
+    let mut streamed = StreamedColumnWriter::new(3);
+    let mut streamed_bytes = Vec::new();
+
+    streamed
+        .begin(ids.len(), |fields| fields.bytes(b"m"))
+        .unwrap();
+    for id in ids {
+        let values = streamed_values(id);
+        let measured = streamed
+            .measure(|measure| segments_of(&values, measure))
+            .unwrap();
+        streamed
+            .column(&mut streamed_bytes, id, FORM_SIGNED, measured, |write| {
+                segments_of(&values, write)
+            })
+            .unwrap();
+    }
+    streamed.finish(&mut streamed_bytes, MAGIC).unwrap();
+
+    assert_eq!(streamed_bytes, whole_bytes);
+}
+
+#[test]
+fn a_streamed_column_whose_values_differ_from_their_measure_fails() {
+    // Goal: a column is measured and then written from a second read of its values, so values
+    // that changed between the two, as a file changed on disk would give, fail the column rather
+    // than write an entry that does not describe it.
+    // Method: measure 300,000 values, then write them with one value changed, which encodes to
+    // another length, and with one value left out; and measure one value, stored raw, then
+    // write two.
+    let values = streamed_values(30);
+    let mut changed = values.clone();
+    changed[5] = 1 << 40;
+    let fewer = &values[1..];
+    let one = streamed_values(10);
+    let mut writer = StreamedColumnWriter::new(3);
+
+    for (measured_values, written) in [
+        (values.as_slice(), changed.as_slice()),
+        (values.as_slice(), fewer),
+        (one.as_slice(), &[7, 7][..]),
+    ] {
+        let mut bytes = Vec::new();
+        writer.begin(1, |fields| fields.bytes(b"m")).unwrap();
+        let measured = writer
+            .measure(|measure| segments_of(measured_values, measure))
+            .unwrap();
+        let column = writer.column(&mut bytes, 30, FORM_SIGNED, measured, |write| {
+            segments_of(written, write)
+        });
+
+        assert_eq!(column.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
 }
