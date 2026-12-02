@@ -137,7 +137,7 @@ impl SecondFill {
         assert!(room.coalitions <= SECOND_COALITIONS_MAX);
         // A state's instance holds the most states the IOReport reader reads. The two bounds
         // are of two types, which no conversion compares in a `const` block.
-        assert!(ACTIVE_STATES_MAX <= usize_of(STATES_MAX));
+        assert!(ACTIVE_STATES_MAX <= crate::usize_from_u32(STATES_MAX));
         let empty_core = CoreSlot {
             states: [0; ACTIVE_STATES_MAX],
             count: 0,
@@ -162,13 +162,13 @@ impl SecondFill {
             cpus_at: 0,
             memory: [0; MEMORY_COUNTERS],
             memory_at: 0,
-            interfaces: Vec::with_capacity(usize_of(INTERFACES_MAX)),
+            interfaces: Vec::with_capacity(crate::usize_from_u32(INTERFACES_MAX)),
             gpu_energy_nj: 0,
             gpu_states: [0; ACTIVE_STATES_MAX],
             gpu_state_count: 0,
             cores: vec![empty_core; room.cpus],
             ioreport_at: 0,
-            disks: Vec::with_capacity(usize_of(DISKS_MAX)),
+            disks: Vec::with_capacity(crate::usize_from_u32(DISKS_MAX)),
             coalitions: Vec::with_capacity(room.coalitions),
             coalitions_next: Vec::with_capacity(room.coalitions),
             coalitions_at: 0,
@@ -992,7 +992,8 @@ impl ProcessTables {
         index: usize,
         tick: u64,
     ) -> Option<&'second SecondProcess> {
-        (self.rows_at[index] == tick + 1).then(|| &second.processes[usize_of(self.rows[index])])
+        (self.rows_at[index] == tick + 1)
+            .then(|| &second.processes[crate::usize_from_u32(self.rows[index])])
     }
 }
 
@@ -1405,13 +1406,6 @@ fn u32_of(value: usize) -> u32 {
 
 fn u16_of(value: usize) -> u16 {
     match u16::try_from(value) {
-        Ok(value) => value,
-        Err(error) => unreachable!("{error}"),
-    }
-}
-
-fn usize_of(value: u32) -> usize {
-    match usize::try_from(value) {
         Ok(value) => value,
         Err(error) => unreachable!("{error}"),
     }
