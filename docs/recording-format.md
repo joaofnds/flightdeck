@@ -498,12 +498,12 @@ An hour build reads at most 120 minute files of the hour, and a day build at mos
 the day. An input that fails its checks, belongs to another period, comes past the bound, or names
 runs past the run table's room, is left out and counted, so a page can say so. The recording
 process lists every input of the period, keeps the first up to the bound in the order of their
-places, then their runs and parts, the newer of two hour files of one hour first, and passes the builder
-the count it left out, which the file's header adds to its own (`--inputs-past-bound`). So the
-inputs a file holds are the same whatever order the directory lists them in, and the file's stamp
-is the largest of every input listed. The builder prints what it left out on one line, which the
-recording process reads through a pipe it made at its start and reports; a report that does not
-parse fails the build. A build never stalls the list: a failed build is retried at the next two
+places, then their runs and parts, the newer of two hour files of one hour first, and passes the
+builder the count it left out, which the file's header adds to its own (`--inputs-past-bound`).
+So the inputs a file holds are the same whatever order the directory lists them in, and the file's
+stamp is the largest of every input listed. The builder prints what it left out on one line, which
+the recording process reads through a pipe it made at its start and reports; a report that does
+not parse fails the build. A build never stalls the list: a failed build is retried at the next two
 seals, then reported, dropped from the list, and left to the files it would have read. The
 recording process waits for a builder at most 120 s, about ten times the slowest build measured,
 a day of 18,500 processes a second in 12.5 s, then kills it, and the build counts as a failed try,
