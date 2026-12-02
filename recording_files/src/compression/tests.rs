@@ -211,7 +211,9 @@ fn column_sample(length: usize) -> Vec<u8> {
     let mut state = 0x9E37_79B9_u64;
     (0..length)
         .map(|_| {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             u8::try_from((state >> 59) * (state >> 61)).unwrap()
         })
         .collect()
@@ -250,7 +252,11 @@ fn a_column_streamed_in_chunks_is_the_frame_one_call_makes() {
 
         for chunk in [128 * 1024, 1_000] {
             let frame_streamed = streamed(&mut stream, &input, chunk);
-            assert_eq!(digest(&frame_streamed), digest(&frame), "{length} in {chunk}");
+            assert_eq!(
+                digest(&frame_streamed),
+                digest(&frame),
+                "{length} in {chunk}"
+            );
         }
     }
 }
@@ -295,7 +301,11 @@ fn streaming_a_column_allocates_nothing() {
     // Method: make the context and an output with room first, then count the allocator's calls
     // over streams of three lengths, each fed in chunks.
     let mut stream = StreamCompressor::new(3, COLUMN_MAX);
-    let inputs = [column_sample(10), column_sample(70_000), column_sample(1_000_000)];
+    let inputs = [
+        column_sample(10),
+        column_sample(70_000),
+        column_sample(1_000_000),
+    ];
     let mut frame = vec![0_u8; Compressor::output_bound(1_000_000)];
 
     let calls = allocator_calls_in(|| {

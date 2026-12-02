@@ -198,7 +198,12 @@ impl StreamCompressor {
             };
             // SAFETY: the context is valid, and both buffers name live slices.
             let left = unsafe {
-                ZSTD_compressStream2(self.context.as_ptr(), &raw mut sink, &raw mut source, directive)
+                ZSTD_compressStream2(
+                    self.context.as_ptr(),
+                    &raw mut sink,
+                    &raw mut source,
+                    directive,
+                )
             };
             let left = zstd_result(left).map_err(refused)?;
             frame(&self.output[..sink.pos])?;
