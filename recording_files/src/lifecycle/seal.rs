@@ -845,29 +845,8 @@ impl<Builder: Build> Sealer<Builder> {
                     return Ok(());
                 }
             };
-            self.deletions.clear();
-            let deletions = &mut self.deletions;
-            let clock = self.clock;
-            let mut kept = false;
             let room = DELETIONS_PER_PASS_MAX.saturating_sub(deleted);
-            let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
-                let parsed = name_parse(date.as_str(), name);
-                let stamp = match parsed {
-                    Ok(
-                        FileName::Minute { stamp, .. }
-                        | FileName::Hour { stamp, .. }
-                        | FileName::Day { stamp, .. },
-                    ) => stamp,
-                    Ok(FileName::Open { .. }) | Err(_) => return,
-                };
-                match parsed {
-                    Ok(parsed) if clock.expired(stamp, period) && deletions.len() < room => {
-                        deletions.push(parsed.name());
-                    }
-                    _ => kept = true,
-                }
-            });
-            self.listed(listed);
+            let kept = self.retention_listed(&day, &date, period, room);
             for deletion in 0..self.deletions.len() {
                 let name = self.deletions[deletion];
                 remove_noted(&self.root, &day, &name, &mut self.notices);
@@ -892,6 +871,40 @@ impl<Builder: Build> Sealer<Builder> {
             }
         }
         Ok(())
+    }
+
+    /// Lists into `deletions` the files of `day`, named `date`, whose stamps `period` no longer
+    /// keeps, at most `room` of them, giving whether the day keeps a file of the recording.
+    fn retention_listed(
+        &mut self,
+        day: &Directory,
+        date: &Name,
+        period: RetentionPeriod,
+        room: usize,
+    ) -> bool {
+        self.deletions.clear();
+        let deletions = &mut self.deletions;
+        let clock = self.clock;
+        let mut kept = false;
+        let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
+            let parsed = name_parse(date.as_str(), name);
+            let stamp = match parsed {
+                Ok(
+                    FileName::Minute { stamp, .. }
+                    | FileName::Hour { stamp, .. }
+                    | FileName::Day { stamp, .. },
+                ) => stamp,
+                Ok(FileName::Open { .. }) | Err(_) => return,
+            };
+            match parsed {
+                Ok(parsed) if clock.expired(stamp, period) && deletions.len() < room => {
+                    deletions.push(parsed.name());
+                }
+                _ => kept = true,
+            }
+        });
+        self.listed(listed);
+        kept
     }
 
     /// Lists the day directories of the recording into `days`.

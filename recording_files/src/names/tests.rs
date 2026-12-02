@@ -400,8 +400,10 @@ mod written {
     temporary_cases! {
         a_seal_s_temporary_name_parses_as_no_file:
             |day| minute_temp_name(day * 1_440, run_bytes(), 1, 5);
-        an_hour_build_s_temporary_name_parses_as_no_file: |day| period_temp_name(Period::Hour, PeriodName { start: day * 24, stamp: 5 });
-        a_day_build_s_temporary_name_parses_as_no_file: |day| period_temp_name(Period::Day, PeriodName { start: day, stamp: 5 });
+        an_hour_build_s_temporary_name_parses_as_no_file:
+            |day| period_temp_name(Period::Hour, PeriodName { start: day * 24, stamp: 5 });
+        a_day_build_s_temporary_name_parses_as_no_file:
+            |day| period_temp_name(Period::Day, PeriodName { start: day, stamp: 5 });
     }
 
     macro_rules! written_back_cases {
