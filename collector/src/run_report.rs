@@ -1,11 +1,13 @@
 //! What a run of the collector cost and counted, as it reports it over a span of its ticks, and
 //! the processes it missed over the whole run.
+use std::ffi::{c_char, c_int, c_void};
 use std::io::{self, Write};
 use std::time::Duration;
 
 use crate::clock::Timebase;
 use crate::collector::Collector;
 use crate::cost::{Cost, Meter, Snapshot, Source};
+use crate::kernel::EINTR;
 use crate::processes::{self, Unreadable, Usage};
 use crate::tracker::{Counts, Event, Noticed};
 use crate::u64_from_usize;
@@ -15,6 +17,21 @@ mod tests;
 
 /// The share of a core the recording may take, which a report weighs its cost against.
 const BUDGET_SHARE_OF_A_CORE: f64 = 0.05;
+/// The signals a marker child's wait outlasts before the wait gives up.
+const MARKER_WAIT_INTERRUPTS_MAX: usize = 8;
+
+// <spawn.h> and <sys/wait.h> of the macOS 27.2 SDK.
+unsafe extern "C" {
+    fn posix_spawn(
+        pid: *mut i32,
+        path: *const c_char,
+        file_actions: *const *mut c_void,
+        attributes: *const *mut c_void,
+        arguments: *const *const c_char,
+        environment: *const *const c_char,
+    ) -> c_int;
+    fn waitpid(pid: i32, status: *mut c_int, options: c_int) -> i32;
+}
 
 /// Writes what starting the run cost.
 pub fn report_start(out: &mut impl Write, meter: &Meter, timebase: Timebase) -> io::Result<()> {
@@ -304,11 +321,52 @@ fn report_counts(out: &mut impl Write, tally: &Tally, counts: &Counts) -> io::Re
 }
 
 /// Starts a child that exits at once and reaps it, giving its pid, which marks where the pids
-/// stood, so the pids between two marks count the processes started between them.
+/// stood, so the pids between two marks count the processes started between them. It
+/// allocates nothing, since a run starts its last marker after startup.
 pub fn marker_child() -> io::Result<i32> {
-    let mut child = std::process::Command::new("/usr/bin/true").spawn()?;
-    child.wait()?;
-    Ok(child.id().cast_signed())
+    let program = c"/usr/bin/true";
+    let arguments = [program.as_ptr(), std::ptr::null()];
+    let environment = [std::ptr::null()];
+    let mut pid = 0;
+    // SAFETY: the path and both lists are NUL-terminated and outlive the call, and
+    // `posix_spawn` writes only the pid it is given.
+    let spawned = unsafe {
+        posix_spawn(
+            &raw mut pid,
+            program.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            arguments.as_ptr(),
+            environment.as_ptr(),
+        )
+    };
+    if spawned != 0 {
+        return Err(io::Error::from_raw_os_error(spawned));
+    }
+    assert!(pid > 0);
+
+    marker_child_reap(pid)?;
+    Ok(pid)
+}
+
+/// Reaps the marker child `pid`, waiting for it again where a signal interrupts the wait.
+fn marker_child_reap(pid: i32) -> io::Result<()> {
+    for _interruption in 0..MARKER_WAIT_INTERRUPTS_MAX {
+        let mut status = 0;
+        // SAFETY: `waitpid` writes only the status it is given.
+        let reaped = unsafe { waitpid(pid, &raw mut status, 0) };
+        if reaped == pid {
+            return Ok(());
+        }
+        if reaped != -1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(EINTR) {
+            return Err(error);
+        }
+    }
+    Err(io::ErrorKind::Interrupted.into())
 }
 
 /// The pids of `listing`, the first scan's, in increasing order, each once, where a listing
@@ -349,14 +407,17 @@ impl Markers {
     #[must_use]
     pub fn processes_started(&self, live_at_first_scan: &[i32], forks_counted: u64) -> Option<u64> {
         for listed in live_at_first_scan.windows(2) {
-            assert!(listed[0] < listed[1]);
+            assert!(
+                listed[0] < listed[1],
+                "the first scan's pids are listed in increasing order, each once"
+            );
         }
 
         if self.last <= self.first {
             // The pids wrapped between the marks.
             return None;
         }
-        if forks_counted >= pid_lap() {
+        if forks_counted >= processes_started_pid_lap() {
             // The pids may have wrapped past the first mark again.
             return None;
         }
@@ -376,7 +437,7 @@ impl Markers {
 }
 
 /// The pids macOS gives out before it wraps to low pids again.
-fn pid_lap() -> u64 {
+fn processes_started_pid_lap() -> u64 {
     const { assert!(processes::PID_MAX > 0) };
 
     u64::from(processes::PID_MAX.cast_unsigned())
@@ -412,7 +473,7 @@ pub fn report_missed(
     end: &Mark,
 ) -> io::Result<()> {
     match markers {
-        Ok(markers) => report_starts(
+        Ok(markers) => report_missed_starts(
             out,
             &Starts {
                 started: markers.processes_started(live_at_first_scan, end.counts.forks),
@@ -429,7 +490,7 @@ pub fn report_missed(
 
 /// Writes how many processes started over the run and how many of them no event reported,
 /// which holds the starts dropped from a full event list.
-fn report_starts(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
+fn report_missed_starts(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
     let &Starts {
         started,
         found,

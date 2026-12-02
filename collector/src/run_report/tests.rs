@@ -36,7 +36,7 @@ fn keeps_each_pid_live_at_the_first_scan_once_in_order() {
 }
 
 #[test]
-#[should_panic(expected = "listed[0] < listed[1]")]
+#[should_panic(expected = "the first scan's pids are listed in increasing order, each once")]
 fn refuses_a_first_scan_out_of_order() {
     // Goal: the count takes the first scan's pids in increasing order.
     // Method: count with a listing in decreasing order.
@@ -49,7 +49,7 @@ fn refuses_a_first_scan_out_of_order() {
 }
 
 #[test]
-#[should_panic(expected = "listed[0] < listed[1]")]
+#[should_panic(expected = "the first scan's pids are listed in increasing order, each once")]
 fn refuses_a_first_scan_that_lists_a_pid_twice() {
     // Goal: the count takes each of the first scan's pids once, since a pid listed
     // twice would take two pids off the processes started.
@@ -82,7 +82,10 @@ fn gives_no_count_once_the_forks_counted_could_fill_a_lap_of_pids() {
         first: 100,
         last: 110,
     };
-    assert_eq!(None, markers.processes_started(&[], pid_lap()));
+    assert_eq!(
+        None,
+        markers.processes_started(&[], processes_started_pid_lap())
+    );
 }
 
 #[test]
@@ -145,7 +148,7 @@ fn reports_the_dropped_starts_among_the_processes_missed() {
         found: 7,
         dropped: 2,
     };
-    report_starts(&mut written, &starts).unwrap();
+    report_missed_starts(&mut written, &starts).unwrap();
 
     assert_eq!(
         "  processes started over the run 10, found 7, missed 3, \
@@ -215,4 +218,16 @@ fn writes_none_of_a_span_whose_lateness_cannot_be_averaged() {
 
     assert_eq!(io::ErrorKind::InvalidData, report.unwrap_err().kind());
     assert_eq!("", String::from_utf8(written).unwrap());
+}
+
+#[test]
+fn starts_and_reaps_a_marker_child_with_nothing_allocated() {
+    // Goal: a run ends by starting a marker child, which the collector's memory rule lets
+    // allocate nothing after startup.
+    // Method: count the allocator's calls while a marker child starts and is reaped.
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        marker_child().unwrap();
+    });
+
+    assert_eq!(0, calls);
 }
