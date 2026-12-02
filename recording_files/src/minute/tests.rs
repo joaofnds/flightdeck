@@ -93,6 +93,12 @@ fn second_at(second: &mut Second, offset: u64, processes: u64) {
 /// its CPU withheld at second 5, and its App takes none of its changes at second 6, across an
 /// exec.
 fn open_minute(seconds: u64, processes: u64) -> DecodedFile {
+    open_minute_of_series(seconds, processes, 0)
+}
+
+/// `open_minute`, with each second also holding `series` more whole-Mac series of CPU 3's
+/// reading, at instances 4 on.
+fn open_minute_of_series(seconds: u64, processes: u64, series: u32) -> DecodedFile {
     let mut writer = OpenFileWriter::new();
     let mut second = Second::new();
     let mut bytes = Vec::new();
@@ -114,6 +120,15 @@ fn open_minute(seconds: u64, processes: u64) -> DecodedFile {
         }
         if offset == 6 {
             second.processes[2].attribution = Attribution::WithheldAcrossExec;
+        }
+        for instance in 4..4 + series {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: CPU_USER.reading,
+                    instance,
+                },
+                value: i64::from(instance),
+            });
         }
         writer.append(&second, programs, &mut bytes).unwrap();
     }
@@ -241,6 +256,58 @@ fn a_seal_allocates_nothing() {
     });
 
     assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_seal_of_more_whole_mac_readings_than_a_file_has_series_allocates_nothing() {
+    // Goal: listing a minute's whole-Mac series may not allocate however many readings its
+    // seconds hold (coding-style.md, Memory). A Mac of 1,390 series reads 83,400 in a minute.
+    // Method: give each of 60 seconds 400 series, 24,060 readings in all against the 16,384
+    // series a file names at most, and count the allocator's calls over a seal.
+    let open = open_minute_of_series(60, 10, 400);
+    let mut encoder = MinuteEncoder::new();
+    let mut bytes = vec![0_u8; 64 << 20];
+
+    let calls = allocator_calls_in(|| {
+        encoder.encode(&open, 9, &mut bytes).unwrap();
+    });
+
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_minute_naming_more_whole_mac_series_than_a_file_holds_is_refused() {
+    // Goal: a file names at most 16,384 whole-Mac series (bounds.rs), which the process's writer
+    // keeps, so an open file naming more is not one it wrote and its seal fails rather than grow
+    // the encoder's tables.
+    // Method: give each of 5 seconds 4,000 distinct series, 20,000 in all, and seal it.
+    let mut open = open_minute_of_series(5, 10, 0);
+    let mut instance = CPU_USER.instance;
+    for value in &mut open.machine {
+        value.series.instance = instance;
+        instance += 1;
+    }
+    let extra = 20_000 - open.machine.len();
+    for _ in 0..extra {
+        open.machine.push(MachineValue {
+            series: Series {
+                reading: CPU_USER.reading,
+                instance,
+            },
+            value: 1,
+        });
+        instance += 1;
+    }
+    let seconds = u32::try_from(open.seconds.len()).unwrap();
+    let per_second = u32::try_from(open.machine.len()).unwrap() / seconds;
+    for (index, second) in (0_u32..).zip(open.seconds.iter_mut()) {
+        second.machine = index * per_second..(index + 1) * per_second;
+    }
+    let mut bytes = vec![0_u8; 64 << 20];
+
+    let sealed = MinuteEncoder::new().encode(&open, 9, &mut bytes);
+
+    assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
 /// The power reading, whose summaries keep a float's bits.

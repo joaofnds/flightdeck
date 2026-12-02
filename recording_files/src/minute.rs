@@ -5,7 +5,10 @@ use std::io;
 
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
-use crate::bounds::{MINUTE_SUM_MAX, PROCESS_ROWS_MAX, SECONDS_MAX};
+use crate::bounds::{
+    MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX, PROCESS_ROWS_MAX,
+    SECONDS_MAX,
+};
 use crate::column::{ColumnFileWriter, FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, WriteAt};
 use crate::convert::{u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32};
 use crate::machine::{Kind, machine_reading};
@@ -190,11 +193,11 @@ pub struct MinuteEncoder {
 impl MinuteEncoder {
     #[must_use]
     pub fn new() -> Self {
-        use crate::bounds::{COALITION_ROWS_MAX, MACHINE_SERIES_MAX, PROGRAMS_MAX};
+        use crate::bounds::{COALITION_ROWS_MAX, PROGRAMS_MAX};
         Self {
             writer: ColumnFileWriter::new(3),
             grouping: AppGrouping::new(),
-            series: Vec::with_capacity(MACHINE_SERIES_MAX),
+            series: Vec::with_capacity(MACHINE_SERIES_MAX + MACHINE_VALUES_PER_SECOND_MAX),
             series_spans: Vec::with_capacity(MACHINE_SERIES_MAX),
             process_rows: RowsByOwner::with_room(PROCESS_ROWS_MAX),
             coalition_rows: RowsByOwner::with_room(COALITION_ROWS_MAX),
@@ -213,7 +216,7 @@ impl MinuteEncoder {
         assert!(!file.seconds.is_empty(), "an empty minute is not saved");
         assert!(file.seconds.len() <= SECONDS_MAX);
         self.grouping.group(file);
-        self.series_list(file);
+        self.series_list(file).map_err(refused)?;
         rows_by_owner(
             file.process_rows.iter().map(|row| row.process),
             file.processes.len(),
@@ -253,13 +256,24 @@ impl MinuteEncoder {
         self.writer.finish(out, MINUTE_MAGIC)
     }
 
-    /// The distinct whole-Mac series of the file, sorted.
-    fn series_list(&mut self, file: &DecodedFile) {
+    /// The distinct whole-Mac series of the file, sorted, or a refusal where it names more than
+    /// a file holds. Each second's series join the list before it is sorted and deduplicated, so
+    /// the list never holds more than a file's series and one second's.
+    fn series_list(&mut self, file: &DecodedFile) -> Result<(), Refusal> {
         self.series.clear();
-        self.series
-            .extend(file.machine.iter().map(|value| value.series));
-        self.series.sort_unstable();
-        self.series.dedup();
+        for second in &file.seconds {
+            let values = &file.machine[usize_from_u32(second.machine.start)..]
+                [..usize_from_u32(second.machine.end.strict_sub(second.machine.start))];
+            assert!(values.len() <= MACHINE_VALUES_PER_SECOND_MAX);
+            assert!(self.series.len() <= MACHINE_SERIES_MAX);
+            self.series.extend(values.iter().map(|value| value.series));
+            self.series.sort_unstable();
+            self.series.dedup();
+            if self.series.len() > MACHINE_SERIES_MAX {
+                return Err(Refusal);
+            }
+        }
+        Ok(())
     }
 
     /// The count of readings of the file's series whose kind this build knows, which take a
