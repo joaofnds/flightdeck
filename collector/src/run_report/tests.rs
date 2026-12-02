@@ -145,7 +145,7 @@ fn reports_the_dropped_starts_among_the_processes_missed() {
         found: 7,
         dropped: 2,
     };
-    report_missed(&mut written, &starts).unwrap();
+    report_starts(&mut written, &starts).unwrap();
 
     assert_eq!(
         "  processes started over the run 10, found 7, missed 3, \
@@ -205,7 +205,13 @@ fn writes_none_of_a_span_whose_lateness_cannot_be_averaged() {
     span.tally.ticks = u64::from(u32::MAX) + 1;
     let mut written = Vec::new();
 
-    let report = span.report(&mut written, "ticks", span.tally.ticks, &end);
+    let report = span.report(
+        &mut written,
+        "ticks",
+        span.tally.ticks,
+        &end,
+        &Source::OF_RING,
+    );
 
     assert_eq!(io::ErrorKind::InvalidData, report.unwrap_err().kind());
     assert_eq!("", String::from_utf8(written).unwrap());

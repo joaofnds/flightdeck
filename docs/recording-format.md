@@ -899,6 +899,12 @@ profile and runs the window.
 
   The process writes each pause and resume to its diagnostics as well. Past the first line, a line
   of any other form changes nothing the app shows.
+- **What the process reports of itself.** When a run ends, the process writes to its standard
+  error what it cost and counted over its ticks past the first, as the ring's collector reports
+  a run (`collector::run_report`): its share of a core, the CPU of each source a second, with
+  appending each second and the seal thread's passes among them, the CPU of the builder
+  processes it waited for, the bytes it wrote to disk, and the processes that started over the
+  run and were never found. The first tick warms the collector up and no report counts it.
 - **What the app refuses.** A first line of another protocol, from a collector of another build, a
   line past 512 bytes or not text, a failed read of the pipe, a reader thread that did not start,
   and a failed `waitid` each make the app end the process and stop the recording at once with

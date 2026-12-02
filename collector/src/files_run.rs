@@ -14,11 +14,12 @@ use std::time::Duration;
 
 use collector::clock::{self, Timebase};
 use collector::collector::Collector;
-use collector::cost::Meter;
+use collector::cost::{Meter, Source};
 use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::publication::Publication;
 use collector::ring::{ObservationTimes, ProgramReference};
+use collector::run_report::{self, Mark, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
@@ -51,13 +52,16 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
             .spawn(input_watch)?;
     }
     let timebase = Timebase::read()?;
+    let mut out = diagnostics::diagnostic_group();
     let recording = match Recording::open(path) {
         Ok(recording) => recording,
         Err(StartRefusal::Io(error)) => return Err(error),
         // The message is allocated as the run ends, which the memory rule allows.
         Err(refusal) => return Err(io::Error::other(refusal.to_string())),
     };
+    let first_marker = run_report::marker_child();
     let mut collector = Collector::new(timebase, Duration::ZERO)?;
+    let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
     let mut meter = Meter::default();
     collector.read_system(&mut meter)?;
     let mut facts = vec![0; FACTS_BYTES_MAX];
@@ -79,33 +83,48 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         facts: &facts[..facts_length],
     };
     let mut appender = Appender::new(&recording, run, &start)?;
-    let mut acquisition = Acquisition {
-        fill: SecondFill::new(&collector),
-        dictionary: FilesDictionary::new(),
-        publication: Publication::whole(),
-        second: Second::new(),
-        meter,
-    };
+    let mut acquisition = Acquisition::new(&collector, meter);
     let stopping = Arc::new(AtomicBool::new(false));
     let sealing = Arc::new(AtomicBool::new(true));
-    let seal_thread = {
-        let stopping = Arc::clone(&stopping);
-        let sealing = Arc::clone(&sealing);
-        std::thread::Builder::new()
-            .name("seal".to_owned())
-            .spawn(move || {
-                let _sealing = Sealing(&sealing);
-                seal_loop(&mut sealer, timebase, &stopping)
-            })?
-    };
+    let seal_thread = run_seal_thread(sealer, timebase, &stopping, &sealing)?;
     let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
     appender.close();
     stopping.store(true, Ordering::Release);
-    let passes = seal_thread
+    let (passes, sealing_meter) = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
-    passes.and(recorded)
+    passes.and(recorded)?;
+    acquisition.meter.absorb(&sealing_meter)?;
+    acquisition.report(
+        &mut *out,
+        &collector,
+        timebase,
+        first_marker,
+        &live_at_first_scan,
+    )?;
+    out.submit();
+    Ok(())
+}
+
+/// Starts the thread that passes `sealer` once a minute until `stopping`, which clears
+/// `sealing` when it ends and gives how its passes ended and the meter they were charged to.
+fn run_seal_thread(
+    mut sealer: Sealer<ChildBuild>,
+    timebase: Timebase,
+    stopping: &Arc<AtomicBool>,
+    sealing: &Arc<AtomicBool>,
+) -> io::Result<std::thread::JoinHandle<(io::Result<()>, Meter)>> {
+    let stopping = Arc::clone(stopping);
+    let sealing = Arc::clone(sealing);
+    std::thread::Builder::new()
+        .name("seal".to_owned())
+        .spawn(move || {
+            let _sealing = Sealing(&sealing);
+            let mut meter = Meter::default();
+            let passes = seal_loop(&mut sealer, timebase, &stopping, &mut meter);
+            (passes, meter)
+        })
 }
 
 /// Clears the flag it holds when the seal thread ends, by a return or a panic, so the
@@ -188,9 +207,30 @@ struct Acquisition {
     publication: Publication,
     second: Second,
     meter: Meter,
+    /// The ticks the run's report covers, from the one after the first, or `None` before the
+    /// first tick ends.
+    whole: Option<Span>,
+    /// The starts the first tick found, which no span counts.
+    warm_up_starts: u64,
+    /// The last tick that ran.
+    last_tick: u64,
 }
 
 impl Acquisition {
+    /// The acquisition of `collector`, whose start charged `meter`.
+    fn new(collector: &Collector, meter: Meter) -> Self {
+        Self {
+            fill: SecondFill::new(collector),
+            dictionary: FilesDictionary::new(),
+            publication: Publication::whole(),
+            second: Second::new(),
+            meter,
+            whole: None,
+            warm_up_starts: 0,
+            last_tick: 0,
+        }
+    }
+
     /// Reads and appends a second each tick until `seconds` ticks, a stop, or the end of the
     /// seal thread, which `sealing` says.
     fn record(
@@ -206,41 +246,90 @@ impl Acquisition {
         let mut told_last = None;
         let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
-            let Some(times) = self.record_read(collector, timebase, schedule.deadline(tick))?
-            else {
+            let deadline = schedule.deadline(tick);
+            let Some((times, late)) = self.record_read(collector, timebase, deadline)? else {
                 return Ok(());
             };
-            self.fill
-                .fill(&mut self.second, collector, tick, &times, record_entry);
-            let dictionary = &self.dictionary;
-            let outcome = appender.append(&self.second, |entry| dictionary.program(entry));
-            // A new wall minute begins a new open file, whose program table names only this
-            // second's programs, so the dictionary may give back what the run no longer names.
-            let wall_minute = self.second.tick.wall_ns / 1_000_000_000 / 60;
-            if wall_minute_last != Some(wall_minute) {
-                self.dictionary.reclaim(&self.second);
-                wall_minute_last = Some(wall_minute);
-            }
+            let outcome =
+                self.record_append(collector, appender, tick, &times, &mut wall_minute_last)?;
             told_last = record_outcome_report(tick, outcome, told_last);
+            let following = schedule.first_ahead_of(clock::now()).max(tick + 1);
+            self.record_count(collector, timebase, tick, late, following)?;
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
             }
             if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
                 return Ok(());
             }
-            tick = schedule.first_ahead_of(clock::now()).max(tick + 1);
+            tick = following;
         }
         unreachable!("the collector ran past its tick bound");
     }
 
-    /// Waits for the tick at `deadline` and reads it, giving the clocks it was read at, or
-    /// `None` where a stop ended the wait.
+    /// Fills tick `tick`, read at `times`, into the second and appends it to the open file,
+    /// charging the work to appending, and gives what appending did.
+    fn record_append(
+        &mut self,
+        collector: &Collector,
+        appender: &mut Appender,
+        tick: u64,
+        times: &ObservationTimes,
+        wall_minute_last: &mut Option<u64>,
+    ) -> io::Result<Outcome> {
+        let Self {
+            fill,
+            dictionary,
+            second,
+            meter,
+            ..
+        } = self;
+        meter.measure(Source::Appending, || {
+            fill.fill(second, collector, tick, times, record_entry);
+            let outcome = appender.append(second, |entry| dictionary.program(entry));
+            // A new wall minute begins a new open file, whose program table names only this
+            // second's programs, so the dictionary may give back what the run no longer names.
+            let wall_minute = second.tick.wall_ns / 1_000_000_000 / 60;
+            if *wall_minute_last != Some(wall_minute) {
+                dictionary.reclaim(second);
+                *wall_minute_last = Some(wall_minute);
+            }
+            Ok(outcome)
+        })
+    }
+
+    /// Counts tick `tick`, which ran `late` and is followed by `following`, in the run's report,
+    /// or, after the first tick, begins the report's span at `following`, since the first tick
+    /// warms the collector up as the ring's first does and no report counts it.
+    fn record_count(
+        &mut self,
+        collector: &Collector,
+        timebase: Timebase,
+        tick: u64,
+        late: Duration,
+        following: u64,
+    ) -> io::Result<()> {
+        assert!(following > tick);
+
+        self.last_tick = tick;
+        if let Some(whole) = &mut self.whole {
+            whole.tally.add(late, following - tick - 1, collector);
+            assert_eq!(following, whole.following());
+        } else {
+            self.warm_up_starts = run_report::warm_up_starts(collector.events());
+            let start = Mark::take(&self.meter, timebase, collector)?;
+            self.whole = Some(Span::begin(start, following));
+        }
+        Ok(())
+    }
+
+    /// Waits for the tick at `deadline` and reads it, giving the clocks it was read at and how
+    /// late past its deadline the read began, or `None` where a stop ended the wait.
     fn record_read(
         &mut self,
         collector: &mut Collector,
         timebase: Timebase,
         deadline: u64,
-    ) -> io::Result<Option<ObservationTimes>> {
+    ) -> io::Result<Option<(ObservationTimes, Duration)>> {
         let waited = self.publication.wait_until_into(
             collector,
             deadline,
@@ -252,6 +341,8 @@ impl Acquisition {
             return Ok(None);
         }
         waited?;
+        let late =
+            Duration::from_nanos(timebase.nanoseconds(clock::now().saturating_sub(deadline))?);
         let times = collector::recording::observation_times(timebase)?;
         self.publication.read(
             collector,
@@ -259,7 +350,59 @@ impl Acquisition {
             &mut self.dictionary,
             Some(&times),
         )?;
-        Ok(Some(times))
+        Ok(Some((times, late)))
+    }
+
+    /// Writes what the run cost and counted over the ticks after its first, and the processes
+    /// it missed, which started after the `first_marker` child and before a last one it starts
+    /// now, less those `live_at_first_scan`, with what `collector` counted.
+    fn report(
+        &self,
+        out: &mut impl io::Write,
+        collector: &Collector,
+        timebase: Timebase,
+        first_marker: io::Result<i32>,
+        live_at_first_scan: &[i32],
+    ) -> io::Result<()> {
+        let whole = match &self.whole {
+            Some(whole) if whole.tally.ticks > 0 => whole,
+            _ => return writeln!(out, "whole run: no tick past the first to report"),
+        };
+
+        // The end is taken before the last marker child, whose CPU time would otherwise count
+        // as a builder's.
+        let end = Mark::take(&self.meter, timebase, collector)?;
+        let markers = first_marker.and_then(|first| {
+            Ok(Markers {
+                first,
+                last: run_report::marker_child()?,
+            })
+        });
+        whole.report(
+            out,
+            "whole run, ticks",
+            self.last_tick,
+            &end,
+            &Source::OF_FILES,
+        )?;
+        run_report::report_missed(
+            out,
+            &markers,
+            live_at_first_scan,
+            self.warm_up_starts + whole.tally.starts,
+            &end,
+        )?;
+        let cost = end.snapshot.cost_since(&whole.start.snapshot)?;
+        writeln!(
+            out,
+            "  builder processes {:.2} ms of CPU a second",
+            cost.children_ms_per_second()
+        )?;
+        writeln!(
+            out,
+            "  disk written by this process {} bytes",
+            cost.disk_written_bytes()
+        )
     }
 }
 
@@ -399,11 +542,13 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
         && stop::Stop::requested()
 }
 
-/// Passes once a minute until `stopping`, then once more, so a stop seals the run's last file.
+/// Passes once a minute until `stopping`, then once more, so a stop seals the run's last file,
+/// charging each pass to sealing in `meter`.
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
     stopping: &AtomicBool,
+    meter: &mut Meter,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
     for _pass in 0..u64::MAX {
@@ -414,9 +559,12 @@ fn seal_loop(
             std::thread::sleep(STOP_LOOK);
         }
         let last = stopping.load(Ordering::Acquire);
-        let passed = sealer.pass(&reading(timebase)?, &mut no_steps);
-        assert!(passed.is_ok(), "only a test's steps crash a pass");
-        sealer.notices(run_notice);
+        meter.measure(Source::Sealing, || {
+            let passed = sealer.pass(&reading(timebase)?, &mut no_steps);
+            assert!(passed.is_ok(), "only a test's steps crash a pass");
+            sealer.notices(run_notice);
+            Ok(())
+        })?;
         if last {
             return Ok(());
         }

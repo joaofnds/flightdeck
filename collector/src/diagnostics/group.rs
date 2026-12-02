@@ -74,3 +74,29 @@ impl fmt::Write for Group {
         Ok(())
     }
 }
+
+/// One complete group of lines for the standard error, where a run that tells another program
+/// its state on its standard output reports what it cost.
+pub struct DiagnosticGroup(Group);
+
+impl DiagnosticGroup {
+    pub(super) const fn empty() -> Self {
+        Self(Group::empty())
+    }
+
+    /// Attempts whole-group admission without waiting for the writer or other producers.
+    pub fn submit(&mut self) {
+        REPORTER.admit(Stream::Stderr, &self.0);
+        self.0.begin();
+    }
+}
+
+impl Write for DiagnosticGroup {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}

@@ -52,13 +52,14 @@ impl Span {
     }
 
     /// Writes what the span's ticks, `first_tick` to `last_tick`, cost and counted, with
-    /// `end` taken after its last tick.
+    /// `end` taken after its last tick, giving the cost of each of the run's `sources`.
     pub fn report(
         &self,
         out: &mut impl Write,
         label: &str,
         last_tick: u64,
         end: &Mark,
+        sources: &[Source],
     ) -> io::Result<()> {
         assert!(!label.is_empty());
         assert!(last_tick >= self.first_tick);
@@ -71,7 +72,7 @@ impl Span {
 
         write!(out, "{label} {}-{last_tick}: ", self.first_tick)?;
         report_cost(out, &cost, &self.tally, late_average)?;
-        report_sources(out, &cost)?;
+        report_sources(out, &cost, sources)?;
         report_counts(out, &self.tally, &counts)
     }
 }
@@ -261,9 +262,9 @@ fn report_cost(
     )
 }
 
-fn report_sources(out: &mut impl Write, cost: &Cost) -> io::Result<()> {
+fn report_sources(out: &mut impl Write, cost: &Cost, sources: &[Source]) -> io::Result<()> {
     write!(out, "  ms of CPU a second: ")?;
-    for source in Source::ALL {
+    for &source in sources {
         write!(out, "{} {:.2}, ", source.name(), cost.ms_per_second(source))?;
     }
     writeln!(out, "unattributed {:.2}", cost.unattributed_ms_per_second())
@@ -382,13 +383,13 @@ fn pid_lap() -> u64 {
 }
 
 /// The processes that started over a run, as the run's report counts them.
-pub struct Starts {
+struct Starts {
     /// The processes started over the run, or `None` where pids may have wrapped.
-    pub started: Option<u64>,
+    started: Option<u64>,
     /// The starts an event reported.
-    pub found: u64,
+    found: u64,
     /// The starts dropped from a full event list, which no event reported.
-    pub dropped: u64,
+    dropped: u64,
 }
 
 impl Starts {
@@ -400,9 +401,35 @@ impl Starts {
     }
 }
 
+/// Writes how many processes started between the `markers`, less those `live_at_first_scan`,
+/// and how many of them the run did not find, where it `found` the starts of that many, with
+/// `end` taken after its last tick.
+pub fn report_missed(
+    out: &mut impl Write,
+    markers: &io::Result<Markers>,
+    live_at_first_scan: &[i32],
+    found: u64,
+    end: &Mark,
+) -> io::Result<()> {
+    match markers {
+        Ok(markers) => report_starts(
+            out,
+            &Starts {
+                started: markers.processes_started(live_at_first_scan, end.counts.forks),
+                found,
+                dropped: end.counts.dropped_starts,
+            },
+        ),
+        Err(error) => writeln!(
+            out,
+            "  processes missed are not counted, a marker child failed: {error}"
+        ),
+    }
+}
+
 /// Writes how many processes started over the run and how many of them no event reported,
 /// which holds the starts dropped from a full event list.
-pub fn report_missed(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
+fn report_starts(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
     let &Starts {
         started,
         found,

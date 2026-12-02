@@ -8,7 +8,7 @@ use std::sync::{Barrier, Mutex, OnceLock};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-pub use group::Group;
+pub use group::{DiagnosticGroup, Group};
 
 pub const GROUP_BYTES: usize = 8 * 1024;
 const QUEUE_SLOTS: usize = 4;
@@ -119,6 +119,12 @@ pub fn install(role: Role) {
 #[must_use]
 pub fn stdout_group() -> Box<Group> {
     Box::new(Group::empty())
+}
+
+/// Allocates a separate staging buffer for the standard error before collection starts.
+#[must_use]
+pub fn diagnostic_group() -> Box<DiagnosticGroup> {
+    Box::new(DiagnosticGroup::empty())
 }
 
 /// Reports one complete diagnostic event, retaining other callers' current policy.

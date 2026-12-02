@@ -28,10 +28,14 @@ pub enum Source {
     System,
     /// Retained report slot for the removed, unverified per-client GPU source.
     GpuClients,
+    /// Filling each tick's second and appending it to the open file, in the files mode.
+    Appending,
+    /// The seal thread's passes, sealing minutes and starting builds, in the files mode.
+    Sealing,
 }
 
 impl Source {
-    pub const ALL: [Source; 17] = [
+    pub const ALL: [Source; 19] = [
         Source::Processes,
         Source::Coalitions,
         Source::Events,
@@ -49,6 +53,51 @@ impl Source {
         Source::Disks,
         Source::System,
         Source::GpuClients,
+        Source::Appending,
+        Source::Sealing,
+    ];
+
+    /// The sources a run publishing to the ring reports, in the order its report gives them.
+    pub const OF_RING: [Source; 17] = [
+        Source::Processes,
+        Source::Coalitions,
+        Source::Events,
+        Source::Scans,
+        Source::StartReads,
+        Source::ExecReads,
+        Source::Watches,
+        Source::ExitReads,
+        Source::IOReport,
+        Source::Smc,
+        Source::Machine,
+        Source::Interfaces,
+        Source::Ring,
+        Source::Battery,
+        Source::Disks,
+        Source::System,
+        Source::GpuClients,
+    ];
+
+    /// The sources a run recording into the recording's files reports, in the order its report
+    /// gives them.
+    pub const OF_FILES: [Source; 17] = [
+        Source::Processes,
+        Source::Coalitions,
+        Source::Events,
+        Source::Scans,
+        Source::StartReads,
+        Source::ExecReads,
+        Source::Watches,
+        Source::ExitReads,
+        Source::IOReport,
+        Source::Smc,
+        Source::Machine,
+        Source::Interfaces,
+        Source::Battery,
+        Source::Disks,
+        Source::System,
+        Source::Appending,
+        Source::Sealing,
     ];
 
     #[must_use]
@@ -71,6 +120,8 @@ impl Source {
             Source::Disks => "disks",
             Source::System => "system",
             Source::GpuClients => "gpu clients",
+            Source::Appending => "appending",
+            Source::Sealing => "sealing",
         }
     }
 
@@ -95,21 +146,34 @@ impl Source {
             Source::ExecReads => 14,
             Source::System => 15,
             Source::GpuClients => 16,
+            Source::Appending => 17,
+            Source::Sealing => 18,
         }
     }
 }
 
-// Each source takes a slot of its own, so no read is charged to another source's slot.
+// Each source takes a slot of its own, so no read is charged to another source's slot, and a
+// run's report names each of its sources once.
 const _: () = {
+    assert!(each_once(&Source::ALL));
+    assert!(each_once(&Source::OF_RING));
+    assert!(each_once(&Source::OF_FILES));
+};
+
+/// Whether `sources` names no source twice.
+const fn each_once(sources: &[Source]) -> bool {
     let mut taken = [false; Source::ALL.len()];
     let mut position = 0;
-    while position < Source::ALL.len() {
-        let index = Source::ALL[position].index();
-        assert!(!taken[index]);
+    while position < sources.len() {
+        let index = sources[position].index();
+        if taken[index] {
+            return false;
+        }
         taken[index] = true;
         position += 1;
     }
-};
+    true
+}
 
 #[derive(Default)]
 pub struct Meter {
@@ -146,6 +210,26 @@ impl Meter {
         };
         self.spent_ns[index] = charged;
         Ok(result)
+    }
+
+    /// Charges what `other`, the meter of another of this process's threads, charged to each
+    /// source, so one report gives the CPU time of both threads by source.
+    pub fn absorb(&mut self, other: &Meter) -> io::Result<()> {
+        for source in Source::ALL {
+            let index = source.index();
+            let Some(charged) = self.spent_ns[index].checked_add(other.spent_ns[index]) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "{} ns more charged to {} pass what a u64 holds",
+                        other.spent_ns[index],
+                        source.name()
+                    ),
+                ));
+            };
+            self.spent_ns[index] = charged;
+        }
+        Ok(())
     }
 }
 
@@ -214,6 +298,9 @@ pub struct Snapshot {
     energy_nj: u64,
     instructions: u64,
     super_instructions: u64,
+    /// The CPU time of the children this process has waited for.
+    children_cpu_ns: u64,
+    disk_written_bytes: u64,
     spent_ns: [u64; Source::ALL.len()],
 }
 
@@ -234,6 +321,8 @@ impl Snapshot {
             energy_nj: own.energy_nj,
             instructions: own.instructions,
             super_instructions: own.super_instructions,
+            children_cpu_ns: processes::read_own_children_cpu_ns()?,
+            disk_written_bytes: own.disk_written_bytes,
             spent_ns: meter.spent_ns,
         })
     }
@@ -273,6 +362,14 @@ impl Snapshot {
                 ),
             ));
         }
+        let children_cpu_ns =
+            self.cost_since_counter(earlier, "children's CPU time", |snapshot| {
+                snapshot.children_cpu_ns
+            })?;
+        let disk_written_bytes =
+            self.cost_since_counter(earlier, "bytes written to disk", |snapshot| {
+                snapshot.disk_written_bytes
+            })?;
         let spent = std::array::from_fn(|source| {
             assert!(self.spent_ns[source] >= earlier.spent_ns[source]);
             Duration::from_nanos(self.spent_ns[source] - earlier.spent_ns[source])
@@ -284,6 +381,8 @@ impl Snapshot {
             energy_nj,
             instructions,
             super_instructions,
+            children_cpu: Duration::from_nanos(children_cpu_ns),
+            disk_written_bytes,
             spent,
         })
     }
@@ -335,6 +434,8 @@ pub struct Cost {
     energy_nj: u64,
     instructions: u64,
     super_instructions: u64,
+    children_cpu: Duration,
+    disk_written_bytes: u64,
     spent: [Duration; Source::ALL.len()],
 }
 
@@ -372,6 +473,21 @@ impl Cost {
         assert!(self.elapsed > Duration::ZERO);
 
         self.spent[source.index()].div_duration_f64(self.elapsed) * 1_000.0
+    }
+
+    /// The CPU time of the children this process waited for over the span, in milliseconds a
+    /// second, which the process's own CPU time leaves out.
+    #[must_use]
+    pub fn children_ms_per_second(&self) -> f64 {
+        assert!(self.elapsed > Duration::ZERO);
+
+        self.children_cpu.div_duration_f64(self.elapsed) * 1_000.0
+    }
+
+    /// The bytes this process wrote to disk over the span.
+    #[must_use]
+    pub fn disk_written_bytes(&self) -> u64 {
+        self.disk_written_bytes
     }
 
     /// The CPU time no source took, in milliseconds a second. It is negative where the sources
@@ -413,6 +529,8 @@ mod tests {
         spent_ns: [7; Source::ALL.len()],
         instructions: 500,
         super_instructions: 100,
+        children_cpu_ns: 3_000,
+        disk_written_bytes: 4_096,
     };
 
     fn ten_seconds_later(cpu_ns: u64, energy_nj: u64, processes_ns: u64) -> Cost {
@@ -425,6 +543,8 @@ mod tests {
             spent_ns,
             instructions: EARLIER.instructions + 4_000,
             super_instructions: EARLIER.super_instructions + 3_000,
+            children_cpu_ns: EARLIER.children_cpu_ns + 200_000_000,
+            disk_written_bytes: EARLIER.disk_written_bytes + 8_192,
         };
 
         later.cost_since(&EARLIER).unwrap()
@@ -500,6 +620,75 @@ mod tests {
         let cost = ten_seconds_later(100_000_000, 0, 0);
 
         assert!((cost.share_of_a_core() - 0.01).abs() < 1e-12);
+    }
+
+    #[test]
+    fn gives_the_cpu_of_the_children_waited_for_as_milliseconds_a_second() {
+        // Goal: a builder's CPU, which the process's own CPU time leaves out, reads in the unit
+        // of the sources.
+        // Method: take a span of ten seconds over which the children waited for spent 0.2 s.
+        let cost = ten_seconds_later(0, 0, 0);
+
+        assert!((cost.children_ms_per_second() - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gives_the_bytes_written_to_disk_over_the_span() {
+        // Goal: what the process wrote to disk over a span reads as the bytes of that span.
+        // Method: take a span over which the process's bytes written grew by 8 KiB.
+        let cost = ten_seconds_later(0, 0, 0);
+
+        assert_eq!(8_192, cost.disk_written_bytes());
+    }
+
+    #[test]
+    fn refuses_a_cost_over_children_s_cpu_time_that_went_back() {
+        // Goal: a children's CPU time lower than before is an error, never a subtraction that
+        // traps.
+        // Method: take the cost to a snapshot whose children's CPU time is a nanosecond lower.
+        let later = Snapshot {
+            at_ns: EARLIER.at_ns + 1,
+            children_cpu_ns: EARLIER.children_cpu_ns - 1,
+            ..EARLIER
+        };
+
+        let cost = later.cost_since(&EARLIER);
+
+        assert_eq!(io::ErrorKind::InvalidData, cost.unwrap_err().kind());
+    }
+
+    #[test]
+    fn absorbs_what_another_thread_charged_to_each_source() {
+        // Goal: a report gives the CPU of two threads by source, each source charged once with
+        // what both threads charged it.
+        // Method: absorb a meter that charged sealing 5 ns into one that charged it 2 ns and
+        // appending 3 ns.
+        let mut meter = Meter::default();
+        meter.spent_ns[Source::Sealing.index()] = 2;
+        meter.spent_ns[Source::Appending.index()] = 3;
+        let mut other = Meter::default();
+        other.spent_ns[Source::Sealing.index()] = 5;
+
+        meter.absorb(&other).unwrap();
+
+        let mut expected = [0; Source::ALL.len()];
+        expected[Source::Sealing.index()] = 7;
+        expected[Source::Appending.index()] = 3;
+        assert_eq!(expected, meter.spent_ns);
+    }
+
+    #[test]
+    fn refuses_to_absorb_charges_past_what_a_u64_holds() {
+        // Goal: charges that add up past a u64 are an error, never an addition that traps.
+        // Method: absorb a charge of 1 ns into a source charged u64::MAX.
+        let mut meter = Meter::default();
+        meter.spent_ns[Source::Sealing.index()] = u64::MAX;
+        let mut other = Meter::default();
+        other.spent_ns[Source::Sealing.index()] = 1;
+
+        let absorbed = meter.absorb(&other);
+
+        assert_eq!(io::ErrorKind::InvalidData, absorbed.unwrap_err().kind());
     }
 
     #[test]

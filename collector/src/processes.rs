@@ -395,6 +395,99 @@ pub fn read_exit_usage(
     }))
 }
 
+/// Reads the CPU time, user and system together, of the children this process has waited for
+/// and of the children they waited for, which macOS adds up as it reaps each of them.
+pub fn read_own_children_cpu_ns() -> io::Result<u64> {
+    let mut usage = std::mem::MaybeUninit::<Rusage>::zeroed();
+    // SAFETY: getrusage writes a `struct rusage` into memory of that size this function owns.
+    if unsafe { getrusage(RUSAGE_CHILDREN, usage.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: getrusage returned 0, so it wrote the whole struct, and zeroed memory is a valid
+    // `Rusage` in any case.
+    let usage = unsafe { usage.assume_init() };
+
+    let user_ns = usage.utime.nanoseconds()?;
+    let system_ns = usage.stime.nanoseconds()?;
+    let Some(cpu_ns) = user_ns.checked_add(system_ns) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "a children's user time of {user_ns} ns and system time of {system_ns} ns pass \
+                 what a u64 holds"
+            ),
+        ));
+    };
+    Ok(cpu_ns)
+}
+
+/// A time in seconds and microseconds, as `struct timeval` declares it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Timeval {
+    tv_sec: i64,
+    tv_usec: i32,
+}
+
+const _: () = assert!(size_of::<Timeval>() == 16);
+const _: () = assert!(offset_of!(Timeval, tv_sec) == 0);
+const _: () = assert!(offset_of!(Timeval, tv_usec) == 8);
+
+impl Timeval {
+    /// The time in nanoseconds, or an error where it is negative, its microseconds hold a
+    /// second or more, or a u64 cannot hold it.
+    fn nanoseconds(self) -> io::Result<u64> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("a time of {} s and {} us", self.tv_sec, self.tv_usec),
+            )
+        };
+        let seconds = u64::try_from(self.tv_sec).map_err(|_| invalid())?;
+        let microseconds = u64::try_from(self.tv_usec).map_err(|_| invalid())?;
+        if microseconds >= 1_000_000 {
+            return Err(invalid());
+        }
+        seconds
+            .checked_mul(1_000_000)
+            .and_then(|seconds_us| seconds_us.checked_add(microseconds))
+            .and_then(|time_us| time_us.checked_mul(1_000))
+            .ok_or_else(invalid)
+    }
+}
+
+/// What a process has used, as `struct rusage` of <sys/resource.h> declares it.
+#[repr(C)]
+struct Rusage {
+    utime: Timeval,
+    stime: Timeval,
+    maxrss: i64,
+    ixrss: i64,
+    idrss: i64,
+    isrss: i64,
+    minflt: i64,
+    majflt: i64,
+    nswap: i64,
+    inblock: i64,
+    oublock: i64,
+    msgsnd: i64,
+    msgrcv: i64,
+    nsignals: i64,
+    nvcsw: i64,
+    nivcsw: i64,
+}
+
+const _: () = assert!(size_of::<Rusage>() == 144);
+const _: () = assert!(offset_of!(Rusage, utime) == 0);
+const _: () = assert!(offset_of!(Rusage, stime) == 16);
+
+/// <sys/resource.h> of the macOS 27.2 SDK.
+const RUSAGE_CHILDREN: c_int = -1;
+
+unsafe extern "C" {
+    fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
+}
+
 /// Reads what a `proc_pid_rusage` `returned`, and the `error` it set where it failed, which it
 /// does by returning -1.
 fn read_usage_returned(returned: c_int, error: io::Error) -> io::Result<Result<(), Unreadable>> {
@@ -530,48 +623,11 @@ mod tests {
     use crate::cost::spin_on_this_thread_for;
     use crate::kernel::EINVAL;
 
-    /// A time in seconds and microseconds, as `struct timeval` declares it.
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Timeval {
-        tv_sec: i64,
-        tv_usec: i32,
-    }
-
-    const _: () = assert!(size_of::<Timeval>() == 16);
-    const _: () = assert!(offset_of!(Timeval, tv_sec) == 0);
-    const _: () = assert!(offset_of!(Timeval, tv_usec) == 8);
-
-    /// What a process has used, as `struct rusage` declares it.
-    #[repr(C)]
-    struct Rusage {
-        utime: Timeval,
-        stime: Timeval,
-        maxrss: i64,
-        ixrss: i64,
-        idrss: i64,
-        isrss: i64,
-        minflt: i64,
-        majflt: i64,
-        nswap: i64,
-        inblock: i64,
-        oublock: i64,
-        msgsnd: i64,
-        msgrcv: i64,
-        nsignals: i64,
-        nvcsw: i64,
-        nivcsw: i64,
-    }
-
-    const _: () = assert!(size_of::<Rusage>() == 144);
-    const _: () = assert!(offset_of!(Rusage, utime) == 0);
-    const _: () = assert!(offset_of!(Rusage, stime) == 16);
-
+    /// <sys/resource.h> of the macOS 27.2 SDK.
     const RUSAGE_SELF: c_int = 0;
 
     unsafe extern "C" {
         fn mach_absolute_time() -> u64;
-        fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
     }
 
     fn own_cpu_ns() -> u64 {
@@ -580,11 +636,7 @@ mod tests {
         assert_eq!(0, measured, "{}", io::Error::last_os_error());
 
         let usage = unsafe { usage.assume_init() };
-        let microseconds = |time: Timeval| {
-            u64::try_from(time.tv_sec).unwrap() * 1_000_000 + u64::try_from(time.tv_usec).unwrap()
-        };
-
-        (microseconds(usage.utime) + microseconds(usage.stime)) * 1_000
+        usage.utime.nanoseconds().unwrap() + usage.stime.nanoseconds().unwrap()
     }
 
     #[test]
@@ -790,6 +842,43 @@ mod tests {
         assert!(
             cpu_ns <= after + 2_000_000,
             "read {cpu_ns} ns, getrusage {before} to {after}"
+        );
+    }
+
+    #[test]
+    fn reads_the_cpu_time_of_a_child_waited_for_in_nanoseconds() {
+        // Goal: a builder's CPU reads in nanoseconds, the unit of every other cost.
+        // Method: wait for a child that spins for at least 50 ms of CPU, and take the growth of
+        // the children's time across it above 50 ms and below 5 s, which a time read in
+        // microseconds or in whole seconds would miss. Another test's children reaped meanwhile
+        // only add to it.
+        let before = read_own_children_cpu_ns().unwrap();
+
+        let spun = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done")
+            .status()
+            .unwrap();
+
+        assert!(spun.success());
+        let grown_ns = read_own_children_cpu_ns().unwrap() - before;
+        assert!(grown_ns > 50_000_000, "{grown_ns}");
+        assert!(grown_ns < 5_000_000_000, "{grown_ns}");
+    }
+
+    #[test]
+    fn refuses_a_time_whose_microseconds_hold_a_second() {
+        // Goal: a time macOS gives with a second or more in its microseconds is an error, never
+        // a time read a second short.
+        // Method: read 1 s and 1,000,000 us.
+        let time = Timeval {
+            tv_sec: 1,
+            tv_usec: 1_000_000,
+        };
+
+        assert_eq!(
+            io::ErrorKind::InvalidData,
+            time.nanoseconds().unwrap_err().kind()
         );
     }
 

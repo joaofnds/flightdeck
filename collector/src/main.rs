@@ -23,7 +23,7 @@ use collector::cost::{Meter, Source};
 use collector::diagnostics::{self, Group, Role};
 use collector::recording::{self, Registration};
 use collector::ring::{DEFAULT_RING, DictionaryCapacity, ObservationTimes, Place, Shape, Writer};
-use collector::run_report::{self, Mark, Markers, Span, Starts};
+use collector::run_report::{self, Mark, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use collector::u64_from_usize;
@@ -591,12 +591,14 @@ impl Run {
         };
         if step.closes_span(TICKS_PER_WINDOW) {
             let now = Mark::take(&self.meter, self.timebase, &self.collector)?;
-            self.window.report(out, "ticks", observed, &now)?;
+            self.window
+                .report(out, "ticks", observed, &now, &Source::OF_RING)?;
             self.window = Span::begin(now, following);
         }
         if step.closes_span(TICKS_PER_MINUTE) {
             let now = Mark::take(&self.meter, self.timebase, &self.collector)?;
-            self.minute.report(out, "minute, ticks", observed, &now)?;
+            self.minute
+                .report(out, "minute, ticks", observed, &now, &Source::OF_RING)?;
             self.publication.report(&self.ring, "minute", out)?;
             self.minute = Span::begin(now, following);
         }
@@ -617,21 +619,14 @@ impl Run {
 
         let end = Mark::take(&self.meter, self.timebase, &self.collector)?;
         self.whole
-            .report(out, "whole run, ticks", last_tick, &end)?;
-        match markers {
-            Ok(markers) => run_report::report_missed(
-                out,
-                &Starts {
-                    started: markers.processes_started(&self.live_at_first_scan, end.counts.forks),
-                    found: self.warm_up_starts + self.whole.tally.starts,
-                    dropped: end.counts.dropped_starts,
-                },
-            ),
-            Err(error) => writeln!(
-                out,
-                "  processes missed are not counted, a marker child failed: {error}"
-            ),
-        }?;
+            .report(out, "whole run, ticks", last_tick, &end, &Source::OF_RING)?;
+        run_report::report_missed(
+            out,
+            markers,
+            &self.live_at_first_scan,
+            self.warm_up_starts + self.whole.tally.starts,
+            &end,
+        )?;
         self.finish_recording(out)
     }
 
