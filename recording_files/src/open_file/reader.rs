@@ -222,28 +222,54 @@ struct Lengths {
 
 /// What a read hands out, item by item, in the file's order. Every count and index an item names
 /// is checked against the format's bounds before it is handed out, and each item follows the
-/// identities it names, so a visitor only takes what it keeps. A visitor refuses an item only
-/// for a bound of its own.
+/// identities it names, so a visitor takes only what it keeps, and passes over the rest. A
+/// visitor refuses an item only for a bound of its own.
 pub trait Visit {
     /// The file's header record.
-    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal>;
+    fn header(&mut self, _header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// A second's tick, which opens it.
-    fn second(&mut self, tick: Tick) -> Result<(), Refusal>;
+    fn second(&mut self, _tick: Tick) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// The file's next program.
-    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal>;
+    fn program(
+        &mut self,
+        __executable_name: &[u8],
+        _app_path: Option<&[u8]>,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// The file's next process, numbered from zero in the order the file names them.
-    fn process(&mut self, process: FileProcess) -> Result<(), Refusal>;
+    fn process(&mut self, _process: FileProcess) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// The file's next coalition.
-    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal>;
+    fn coalition(&mut self, _coalition: u64) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// The file's next label.
-    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal>;
-    fn machine(&mut self, value: MachineValue) -> Result<(), Refusal>;
+    fn label(&mut self, _series: Series, _number: u64, _text: &[u8]) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn machine(&mut self, _value: MachineValue) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// A process row, its gauges as read.
-    fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal>;
-    fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal>;
-    fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal>;
+    fn process_row(&mut self, _row: &DecodedProcess) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn coalition_row(&mut self, _row: &DecodedCoalition) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn event(&mut self, _event: &DecodedEvent) -> Result<(), Refusal> {
+        Ok(())
+    }
     /// The end of a whole second.
-    fn second_end(&mut self) -> Result<(), Refusal>;
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        Ok(())
+    }
 }
 
 /// A decoded file keeps every item.

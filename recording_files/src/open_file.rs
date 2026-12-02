@@ -27,7 +27,7 @@ mod tests;
 
 pub use reader::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
-    FileProgram, OpenFileReader, Recovered,
+    FileProgram, OpenFileReader, Recovered, Visit,
 };
 
 /// The magic an open file's header starts with.

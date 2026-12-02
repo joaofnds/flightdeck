@@ -237,48 +237,44 @@ fn streamed(compressor: &mut StreamCompressor, input: &[u8], chunk: usize) -> Ve
 }
 
 #[test]
-fn a_column_streamed_in_chunks_is_the_frame_one_call_makes() {
-    // Goal: a seal that compresses a column a chunk at a time writes the same frame as one that
-    // compressed the whole column at once, so streaming changes no byte of a minute file whose
-    // columns are of the lengths a minute's are.
-    // Method: compress columns of 100 bytes to 3 MB once in one call and once streamed in
-    // chunks of 128 KiB and of 1,000 bytes, and compare.
+fn a_column_of_one_chunk_streamed_is_the_frame_one_call_makes() {
+    // Goal: a seal streams a column of up to one chunk in one call, which writes the frame one
+    // call of the whole-column compressor writes, so such a column's bytes are as they were.
+    // Method: compress columns of 100 bytes and of one 128 KiB chunk once with each compressor,
+    // and compare.
     let mut whole = Compressor::new(3, COLUMN_MAX);
     let mut stream = StreamCompressor::new(3, COLUMN_MAX);
 
-    for length in [100, 200_000, 3_000_000] {
+    for length in [100, 128 * 1024] {
         let input = column_sample(length);
         let frame = compressed(&mut whole, &input);
 
-        for chunk in [128 * 1024, 1_000] {
-            let frame_streamed = streamed(&mut stream, &input, chunk);
-            assert_eq!(
-                digest(&frame_streamed),
-                digest(&frame),
-                "{length} in {chunk}"
-            );
-        }
+        let frame_streamed = streamed(&mut stream, &input, length);
+
+        assert_eq!(digest(&frame_streamed), digest(&frame), "{length}");
     }
 }
 
 #[test]
-fn a_column_past_3_mb_streamed_holds_its_input_in_a_frame_of_about_one_call_s_length() {
-    // Goal: past about 3.8 MB a streamed frame can differ from the frame one call makes, by a
-    // byte of 5.4 MB where this was measured, so a column of that length still reads back whole
-    // and costs no more room than before.
-    // Method: compress 9 MB once in one call and once streamed, decompress the streamed frame,
-    // and compare it with the input and its length with the one call's.
+fn a_column_streamed_in_chunks_holds_its_input_in_a_frame_of_about_one_call_s_length() {
+    // Goal: zstd's block splitter cuts a 128 KiB block by what it sees of it, so a column
+    // streamed in chunks can be another frame than one call makes, a few bytes longer or
+    // shorter; it must still read back whole and take about the same room.
+    // Method: stream 9 MB in chunks of 128 KiB and of 1,000 bytes, decompress each frame, and
+    // compare it with the input and its length with the one call's.
     let mut whole = Compressor::new(3, COLUMN_MAX);
     let mut stream = StreamCompressor::new(3, COLUMN_MAX);
     let input = column_sample(9_000_000);
+    let whole_length = compressed(&mut whole, &input).len();
     let mut output = vec![0; input.len()];
 
-    let frame = streamed(&mut stream, &input, 128 * 1024);
-    Decompressor::new().decompress(&frame, &mut output).unwrap();
+    for chunk in [128 * 1024, 1_000] {
+        let frame = streamed(&mut stream, &input, chunk);
+        Decompressor::new().decompress(&frame, &mut output).unwrap();
 
-    assert_eq!(digest(&output), digest(&input));
-    let whole_length = compressed(&mut whole, &input).len();
-    assert!(frame.len().abs_diff(whole_length) <= whole_length / 1_000);
+        assert_eq!(digest(&output), digest(&input));
+        assert!(frame.len().abs_diff(whole_length) <= whole_length / 1_000);
+    }
 }
 
 /// The length and CRC32C of `bytes`, which a failed comparison prints in place of megabytes.

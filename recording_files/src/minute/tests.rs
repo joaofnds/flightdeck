@@ -114,6 +114,37 @@ fn open_minute_of_series(seconds: u64, processes: u64, series: u32) -> DecodedFi
 
 /// `open_minute`, with `edit` changing each second at its offset before it is appended.
 fn open_minute_with(seconds: u64, processes: u64, edit: impl Fn(u64, &mut Second)) -> DecodedFile {
+    open_minute_programs(seconds, processes, programs, edit)
+}
+
+static APP_NAMES: LazyLock<Vec<String>> =
+    LazyLock::new(|| (0..2_000).map(|entry| format!("app-{entry}")).collect());
+
+/// Entry `n` is an App of its own, `app-n`.
+fn app_programs(entry: u32) -> Program<'static> {
+    Program {
+        executable_name: APP_NAMES[usize::try_from(entry).unwrap()].as_bytes(),
+        app_path: None,
+    }
+}
+
+/// `open_minute` of `apps` processes, each running a program of its own, so the minute names as
+/// many Apps and process groups.
+fn open_minute_of_apps(apps: u64) -> DecodedFile {
+    open_minute_programs(12, apps, app_programs, |_offset, second| {
+        for (entry, process) in (0_u32..).zip(second.processes.iter_mut()) {
+            process.program = entry;
+        }
+    })
+}
+
+/// `open_minute_with`, its programs named by `programs_of`.
+fn open_minute_programs(
+    seconds: u64,
+    processes: u64,
+    programs_of: fn(u32) -> Program<'static>,
+    edit: impl Fn(u64, &mut Second),
+) -> DecodedFile {
     let mut writer = OpenFileWriter::new();
     let mut second = Second::new();
     let mut bytes = Vec::new();
@@ -137,7 +168,7 @@ fn open_minute_with(seconds: u64, processes: u64, edit: impl Fn(u64, &mut Second
             second.processes[2].attribution = Attribution::WithheldAcrossExec;
         }
         edit(offset, &mut second);
-        writer.append(&second, programs, &mut bytes).unwrap();
+        writer.append(&second, programs_of, &mut bytes).unwrap();
     }
     let mut file = DecodedFile::new();
     OpenFileReader::new().read(bytes.as_slice(), &mut file);
@@ -649,31 +680,35 @@ fn processes_and_events_out_of_order_read_back() {
     assert_eq!(read.seconds, open.seconds);
 }
 
-/// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
-/// as the seal that decoded the whole minute wrote them before the seal that holds a chunk of it
-/// replaced it.
-const SEALED_BEFORE: [(&str, usize, u32); 4] = [
+/// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use.
+/// The seal that decoded the whole minute wrote each to the byte but the minute of 2,000
+/// processes, which it wrote in 474,491 bytes, CRC32C 3,636,240,030: its CPU column, 632,750 bytes
+/// decompressed, now goes to zstd in five chunks, whose block splitter then cuts a block
+/// otherwise, and takes 89 bytes more (docs/recording-format.md, Encodings).
+const SEALED: [(&str, usize, u32); 5] = [
     ("sixty seconds of twelve processes", 9_608, 36_733_129),
     ("withheld readings", 4_855, 1_457_135_573),
     ("400 whole-Mac series a second", 37_057, 3_226_500_825),
-    ("sixty seconds of 2,000 processes", 474_491, 3_636_240_030),
+    ("sixty seconds of 2,000 processes", 474_580, 4_084_287_121),
+    ("1,200 Apps", 119_277, 2_666_153_763),
 ];
 
 #[test]
-fn a_seal_writes_the_bytes_the_whole_minute_seal_wrote() {
-    // Goal: sealing a chunk of a minute at a time changes no byte of the minute file, so the
-    // format and every file sealed before stay as they were.
-    // Method: seal the open files the other seal tests use, and one of 2,000 processes, which
-    // takes more than one pass over the open file, and compare each file's length and CRC32C
-    // with those the whole-minute seal wrote.
+fn a_chunked_seal_writes_the_whole_minute_seal_s_bytes_but_for_long_columns() {
+    // Goal: sealing a chunk of a minute at a time writes the minute file the whole-minute seal
+    // wrote, but for the frames of columns longer than a chunk, so the format stays as it was.
+    // Method: seal the open files the other seal tests use, one of 2,000 processes, whose
+    // readings take three passes over the open file, and one of 1,200 Apps, whose summaries take
+    // two, and compare each file's length and CRC32C with those pinned.
     let opens = [
         open_minute(60, 12),
         open_minute_withholding(),
         open_minute_of_series(60, 10, 400),
         open_minute(60, 2_000),
+        open_minute_of_apps(1_200),
     ];
 
-    let written: Vec<(&str, usize, u32)> = SEALED_BEFORE
+    let written: Vec<(&str, usize, u32)> = SEALED
         .iter()
         .zip(&opens)
         .map(|((name, _, _), open)| {
@@ -682,5 +717,5 @@ fn a_seal_writes_the_bytes_the_whole_minute_seal_wrote() {
         })
         .collect();
 
-    assert_eq!(written, SEALED_BEFORE);
+    assert_eq!(written, SEALED);
 }

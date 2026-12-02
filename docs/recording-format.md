@@ -339,10 +339,12 @@ reader, so the knowledge lives once.
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
 except one under 64 bytes, which is stored raw. An hour or day build makes each frame in one call,
 `ZSTD_compress2`. A seal never holds a whole column, so it pledges the column's length and streams
-it in chunks through `ZSTD_compressStream2`, which makes the same frame for a column of up to 3 MB
-decompressed. A longer one can differ: *measured* on 2026-12-03 on random small varints, the frames
-agreed up to 3.7 MB, and at 9 MB the streamed frame was one byte longer, 5,379,897 bytes against
-5,379,896 (`recording_files/src/compression/tests.rs`). Either decompresses to the same column.
+it through `ZSTD_compressStream2` in chunks of 128 KiB. A column of one chunk is the frame one call
+makes. A longer one can be another frame of the same bytes, since zstd's block splitter cuts a
+128 KiB block by what it sees of it: *measured* on 2026-12-03, the CPU column of a minute of 2,000
+processes, 632,750 bytes decompressed, took 462,125 bytes streamed against 462,036 in one call, and
+9 MB of random small varints one byte more (`recording_files/src/compression/tests.rs`,
+`recording_files/src/minute/tests.rs`).
 
 ## Which level a chart reads
 

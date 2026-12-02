@@ -103,9 +103,10 @@ impl Compressor {
 
 /// A compression context that takes a frame's input a chunk at a time, for an input whose length
 /// is known before it is compressed but which is never in memory whole, such as a column a seal
-/// writes from passes over an open file. Its frame is the one `Compressor::compress` makes of the
-/// same input at the same level, since both pledge the input's length, from which zstd takes the
-/// frame's parameters and its content size.
+/// writes from passes over an open file. It pledges the input's length, from which zstd takes the
+/// frame's parameters and its content size, so an input given in one call makes the frame
+/// `Compressor::compress` makes. An input given in chunks can make another frame of the same
+/// bytes: zstd's block splitter decides how to cut a 128 KiB block from what it sees of it.
 pub struct StreamCompressor {
     _workspace: Vec<u64>,
     context: NonNull<ZSTD_CCtx>,
