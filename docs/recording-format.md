@@ -267,8 +267,8 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
   no failed write ends it. Where the truncate itself fails, the file takes no further second, and
   the next second opens a new part, since recovery stops at the tear.
 - **A full disk** (`ENOSPC`, or `EDQUOT` for a full quota) ends no process. It stops appending, and
-  its seconds are a gap. The process reports that the recording is paused, checks the free space
-  each minute, and resumes on its own.
+  its seconds are a gap. The process tells the app that the recording is paused, checks the free
+  space each minute, and resumes on its own (How the app runs the recording process).
 
 ## The minute file
 
@@ -867,6 +867,49 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   saved, and is read-only: the app never deletes from it. While another process holds its lock,
   its clock is advanced as that process would. Otherwise it stays as saved, so a recording copied
   last week still shows what it kept when it was copied.
+
+## How the app runs the recording process
+
+In a test build, `flightdeck --files PATH --recording PATH` starts `collector --files PATH` in
+place of the ring's collector. The window still reads the recording `--recording` names, since
+it reads no files until their reader is built, so no window over files opens on the user's own
+recording.
+
+- **What the process tells the app.** One line on its standard output at each change, written in
+  one unbuffered write so it arrives whole and allocates nothing:
+  - `recording`, once its first second is written, and again when appending resumes;
+  - `paused: the disk is full`, when a full disk stops appending;
+  - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
+    process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
+    `EDQUOT`), or the error's own words.
+
+  A line of any other form changes nothing the app shows.
+- **Why a pipe.** The state the app most needs to show, paused, comes exactly when the disk is
+  full, so the channel must need no disk: a file in the recording could not be written then. A
+  Unix socket in the recording needs no disk either, and outlives an app that restarts while the
+  process runs, but macOS bounds a socket's path at 104 bytes while the recording's path may run
+  to 1,024. In a test build the app is the process's parent and its quit ends the process, so no
+  app restarts while the process lives. Once launchd starts the process instead, the app is no
+  longer its parent, and that step settles a channel that outlives the app, under the same rule
+  that it needs no disk.
+- **Starts and restarts.** The app starts the process at launch, in a process group of its own,
+  which every builder it starts joins. After an exit it starts it again 1 s later, the wait
+  doubling with each exit in a row up to 5 minutes. A run that lasts 5 minutes starts the waits
+  again at 1 s, since a process that recorded that long was not failing to start.
+- **Stopped.** Three exits in a row, each within 10 s of its start, stop the recording, since a
+  process that cannot start fails every start. The window shows "Recording stopped:" with the
+  reason the process wrote last, or how it exited where it wrote none, such as a kill, and a
+  Retry, which starts it at once with three tries again. Each reason the app keeps is cut to 512
+  bytes, so no line grows the app's memory.
+- **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
+  full", and the notice goes once the process says it records again.
+- **Quit.** The app's quit sends the group `SIGTERM`, waits up to 5 s for the process to seal its
+  last file, then sends the group `SIGKILL`, so no process of it, a builder included, outlives the
+  app. A seal cut short is finished by the next start's recovery. The app finds an exit without
+  reaping the process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the
+  group's id names no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose
+  only member has exited and waits to be reaped, so the app reads both as no process left to
+  signal.
 
 ## Sizes
 
