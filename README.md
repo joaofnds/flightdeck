@@ -245,7 +245,7 @@ just test-process-capacity
 ```
 
 `just coverage` reports the lines the tests run, with the cargo-llvm-cov that `mise.toml`
-pins. `just mutants --file PATH` reports the changes to that file that no test of its
+pins, as HTML in `target/llvm-cov/root` and `target/llvm-cov/desktop`. `just mutants --file PATH` reports the changes to that file that no test of its
 package notices, with the cargo-mutants `mise.toml` pins. The collector's process tests sit
 in the persister package, beside the persister they start, so for a file of the collector
 add `--cargo-test-arg=--package=persister`, which runs both packages' tests on the

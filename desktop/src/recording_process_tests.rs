@@ -264,18 +264,25 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
     assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
 }
 
-/// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
-/// `limit`.
-/// The collector `just desktop-test` built for these tests, with `recording_build` beside it, which
-/// it names in `FLIGHTDECK_TEST_COLLECTOR`, since a test of this workspace cannot name a program
-/// of the root workspace through Cargo.
+/// The collector the app of this test's build starts. Cargo puts a test in its profile's `deps`
+/// and the programs of that profile, both workspaces' alike, one directory up, where the app finds
+/// its helpers.
 fn collector_built() -> PathBuf {
-    let Some(collector) = std::env::var_os("FLIGHTDECK_TEST_COLLECTOR") else {
-        panic!("run these tests with just desktop-test, which names the collector it built");
-    };
-    PathBuf::from(collector)
+    let test = std::env::current_exe().unwrap();
+    let deps = test.parent().unwrap();
+    assert_eq!(deps.file_name(), Some(std::ffi::OsStr::new("deps")));
+    let app = deps.parent().unwrap().join("flightdeck");
+    let collector = collector::helpers::helper_of(&app, "collector").unwrap();
+    assert!(
+        collector.is_file(),
+        "{} is not built: just desktop-test builds it",
+        collector.display()
+    );
+    collector
 }
 
+/// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
+/// `limit`.
 fn tick_until(
     session: &mut RecordingProcess,
     limit: Duration,

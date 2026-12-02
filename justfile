@@ -177,20 +177,24 @@ desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features automation \
         -- --deny warnings
 
+# Build a test build of the app with the automation feature, and the helpers it starts beside it.
+desktop-automation: sweep
+    cargo build --locked -p collector -p persister -p recording_files --bin collector \
+        --bin recorder --bin persister --bin recording_build
+    cargo build --locked --manifest-path desktop/Cargo.toml --features automation
+
 # Run a test build's window, recording into FILES and charting RECORDING, built from one commit.
 desktop-files files recording: sweep
     cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}} --recording {{recording}}
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
-# start the root workspace's files-mode collector, which needs recording_build beside it, and
-# take its path from FLIGHTDECK_TEST_COLLECTOR, since Cargo names only a package's own programs.
+# start the root workspace's files-mode collector, with recording_build beside it, from the
+# profile they were built in, so the recipe builds those first.
 desktop-test: sweep
     cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
-    FLIGHTDECK_TEST_COLLECTOR="${CARGO_TARGET_DIR:-$PWD/target}/debug/collector" \
-        cargo test --locked --manifest-path desktop/Cargo.toml
-    FLIGHTDECK_TEST_COLLECTOR="${CARGO_TARGET_DIR:-$PWD/target}/debug/collector" \
-        cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
+    cargo test --locked --manifest-path desktop/Cargo.toml
+    cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
 # It shows what a change to sealing costs, and fails only when the run does, never on a
@@ -200,10 +204,13 @@ seal-bench: sweep
     cargo run --locked --release -p persister --bin seal_bench -- \
         --windows 6 --processes 1050 --derive apps
 
-# Report the lines the tests of each workspace run, as HTML under its target/llvm-cov/html.
+# Both workspaces share one target directory, so each report has a directory of its own. The
+# root workspace's run goes first, since it builds the collector the desktop tests start.
+# Report the lines the tests of each workspace run, as HTML under target/llvm-cov/<workspace>.
 coverage: sweep
-    cargo llvm-cov --locked --workspace --html
-    cargo llvm-cov --locked --manifest-path desktop/Cargo.toml --html
+    cargo llvm-cov --locked --workspace --html --output-dir target/llvm-cov/root
+    cargo llvm-cov --locked --manifest-path desktop/Cargo.toml --html \
+        --output-dir target/llvm-cov/desktop
 
 # Report the changes to the code that no test of its package notices, into target/mutants.out.
 # A whole workspace takes days, so name a file: just mutants --file viewer/src/byte_display.rs

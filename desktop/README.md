@@ -27,8 +27,9 @@ passes for it. A launch on any page, Computer included, starts collection the sa
 A recording supplied with `--recording PATH` opens as Recorded and reads on navigation or Refresh, without idle polling. Add
 `--start-collector` to collect into that root and follow Live readings. When a
 collector of the same build already collects there, the app attaches to it rather than
-starting a second one, on whichever page it opens. Both workspaces build into the repository's
-`target`, so the following commands run from the repository root:
+starting a second one, on whichever page it opens. The app starts the helpers built beside it,
+so after `just bundle`, which builds the app and its helpers into `target/release`, the
+following commands run from the repository root:
 
 ```sh
 target/release/flightdeck --start-collector
@@ -43,10 +44,11 @@ collector or acquire shutdown ownership.
 
 A build with the `automation` feature can be driven without the screen. With
 `--control SOCKET` the window opens hidden and answers one command
-per line on that Unix socket with one JSON line. `flightdeck-control` sends them:
+per line on that Unix socket with one JSON line. `flightdeck-control` sends them.
+`just desktop-automation` builds that app with the helpers it starts beside it:
 
 ```sh
-cargo +1.98.0 build --locked --manifest-path desktop/Cargo.toml --features automation
+just desktop-automation
 target/debug/flightdeck --start-collector --control /tmp/flightdeck.sock &
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock --command help
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
