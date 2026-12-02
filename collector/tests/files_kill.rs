@@ -9,6 +9,7 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use collector::files::channel::{STARTING, channel_paths};
     use recording_files::minute::MinuteFile;
     use recording_files::names::{FileName, name_parse};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
@@ -49,22 +50,44 @@ mod tests {
     fn a_start_without_the_builder_beside_it_is_refused_with_the_reason() {
         // Goal: a collector whose builder program is missing says so at its start, rather than
         // record with every hour and day build failing.
-        // Method: copy the collector alone into a scratch directory and start it there.
+        // Method: copy the collector alone into a scratch directory, start it there, and read
+        // the state it serves on its channel.
         let scratch = Scratch::new();
         let alone = scratch.0.join("collector");
         std::fs::copy(COLLECTOR, &alone).unwrap();
+        let recording = scratch.0.join("recording");
+        let _running = Running(collector(&alone, &recording, Some(1)));
 
-        let output = Command::new(&alone)
-            .arg("--files")
-            .arg(scratch.0.join("recording"))
-            .arg("--seconds")
-            .arg("1")
-            .output()
+        let state = served_past_starting(&recording);
+
+        assert_eq!(state, "refused: the builder program is missing");
+    }
+
+    /// The first state past the start that the process on `recording` serves, read from its
+    /// channel once it serves one, within thirty seconds.
+    fn served_past_starting(recording: &Path) -> String {
+        use std::io::BufRead;
+        let socket = channel_paths(recording).unwrap().socket;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let stream = loop {
+            match std::os::unix::net::UnixStream::connect(&socket) {
+                Ok(stream) => break stream,
+                Err(error) => {
+                    assert!(Instant::now() < deadline, "no channel: {error}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
-
-        let reason = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success());
-        assert!(reason.contains("recording_build"), "{reason}");
+        let lines = std::io::BufReader::new(stream).lines().map(Result::unwrap);
+        let served: Vec<String> = lines
+            .skip(1)
+            .filter(|line| line != STARTING)
+            .take(1)
+            .collect();
+        served.into_iter().next().unwrap()
     }
 
     /// A collector started by a test, killed and waited for when the test ends, whether it
@@ -173,7 +196,9 @@ mod tests {
         file.write_all(&[0x40, 0, 0, 0, 1, 2, 3]).unwrap();
     }
 
-    /// A new directory under the temporary directory, removed when dropped.
+    /// A new directory under the temporary directory, removed when dropped with the files of the
+    /// channel of its recording, which lie in the user's temporary directory and which a killed
+    /// collector leaves.
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -193,6 +218,14 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
+            let channel = channel_paths(&self.0.join("recording")).unwrap();
+            for path in [&channel.socket, &channel.lock] {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => eprintln!("{} stayed: {error}", path.display()),
+                }
+            }
             std::fs::remove_dir_all(&self.0).unwrap();
         }
     }
