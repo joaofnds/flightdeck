@@ -269,8 +269,9 @@ macro_rules! unread_programs {
                 creation: Some(creation(7, 0)),
                 reason: $read,
             };
+            let read = TickRead::default().live(process(42, 1), identity);
 
-            let second = second_of(&mut fill, &TickRead::default().live(process(42, 1), identity), 1);
+            let second = second_of(&mut fill, &read, 1);
 
             let row = &second.processes[0];
             assert_eq!(row.program, PROGRAM_UNREAD);
