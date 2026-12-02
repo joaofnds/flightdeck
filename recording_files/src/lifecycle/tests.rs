@@ -759,3 +759,64 @@ fn hour_header(path: &std::path::Path) -> Option<crate::period::PeriodHeader> {
             .clone(),
     )
 }
+
+#[test]
+fn an_append_allocates_nothing_within_a_minute_or_into_the_next() {
+    // Goal: the acquisition thread appends every tick, so an append may not allocate, whether
+    // it adds to the open file or opens the next (coding-style.md, Memory).
+    // Method: append a second, then count the allocator's calls of an append to the same file
+    // and of one that opens the next minute's.
+    let scratch = Scratch::new("append-allocations");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 0, 3);
+    process.append(&second);
+    mac.wait(1);
+    second_at(&mut second, &mac, 1, 3);
+    let mut next = Second::new();
+    let mut later = mac;
+    later.wait(60);
+    second_at(&mut next, &later, 2, 3);
+
+    let within = crate::allocator_count::allocator_calls_in(|| {
+        process.append(&second);
+    });
+    let into_next = crate::allocator_count::allocator_calls_in(|| {
+        process.append(&next);
+    });
+
+    assert_eq!(within, 0);
+    assert_eq!(into_next, 0);
+}
+
+#[test]
+fn a_seal_pass_allocates_nothing() {
+    // Goal: the seal thread passes every minute in the recording process, so a pass may not
+    // allocate (coding-style.md, Memory).
+    // Method: record two minutes, pass once, record two more, and count the allocator's calls
+    // of a pass that seals a minute, runs retention and saves the clock.
+    let scratch = Scratch::new("seal-allocations");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 6, 20);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 6, 6, 20);
+    let now = mac.reading();
+    let minute_files = |path: &std::path::Path| {
+        files(path)
+            .iter()
+            .filter(|(_, name)| extension(name) == "minute")
+            .count()
+    };
+    let before = minute_files(&path);
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        process.sealer.pass(&now, &mut no_steps).unwrap();
+    });
+
+    assert_eq!(calls, 0);
+    assert_eq!(minute_files(&path), before + 2);
+}
