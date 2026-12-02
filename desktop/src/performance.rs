@@ -46,6 +46,8 @@ pub struct Options {
     pub replay: Option<std::path::PathBuf>,
     /// The control socket an automation build listens on, with its window hidden.
     pub control: Option<std::path::PathBuf>,
+    /// What the launch asks of the app's launch agent, if anything.
+    pub agent: Option<crate::agent::Mode>,
     mode: RunMode,
 }
 
@@ -101,6 +103,7 @@ impl Options {
             seconds: None,
             replay: None,
             control: None,
+            agent: None,
             mode: RunMode::Interactive,
         };
         if arguments.len() > 20 {
@@ -119,7 +122,44 @@ impl Options {
         options.source.validate_attach()?;
         #[cfg(debug_assertions)]
         options.validate_files()?;
+        options.validate_agent(arguments.len())?;
         Ok(options)
+    }
+
+    /// The agent runs the user's own window and nothing else, and is registered for that window
+    /// alone, so `--agent` and `--agent-register` take only the recording the agent keeps, and
+    /// `--agent-unregister` takes nothing, since the label alone names what it undoes.
+    fn validate_agent(&self, argument_count: usize) -> Result<(), String> {
+        let Some(mode) = self.agent else {
+            return Ok(());
+        };
+        if mode == crate::agent::Mode::Unregister {
+            if argument_count != 1 {
+                return Err("--agent-unregister takes no other argument".to_owned());
+            }
+            return Ok(());
+        }
+        let window_options = self.named_page.is_some()
+            || self.named_minutes.is_some()
+            || self.scrub
+            || self.hardware
+            || self.seconds.is_some()
+            || self.replay.is_some()
+            || self.control.is_some()
+            || self.mode != RunMode::Interactive
+            || self.source.reference
+            || self.source.probe != ProbeMode::None;
+        #[cfg(debug_assertions)]
+        let window_options = window_options || self.source.files.is_some();
+        if window_options {
+            return Err("--agent and --agent-register take only --recording and \
+                        --start-collector"
+                .to_owned());
+        }
+        if self.source.recording.is_some() && !self.source.start_collector {
+            return Err("an agent records the recording it names, with --start-collector".into());
+        }
+        Ok(())
     }
 
     pub fn check(&self) -> bool {
@@ -286,10 +326,21 @@ impl Options {
                 self.seconds = Some(seconds);
                 position += 1;
             }
+            "--agent" => self.parse_agent(crate::agent::Mode::Run)?,
+            "--agent-register" => self.parse_agent(crate::agent::Mode::Register)?,
+            "--agent-unregister" => self.parse_agent(crate::agent::Mode::Unregister)?,
             "--help" => parse_argument_help(),
             _ => return self.source.parse_argument(flag, arguments, position),
         }
         Ok(position)
+    }
+
+    fn parse_agent(&mut self, mode: crate::agent::Mode) -> Result<(), &'static str> {
+        if self.agent.is_some() {
+            return Err("--agent, --agent-register and --agent-unregister are given alone");
+        }
+        self.agent = Some(mode);
+        Ok(())
     }
 
     fn parse_mode(&mut self, mode: RunMode) -> Result<(), &'static str> {
@@ -517,7 +568,9 @@ fn parse_argument_help() -> ! {
          [--reference [--scrub]\n\
          [--hardware] [--smoke] [--minutes 15|60] [--seconds 1..300]\n\
          [--replay ACTIONS.json]] [--check]\n\
-         [--control SOCKET] (automation builds: hidden window, socket commands)"
+         [--control SOCKET] (automation builds: hidden window, socket commands)\n\
+         [--agent | --agent-register] [--recording PATH --start-collector]\n\
+         --agent-unregister"
     );
     #[cfg(debug_assertions)]
     println!("[--files PATH --recording PATH] (test builds: the recording process on files)");
@@ -528,6 +581,45 @@ fn parse_argument_help() -> ! {
 #[cfg(test)]
 mod tests {
     use super::{Options, ProbeMode};
+
+    #[test]
+    fn an_agent_takes_the_recording_it_keeps() {
+        // Goal: launchd starts the agent on the recording its plist names.
+        // Method: parse the agent's arguments with a recording it records.
+        let arguments = ["--agent", "--recording", "/scratch/r", "--start-collector"];
+
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        assert_eq!(options.agent, Some(crate::agent::Mode::Run));
+        assert_eq!(
+            options.source.recording,
+            Some(std::path::PathBuf::from("/scratch/r"))
+        );
+    }
+
+    #[test]
+    fn an_agent_is_refused_every_option_of_a_window_it_does_not_keep() {
+        // Goal: the agent runs the user's own window only, so an option that makes another
+        // window, or reads a recording it does not record, is refused rather than registered.
+        // Method: parse the agent's flags beside each such option.
+        let launches: [&[&str]; 5] = [
+            &["--agent", "--seconds", "5"],
+            &["--agent-register", "--page", "cpu"],
+            &["--agent", "--recording", "/scratch/r"],
+            &["--agent-unregister", "--start-collector"],
+            &["--agent", "--agent-register"],
+        ];
+
+        let refused = launches.map(|arguments| {
+            let arguments: Vec<_> = arguments
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect();
+            Options::parse_arguments(&arguments).is_err()
+        });
+
+        assert_eq!(refused, [true; 5]);
+    }
 
     #[cfg(debug_assertions)]
     #[test]

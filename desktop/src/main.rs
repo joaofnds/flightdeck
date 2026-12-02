@@ -1,3 +1,4 @@
+mod agent;
 mod bounded;
 mod bundle;
 mod chart_axes;

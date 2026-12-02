@@ -118,6 +118,18 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
     .detach();
 }
 
+/// Ticks the recording once a second while the app shows no window, as the agent does from
+/// its start at login, so collection runs whether or not the user has opened the window. The
+/// first window's timer, which ticks the recording with its page, takes over from it.
+pub(super) fn start_recording_timer(cx: &mut App) -> Result<(), String> {
+    let application = cx.to_async();
+    let timer = Timer::start(move || {
+        application.update(|cx| cx.global_mut::<Collection>().session.tick());
+    })?;
+    cx.global_mut::<Collection>().timer = Some(timer);
+    Ok(())
+}
+
 pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Result<(), String> {
     let page = entity.downgrade();
     let application = cx.to_async();
