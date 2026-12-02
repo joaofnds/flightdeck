@@ -1,6 +1,8 @@
 use super::{Clock, ClockReading, RetentionPeriod};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
+use crate::lifecycle::{InProcessBuild, Recording, Sealer, SealerRun, Shared, no_steps};
+use crate::names::{date_name, minute_name};
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -79,6 +81,101 @@ fn a_damaged_clock_starts_again_rather_than_read_its_bytes() {
     let read = Clock::read(&root, &at(1, 1, 3_000), 0).unwrap();
 
     assert_eq!(read.progress_ns(), 3_000 * SECOND);
+}
+
+#[test]
+fn a_clock_whose_bytes_changed_starts_again_from_the_newest_stamp() {
+    // Goal: a clock file damaged on disk, its magic and length intact, dates nothing from its
+    // bytes, so a flipped high bit cannot age the whole recording at the next pass.
+    // Method: save a clock, flip the top bit of its value, and read the root at a wall time
+    // below the newest stamp.
+    let scratch = Scratch::new("flipped-clock");
+    let root = Directory::open(&scratch.0).unwrap();
+    Clock::started_at(&at(1, 100, 5_000)).write(&root).unwrap();
+    let mut bytes = std::fs::read(scratch.0.join("clock")).unwrap();
+    bytes[8] ^= 0x80;
+    std::fs::write(scratch.0.join("clock"), &bytes).unwrap();
+
+    let read = Clock::read(&root, &at(1, 130, 1_000), 2_000).unwrap();
+
+    assert_eq!(read.progress_ns(), 2_000 * SECOND);
+}
+
+#[test]
+fn a_clock_file_too_long_to_read_keeps_the_newest_stamp_as_the_floor() {
+    // Goal: a lost clock never makes a file look young, whatever made it unreadable.
+    // Method: write a clock file longer than any clock, and read the root at a wall time below
+    // the newest stamp.
+    let scratch = Scratch::new("long-clock");
+    std::fs::write(scratch.0.join("clock"), [7_u8; 4_096]).unwrap();
+    let root = Directory::open(&scratch.0).unwrap();
+
+    let read = Clock::read(&root, &at(1, 1, 1_000), 2_000).unwrap();
+
+    assert_eq!(read.progress_ns(), 2_000 * SECOND);
+}
+
+#[test]
+fn a_start_whose_clock_file_does_not_open_keeps_the_newest_stamp_as_the_floor() {
+    // Goal: a start keeps the floor whatever stops the clock file from reading, so a clock
+    // the process cannot open makes no file look young (docs/recording-format.md, Retention).
+    // Method: make `clock` a directory, which opens but does not read as a file, put a minute
+    // file stamped ten days past the wall clock in the newest day directory, and start a
+    // sealer.
+    let scratch = Scratch::new("unread-clock");
+    let path = scratch.0.join("recording");
+    let recording = Recording::open(&path).unwrap();
+    std::fs::create_dir(path.join("clock")).unwrap();
+    let wall = 1_796_119_200;
+    let stamp = wall + 10 * 86_400;
+    let date = date_name(wall / 86_400);
+    std::fs::create_dir(path.join(date.as_str())).unwrap();
+    let name = minute_name(wall / 60, [1; 16], 0, stamp);
+    std::fs::write(path.join(date.as_str()).join(name.as_str()), b"").unwrap();
+
+    let sealer = Sealer::start(
+        &recording,
+        SealerRun {
+            run: [2; 16],
+            boot: 1,
+            shared: Shared::new(),
+        },
+        InProcessBuild,
+        &at(1, 60, wall),
+        &mut no_steps,
+    );
+
+    assert_eq!(sealer.unwrap().clock().stamp(), stamp);
+}
+
+#[test]
+fn a_crafted_name_past_the_clock_s_range_sets_no_floor_for_a_lost_clock() {
+    // Goal: one file name in a day directory cannot push a lost clock past the range of its
+    // offset, after which every second sealed would count as expired at once.
+    // Method: put a minute file named with the largest stamp in the newest day directory of a
+    // recording with no clock, and start a sealer.
+    let scratch = Scratch::new("crafted-stamp");
+    let path = scratch.0.join("recording");
+    let recording = Recording::open(&path).unwrap();
+    let wall = 1_796_119_200;
+    let date = date_name(wall / 86_400);
+    std::fs::create_dir(path.join(date.as_str())).unwrap();
+    let crafted = format!("09-01Z-{}-1-{}.minute", "01".repeat(16), u64::MAX);
+    std::fs::write(path.join(date.as_str()).join(crafted), b"").unwrap();
+
+    let sealer = Sealer::start(
+        &recording,
+        SealerRun {
+            run: [2; 16],
+            boot: 1,
+            shared: Shared::new(),
+        },
+        InProcessBuild,
+        &at(1, 60, wall),
+        &mut no_steps,
+    );
+
+    assert_eq!(sealer.unwrap().clock().stamp(), wall);
 }
 
 #[test]

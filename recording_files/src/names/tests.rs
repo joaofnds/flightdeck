@@ -115,6 +115,20 @@ refused_cases! {
     a_day_s_stamp_with_leading_zeros_is_refused: "2026-12-01", "day-001764590400.day";
     an_open_file_s_part_with_a_leading_zero_is_refused: "open",
         format!("13-04Z-{RUN}-07.open");
+    a_minute_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01",
+        format!("13-04Z-{RUN}-6-9223372037.minute");
+    an_hour_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01", "12Z-18446744073709551615.hour";
+    a_day_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01", "day-9223372037.day";
+}
+
+#[test]
+fn a_stamp_at_the_end_of_the_clock_s_range_is_a_file() {
+    // Goal: the range refuses only stamps whose place in nanoseconds would not fit the clock's
+    // signed offset, the year 2262, so every stamp of this era names a file.
+    // Method: parse an hour file's name stamped at the last whole second that fits.
+    let parsed = name_parse("2026-12-01", "12Z-9223372036.hour");
+
+    assert!(parsed.is_ok());
 }
 
 mod when_a_header_is_checked_against_its_name {

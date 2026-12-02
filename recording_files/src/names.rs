@@ -62,7 +62,7 @@ pub fn name_parse(directory: &str, file: &str) -> Result<FileName, Refusal> {
             wall_minute: day.strict_mul(1_440).strict_add(minute_of_day),
             run: run_parse(run)?,
             part: u32::try_from(decimal(part)?).map_err(|_| Refusal)?,
-            stamp: decimal(stamp)?,
+            stamp: stamp_parse(stamp)?,
         });
     }
     if let Some(rest) = file.strip_suffix(".hour") {
@@ -70,7 +70,7 @@ pub fn name_parse(directory: &str, file: &str) -> Result<FileName, Refusal> {
         let hour = two_digits(hour, 24)?;
         return Ok(FileName::Hour {
             wall_hour: day.strict_mul(24).strict_add(hour),
-            stamp: decimal(stamp)?,
+            stamp: stamp_parse(stamp)?,
         });
     }
     if let Some(stamp) = file
@@ -79,7 +79,7 @@ pub fn name_parse(directory: &str, file: &str) -> Result<FileName, Refusal> {
     {
         return Ok(FileName::Day {
             wall_day: day,
-            stamp: decimal(stamp)?,
+            stamp: stamp_parse(stamp)?,
         });
     }
     Err(Refusal)
@@ -95,7 +95,7 @@ pub fn temporary_parse(file: &str) -> Result<Name, Refusal> {
     let written = if let Some(rest) = inner.strip_suffix(".day") {
         let date = rest.get(..10).ok_or(Refusal)?;
         let stamp = rest.get(10..).and_then(|rest| rest.strip_prefix('-'));
-        day_temp_name(day_of_date(date)?, decimal(stamp.ok_or(Refusal)?)?)
+        day_temp_name(day_of_date(date)?, stamp_parse(stamp.ok_or(Refusal)?)?)
     } else {
         // A minute's or an hour's temporary name is its name in a day's directory, and the
         // epoch's date stands for the day the name leaves out.
@@ -187,6 +187,17 @@ fn decimal(text: &str) -> Result<u64, Refusal> {
         return Err(Refusal);
     }
     text.parse().map_err(|_| Refusal)
+}
+
+/// A stamp, refused past the largest the retention clock's signed offset holds, so a name can
+/// never set a lost clock's floor where every new file would count as expired.
+fn stamp_parse(text: &str) -> Result<u64, Refusal> {
+    let stamp = decimal(text)?;
+    if stamp <= crate::retention::STAMP_MAX {
+        Ok(stamp)
+    } else {
+        Err(Refusal)
+    }
 }
 
 /// A decimal number of exactly `digits` digits, which a date or a time pads with zeros.

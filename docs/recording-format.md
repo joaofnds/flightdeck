@@ -782,11 +782,16 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   had passed, so a clock set a week ahead and a reboot expire a one-day recording, as today's rule
   does.
 - **The saved clock.** The process saves the clock to `clock` at each seal: its value, and the boot,
-  continuous and wall clocks it was read at. Losing that write loses nothing, since the next read
-  advances the older value to the same place. A clock file that is gone or does not read starts at
-  the wall clock and no lower than the largest stamp in the newest day directory's names, so a
-  lost clock cannot make a file look young.
-- **The stamp.** Each file's name carries its newest second's place on the clock, in seconds. A run
+  continuous and wall clocks it was read at, followed by the CRC32C of those bytes, so a bit that
+  changed on disk reads as a lost clock rather than as a value. Losing that write loses nothing,
+  since the next read advances the older value to the same place. A clock file that is gone, does
+  not read as a clock, or fails to open or read for any reason starts at the wall clock and no
+  lower than the largest stamp in the newest day directory's names, so a lost clock cannot make a
+  file look young.
+- **The stamp.** Each file's name carries its newest second's place on the clock, in seconds. A
+  name whose stamp passes 9,223,372,036, the last second whose place in nanoseconds a run's
+  signed offset holds (the year 2262), is not a file of the recording, so no name can set a lost
+  clock's floor past what the clock can hold. A run
   records its retention offset in its open file's header: the clock's value less the continuous
   clock, as the run starts. A second's place is that offset plus its continuous clock. A recovery
   in the same boot uses the offset. A recovery in another boot can only count the open file's

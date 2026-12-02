@@ -182,7 +182,7 @@ impl<B: Build> Sealer<B> {
             Ok(clock) => clock,
             Err(error) => {
                 sealer.notice(Notice::Failed(error.kind()));
-                Clock::started_at(now)
+                Clock::lost(now, newest_stamp)
             }
         };
         Ok(sealer)

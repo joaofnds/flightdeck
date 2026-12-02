@@ -3,6 +3,7 @@
 //! at each seal, and the period the app writes, which the process reads at each seal.
 use std::io;
 
+use crate::crc::crc32c;
 use crate::directory::Directory;
 use crate::names::Name;
 use crate::read_at::ReadAt;
@@ -12,8 +13,14 @@ mod tests;
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 const CLOCK_MAGIC: [u8; 8] = *b"FDCLOCK2";
-const CLOCK_BYTES: usize = 48;
+/// The clock file: its magic, value, boot, continuous and wall clocks, and the CRC32C of what
+/// comes before it.
+const CLOCK_BYTES: usize = 52;
+const CLOCK_CRC_AT: usize = 48;
 const PERIOD_DIGITS_MAX: usize = 20;
+/// The largest stamp, in seconds, whose place in nanoseconds a clock's offset, an `i64`, holds:
+/// the year 2262. It floors.
+pub const STAMP_MAX: u64 = i64::MAX.unsigned_abs() / NANOSECONDS_PER_SECOND;
 
 /// What the Mac's clocks read at one moment: the boot, as the 128 bits of its session UUID,
 /// which a step of the wall clock leaves as it is, and the continuous and wall clocks in
@@ -57,31 +64,45 @@ impl Clock {
         }
     }
 
-    /// The clock `root` saved, advanced to `now`. A clock that is gone or does not read starts
-    /// at the wall clock and no lower than `newest_stamp`, the largest stamp in the newest day
-    /// directory's names, so a lost clock cannot make a file look young.
+    /// The clock `root` saved, advanced to `now`. A clock that is gone or whose bytes do not
+    /// read as one is lost. A clock file that fails to open or read is an error, after which
+    /// the caller takes the lost clock too.
     pub fn read(root: &Directory, now: &ClockReading, newest_stamp: u64) -> io::Result<Self> {
         let mut bytes = [0_u8; CLOCK_BYTES + 1];
-        let saved = match bounded_read(root, &Name::text("clock"), &mut bytes)? {
-            Some(length) if length == CLOCK_BYTES && bytes[..8] == CLOCK_MAGIC => Some(Self {
-                progress_ns: word(&bytes, 8),
-                at: ClockReading {
-                    boot: crate::open_file::boot_of(&bytes[16..32]),
-                    continuous_ns: word(&bytes, 32),
-                    wall_ns: word(&bytes, 40),
-                },
-            }),
-            Some(_) | None => None,
+        let length = match bounded_read(root, &Name::text("clock"), &mut bytes) {
+            Ok(length) => length,
+            // A file longer than a clock is damage, as a wrong magic is.
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
+            Err(error) => return Err(error),
         };
-        Ok(match saved {
-            Some(saved) => saved.advanced_to(now),
-            None => Self {
-                progress_ns: now
-                    .wall_ns
-                    .max(newest_stamp.saturating_mul(NANOSECONDS_PER_SECOND)),
-                at: *now,
+        let whole = length == Some(CLOCK_BYTES)
+            && bytes[..8] == CLOCK_MAGIC
+            && crc32c(&bytes[..CLOCK_CRC_AT]).to_le_bytes() == bytes[CLOCK_CRC_AT..CLOCK_BYTES];
+        if !whole {
+            return Ok(Self::lost(now, newest_stamp));
+        }
+        let saved = Self {
+            progress_ns: word(&bytes, 8),
+            at: ClockReading {
+                boot: crate::open_file::boot_of(&bytes[16..32]),
+                continuous_ns: word(&bytes, 32),
+                wall_ns: word(&bytes, 40),
             },
-        })
+        };
+        Ok(saved.advanced_to(now))
+    }
+
+    /// The clock where the saved one is lost: the wall clock, and no lower than `newest_stamp`,
+    /// the largest stamp in the newest day directory's names, so a lost clock cannot make a
+    /// file look young.
+    #[must_use]
+    pub fn lost(now: &ClockReading, newest_stamp: u64) -> Self {
+        Self {
+            progress_ns: now
+                .wall_ns
+                .max(newest_stamp.saturating_mul(NANOSECONDS_PER_SECOND)),
+            at: *now,
+        }
     }
 
     /// Saves the clock to `root`. Losing the write loses nothing, since the next read advances
@@ -97,6 +118,8 @@ impl Clock {
         ] {
             bytes[offset..offset.strict_add(8)].copy_from_slice(&value.to_be_bytes());
         }
+        let crc = crc32c(&bytes[..CLOCK_CRC_AT]);
+        bytes[CLOCK_CRC_AT..].copy_from_slice(&crc.to_le_bytes());
         replace(root, &Name::text("clock"), &bytes)
     }
 
