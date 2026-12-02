@@ -4,6 +4,7 @@
 //! file, and a seal thread passes once a minute. Nothing the app runs passes `--files`, and a
 //! release build has no such flag, until the switch.
 use std::io;
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Notice, Outcome, RECORDING_PATH_BYTES_MAX,
-    Recording, Run, Sealer, Shared, no_steps,
+    Recording, Run, Sealer, Shared, StartRefusal, no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -43,10 +44,9 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let timebase = Timebase::read()?;
     let recording = match Recording::open(path) {
         Ok(recording) => recording,
-        Err(refusal) => {
-            diagnostics::error(format_args!("collector: {refusal}"));
-            return Err(io::Error::other("the recording was refused"));
-        }
+        Err(StartRefusal::Io(error)) => return Err(error),
+        // The message is allocated as the run ends, which the memory rule allows.
+        Err(refusal) => return Err(io::Error::other(refusal.to_string())),
     };
     let mut collector = Collector::new(timebase, Duration::ZERO)?;
     let mut meter = Meter::default();
@@ -155,7 +155,7 @@ impl Acquisition {
     ) -> io::Result<()> {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
-        let mut paused = false;
+        let mut said = None;
         let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
             let Some(times) = self.record_read(collector, timebase, schedule.deadline(tick))?
@@ -173,7 +173,7 @@ impl Acquisition {
                 self.dictionary.reclaim(&self.second);
                 wall_minute_last = Some(wall_minute);
             }
-            paused = record_outcome_report(tick, outcome, paused);
+            said = record_outcome_report(tick, outcome, said);
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
             }
@@ -215,25 +215,65 @@ impl Acquisition {
     }
 }
 
-/// Reports a gap, and a pause or a resume where `outcome` changes whether the recording is
-/// paused, giving whether it is.
-fn record_outcome_report(tick: u64, outcome: Outcome, paused: bool) -> bool {
-    if let Outcome::Gap { error, cleanup } = outcome {
+/// Reports a gap, and tells the app the recording's state where `outcome` changes it from the
+/// state it was last told, `said`, giving the state it has been told now.
+fn record_outcome_report(tick: u64, outcome: Outcome, said: Option<State>) -> Option<State> {
+    let state = match outcome {
+        Outcome::Written => State::Recording,
+        Outcome::Paused => State::Paused,
+        Outcome::Gap { error, cleanup } => {
+            diagnostics::error(format_args!(
+                "collector: tick {tick} is a gap, its write failed with {error:?}, and taking \
+                 its file back to its last whole second failed with {cleanup:?}"
+            ));
+            return said;
+        }
+    };
+    if said == Some(state) {
+        return said;
+    }
+    let line: &[u8] = match state {
+        State::Recording => b"recording\n",
+        State::Paused => b"paused: the disk is full\n",
+    };
+    tell(line);
+    Some(state)
+}
+
+/// The line that tells the app why the run ended with `error`, the last the process writes. Its
+/// message is allocated as the run ends, which the memory rule allows.
+pub fn stopped_line(error: &io::Error) -> String {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return "stopped: the disk is full\n".to_owned();
+    }
+    let reason = error.to_string().replace('\n', " ");
+    format!("stopped: {reason}\n")
+}
+
+/// What the app was last told of the recording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Recording,
+    Paused,
+}
+
+/// Writes `line` to the standard output, where the app that started the process reads what it
+/// is doing, in one unbuffered write, so the line arrives whole and writing it allocates nothing,
+/// unlike `std::io::stdout`, whose buffer is made at its first use. A failed write is reported
+/// and the recording goes on, since the app being gone is no reason to stop recording.
+pub fn tell(line: &[u8]) {
+    assert!(line.ends_with(b"\n"));
+    // SAFETY: descriptor 1 stays open for the process's life, and the `ManuallyDrop` never
+    // closes it.
+    let mut output = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
+    if let Err(error) = io::Write::write_all(&mut *output, line) {
         diagnostics::error(format_args!(
-            "collector: tick {tick} is a gap, its write failed with {error:?}, and taking its \
-             file back to its last whole second failed with {cleanup:?}"
+            "collector: telling the app failed with {error}"
         ));
     }
-    let now_paused = outcome == Outcome::Paused;
-    if now_paused != paused {
-        let state = if now_paused {
-            "paused, the disk is full"
-        } else {
-            "resumed"
-        };
-        diagnostics::error(format_args!("collector: the recording is {state}"));
-    }
-    now_paused
 }
 
 /// The entry a program reference names in the run's own dictionary, the only dictionary the

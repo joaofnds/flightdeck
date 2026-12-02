@@ -68,12 +68,14 @@ fn main() {
         let status = match files {
             Err(usage) => {
                 diagnostics::error(format_args!("{usage}"));
+                files_run::tell(format!("stopped: {usage}\n").as_bytes());
                 2
             }
             Ok((path, seconds)) => match files_run::run(&path, seconds) {
                 Ok(()) => 0,
                 Err(error) => {
                     diagnostics::error(format_args!("collector: {error}"));
+                    files_run::tell(files_run::stopped_line(&error).as_bytes());
                     1
                 }
             },
