@@ -241,6 +241,68 @@ The page waits for that replacement instead of submitting a duplicate full-perio
 page query. The Store's pending state keeps restoration scheduled until its answer
 arrives.
 
+## Running from login as a launch agent
+
+launchd keeps the app running, and the app keeps collection running. The app starts at
+login with no window, launchd starts it again after a crash, and a Quit stays a Quit. The
+route is the one [the trial](recording-research.md#running-as-a-launch-agent) chose: the app
+writes its own plist to `~/Library/LaunchAgents` and loads it with `launchctl bootstrap`,
+which needs no signature and survives an upgrade.
+
+**The agent's plist.** Its label is the bundle's identifier, so a bundle under another
+identifier, a test build or a scratch copy, is another agent with another plist and can never
+replace the user's. It names the bundle's executable by its absolute path with `--agent`, and
+the recording the opening launch named with `--recording` and `--start-collector`, if any. It
+carries the bundle's `LSEnvironment` as its `EnvironmentVariables`, since launchd applies no
+`LSEnvironment` and the agent must run as a launch from Finder runs. It sets `RunAtLoad`,
+`KeepAlive` with `SuccessfulExit` false, `LimitLoadToSessionType` Aqua and `ProcessType`
+Interactive.
+
+**Who registers it.** Every launch of a bundled app that opens the user's own window and is
+not the agent registers the agent and then hands over to it. Registering writes the plist
+where its text differs from the one there, and then:
+
+- where launchd holds no job of the label, bootstraps the plist, whose `RunAtLoad` starts it;
+- where launchd holds the job and the plist changed, boots the job out and bootstraps it again,
+  since launchd reads a plist only at bootstrap;
+- where launchd holds the job unchanged, kickstarts it, which starts a job that is not running
+  and leaves a running one alone.
+
+So a first open after a drag install makes the app an agent with no installer, and an open after
+a Quit starts the agent again. `--agent-register` registers and exits without a window, for the
+cask's postflight, which Homebrew runs in a sandbox that denies the home folder. The postflight
+therefore runs it through `open -n -g -W`, whose process launchd starts outside the sandbox.
+
+**How the opened app hands over.** Launch Services finds a running agent by the bundle's
+identifier, so opening the app while the agent runs starts no process and sends the agent a
+reopen event, which shows its window. When the agent is not running, the opened app registers
+it and asks it to show its window by posting the distributed notification `<label>.show`. It
+posts again every 100 ms until the agent answers with `<label>.shown` once its window is up,
+for at most 30 s, and then exits. The agent is not shown otherwise, so a start at login, a
+restart after a crash and the postflight's start all stay hidden. A notification names the
+label, so no other build's agent hears it. An agent that never answers leaves the opened app
+reporting so as it exits. A registration that fails leaves the opened app running in place, as
+before this design, with the reason on its standard error, so the user still gets a window.
+
+**The agent.** `--agent` runs the user's own window with no Dock icon and no window, the
+menu bar item standing, and records as the app always does. It opens its window on a reopen,
+on a click of the menu bar item and on `<label>.show`. A Quit exits with status 0, which
+`KeepAlive` leaves stopped.
+
+**Removing it.** `--agent-unregister` boots the job out and deletes its plist, and does nothing
+where neither is there. The cask runs it as an `uninstall script:`, which Homebrew runs after
+`uninstall quit:` has quit the agent cleanly and outside any sandbox, on upgrade as well as
+uninstall. An upgrade therefore quits the agent, unloads it, replaces the bundle and registers
+it again in the postflight. The cask's `zap` also trashes the plist. The cask has no `uninstall
+launchctl:`, which runs `sudo` at every upgrade.
+
+**What the tests reach.** Registration talks to launchd through a port whose fake keeps the
+jobs it holds, so the check never loads a job, writes `~/Library/LaunchAgents` or adds an item
+to Background Task Management. The real `launchctl` adapter and the handover are observed by
+hand with a scratch bundle under a scratch identifier and label. A plist bootstrap and bootout
+leave no launchd override: `launchctl print gui/$UID` lists the same disabled services before
+and after.
+
 ## Why this reduces work
 
 A covered resume keeps already interpreted history and the raw predecessors used
