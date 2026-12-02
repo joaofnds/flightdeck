@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use recording_files::ReadError;
 use recording_files::column::{ColumnFile, Entry, STORED_FRAMES, open_checked};
 use recording_files::minute::{MINUTE_MAGIC, ids as minute_ids};
 use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, ids as period_ids};
@@ -31,20 +32,34 @@ fn main() -> io::Result<()> {
         return Err(usage());
     }
     for path in &files {
-        let file = open_checked(path)?;
         let mut column_file = ColumnFile::new();
-        let kind = [
-            (MINUTE_MAGIC, Kind::Minute),
-            (HOUR_MAGIC, Kind::Period),
-            (DAY_MAGIC, Kind::Period),
-        ]
-        .into_iter()
-        .find(|(magic, _)| column_file.read(&file, *magic).is_ok())
-        .map(|(_, kind)| kind)
-        .ok_or(io::ErrorKind::InvalidData)?;
+        let kind = main_read(path, &mut column_file)?;
         print_sizes(path, &column_file, kind);
     }
     Ok(())
+}
+
+/// Reads the header and column directory of the file at `path` into `column_file`, giving
+/// which kind of file it is, or an error that names the file.
+fn main_read(path: &Path, column_file: &mut ColumnFile) -> io::Result<Kind> {
+    let named =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    let file = open_checked(path).map_err(named)?;
+    for (magic, kind) in [
+        (MINUTE_MAGIC, Kind::Minute),
+        (HOUR_MAGIC, Kind::Period),
+        (DAY_MAGIC, Kind::Period),
+    ] {
+        match column_file.read(&file, magic) {
+            Ok(()) => return Ok(kind),
+            Err(ReadError::Refused) => {}
+            Err(ReadError::Unreadable(kind)) => return Err(named(kind.into())),
+        }
+    }
+    Err(named(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "not a minute, hour or day file this build reads, or a damaged one",
+    )))
 }
 
 fn usage() -> io::Error {
@@ -69,9 +84,8 @@ struct Totals {
     values: u64,
 }
 
-fn print_sizes(path: &std::path::Path, file: &ColumnFile, kind: Kind) {
+fn print_sizes(path: &Path, file: &ColumnFile, kind: Kind) {
     let mut groups: BTreeMap<String, Totals> = BTreeMap::new();
-    let mut columns_end = 0_u64;
     for entry in file.entries() {
         let name = match kind {
             Kind::Minute => minute_group(entry.id),
@@ -82,7 +96,6 @@ fn print_sizes(path: &std::path::Path, file: &ColumnFile, kind: Kind) {
         totals.stored += u64::from(entry.stored_bytes);
         totals.decompressed += u64::from(entry.decompressed_bytes);
         totals.values += u64::from(entry.value_count);
-        columns_end = columns_end.max(u64::from(entry.offset) + u64::from(entry.stored_bytes));
     }
     let first_column = file
         .entries()
