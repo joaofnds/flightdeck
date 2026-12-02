@@ -8,6 +8,29 @@ mod path;
 mod readiness;
 pub mod sweep;
 
+use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
+
+/// Where a run keeps the programs its processes run: the ring's dictionary today, and the
+/// recording files' own dictionary in a run that writes them. Interning gives the program's
+/// reference, the same for the same bytes in one run, or why it has none.
+pub trait ProgramDictionary {
+    fn intern_program(
+        &mut self,
+        bytes: &ProgramBytes,
+        program: &mut Option<ProgramReference>,
+    ) -> Result<(), IdentityAvailability>;
+}
+
+impl ProgramDictionary for crate::ring::Writer {
+    fn intern_program(
+        &mut self,
+        bytes: &ProgramBytes,
+        program: &mut Option<ProgramReference>,
+    ) -> Result<(), IdentityAvailability> {
+        crate::ring::Writer::intern_program(self, bytes, program)
+    }
+}
+
 pub use acquisition::{Acquisition, acquire};
 pub use exit::{ExitAcquisition, acquire_exit};
 pub use native::{read_creation, read_path};

@@ -1,3 +1,4 @@
+use crate::programs::ProgramDictionary;
 use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::offset_of;
@@ -11,9 +12,7 @@ use crate::kernel::{EPERM, ESRCH, Timespec};
 use crate::processes::{self, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, acquire_exit};
 use crate::push_without_growing;
-use crate::ring::{
-    IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity, Writer,
-};
+use crate::ring::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 
 mod watches;
 
@@ -229,7 +228,7 @@ pub struct Tracker {
 
 struct ProgramCapture<'a> {
     identities: &'a mut crate::programs::sweep::Sweep,
-    writer: &'a mut Writer,
+    writer: &'a mut dyn ProgramDictionary,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -465,7 +464,7 @@ impl Tracker {
         deadline_ticks: u64,
         meter: &mut Meter,
         identities: &mut crate::programs::sweep::Sweep,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.follow_until_inner(
             deadline_ticks,
@@ -576,7 +575,7 @@ impl Tracker {
         listing: &[i32],
         meter: &mut Meter,
         identities: &mut crate::programs::sweep::Sweep,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.observe_inner(
             listing,

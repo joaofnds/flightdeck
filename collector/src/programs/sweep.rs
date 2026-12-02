@@ -2,10 +2,11 @@ use std::io;
 
 use crate::clock::Timebase;
 use crate::processes::{self, Process, Unreadable};
+use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
 use crate::ring::{
     IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessIdentity,
-    UsageAvailability, Writer,
+    UsageAvailability,
 };
 
 use super::{Acquisition, acquire, split_program};
@@ -58,7 +59,7 @@ impl Sweep {
         timebase: Timebase,
         numeric: &mut processes::Sweep,
         pids: &mut Vec<i32>,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.run_with(numeric, pids, writer, |pid, scratch, output| {
             let mut reading = None;
@@ -77,7 +78,7 @@ impl Sweep {
     pub fn capture(
         &mut self,
         observation: &mut IdentityObservation,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
         reading: impl FnOnce(),
     ) {
         let mut acquired = Acquisition::EMPTY;
@@ -97,7 +98,7 @@ impl Sweep {
         &mut self,
         numeric: &mut processes::Sweep,
         pids: &mut Vec<i32>,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
         mut read: impl FnMut(
             i32,
             &mut [u8; 4096],
@@ -148,7 +149,7 @@ impl Sweep {
         &mut self,
         observation: &mut IdentityObservation,
         acquired: &mut Acquisition,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
     ) {
         let creation = stable_creation(acquired);
         let mut dictionary = None;

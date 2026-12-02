@@ -11,8 +11,8 @@ use crate::ioreport::{ACTIVE_STATES_MAX, IOReport};
 use crate::machine::{self, Machine};
 use crate::processes::{self, Sweep};
 use crate::programs;
+use crate::programs::ProgramDictionary;
 use crate::push_without_growing;
-use crate::ring::Writer;
 use crate::smc::{FANS_MAX, Smc};
 use crate::system::System;
 use crate::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventIdentity, Limits, Tracker};
@@ -159,7 +159,7 @@ impl Collector {
         deadline: u64,
         event_room: usize,
         meter: &mut Meter,
-        writer: &mut Writer,
+        writer: &mut dyn ProgramDictionary,
     ) -> io::Result<()> {
         self.tracker.set_event_room(event_room);
         self.identities.clear();
@@ -226,11 +226,19 @@ impl Collector {
 
     /// Acquires scheduled identities through the exact writer that will publish them.
     /// New listing discoveries capture Start metadata through the same writer.
-    pub fn read_with_identity(&mut self, meter: &mut Meter, writer: &mut Writer) -> io::Result<()> {
+    pub fn read_with_identity(
+        &mut self,
+        meter: &mut Meter,
+        writer: &mut dyn ProgramDictionary,
+    ) -> io::Result<()> {
         self.read_inner(meter, Some(writer))
     }
 
-    fn read_inner(&mut self, meter: &mut Meter, mut writer: Option<&mut Writer>) -> io::Result<()> {
+    fn read_inner<'dictionary>(
+        &mut self,
+        meter: &mut Meter,
+        mut writer: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+    ) -> io::Result<()> {
         // A tick fills the lists that `new` sized and never grows them.
         let listing_capacity = self.listing.capacity();
         let events_capacity = self.events.capacity();
@@ -306,7 +314,10 @@ impl Collector {
         Ok(())
     }
 
-    fn read_processes(&mut self, writer: Option<&mut Writer>) -> io::Result<()> {
+    fn read_processes<'dictionary>(
+        &mut self,
+        writer: Option<&mut (dyn ProgramDictionary + 'dictionary)>,
+    ) -> io::Result<()> {
         processes::list_pids(&mut self.listing)?;
 
         if let Some(writer) = writer {
