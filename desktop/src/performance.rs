@@ -133,9 +133,10 @@ impl Options {
     /// A launch with `--files` opens a window that follows a test build's recording process on
     /// those files, and reads the recording `--recording` names, since it does not read the files
     /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder,
-    /// so a test build never touches the user's recording or preferences.
+    /// so a test build never touches the user's recording or preferences. Each path is kept as
+    /// it resolves, every link followed, so the paths used are the paths checked.
     #[cfg(debug_assertions)]
-    fn validate_files(&self) -> Result<(), String> {
+    fn validate_files(&mut self) -> Result<(), String> {
         let Some(files) = &self.source.files else {
             return Ok(());
         };
@@ -151,15 +152,19 @@ impl Options {
         if self.mode != RunMode::Interactive {
             return Err("--files opens a live window, never a check or a smoke run".to_owned());
         }
-        let own = users_own_folder()?;
-        for path in [files, recording] {
-            if path_lexical(path)?.starts_with(&own) {
+        let own = path_resolved(&users_own_folder()?)?;
+        let files = path_resolved(files)?;
+        let recording = path_resolved(recording)?;
+        for path in [&files, &recording] {
+            if path.starts_with(&own) {
                 return Err(format!(
                     "--files and --recording stay out of {}, the user's own",
                     own.display()
                 ));
             }
         }
+        self.source.files = Some(files);
+        self.source.recording = Some(recording);
         Ok(())
     }
 
@@ -469,31 +474,39 @@ fn users_own_folder() -> Result<std::path::PathBuf, String> {
     Ok(std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck"))
 }
 
-/// `path` made absolute from the working directory, with `.` and `..` taken out by their
-/// names alone, so it is compared without touching the file system it names.
+/// `path` as the kernel resolves it: absolute from the working directory, with the part that
+/// exists resolved by the file system, every link followed, and the rest, which holds no link
+/// since it does not exist yet, with `.` and `..` taken out by their names. Resolving looks up
+/// names and opens nothing.
 #[cfg(debug_assertions)]
-fn path_lexical(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     use std::path::Component;
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("the working directory is unavailable: {error}"))?
-            .join(path)
-    };
-    let mut lexical = std::path::PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                lexical.pop();
-            }
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                lexical.push(component);
+    let absolute = std::path::absolute(path)
+        .map_err(|error| format!("{} cannot be made absolute: {error}", path.display()))?;
+    for existing in absolute.ancestors() {
+        let real = match std::fs::canonicalize(existing) {
+            Ok(real) => real,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{} cannot be resolved: {error}", path.display())),
+        };
+        let rest = absolute
+            .strip_prefix(existing)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut resolved = real;
+        for component in rest.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    resolved.push(component);
+                }
             }
         }
+        return Ok(resolved);
     }
-    Ok(lexical)
+    Err(format!("{} resolves to no existing folder", path.display()))
 }
 
 /// Prints the flags and ends the process, as `--help` asks.
@@ -625,6 +638,100 @@ mod tests {
             "/scratch/files", "{own}/flightdeck.recording";
         a_path_into_the_users_folder_through_a_parent_is_refused:
             "{own}/../Flightdeck/files", "/scratch/ring";
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_path_into_the_users_folder_through_a_link_is_refused() {
+        // Goal: a test build never reaches the user's Flightdeck folder through a symbolic link,
+        // which a check of the path's names alone would let through.
+        // Method: parse a launch whose path goes through a link to the home folder. Nothing in
+        // the user's folder is opened.
+        let scratch = Scratch::new("link-home");
+        let home = std::env::var("HOME").unwrap();
+        std::os::unix::fs::symlink(&home, scratch.path.join("home")).unwrap();
+        let files = scratch
+            .path
+            .join("home/Library/Application Support/Flightdeck/files");
+        let arguments = [
+            "--files".to_owned(),
+            files.display().to_string(),
+            "--recording".to_owned(),
+            "/scratch/ring".to_owned(),
+        ];
+
+        let parsed = Options::parse_arguments(&arguments);
+
+        let own = std::fs::canonicalize(&home)
+            .unwrap()
+            .join("Library/Application Support/Flightdeck");
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some(format!(
+                "--files and --recording stay out of {}, the user's own",
+                own.display()
+            ))
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_test_build_records_where_its_files_path_leads() {
+        // Goal: the recording process is given the very path the guard checked, with every link
+        // followed, so what is checked is what is used.
+        // Method: parse `--files` through a link to a scratch folder and read the path kept.
+        let scratch = Scratch::new("link-files");
+        std::fs::create_dir(scratch.path.join("real")).unwrap();
+        std::os::unix::fs::symlink(scratch.path.join("real"), scratch.path.join("link")).unwrap();
+        let arguments = [
+            "--files".to_owned(),
+            scratch.path.join("link/files").display().to_string(),
+            "--recording".to_owned(),
+            "/scratch/ring".to_owned(),
+        ];
+
+        let options = Options::parse_arguments(&arguments).unwrap();
+
+        let real = std::fs::canonicalize(scratch.path.join("real")).unwrap();
+        assert_eq!(options.source.files, Some(real.join("files")));
+    }
+
+    /// A new directory under the temporary directory, removed when dropped.
+    #[cfg(debug_assertions)]
+    struct Scratch {
+        path: std::path::PathBuf,
+    }
+
+    #[cfg(debug_assertions)]
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let path = std::env::temp_dir().join(format!(
+                "flightdeck-options-{label}-{}-{}",
+                std::process::id(),
+                since.as_nanos()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A failure to remove the directory while a failed test unwinds is reported, not
+            // asserted, since a panic during the unwind would abort every test of the binary.
+            let removed = std::fs::remove_dir_all(&self.path);
+            if std::thread::panicking() {
+                if let Err(error) = removed {
+                    eprintln!("{} stayed: {error}", self.path.display());
+                }
+                return;
+            }
+            removed.unwrap();
+        }
     }
 
     #[cfg(feature = "automation")]

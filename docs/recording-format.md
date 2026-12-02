@@ -875,10 +875,11 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 In a test build, `flightdeck --files PATH --recording PATH` starts
 `collector --files PATH --until-input-ends` in place of the ring's collector. The window still
 reads the recording `--recording` names, since it reads no files until their reader is built. The
-app refuses either path where it lies in the user's own Flightdeck folder, taken apart by its
-names alone so nothing there is opened, and such a window keeps out of the user's preferences, so
-a test build never touches the user's recording. It refuses `--files` beside a reference, a probe,
-a check or a smoke run, which would ignore it. The app finds the collector as every program of
+app refuses either path where it lies in the user's own Flightdeck folder once every link in it is
+followed, which looks up names and opens nothing there, and gives the process the path it checked.
+Such a window keeps out of the user's preferences, so a test build never touches the user's
+recording. It refuses `--files` beside a reference, a probe, a check or a smoke run, which would
+ignore it. The app finds the collector as every program of
 Flightdeck finds the programs it starts (`collector::helpers`): in the bundle's `Contents/Helpers`
 for a packaged app, and beside its own executable otherwise, where a build of both workspaces
 puts every program of one profile. `just desktop-files FILES RECORDING` builds them in one
