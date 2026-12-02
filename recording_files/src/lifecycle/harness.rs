@@ -167,7 +167,7 @@ impl Process {
     }
 
     pub(super) fn append(&mut self, second: &Second) -> Outcome {
-        self.appender.append(second, programs).unwrap()
+        self.appender.append(second, programs)
     }
 }
 

@@ -92,12 +92,10 @@ mod tests {
                 attribution: Attribution::App,
             });
         }
-        appender
-            .append(second, |_| Program {
-                executable_name: b"tool",
-                app_path: None,
-            })
-            .unwrap()
+        appender.append(second, |_| Program {
+            executable_name: b"tool",
+            app_path: None,
+        })
     }
 
     /// Writes zeros to `path` until the disk refuses more.

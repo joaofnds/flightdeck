@@ -9,7 +9,8 @@ mod tests {
 
     use model::programs::Program;
     use recording_files::lifecycle::{
-        Appender, AppenderStart, ChildBuild, Notice, Recording, Sealer, SealerRun, Shared, no_steps,
+        Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Sealer, SealerRun, Shared,
+        no_steps,
     };
     use recording_files::period::{Period, PeriodFile};
     use recording_files::retention::ClockReading;
@@ -103,12 +104,11 @@ mod tests {
         let mut second = Second::new();
         for tick in 0..7 {
             second_at(&mut second, &now, tick);
-            appender
-                .append(&second, |_| Program {
-                    executable_name: b"tool",
-                    app_path: None,
-                })
-                .unwrap();
+            let outcome = appender.append(&second, |_| Program {
+                executable_name: b"tool",
+                app_path: None,
+            });
+            assert_eq!(outcome, Outcome::Written);
             now.wall_ns += 30 * SECOND_NS;
             now.continuous_ns += 30 * SECOND_NS;
         }

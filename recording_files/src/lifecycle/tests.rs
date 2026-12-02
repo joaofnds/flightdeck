@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use super::harness::{
     Mac, Process, extension, files, names, period_set, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Recording, StartRefusal, Step, no_steps};
+use super::{Crash, Outcome, Recording, StartRefusal, Step, no_steps};
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
@@ -407,4 +407,73 @@ fn a_start_leaves_alone_a_long_dot_name_and_finder_s_file_in_open() {
     left.sort();
     assert!(started.is_ok());
     assert_eq!(left, vec![".DS_Store".to_owned(), long]);
+}
+
+/// Makes the descriptor this process holds of the file at `path` refuse writes, as a failing
+/// disk's writes fail, by putting a read-only descriptor of the file in its place.
+fn writes_refused(path: &std::path::Path) {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fcntl(descriptor: i32, command: i32, ...) -> i32;
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    // F_GETPATH and MAXPATHLEN of <sys/fcntl.h> and <sys/param.h>.
+    const F_GETPATH: i32 = 50;
+    let canonical = std::fs::canonicalize(path).unwrap();
+    let held = (3..1_024)
+        .find(|&descriptor| {
+            let mut buffer = [0_u8; 1_024];
+            // SAFETY: F_GETPATH writes at most MAXPATHLEN (1,024) bytes into the buffer.
+            let status = unsafe { fcntl(descriptor, F_GETPATH, buffer.as_mut_ptr()) };
+            let length = buffer.iter().position(|&byte| byte == 0).unwrap_or(0);
+            status == 0 && buffer[..length] == *canonical.as_os_str().as_encoded_bytes()
+        })
+        .unwrap();
+    let read_only = std::fs::File::open(path).unwrap();
+    // SAFETY: both descriptors are open, and the one replaced is the appender's alone.
+    assert_eq!(unsafe { dup2(read_only.as_raw_fd(), held) }, held);
+}
+
+#[test]
+fn a_write_error_other_than_a_full_disk_is_a_gap_and_appending_goes_on() {
+    // Goal: a write that fails for a reason other than a full disk costs its second alone and
+    // ends no recording (docs/recording-format.md, When a write fails).
+    // Method: append two seconds, make the appender's descriptor of its open file refuse
+    // writes, append one, append two more, and read the recording.
+    let scratch = Scratch::new("write-error");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 2, 1);
+    let open = path.join("open").join(&names(&path.join("open"))[0]);
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 2, 3);
+    mac.wait(1);
+
+    writes_refused(&open);
+    let refused = process.appender.append(&second, super::harness::programs);
+    seconds(&mut process, &mut mac, 3, 2, 1);
+
+    let read = read_seconds(&path, &|_| false, &mut || {});
+    let ticks: Vec<u64> = read.keys().map(|&(_, _, tick)| tick).collect();
+    assert!(matches!(refused, Outcome::Gap { .. }), "{refused:?}");
+    assert_eq!(ticks, [0, 1, 3, 4]);
+}
+
+#[test]
+fn a_file_rewound_after_a_torn_write_takes_the_next_record_where_its_last_whole_one_ended() {
+    // Goal: appending again after a failed write leaves no run of zeros, which would end
+    // recovery at the hole (docs/recording-format.md, When a write fails).
+    // Method: write 100 bytes, rewind to 40 as after a torn record, write 10, read the file.
+    use std::io::Write;
+    let scratch = Scratch::new("rewind");
+    let mut file = std::fs::File::create(scratch.0.join("open")).unwrap();
+    file.write_all(&[1; 100]).unwrap();
+
+    super::append::rewind(&mut file, 40).unwrap();
+    file.write_all(&[2; 10]).unwrap();
+
+    let bytes = std::fs::read(scratch.0.join("open")).unwrap();
+    assert_eq!(bytes.len(), 50);
+    assert_eq!(&bytes[40..], &[2; 10]);
 }

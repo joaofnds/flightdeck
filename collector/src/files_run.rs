@@ -142,7 +142,13 @@ impl Acquisition {
             self.fill
                 .fill(&mut self.second, collector, tick, &times, files_entry);
             let dictionary = &self.dictionary;
-            let outcome = appender.append(&self.second, |entry| dictionary.program(entry))?;
+            let outcome = appender.append(&self.second, |entry| dictionary.program(entry));
+            if let Outcome::Gap { error, cleanup } = outcome {
+                diagnostics::error(format_args!(
+                    "collector: tick {tick} is a gap, its write failed with {error:?}, and \
+                     taking its file back to its last whole second failed with {cleanup:?}"
+                ));
+            }
             if (outcome == Outcome::Paused) != paused {
                 paused = outcome == Outcome::Paused;
                 let state = if paused {

@@ -3,7 +3,7 @@
 //! to an earlier second, and when a file's bound is reached (docs/recording-format.md, The open
 //! file and Two ticks in one wall second).
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -44,6 +44,13 @@ pub enum Outcome {
     /// The disk is full, so the second is a gap, and the recording is paused until an append
     /// a minute later finds room.
     Paused,
+    /// A write failed for another reason, so the second is a gap, and the next second is
+    /// appended where the last whole one ended. Where the file could not be taken back to its
+    /// last whole second, `cleanup` says why, and the next second opens a new file.
+    Gap {
+        error: io::ErrorKind,
+        cleanup: Option<io::ErrorKind>,
+    },
 }
 
 /// Appends a run's seconds to its open files, through a writer taken at start.
@@ -95,12 +102,13 @@ impl Appender {
     }
 
     /// Appends `second`, whose processes name their programs by the run's dictionary entries,
-    /// which `programs` gives. A failed write leaves the file at its last whole second.
+    /// which `programs` gives. A failed write leaves the file at its last whole second, and
+    /// costs that second alone.
     pub fn append<'names>(
         &mut self,
         second: &Second,
         programs: impl Fn(u32) -> Program<'names>,
-    ) -> io::Result<Outcome> {
+    ) -> Outcome {
         // A run numbers its ticks in order, and a reader refuses a file whose tick numbers do
         // not increase, so a second out of order would cost every second after it.
         if let Some(last) = self.tick_last {
@@ -111,7 +119,7 @@ impl Appender {
         if let Some(paused_at) = self.paused_at {
             // A paused recording tries again once a minute.
             if wall_minute == paused_at {
-                return Ok(Outcome::Paused);
+                return Outcome::Paused;
             }
         }
         let new_file = match &self.current {
@@ -122,16 +130,16 @@ impl Appender {
         };
         if new_file {
             self.close();
-            if let Err(error) = self.open_new(wall_minute) {
-                return self.failed(error, wall_minute);
+            if let Err((error, cleanup)) = self.open_new(wall_minute) {
+                return self.failed(error.kind(), cleanup, wall_minute);
             }
         }
         let appended = self.append_written(second, &programs);
         let appended = match appended {
             Ok(Appended::NewPartNeeded) => {
                 self.close();
-                if let Err(error) = self.open_new(wall_minute) {
-                    return self.failed(error, wall_minute);
+                if let Err((error, cleanup)) = self.open_new(wall_minute) {
+                    return self.failed(error.kind(), cleanup, wall_minute);
                 }
                 self.append_written(second, &programs)
             }
@@ -144,15 +152,23 @@ impl Appender {
                 }
                 self.tick_last = Some(second.tick.tick);
                 self.paused_at = None;
-                Ok(Outcome::Written)
+                Outcome::Written
             }
             Ok(Appended::NewPartNeeded) => unreachable!("a new file takes any second"),
             Err(error) => {
                 // The writer is as it was before the second, and the file goes back to it.
-                if let Some(current) = &self.current {
-                    current.file.set_len(self.writer.whole_length())?;
+                let whole_length = self.writer.whole_length();
+                let rewound = match &mut self.current {
+                    Some(current) => rewind(&mut current.file, whole_length),
+                    None => unreachable!("a file is open after an append"),
+                };
+                let cleanup = rewound.err().map(|cleanup| cleanup.kind());
+                if cleanup.is_some() {
+                    // A file that may hold a torn record takes no further second, and recovery
+                    // stops at the tear, so the next second opens a new part.
+                    self.close();
                 }
-                self.failed(error, wall_minute)
+                self.failed(error.kind(), cleanup, wall_minute)
             }
         }
     }
@@ -181,12 +197,17 @@ impl Appender {
         self.writer.append(second, programs, &mut current.file)
     }
 
-    fn open_new(&mut self, wall_minute: u64) -> io::Result<()> {
+    /// Opens the file of the next part for `wall_minute`, giving the error and, where a file
+    /// that could not be begun was not deleted, why, which a start's recovery then deletes.
+    fn open_new(&mut self, wall_minute: u64) -> Result<(), (io::Error, Option<io::ErrorKind>)> {
         assert!(self.current.is_none());
         let part = self.next_part;
         self.next_part = part.strict_add(1);
         let name = open_name(wall_minute, self.run, part);
-        let mut file = self.open.create_file(&name)?;
+        let mut file = self
+            .open
+            .create_file(&name)
+            .map_err(|error| (error, None))?;
         let header = OpenHeader {
             run: self.run,
             part,
@@ -197,8 +218,8 @@ impl Appender {
         };
         if let Err(error) = self.writer.begin(&header, &mut file) {
             drop(file);
-            self.open.remove(&name)?;
-            return Err(error);
+            let cleanup = self.open.remove(&name).err().map(|cleanup| cleanup.kind());
+            return Err((error, cleanup));
         }
         self.shared
             .current_minute
@@ -212,13 +233,28 @@ impl Appender {
         Ok(())
     }
 
-    /// Pauses the recording where `error` is a full disk, and gives any other error back.
-    fn failed(&mut self, error: io::Error, wall_minute: u64) -> io::Result<Outcome> {
-        if error.kind() == io::ErrorKind::StorageFull {
-            self.paused_at = Some(wall_minute);
-            Ok(Outcome::Paused)
-        } else {
-            Err(error)
+    /// Pauses the recording where `error` is a full disk or a full quota, and otherwise makes
+    /// the second a gap.
+    fn failed(
+        &mut self,
+        error: io::ErrorKind,
+        cleanup: Option<io::ErrorKind>,
+        wall_minute: u64,
+    ) -> Outcome {
+        match error {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                self.paused_at = Some(wall_minute);
+                Outcome::Paused
+            }
+            error => Outcome::Gap { error, cleanup },
         }
     }
+}
+
+/// Takes `file` back to `length`, its last whole second, and places the next write there, so a
+/// record after a torn one follows the last whole record with no hole between.
+pub(super) fn rewind(file: &mut File, length: u64) -> io::Result<()> {
+    file.set_len(length)?;
+    file.seek(SeekFrom::Start(length))?;
+    Ok(())
 }
