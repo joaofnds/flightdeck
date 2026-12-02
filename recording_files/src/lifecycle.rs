@@ -31,7 +31,7 @@ mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
 pub use child::ChildBuild;
-pub use seal::{Failure, Notice, Sealer, SealerRun};
+pub use seal::{Failure, Notice, PassStep, Sealer, SealerRun};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
 /// `open/` holds, that the process lists (docs/recording-format.md, Listing directories).

@@ -477,3 +477,224 @@ fn a_file_rewound_after_a_torn_write_takes_the_next_record_where_its_last_whole_
     assert_eq!(bytes.len(), 50);
     assert_eq!(&bytes[40..], &[2; 10]);
 }
+
+/// The notices `process`'s sealer has kept since they were last read.
+fn notices_of(process: &mut Process) -> Vec<super::Notice> {
+    let mut notices = Vec::new();
+    process.sealer.notices(|notice| notices.push(notice));
+    notices
+}
+
+/// The path of the open file of part `part` in the recording at `path`.
+fn open_part(path: &std::path::Path, part: u32) -> std::path::PathBuf {
+    let ending = format!("-{part}.open");
+    let name = names(&path.join("open"))
+        .into_iter()
+        .find(|name| name.ends_with(&ending))
+        .unwrap();
+    path.join("open").join(name)
+}
+
+/// Sets the mode of the file or directory at `path`.
+fn mode_set(path: &std::path::Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_seal_that_fails_is_tried_at_the_next_two_passes_then_left() {
+    // Goal: a seal that keeps failing costs three tries and no more (docs/recording-format.md,
+    // When a seal step fails).
+    // Method: close an open file, make it unreadable, and pass four times.
+    let scratch = Scratch::new("seal-retry");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 4, 20);
+    let closed = open_part(&path, 0);
+    mode_set(&closed, 0o000);
+
+    for _pass in 0..4 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    let notices = notices_of(&mut process);
+    let failed = notices
+        .iter()
+        .filter(|notice| matches!(notice, super::Notice::SealFailed { part: 0, .. }))
+        .count();
+    mode_set(&closed, 0o600);
+    assert_eq!(failed, 3);
+    assert!(notices.contains(&super::Notice::SealDropped { part: 0 }));
+}
+
+#[test]
+fn a_seal_left_after_three_tries_holds_back_no_hour_or_day_file() {
+    // Goal: one open file that cannot be sealed stops no build, so a long run keeps its hour
+    // and day files (docs/recording-format.md, Building one).
+    // Method: close an open file of 10:01, make it unreadable, pass three times, then record
+    // into the next hour and the next day and pass until both have ended.
+    let scratch = Scratch::new("seal-dropped");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 6, 20);
+    let closed = open_part(&path, 0);
+    mode_set(&closed, 0o000);
+    for _pass in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    mac.wait(3_600);
+    seconds(&mut process, &mut mac, 6, 2, 30);
+
+    for _pass in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    let hour = hour_places(&path);
+    mac.wait(86_400);
+    seconds(&mut process, &mut mac, 8, 2, 30);
+    for _pass in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    mode_set(&closed, 0o600);
+    assert_eq!(hour, Some(1 << 2));
+    assert_eq!(day_places(&path), Some((1 << 10) | (1 << 11)));
+}
+
+#[test]
+fn an_open_file_whose_header_names_another_part_is_left_and_reported() {
+    // Goal: a copy of an open file under another name is never sealed as a second minute, so
+    // no second is taken twice (docs/recording-format.md, Recovery).
+    // Method: record a minute, copy its open file under part 7's name, and start again.
+    let scratch = Scratch::new("misnamed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 3, 1);
+    drop(process);
+    let original = open_part(&path, 0);
+    let copy = path
+        .join("open")
+        .join(format!("10-01Z-{}-7.open", "01".repeat(16)));
+    std::fs::copy(&original, &copy).unwrap();
+
+    let mut started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+
+    let minute_files = files(&path)
+        .iter()
+        .filter(|(_, name)| extension(name) == "minute")
+        .count();
+    assert!(notices_of(&mut started).contains(&super::Notice::OpenFileMisnamed));
+    assert!(copy.exists());
+    assert_eq!(minute_files, 1);
+}
+
+#[test]
+fn a_period_that_does_not_read_deletes_nothing_and_is_reported() {
+    // Goal: a damaged period file never deletes a reading (docs/recording-format.md,
+    // Retention).
+    // Method: seal two minutes, leaving the third open, write text that is no period, let a
+    // week pass, and pass.
+    let scratch = Scratch::new("period-unread");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 8, 20);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    std::fs::write(path.join("period"), b"a week").unwrap();
+    mac.wait(7 * 86_400);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let minute_files = files(&path)
+        .iter()
+        .filter(|(_, name)| extension(name) == "minute")
+        .count();
+    let unread = notices_of(&mut process)
+        .iter()
+        .any(|notice| matches!(notice, super::Notice::PeriodUnread(_)));
+    assert!(unread);
+    assert_eq!(minute_files, 2);
+}
+
+#[test]
+fn a_start_builds_an_ended_hour_before_its_first_pass() {
+    // Goal: a process that exits within its first minute still leaves the hour files of ended
+    // hours (docs/recording-format.md, Recovery).
+    // Method: record two minutes of 10:00, stop as a crash would, and start at 11:03.
+    let scratch = Scratch::new("start-build");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 6, 20);
+    drop(process);
+    mac.wait(3_600);
+
+    let started = Process::start(&path, &mac, run(2), &mut no_steps).unwrap();
+
+    assert_eq!(hour_places(&path), Some((1 << 1) | (1 << 2)));
+    drop(started);
+}
+
+#[test]
+fn a_seal_whose_rename_fails_deletes_its_temporary_file() {
+    // Goal: a failed seal leaves nothing in `open/` but the open file it tries again
+    // (docs/recording-format.md, When a seal step fails).
+    // Method: make the day's directory refuse new names, close an open file and pass.
+    let scratch = Scratch::new("rename-failed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let day = path.join("2026-12-01");
+    std::fs::create_dir(&day).unwrap();
+    // A name the process does not write keeps retention from deleting the empty directory.
+    std::fs::write(day.join(".DS_Store"), b"").unwrap();
+    mode_set(&day, 0o500);
+    seconds(&mut process, &mut mac, 0, 4, 20);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let mut left = names(&path.join("open"));
+    left.sort();
+    mode_set(&day, 0o700);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().all(|name| extension(name) == "open"), "{left:?}");
+}
+
+#[test]
+fn retention_deletes_hour_and_day_files_whose_stamps_have_passed() {
+    // Goal: a summary file is deleted by its stamp as a minute file is (AC #3;
+    // docs/recording-format.md, Retention).
+    // Method: build a day of two hours under a week's period, cut the period to ten minutes,
+    // let an hour pass and pass.
+    let scratch = Scratch::new("summary-retention");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 7 * 86_400);
+    seconds(&mut process, &mut mac, 0, 2, 30);
+    mac.wait(3_600);
+    seconds(&mut process, &mut mac, 2, 2, 30);
+    mac.wait(86_400);
+    seconds(&mut process, &mut mac, 4, 2, 30);
+    for _pass in 0..4 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    let built = files(&path);
+    period_set(&path, 600);
+    process.appender.close();
+    mac.wait(3_600);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let of = |files: &[(String, String)], kind: &str| {
+        files
+            .iter()
+            .filter(|(_, name)| extension(name) == kind)
+            .count()
+    };
+    assert_eq!(of(&built, "hour"), 2);
+    assert_eq!(of(&built, "day"), 1);
+    assert_eq!(files(&path), Vec::<(String, String)>::new());
+}

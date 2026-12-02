@@ -57,10 +57,32 @@ pub enum Notice {
     /// A start found names in the recording that the process does not write, such as
     /// Finder's `.DS_Store` or a name that is not UTF-8, and left them alone.
     ForeignNames(usize),
-    /// A delete or another step of a pass failed.
-    Failed(io::ErrorKind),
+    /// A step of a pass other than a seal or a build failed, and the pass went on without it.
+    Failed {
+        step: PassStep,
+        error: io::ErrorKind,
+    },
     /// More notices came than a sealer keeps until they are read.
     NoticesDropped,
+}
+
+/// A step of a pass that a `Notice::Failed` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassStep {
+    /// The retention clock did not read, so it started again from the wall clock.
+    ClockRead,
+    /// The retention clock was not saved, so the next read advances the older one.
+    ClockWrite,
+    /// A directory did not list, so the pass worked without its names.
+    Listing,
+    /// A day's directory did not open, so the pass went on without it.
+    DayOpen,
+    /// A file was not deleted, so a later pass deletes it.
+    Delete,
+    /// An emptied day's directory was not deleted.
+    DayDelete,
+    /// The reserve was not made again, so a later pass makes it.
+    Reserve,
 }
 
 /// An open file in `open/`.
@@ -181,7 +203,10 @@ impl<B: Build> Sealer<B> {
         sealer.clock = match Clock::read(&sealer.root, now, newest_stamp) {
             Ok(clock) => clock,
             Err(error) => {
-                sealer.notice(Notice::Failed(error.kind()));
+                sealer.notice(Notice::Failed {
+                    step: PassStep::ClockRead,
+                    error: error.kind(),
+                });
                 Clock::lost(now, newest_stamp)
             }
         };
@@ -219,7 +244,10 @@ impl<B: Build> Sealer<B> {
         self.retention(steps)?;
         self.reserve_keep();
         if let Err(error) = self.clock.write(&self.root) {
-            self.notice(Notice::Failed(error.kind()));
+            self.notice(Notice::Failed {
+                step: PassStep::ClockWrite,
+                error: error.kind(),
+            });
         }
         Ok(())
     }
@@ -241,6 +269,10 @@ impl<B: Build> Sealer<B> {
         }
         self.opens_list();
         self.discover(now);
+        // A start writes an ended hour's file and an ended day's, at most one of each, as a seal
+        // does, so a process that exits before its first pass still leaves them.
+        self.build_pending_hour(now, steps)?;
+        self.build_pending_day(now, steps)?;
         self.reserve_keep();
         if self.foreign > 0 {
             self.notice(Notice::ForeignNames(self.foreign));
@@ -368,8 +400,10 @@ impl<B: Build> Sealer<B> {
             Ok(parsed)
         });
         if named.is_err() {
+            // A copy under another name is never sealed, and fails as a seal does, so it is
+            // tried no more than three times.
             self.notice(Notice::OpenFileMisnamed);
-            return Ok(());
+            return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
         }
         let stamp = if self.decoded.boot == self.boot {
             stamp_of(self.decoded.retention_offset_ns, newest.tick.continuous_ns)
@@ -399,11 +433,15 @@ impl<B: Build> Sealer<B> {
             }
             return Err(failure);
         }
-        self.open.rename(
+        let renamed = self.open.rename(
             &temporary,
             &day,
             &minute_name(wall_minute, run, part, stamp),
-        )?;
+        );
+        if let Err(error) = renamed {
+            self.remove_quietly(&temporary)?;
+            return Err(Failure::Io(error));
+        }
         steps(Step::MinuteRenamed)?;
         sync_noted(&day, &mut self.notices)?;
         steps(Step::MinuteDirectorySynced)?;
@@ -575,18 +613,27 @@ impl<B: Build> Sealer<B> {
     }
 
     /// Whether `hour` has ended: it is before the current hour, and no open file of the run
-    /// may be of it. An open file's name gives only its minute of the day, so a file of the
-    /// same hour of any day counts.
+    /// that a seal will still try may be of it. An open file's name gives only its minute of
+    /// the day, so a file of the same hour of any day counts. A file whose seal was dropped
+    /// holds nothing, and neither does another run's, which the start has tried, so the hour is
+    /// built without it, as a day is built without an hour whose build was dropped.
     fn hour_ended(&self, hour: u64, now_hour: u64) -> bool {
         let current = self
             .shared
             .current_minute()
             .is_some_and(|minute| minute / 60 == hour);
-        let closed_below = self.shared.closed_below();
-        let held = self.opens.iter().any(|open| {
-            open.run == self.run && open.part < closed_below && open.minute_of_day / 60 == hour % 24
-        });
+        let held = self
+            .opens
+            .iter()
+            .any(|open| self.seal_coming(open) && open.minute_of_day / 60 == hour % 24);
         hour < now_hour && !current && !held
+    }
+
+    /// Whether a seal of `open` is still to come: it is a closed file of the run whose seal has
+    /// not been dropped.
+    fn seal_coming(&self, open: &OpenListed) -> bool {
+        let closed = open.part < self.shared.closed_below();
+        open.run == self.run && closed && !self.tries_spent(open.part)
     }
 
     /// Whether `day` has ended with every hour of it built or dropped.
@@ -599,11 +646,7 @@ impl<B: Build> Sealer<B> {
             .pending_hours
             .iter()
             .any(|pending| pending.start / 24 == day);
-        let closed_below = self.shared.closed_below();
-        let held = self
-            .opens
-            .iter()
-            .any(|open| open.run == self.run && open.part < closed_below);
+        let held = self.opens.iter().any(|open| self.seal_coming(open));
         day < now_day && !current && !hour_pending && !held
     }
 
@@ -726,8 +769,17 @@ impl<B: Build> Sealer<B> {
         for index in 0..self.days.len() {
             let day_number = self.days[index];
             let date = date_name(day_number);
-            let Ok(day) = self.root.open_dir(&date) else {
-                return Ok(());
+            let day = match self.root.open_dir(&date) {
+                Ok(day) => day,
+                // A day deleted since the listing holds nothing to delete.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    self.notice(Notice::Failed {
+                        step: PassStep::DayOpen,
+                        error: error.kind(),
+                    });
+                    return Ok(());
+                }
             };
             self.deletions.clear();
             let deletions = &mut self.deletions;
@@ -767,7 +819,10 @@ impl<B: Build> Sealer<B> {
                 // listing, so the day keeps it and the next day may hold expired files.
                 Err(error) if error.raw_os_error() == Some(66) => {}
                 Err(error) => {
-                    self.notice(Notice::Failed(error.kind()));
+                    self.notice(Notice::Failed {
+                        step: PassStep::DayDelete,
+                        error: error.kind(),
+                    });
                     return Ok(());
                 }
             }
@@ -789,15 +844,24 @@ impl<B: Build> Sealer<B> {
         self.listed(listed);
     }
 
-    /// The largest stamp in the newest day directory's names, zero where there is none.
+    /// The largest stamp in the newest day directory's names, zero where there is none or the
+    /// directory does not open, which is reported, so a lost clock then starts at the wall
+    /// clock alone and keeps files longer, never shorter.
     fn newest_stamp(&mut self) -> u64 {
         self.days_list();
         let Some(&newest) = self.days.iter().max() else {
             return 0;
         };
         let date = date_name(newest);
-        let Ok(day) = self.root.open_dir(&date) else {
-            return 0;
+        let day = match self.root.open_dir(&date) {
+            Ok(day) => day,
+            Err(error) => {
+                self.notice(Notice::Failed {
+                    step: PassStep::DayOpen,
+                    error: error.kind(),
+                });
+                return 0;
+            }
         };
         let mut largest = 0;
         let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
@@ -821,13 +885,30 @@ impl<B: Build> Sealer<B> {
     fn discover(&mut self, now: &ClockReading) {
         let now_hour = now.wall_ns / NANOSECONDS_PER_SECOND / 3_600;
         let now_day = now_hour / 24;
-        let period = RetentionPeriod::read(&self.root).unwrap_or(RetentionPeriod::DEFAULT);
+        // A period that does not read is reported, and no hour or day is then taken as expired,
+        // so the start builds every ended one it finds and retention deletes nothing.
+        let period = match RetentionPeriod::read(&self.root) {
+            Ok(period) => Some(period),
+            Err(error) => {
+                self.notice(Notice::PeriodUnread(error.kind()));
+                None
+            }
+        };
+        let clock = self.clock;
+        let kept = |stamp: u64| period.is_none_or(|period| !clock.expired(stamp, period));
         self.days_list();
         self.days.sort_unstable_by(|left, right| right.cmp(left));
         for index in 0..self.days.len() {
             let day_number = self.days[index];
-            let Ok(found) = self.day_found(day_number) else {
-                continue;
+            let found = match self.day_found(day_number) {
+                Ok(found) => found,
+                Err(error) => {
+                    self.notice(Notice::Failed {
+                        step: PassStep::DayOpen,
+                        error: error.kind(),
+                    });
+                    continue;
+                }
             };
             let mut complete = true;
             for hour_of_day in 0..24_u64 {
@@ -839,14 +920,16 @@ impl<B: Build> Sealer<B> {
                 }
                 complete = false;
                 let ended = hour < now_hour;
-                if ended && !self.clock.expired(minutes, period) {
+                if ended && kept(minutes) {
                     pending_add(&mut self.pending_hours, hour, false);
                 }
             }
             let day_ended = day_number < now_day;
-            if day_ended && !found.day_file && found.hour_files.iter().any(|&file| file) {
+            if day_ended && !found.day_file && found.hour_stamp_max > 0 {
                 complete = false;
-                pending_add(&mut self.pending_days, day_number, false);
+                if kept(found.hour_stamp_max) {
+                    pending_add(&mut self.pending_days, day_number, false);
+                }
             }
             if complete {
                 break;
@@ -867,6 +950,7 @@ impl<B: Build> Sealer<B> {
         let mut found = DayFound {
             minute_stamps: [0; 24],
             hour_files: [false; 24],
+            hour_stamp_max: 0,
             day_file: false,
         };
         let mut hour_stamps = [0_u64; 24];
@@ -889,6 +973,7 @@ impl<B: Build> Sealer<B> {
                     }
                     found.hour_files[hour] = true;
                     hour_stamps[hour] = hour_stamps[hour].max(stamp);
+                    found.hour_stamp_max = found.hour_stamp_max.max(stamp.max(1));
                 }
                 Ok(FileName::Day { stamp, .. }) => {
                     if let Some(other) = day_stamp
@@ -938,14 +1023,24 @@ impl<B: Build> Sealer<B> {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return,
             Err(error) => {
-                self.notice(Notice::Failed(error.kind()));
+                self.notice(Notice::Failed {
+                    step: PassStep::Reserve,
+                    error: error.kind(),
+                });
                 return;
             }
         };
         let written = (0..RESERVE_CHUNKS).try_for_each(|_| file.write_all(&RESERVE_ZEROS));
-        if written.is_err() {
+        if let Err(error) = written {
             drop(file);
-            // A reserve that did not fit is made again at a later pass.
+            // A reserve that did not fit is made again at a later pass, and a full disk is the
+            // reason it is kept, so only another failure is reported.
+            if error.kind() != io::ErrorKind::StorageFull {
+                self.notice(Notice::Failed {
+                    step: PassStep::Reserve,
+                    error: error.kind(),
+                });
+            }
             remove_noted(&self.root, &self.root, &name, &mut self.notices);
         }
     }
@@ -958,7 +1053,10 @@ impl<B: Build> Sealer<B> {
                 }
                 self.foreign = self.foreign.strict_add(listed.not_text);
             }
-            Err(error) => self.notice(Notice::Failed(error.kind())),
+            Err(error) => self.notice(Notice::Failed {
+                step: PassStep::Listing,
+                error: error.kind(),
+            }),
         }
     }
 
@@ -997,7 +1095,13 @@ fn remove_noted(root: &Directory, directory: &Directory, name: &Name, notices: &
     match removed {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => notice_push(notices, Notice::Failed(error.kind())),
+        Err(error) => notice_push(
+            notices,
+            Notice::Failed {
+                step: PassStep::Delete,
+                error: error.kind(),
+            },
+        ),
     }
 }
 
@@ -1005,6 +1109,8 @@ fn remove_noted(root: &Directory, directory: &Directory, name: &Name, notices: &
 struct DayFound {
     minute_stamps: [u64; 24],
     hour_files: [bool; 24],
+    /// The largest stamp of the day's hour files, zero where it has none.
+    hour_stamp_max: u64,
     day_file: bool,
 }
 
