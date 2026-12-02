@@ -1,12 +1,16 @@
 //! Reads an open file back, record by record, for recovery and for the seal. It stops at the
 //! first record that fails a check, and drops the second that record belonged to, so everything
-//! it gives back is whole (docs/recording-format.md, The open file, Recovery).
+//! it gives back is whole (docs/recording-format.md, The open file, Recovery). It hands each item
+//! to a visitor in the file's order: a decoded file keeps them all, and a seal takes what one pass
+//! over the file needs. It hands each item
+//! to a visitor in the file's order: a decoded file keeps them all, and a seal takes what one pass
+//! over the file needs.
 use std::ops::Range;
 
 use super::{
     FORMAT_VERSION, GaugeTable, Gauges, ITEM_COALITION, ITEM_COALITION_ROW, ITEM_EVENT, ITEM_LABEL,
-    ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, PIECE_LAST,
-    RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
+    ITEM_MACHINE, ITEM_PROCESS, ITEM_PROCESS_ROW, ITEM_PROGRAM, ITEM_TICK, OPEN_MAGIC, OpenHeader,
+    PIECE_LAST, RECORD_HEADER, RECORD_PIECE, STATE_ATTRIBUTION, STATE_IDLE,
 };
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, FACTS_BYTES_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -24,10 +28,6 @@ use crate::second::{
 };
 use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
-
-/// The most gauge changes one second can undo: a reset for each process it names first and a
-/// change for each of its rows.
-const GAUGE_UNDO_MAX: usize = 2 * SECOND_PROCESSES_MAX + SECOND_EVENTS_MAX;
 
 /// The nanoseconds of a wall minute.
 const MINUTE_NS: u64 = 60_000_000_000;
@@ -100,8 +100,9 @@ pub struct DecodedFile {
     pub process_rows: Vec<DecodedProcess>,
     pub coalition_rows: Vec<DecodedCoalition>,
     pub events: Vec<DecodedEvent>,
-    gauges: GaugeTable,
-    gauges_since_mark: Vec<(u32, Gauges)>,
+    /// The lengths of the lists where the last whole second ended, which a read that stops at a
+    /// record that failed a check cuts the lists back to.
+    whole: Lengths,
 }
 
 /// What a read of an open file found.
@@ -139,8 +140,7 @@ impl DecodedFile {
             process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
             coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
             events: Vec::with_capacity(EVENTS_MAX),
-            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
-            gauges_since_mark: Vec::with_capacity(GAUGE_UNDO_MAX),
+            whole: Lengths::default(),
         }
     }
 
@@ -157,7 +157,7 @@ impl DecodedFile {
         self.process_rows.clear();
         self.coalition_rows.clear();
         self.events.clear();
-        self.gauges_since_mark.clear();
+        self.whole = Lengths::default();
     }
 
     #[must_use]
@@ -181,8 +181,9 @@ impl DecodedFile {
         }
     }
 
-    /// Drops what came after `lengths`, the second a failed record belonged to.
-    fn truncate(&mut self, lengths: Lengths) {
+    /// Drops what came after the last whole second, the second a failed record belonged to.
+    fn whole_keep(&mut self) {
+        let lengths = self.whole;
         self.programs.truncate(lengths.programs);
         self.program_text.truncate(lengths.program_text);
         self.processes.truncate(lengths.processes);
@@ -194,9 +195,6 @@ impl DecodedFile {
         self.process_rows.truncate(lengths.process_rows);
         self.coalition_rows.truncate(lengths.coalition_rows);
         self.events.truncate(lengths.events);
-        while let Some((process, gauges)) = self.gauges_since_mark.pop() {
-            self.gauges.set(process, gauges);
-        }
     }
 }
 
@@ -206,8 +204,8 @@ impl Default for DecodedFile {
     }
 }
 
-/// The lengths of a decoded file's lists where a second starts.
-#[derive(Clone, Copy)]
+/// The lengths of a file's lists, as a read counts them.
+#[derive(Clone, Copy, Default)]
 struct Lengths {
     programs: usize,
     program_text: usize,
@@ -222,29 +220,177 @@ struct Lengths {
     events: usize,
 }
 
-/// Pushes `item` where `list` holds fewer than `bound`, so a crafted file can grow no list past
-/// the room it was given.
-fn push<T>(list: &mut Vec<T>, item: T, bound: usize) -> Result<(), Refusal> {
-    if list.len() < bound {
-        list.push(item);
+/// What a read hands out, item by item, in the file's order. Every count and index an item names
+/// is checked against the format's bounds before it is handed out, and each item follows the
+/// identities it names, so a visitor only takes what it keeps. A visitor refuses an item only
+/// for a bound of its own.
+pub trait Visit {
+    /// The file's header record.
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal>;
+    /// A second's tick, which opens it.
+    fn second(&mut self, tick: Tick) -> Result<(), Refusal>;
+    /// The file's next program.
+    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal>;
+    /// The file's next process, numbered from zero in the order the file names them.
+    fn process(&mut self, process: FileProcess) -> Result<(), Refusal>;
+    /// The file's next coalition.
+    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal>;
+    /// The file's next label.
+    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal>;
+    fn machine(&mut self, value: MachineValue) -> Result<(), Refusal>;
+    /// A process row, its gauges as read.
+    fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal>;
+    fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal>;
+    fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal>;
+    /// The end of a whole second.
+    fn second_end(&mut self) -> Result<(), Refusal>;
+}
+
+/// A decoded file keeps every item.
+impl Visit for DecodedFile {
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        self.run = header.run;
+        self.part = header.part;
+        self.wall_minute = header.wall_minute;
+        self.boot = header.boot;
+        self.retention_offset_ns = header.retention_offset_ns;
+        self.facts.extend_from_slice(header.facts);
+        self.whole = self.lengths();
         Ok(())
-    } else {
-        Err(Refusal)
+    }
+
+    fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
+        let lengths = self.lengths();
+        let at = |length: usize| u32_from_usize(length)..u32_from_usize(length);
+        self.seconds.push(DecodedSecond {
+            tick,
+            machine: at(lengths.machine),
+            processes: at(lengths.process_rows),
+            coalitions: at(lengths.coalition_rows),
+            events: at(lengths.events),
+        });
+        Ok(())
+    }
+
+    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+        let text = &mut self.program_text;
+        let mut kept = |name: &[u8]| {
+            let start = u32_from_usize(text.len());
+            text.extend_from_slice(name);
+            start..u32_from_usize(text.len())
+        };
+        let executable_name = kept(executable_name);
+        let app_path = app_path.map(kept);
+        self.programs.push(FileProgram {
+            executable_name,
+            app_path,
+        });
+        Ok(())
+    }
+
+    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+        self.processes.push(process);
+        Ok(())
+    }
+
+    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+        self.coalitions.push(coalition);
+        Ok(())
+    }
+
+    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal> {
+        let start = u32_from_usize(self.label_text.len());
+        self.label_text.extend_from_slice(text);
+        self.labels.push(Label {
+            series,
+            number,
+            text: start..u32_from_usize(self.label_text.len()),
+        });
+        Ok(())
+    }
+
+    fn machine(&mut self, value: MachineValue) -> Result<(), Refusal> {
+        self.machine.push(value);
+        Ok(())
+    }
+
+    fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
+        self.process_rows.push(*row);
+        Ok(())
+    }
+
+    fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
+        self.coalition_rows.push(*row);
+        Ok(())
+    }
+
+    fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
+        self.events.push(*event);
+        Ok(())
+    }
+
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        let lengths = self.lengths();
+        let Some(second) = self.seconds.last_mut() else {
+            unreachable!("a read ends only a second it opened");
+        };
+        second.machine.end = u32_from_usize(lengths.machine);
+        second.processes.end = u32_from_usize(lengths.process_rows);
+        second.coalitions.end = u32_from_usize(lengths.coalition_rows);
+        second.events.end = u32_from_usize(lengths.events);
+        self.whole = lengths;
+        Ok(())
     }
 }
 
-/// Reads open files through buffers it takes once.
+/// Reads open files through buffers it takes once: a record, its piece decompressed, and each
+/// process's gauges as the file last held them, which a row's gauge changes add to.
 pub struct OpenFileReader {
     decompressor: Decompressor,
     record: Vec<u8>,
     piece: Vec<u8>,
+    gauges: GaugeTable,
 }
 
-/// Where a second stands while its pieces are read.
-struct SecondState {
+/// What a read has counted, checked against the format's bounds as each item comes.
+struct Counts {
     lengths: Lengths,
+    /// The lengths where the second under way started.
+    second_start: Lengths,
     next_piece: usize,
     tick_seen: bool,
+    tick_last: Option<u64>,
+    wall_minute: u64,
+}
+
+impl Counts {
+    fn new() -> Self {
+        Self {
+            lengths: Lengths::default(),
+            second_start: Lengths::default(),
+            next_piece: 0,
+            tick_seen: false,
+            tick_last: None,
+            wall_minute: 0,
+        }
+    }
+
+    fn second_start(&mut self) {
+        self.second_start = self.lengths;
+        self.next_piece = 0;
+        self.tick_seen = false;
+    }
+}
+
+/// Counts one more of a list of `count`, within `bound`, so a crafted file can name no more than
+/// the room a reader of the whole file has.
+fn counted(count: &mut usize, bound: usize) -> Result<(), Refusal> {
+    if *count < bound {
+        *count = count.strict_add(1);
+        Ok(())
+    } else {
+        Err(Refusal)
+    }
 }
 
 impl OpenFileReader {
@@ -254,6 +400,7 @@ impl OpenFileReader {
             decompressor: Decompressor::new(),
             record: vec![0; RECORD_HEAD_BYTES + RECORD_LENGTH_MAX],
             piece: vec![0; PIECE_RAW_BYTES_MAX],
+            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
         }
     }
 
@@ -261,6 +408,20 @@ impl OpenFileReader {
     /// all whole, up to the first record that fails a check.
     pub fn read(&mut self, source: &(impl ReadAt + ?Sized), file: &mut DecodedFile) -> Recovered {
         file.clear();
+        let recovered = self.visit(source, u64::MAX, file);
+        file.whole_keep();
+        recovered
+    }
+
+    /// Hands each item of `source` to `visit`, up to its first `length` bytes and to the first
+    /// record that fails a check. A visitor that keeps items keeps only those of the seconds
+    /// before `Recovered::whole_length`, the last it saw end.
+    pub fn visit(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        length: u64,
+        visit: &mut impl Visit,
+    ) -> Recovered {
         let mut recovered = Recovered {
             header: false,
             whole_length: 0,
@@ -268,7 +429,7 @@ impl OpenFileReader {
             unreadable: None,
         };
         let length = match source.length() {
-            Ok(length) => length,
+            Ok(file_length) => file_length.min(length),
             Err(error) => {
                 recovered.stopped_early = true;
                 recovered.unreadable = Some(error.kind());
@@ -277,7 +438,7 @@ impl OpenFileReader {
         };
         let records_max = 1 + SECONDS_MAX * PIECES_MAX;
         let mut offset = 0;
-        let mut state = Self::second_start(file);
+        let mut counts = Counts::new();
         for record in 0..records_max {
             if offset == length {
                 return recovered;
@@ -295,9 +456,9 @@ impl OpenFileReader {
                 RECORD_HEAD_BYTES.strict_add(self.record_length()),
             ));
             let read = if record == 0 {
-                self.header_read(kind, raw, file)
+                self.header_read(kind, raw, &mut counts, visit)
             } else {
-                self.piece_read(kind, piece, raw, file, &mut state)
+                self.piece_read(kind, piece, raw, &mut counts, visit)
             };
             match read {
                 Ok(()) if record == 0 => {
@@ -306,24 +467,33 @@ impl OpenFileReader {
                 }
                 Ok(()) if piece & PIECE_LAST != 0 => {
                     recovered.whole_length = offset;
-                    state = Self::second_start(file);
+                    counts.second_start();
                 }
                 Ok(()) => {}
                 Err(Refusal) => break,
             }
         }
-        file.truncate(state.lengths);
         recovered.stopped_early = true;
         recovered
     }
 
-    fn second_start(file: &mut DecodedFile) -> SecondState {
-        file.gauges_since_mark.clear();
-        SecondState {
-            lengths: file.lengths(),
-            next_piece: 0,
-            tick_seen: false,
+    /// Hands each item of the first `whole_length` bytes of `source` to `visit`, bytes an
+    /// earlier read found whole, so a read that stops before them is an error: the file changed,
+    /// or the disk failed.
+    pub fn replay(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        whole_length: u64,
+        visit: &mut impl Visit,
+    ) -> std::io::Result<()> {
+        let recovered = self.visit(source, whole_length, visit);
+        if let Some(kind) = recovered.unreadable {
+            return Err(kind.into());
         }
+        if recovered.stopped_early || recovered.whole_length != whole_length {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
     }
 
     /// The length field of the record in the buffer.
@@ -393,7 +563,13 @@ impl Default for OpenFileReader {
 }
 
 impl OpenFileReader {
-    fn header_read(&self, kind: u8, raw: usize, file: &mut DecodedFile) -> Result<(), Refusal> {
+    fn header_read(
+        &self,
+        kind: u8,
+        raw: usize,
+        counts: &mut Counts,
+        visit: &mut impl Visit,
+    ) -> Result<(), Refusal> {
         if kind != RECORD_HEADER {
             return Err(Refusal);
         }
@@ -404,45 +580,58 @@ impl OpenFileReader {
         if cursor.unsigned()? != FORMAT_VERSION {
             return Err(Refusal);
         }
-        file.run.copy_from_slice(cursor.take(16)?);
-        file.part = cursor.unsigned_u32()?;
-        file.wall_minute = cursor.unsigned()?;
-        if file.wall_minute.checked_mul(MINUTE_NS).is_none() {
+        let mut run = [0; 16];
+        run.copy_from_slice(cursor.take(16)?);
+        let part = cursor.unsigned_u32()?;
+        let wall_minute = cursor.unsigned()?;
+        if wall_minute.checked_mul(MINUTE_NS).is_none() {
             return Err(Refusal);
         }
-        file.boot = super::boot_of(cursor.take(16)?);
-        file.retention_offset_ns = cursor.signed()?;
+        let boot = super::boot_of(cursor.take(16)?);
+        let retention_offset_ns = cursor.signed()?;
         let facts = cursor.index(FACTS_BYTES_MAX + 1)?;
-        file.facts.extend_from_slice(cursor.take(facts)?);
-        if cursor.is_empty() {
-            Ok(())
-        } else {
-            Err(Refusal)
+        let facts = cursor.take(facts)?;
+        if !cursor.is_empty() {
+            return Err(Refusal);
         }
+        counts.wall_minute = wall_minute;
+        visit.header(&OpenHeader {
+            run,
+            part,
+            wall_minute,
+            boot,
+            retention_offset_ns,
+            facts,
+        })
     }
 
     fn piece_read(
-        &self,
+        &mut self,
         kind: u8,
         piece: u8,
         raw: usize,
-        file: &mut DecodedFile,
-        state: &mut SecondState,
+        counts: &mut Counts,
+        visit: &mut impl Visit,
     ) -> Result<(), Refusal> {
-        if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != state.next_piece {
+        if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != counts.next_piece {
             return Err(Refusal);
         }
-        state.next_piece = state.next_piece.strict_add(1);
+        counts.next_piece = counts.next_piece.strict_add(1);
         let mut cursor = Cursor::new(&self.piece[..raw]);
+        let mut items = Items {
+            counts,
+            gauges: &mut self.gauges,
+            visit,
+        };
         for _item in 0..raw {
             if cursor.is_empty() {
                 break;
             }
             let tag = cursor.byte()?;
             if tag == ITEM_TICK {
-                tick_read(&mut cursor, file, state)?;
-            } else if state.tick_seen {
-                item_read(tag, &mut cursor, file)?;
+                items.tick_read(&mut cursor)?;
+            } else if items.counts.tick_seen {
+                items.item_read(tag, &mut cursor)?;
             } else {
                 return Err(Refusal);
             }
@@ -451,214 +640,186 @@ impl OpenFileReader {
             return Err(Refusal);
         }
         if piece & PIECE_LAST != 0 {
-            second_end(file, state)?;
+            items.second_end()?;
         }
         Ok(())
     }
 }
 
-/// Reads a second's tick, which opens the second and must come first and once.
-fn tick_read(
-    cursor: &mut Cursor<'_>,
-    file: &mut DecodedFile,
-    state: &mut SecondState,
-) -> Result<(), Refusal> {
-    if state.tick_seen {
-        return Err(Refusal);
-    }
-    state.tick_seen = true;
-    let tick = cursor.unsigned()?;
-    let wall_ns = cursor.unsigned()?;
-    let continuous_ns = cursor.unsigned()?;
-    let awake_ns = cursor.unsigned()?;
-    let elapsed_ns = match cursor.byte()? {
-        0 => None,
-        1 => Some(cursor.unsigned()?),
-        _ => return Err(Refusal),
-    };
-    let sources = cursor.byte()?;
-    if wall_ns / MINUTE_NS != file.wall_minute {
-        return Err(Refusal);
-    }
-    if let Some(previous) = file.seconds.last() {
-        if tick <= previous.tick.tick {
+/// A piece's items as they are read: what the read has counted, each process's gauges, and the
+/// visitor they go to.
+struct Items<'read, V: Visit> {
+    counts: &'read mut Counts,
+    gauges: &'read mut GaugeTable,
+    visit: &'read mut V,
+}
+
+impl<V: Visit> Items<'_, V> {
+    /// Reads a second's tick, which opens the second and must come first and once.
+    fn tick_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        if self.counts.tick_seen {
             return Err(Refusal);
         }
-    }
-    let lengths = file.lengths();
-    let second = DecodedSecond {
-        tick: Tick {
+        self.counts.tick_seen = true;
+        let tick = cursor.unsigned()?;
+        let wall_ns = cursor.unsigned()?;
+        let continuous_ns = cursor.unsigned()?;
+        let awake_ns = cursor.unsigned()?;
+        let elapsed_ns = match cursor.byte()? {
+            0 => None,
+            1 => Some(cursor.unsigned()?),
+            _ => return Err(Refusal),
+        };
+        let sources = cursor.byte()?;
+        if wall_ns / MINUTE_NS != self.counts.wall_minute {
+            return Err(Refusal);
+        }
+        if self.counts.tick_last.is_some_and(|last| tick <= last) {
+            return Err(Refusal);
+        }
+        self.counts.tick_last = Some(tick);
+        counted(&mut self.counts.lengths.seconds, SECONDS_MAX)?;
+        self.visit.second(Tick {
             tick,
             wall_ns,
             continuous_ns,
             awake_ns,
             elapsed_ns,
             sources,
-        },
-        machine: u32_from_usize(lengths.machine)..u32_from_usize(lengths.machine),
-        processes: u32_from_usize(lengths.process_rows)..u32_from_usize(lengths.process_rows),
-        coalitions: u32_from_usize(lengths.coalition_rows)..u32_from_usize(lengths.coalition_rows),
-        events: u32_from_usize(lengths.events)..u32_from_usize(lengths.events),
-    };
-    push(&mut file.seconds, second, SECONDS_MAX)
-}
-
-/// Closes a second: its ranges end where its rows do, and each kind of row is within a
-/// second's bound.
-fn second_end(file: &mut DecodedFile, state: &SecondState) -> Result<(), Refusal> {
-    if !state.tick_seen {
-        return Err(Refusal);
+        })
     }
-    let lengths = file.lengths();
-    let Some(second) = file.seconds.last_mut() else {
-        return Err(Refusal);
-    };
-    let within =
-        |start: u32, end: usize, bound: usize| end.strict_sub(usize_from_u32(start)) <= bound;
-    if !within(
-        second.machine.start,
-        lengths.machine,
-        MACHINE_VALUES_PER_SECOND_MAX,
-    ) || !within(
-        second.processes.start,
-        lengths.process_rows,
-        SECOND_PROCESSES_MAX,
-    ) || !within(
-        second.coalitions.start,
-        lengths.coalition_rows,
-        SECOND_COALITIONS_MAX,
-    ) || !within(second.events.start, lengths.events, SECOND_EVENTS_MAX)
-    {
-        return Err(Refusal);
+
+    /// Closes a second, whose rows of each kind must be within a second's bound.
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        if !self.counts.tick_seen {
+            return Err(Refusal);
+        }
+        let (start, end) = (self.counts.second_start, self.counts.lengths);
+        let within = |start: usize, end: usize, bound: usize| end.strict_sub(start) <= bound;
+        if !within(start.machine, end.machine, MACHINE_VALUES_PER_SECOND_MAX)
+            || !within(start.process_rows, end.process_rows, SECOND_PROCESSES_MAX)
+            || !within(
+                start.coalition_rows,
+                end.coalition_rows,
+                SECOND_COALITIONS_MAX,
+            )
+            || !within(start.events, end.events, SECOND_EVENTS_MAX)
+        {
+            return Err(Refusal);
+        }
+        self.visit.second_end()
     }
-    second.machine.end = u32_from_usize(lengths.machine);
-    second.processes.end = u32_from_usize(lengths.process_rows);
-    second.coalitions.end = u32_from_usize(lengths.coalition_rows);
-    second.events.end = u32_from_usize(lengths.events);
-    Ok(())
-}
 
-/// Reads one item of a second after its tick.
-fn item_read(tag: u8, cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
-    match tag {
-        ITEM_PROGRAM => program_read(cursor, file),
-        ITEM_PROCESS => process_read(cursor, file),
-        ITEM_COALITION => {
-            let coalition = cursor.unsigned()?;
-            push(&mut file.coalitions, coalition, COALITION_ROWS_MAX)
-        }
-        ITEM_LABEL => {
-            let series = series_read(cursor)?;
-            let label_number = cursor.unsigned()?;
-            let text = name_read(cursor, &mut file.label_text, LABEL_TEXT_BYTES_MAX)?;
-            let label = Label {
-                series,
-                number: label_number,
-                text,
-            };
-            push(&mut file.labels, label, LABELS_MAX)
-        }
-        ITEM_MACHINE => {
-            let series = series_read(cursor)?;
-            let value = cursor.signed()?;
-            let bound = SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX;
-            push(&mut file.machine, MachineValue { series, value }, bound)
-        }
-        ITEM_PROCESS_ROW => process_row_read(cursor, file),
-        ITEM_COALITION_ROW => {
-            let coalition = u32_from_usize(cursor.index(file.coalitions.len())?);
-            let (usage, _attribution) =
-                usage_read::<COALITION_READINGS>(cursor, COALITION_READINGS)?;
-            let row = DecodedCoalition { coalition, usage };
-            push(&mut file.coalition_rows, row, COALITION_ROWS_MAX)
-        }
-        ITEM_EVENT => {
-            let event = DecodedEvent {
-                number: cursor.unsigned()?,
-                kind: cursor.byte()?,
-                process: u32_from_usize(cursor.index(file.processes.len())?),
-                coalition: cursor.unsigned()?,
-                noticed: cursor.byte()?,
-            };
-            push(&mut file.events, event, EVENTS_MAX)
-        }
-        _ => Err(Refusal),
-    }
-}
-
-fn process_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
-    let identity = ProcessIdentity {
-        pid: cursor.signed_i32()?,
-        unique_id: cursor.unsigned()?,
-        pid_version: cursor.signed_i32()?,
-        start_awake_ns: cursor.unsigned()?,
-    };
-    let program = match cursor.index(file.programs.len().strict_add(1))? {
-        0 => None,
-        reference => Some(u32_from_usize(reference.strict_sub(1))),
-    };
-    let process = u32_from_usize(file.processes.len());
-    push(
-        &mut file.processes,
-        FileProcess { identity, program },
-        PROCESS_ROWS_MAX,
-    )?;
-    let prior = file.gauges.get(process);
-    push(
-        &mut file.gauges_since_mark,
-        (process, prior),
-        GAUGE_UNDO_MAX,
-    )?;
-    file.gauges.set(process, Gauges::default());
-    Ok(())
-}
-
-fn program_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
-    let executable_name = name_read(cursor, &mut file.program_text, PROGRAM_TEXT_BYTES_MAX)?;
-    let app_path = match cursor.byte()? {
-        0 => None,
-        1 => Some(name_read(
-            cursor,
-            &mut file.program_text,
-            PROGRAM_TEXT_BYTES_MAX,
-        )?),
-        _ => return Err(Refusal),
-    };
-    let program = FileProgram {
-        executable_name,
-        app_path,
-    };
-    push(&mut file.programs, program, PROGRAMS_MAX)
-}
-
-fn process_row_read(cursor: &mut Cursor<'_>, file: &mut DecodedFile) -> Result<(), Refusal> {
-    let process = u32_from_usize(cursor.index(file.processes.len())?);
-    let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
-    let prior = file.gauges.get(process);
-    let mut next = prior;
-    for gauge in 0..PROCESS_GAUGES {
-        let reading = PROCESS_GAUGE_FIRST.strict_add(gauge);
-        if usage.has(reading) {
-            if prior.known & (1 << gauge) != 0 {
-                let value = prior.values[gauge].checked_add(usage.values[reading]);
-                usage.values[reading] = value.ok_or(Refusal)?;
+    /// Reads one item of a second after its tick.
+    fn item_read(&mut self, tag: u8, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        let lengths = &mut self.counts.lengths;
+        match tag {
+            ITEM_PROGRAM => self.program_read(cursor),
+            ITEM_PROCESS => self.process_read(cursor),
+            ITEM_COALITION => {
+                let coalition = cursor.unsigned()?;
+                counted(&mut lengths.coalitions, COALITION_ROWS_MAX)?;
+                self.visit.coalition(coalition)
             }
-            next.values[gauge] = usage.values[reading];
-            next.known |= 1 << gauge;
+            ITEM_LABEL => {
+                let series = series_read(cursor)?;
+                let label_number = cursor.unsigned()?;
+                let text = name_read(cursor, &mut lengths.label_text, LABEL_TEXT_BYTES_MAX)?;
+                counted(&mut lengths.labels, LABELS_MAX)?;
+                self.visit.label(series, label_number, text)
+            }
+            ITEM_MACHINE => {
+                let series = series_read(cursor)?;
+                let value = cursor.signed()?;
+                counted(
+                    &mut lengths.machine,
+                    SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX,
+                )?;
+                self.visit.machine(MachineValue { series, value })
+            }
+            ITEM_PROCESS_ROW => self.process_row_read(cursor),
+            ITEM_COALITION_ROW => {
+                let coalition = u32_from_usize(cursor.index(lengths.coalitions)?);
+                let (usage, _attribution) =
+                    usage_read::<COALITION_READINGS>(cursor, COALITION_READINGS)?;
+                counted(&mut lengths.coalition_rows, COALITION_ROWS_MAX)?;
+                self.visit
+                    .coalition_row(&DecodedCoalition { coalition, usage })
+            }
+            ITEM_EVENT => {
+                let event = DecodedEvent {
+                    number: cursor.unsigned()?,
+                    kind: cursor.byte()?,
+                    process: u32_from_usize(cursor.index(lengths.processes)?),
+                    coalition: cursor.unsigned()?,
+                    noticed: cursor.byte()?,
+                };
+                counted(&mut lengths.events, EVENTS_MAX)?;
+                self.visit.event(&event)
+            }
+            _ => Err(Refusal),
         }
     }
-    push(
-        &mut file.gauges_since_mark,
-        (process, prior),
-        GAUGE_UNDO_MAX,
-    )?;
-    file.gauges.set(process, next);
-    let row = DecodedProcess {
-        process,
-        usage,
-        attribution,
-    };
-    push(&mut file.process_rows, row, PROCESS_ROWS_MAX)
+
+    fn process_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        let identity = ProcessIdentity {
+            pid: cursor.signed_i32()?,
+            unique_id: cursor.unsigned()?,
+            pid_version: cursor.signed_i32()?,
+            start_awake_ns: cursor.unsigned()?,
+        };
+        let lengths = &mut self.counts.lengths;
+        let program = match cursor.index(lengths.programs.strict_add(1))? {
+            0 => None,
+            reference => Some(u32_from_usize(reference.strict_sub(1))),
+        };
+        let process = u32_from_usize(lengths.processes);
+        counted(&mut lengths.processes, PROCESS_ROWS_MAX)?;
+        self.gauges.set(process, Gauges::default());
+        self.visit.process(FileProcess { identity, program })
+    }
+
+    fn program_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        let lengths = &mut self.counts.lengths;
+        let executable_name = name_read(cursor, &mut lengths.program_text, PROGRAM_TEXT_BYTES_MAX)?;
+        let app_path = match cursor.byte()? {
+            0 => None,
+            1 => Some(name_read(
+                cursor,
+                &mut lengths.program_text,
+                PROGRAM_TEXT_BYTES_MAX,
+            )?),
+            _ => return Err(Refusal),
+        };
+        counted(&mut lengths.programs, PROGRAMS_MAX)?;
+        self.visit.program(executable_name, app_path)
+    }
+
+    fn process_row_read(&mut self, cursor: &mut Cursor<'_>) -> Result<(), Refusal> {
+        let lengths = &mut self.counts.lengths;
+        let process = u32_from_usize(cursor.index(lengths.processes)?);
+        let (mut usage, attribution) = usage_read::<PROCESS_READINGS>(cursor, PROCESS_GAUGE_FIRST)?;
+        let prior = self.gauges.get(process);
+        let mut next = prior;
+        for gauge in 0..PROCESS_GAUGES {
+            let reading = PROCESS_GAUGE_FIRST.strict_add(gauge);
+            if usage.has(reading) {
+                if prior.known & (1 << gauge) != 0 {
+                    let value = prior.values[gauge].checked_add(usage.values[reading]);
+                    usage.values[reading] = value.ok_or(Refusal)?;
+                }
+                next.values[gauge] = usage.values[reading];
+                next.known |= 1 << gauge;
+            }
+        }
+        counted(&mut lengths.process_rows, PROCESS_ROWS_MAX)?;
+        self.gauges.set(process, next);
+        self.visit.process_row(&DecodedProcess {
+            process,
+            usage,
+            attribution,
+        })
+    }
 }
 
 /// Reads a row's readings as `usage_encode` wrote them.
@@ -703,17 +864,17 @@ fn series_read(cursor: &mut Cursor<'_>) -> Result<Series, Refusal> {
     Ok(Series { reading, instance })
 }
 
-/// Reads a name into `text`, within the name's bound and the text's, and returns its range.
-fn name_read(
-    cursor: &mut Cursor<'_>,
-    text: &mut Vec<u8>,
+/// Reads a name within the name's bound and counts its bytes into `text`, within `text_max`.
+fn name_read<'piece>(
+    cursor: &mut Cursor<'piece>,
+    text: &mut usize,
     text_max: usize,
-) -> Result<Range<u32>, Refusal> {
+) -> Result<&'piece [u8], Refusal> {
     let length = cursor.index(NAME_BYTES_MAX + 1)?;
-    let start = text.len();
-    if start.strict_add(length) > text_max {
+    if text.strict_add(length) > text_max {
         return Err(Refusal);
     }
-    text.extend_from_slice(cursor.take(length)?);
-    Ok(u32_from_usize(start)..u32_from_usize(text.len()))
+    let name = cursor.take(length)?;
+    *text = text.strict_add(length);
+    Ok(name)
 }

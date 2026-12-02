@@ -543,3 +543,46 @@ fn processes_whose_creation_was_not_read_keep_an_entry_each() {
         .collect();
     assert_eq!(pids, [41, 42]);
 }
+
+#[test]
+fn a_replay_hands_out_what_a_read_keeps() {
+    // Goal: a seal takes an open file in passes, each a replay of the bytes a first read found
+    // whole, so a replay gives each item a read gives, gauges as read included.
+    // Method: write three seconds, read the file, replay its whole bytes into a second decoded
+    // file, and compare the two.
+    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+    let (file, recovered) = read(&bytes);
+    let mut replayed = DecodedFile::new();
+
+    OpenFileReader::new()
+        .replay(bytes.as_slice(), recovered.whole_length, &mut replayed)
+        .unwrap();
+
+    assert_eq!(replayed.seconds, file.seconds);
+    assert_eq!(replayed.processes, file.processes);
+    assert_eq!(replayed.process_rows, file.process_rows);
+    assert_eq!(replayed.events, file.events);
+    assert_eq!(header_read(&replayed), header_read(&file));
+}
+
+#[test]
+fn a_replay_of_bytes_no_longer_whole_fails() {
+    // Goal: a replay reads bytes an earlier read found whole, so bytes that now end early or no
+    // longer check, as a file changed between two passes gives, fail the pass rather than hand
+    // out a part of the minute.
+    // Method: replay a file cut short of its whole length, and one with a byte of its last
+    // second changed.
+    let bytes = written(&[(0, 30), (1, 30)]);
+    let (_, recovered) = read(&bytes);
+    let cut = &bytes[..bytes.len() - 3];
+    let mut changed = bytes.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 0xFF;
+
+    for source in [cut, changed.as_slice()] {
+        let replayed =
+            OpenFileReader::new().replay(source, recovered.whole_length, &mut DecodedFile::new());
+
+        assert_eq!(replayed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+}
