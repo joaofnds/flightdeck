@@ -3,7 +3,7 @@
 //! before of the run and gauges as read. Each table takes its room at startup, in zeroed memory
 //! macOS gives untouched, so a run touches the pages of what it reads and allocates nothing after.
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
-use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_COALITIONS_MAX};
+use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{CORE_STATE_STRIDE, DISKS_MAX, INTERFACES_MAX, STATES_MAX, code};
 use recording_files::second::{
@@ -31,6 +31,8 @@ const INTERFACE_COUNTERS: usize = 7;
 const DISK_COUNTERS: usize = 8;
 
 const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
+// A second holds every event a tick drains.
+const _: () = assert!(EVENTS_PER_TICK_MAX <= SECOND_EVENTS_MAX);
 
 /// The room a run's tables take: the CPUs and cores the collector reads and the coalitions it
 /// may read in a tick.
@@ -63,6 +65,8 @@ pub struct SecondFill {
     coalitions_at: u64,
     /// The number of the run's last event; the ring numbers a run's events from one.
     event_number: u64,
+    /// The process rows of the tick past the second's room or a pid past macOS's bound.
+    process_rows_left_out: u64,
 }
 
 /// Each pid's counters, creation, start, program and tick at its last read, the creation and
@@ -131,7 +135,8 @@ impl SecondFill {
     #[must_use]
     pub fn with_room(room: Room) -> Self {
         assert!(room.coalitions <= SECOND_COALITIONS_MAX);
-        // A state's instance holds the most states the IOReport reader reads.
+        // A state's instance holds the most states the IOReport reader reads. The two bounds
+        // are of two types, which no conversion compares in a `const` block.
         assert!(ACTIVE_STATES_MAX <= usize_of(STATES_MAX));
         let empty_core = CoreSlot {
             states: [0; ACTIVE_STATES_MAX],
@@ -168,6 +173,7 @@ impl SecondFill {
             coalitions_next: Vec::with_capacity(room.coalitions),
             coalitions_at: 0,
             event_number: 0,
+            process_rows_left_out: 0,
         }
     }
 
@@ -199,8 +205,7 @@ impl SecondFill {
             left_out: 0,
         };
         self.machine_fill(&mut machine, collector, times);
-        let left_out = machine.left_out;
-        machine.gauge(code("machine_values_left_out"), 0, Some(left_out));
+        let machine_left_out = machine.left_out;
         let read = ProcessesRead {
             processes: &collector.processes.readings,
             identities: collector.identities.observations(),
@@ -209,6 +214,18 @@ impl SecondFill {
         };
         self.processes_fill(second, &read, tick, &program_number);
         self.coalitions_fill(second, collector, tick);
+        let mut machine = Machine {
+            second,
+            tick,
+            left_out: machine_left_out,
+        };
+        machine.gauge(
+            code("process_rows_left_out"),
+            0,
+            Some(self.process_rows_left_out),
+        );
+        let left_out = machine.left_out;
+        machine.gauge(code("machine_values_left_out"), 0, Some(left_out));
         self.previous = Some((tick, times.continuous_ns));
     }
 
@@ -524,6 +541,12 @@ impl SecondFill {
         slot.at = machine.tick + 1;
     }
 
+    /// The process rows of the last tick filled that the second had no room for.
+    #[cfg(test)]
+    pub(crate) fn process_rows_left_out(&self) -> u64 {
+        self.process_rows_left_out
+    }
+
     /// Fills `second`'s processes and events from what the tick `tick` read of them, whose
     /// identities name their programs in the dictionary `program_number` numbers them in.
     pub(crate) fn processes_fill(
@@ -533,7 +556,9 @@ impl SecondFill {
         tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) {
+        assert!(read.events.len() <= second.events.capacity());
         self.processes.replaced.clear();
+        self.process_rows_left_out = 0;
         for process in read.processes {
             let identity = observation_of(read.identities, process.pid);
             self.processes_fill_live(second, process, identity, tick, program_number);
@@ -551,10 +576,15 @@ impl SecondFill {
         tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) {
-        let Ok(pid_index) = usize::try_from(process.pid) else {
+        let pid_index = usize::try_from(process.pid)
+            .ok()
+            .filter(|&index| index < PIDS);
+        let Some(pid_index) = pid_index else {
+            self.process_rows_left_out += 1;
             return;
         };
-        if pid_index >= PIDS || second.processes.len() == second.processes.capacity() {
+        if second.processes.len() == second.processes.capacity() {
+            self.process_rows_left_out += 1;
             return;
         }
         let identity = identity.map_or(IdentityObservation::EMPTY.identity, |observation| {
@@ -592,9 +622,6 @@ impl SecondFill {
         assert_eq!(read.events.len(), read.event_identities.len());
         for (event, source) in read.events.iter().zip(read.event_identities) {
             self.event_number += 1;
-            if second.events.len() == second.events.capacity() {
-                continue;
-            }
             let (kind, (identity, program)) = match event {
                 Event::Start { pid, coalition } => (
                     EventKind::Start {
@@ -693,6 +720,7 @@ impl SecondFill {
         let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
         let identity = identity_of(pid, creation.ok(), start);
         let Some(index) = pid_index else {
+            self.process_rows_left_out += 1;
             return (identity, PROGRAM_UNREAD);
         };
         let ended = creation.ok();
@@ -731,16 +759,21 @@ impl SecondFill {
         };
         let attribution = attribution_of(previous, ended, program);
         let program = program.unwrap_or(PROGRAM_UNREAD);
-        if !row && second.processes.len() < second.processes.capacity() {
-            self.processes
-                .row_index(index, second.processes.len(), tick);
-            second.processes.push(SecondProcess {
-                identity,
-                program,
-                usage: values,
-                attribution,
-            });
+        if row {
+            return (identity, program);
         }
+        if second.processes.len() == second.processes.capacity() {
+            self.process_rows_left_out += 1;
+            return (identity, program);
+        }
+        self.processes
+            .row_index(index, second.processes.len(), tick);
+        second.processes.push(SecondProcess {
+            identity,
+            program,
+            usage: values,
+            attribution,
+        });
         (identity, program)
     }
 
@@ -782,12 +815,13 @@ impl SecondFill {
                     Some(Err(absence)) => usage.withhold(reading, absence),
                 }
             }
-            if second.coalitions.len() < second.coalitions.capacity() {
-                second.coalitions.push(SecondCoalition {
+            crate::push_without_growing(
+                &mut second.coalitions,
+                SecondCoalition {
                     coalition: now.id,
                     usage,
-                });
-            }
+                },
+            );
         }
         std::mem::swap(&mut self.coalitions, &mut self.coalitions_next);
         self.coalitions_at = tick + 1;

@@ -1,4 +1,4 @@
-use recording_files::bounds::RUN_PROGRAMS_MAX;
+use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_PROCESSES_MAX};
 use recording_files::second::{
     Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, Second, SecondProcess,
 };
@@ -460,4 +460,23 @@ fn a_dictionary_full_of_programs_still_running_refuses_another_and_grows_nothing
 
     assert_eq!(refused, Err(IdentityAvailability::Exhausted));
     assert_eq!(dictionary.arena_capacity(), arena);
+}
+
+#[test]
+fn rows_past_the_second_s_room_are_counted() {
+    // Goal: a process row the second has no room for is left out and counted, as the format's
+    // bounds say, rather than dropped without a trace.
+    // Method: fill a tick of one more live process than a second holds.
+    let mut fill = fill();
+    let mut read = TickRead::default();
+    for index in 0..=SECOND_PROCESSES_MAX {
+        let pid = i32::try_from(index + 1).unwrap();
+        let creation = creation(u64::try_from(index).unwrap() + 1, 0);
+        read = read.live(process(pid, 1), measured(creation, 1));
+    }
+
+    let second = second_of(&mut fill, &read, 1);
+
+    assert_eq!(second.processes.len(), SECOND_PROCESSES_MAX);
+    assert_eq!(fill.process_rows_left_out(), 1);
 }

@@ -116,15 +116,18 @@ Each tick reads what today's collector reads, with its readers unchanged. One se
     back, an overflow, an exit whose final usage is not known. The App rule withholds each counter
     on its own (`derive_deltas` in `model/src/apps.rs`), so a process can have a known CPU change
     beside a wakeups counter that went back;
-  - **its App attribution:** none, or the reason no App takes its changes, such as an exec. Across
-    an exec `derive_process` keeps the process's own changes known and withholds only its App's
-    share, so the attribution is stored apart from the readings.
+  - **its App attribution:** none, or the reason no App takes its changes, by the App rule's
+    `derive_app_attribution`: an exec (code 1), or a program that was not read, with the read's
+    reason (codes 2 to 7: refused, gone, unsupported, changed, invalid, the dictionary full), as
+    the ring keeps a process's identity reason. Across an exec the rule keeps the process's own
+    changes known and withholds only its App's share, so the attribution is stored apart from the
+    readings. A process whose program was not read names no program, so it belongs to no App.
 - **Each resource coalition the tick read:** its index in the file's coalition table and its
   totals, with presence and reasons as for processes.
 - **The tick's events:** each fork, exec and exit, with its number in the run, kind, process,
   coalition and how it was noticed, and the events the tracker dropped, by kind.
-- **The counts** of processes refused and gone, and of the whole-Mac values, interfaces and disks
-  left out at their bounds.
+- **The counts** of processes refused and gone, and of the whole-Mac values, interfaces, disks
+  and process rows left out at their bounds.
 
 How the collector fills each part (`collector/src/files/fill.rs`), so a second holds every
 reading today's ring holds for its tick, which a test checks by publishing one read to a ring
@@ -154,8 +157,11 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   read live: its usage readings as changes where the same creation was read the tick before,
   its task readings (faults, context switches, system calls, threads) absent as gone, since an
   exit reads no task, and every reading absent as exit unknown where its final usage was gone,
-  or as refused. Its program is the one the run last read the process run, or else the one its
-  start or exec named. The ring names no program for an exit.
+  or as refused. Its program is the one its exec or start of the same tick named, or else the one
+  the run last read the process run, or else the one an earlier start or exec named, as the App
+  rule's exit program reads them, and unread as gone where none did. The ring names no program
+  for an exit. Where macOS gives an exited process's pid to a new one within a tick, the exit's
+  change is taken from the old process's read, which the new one's live read does not replace.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
 - **Per-process GPU time** stays out, as above.
 
@@ -954,16 +960,18 @@ ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose lo
 (*measured* on 2026-12-02, recording-research.md, The recording process's footprint), against the
 cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the
 most a tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the
-readers and the program dictionary of the run, whose arena today is 64 MiB
-(`collector/src/ring/mod.rs`, `DictionaryCapacity`) though few of its pages are touched. *Measured*
+readers and the program dictionary of the run, whose arena is 16 MiB (`collector/src/files.rs`)
+though few of its pages are touched. *Measured*
 on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46 MB of it untagged, which by
 inference is mostly the shared-memory ring's pages that this format removes. So the cap holds at
 the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB, and that
-is not measured. The bound that breaks it, if any, is the run's program dictionary: its arena is
-sized for 65,536 programs of the longest path, and a long run that names many paths, such as test
-binaries with hashed names, touches up to its 64 MiB. The measurements take the acquisition's
-footprint first, and where the dictionary breaks the cap, it is cleared with each file, as the open
-file's program table is.
+is not measured. The run's program dictionary does not grow with the run: when a new open file
+begins, after its first second, it frees each program no read named since the one before and
+that second does not name, as the open file's program table starts empty, so it holds what about
+a minute names. A process the run reads names its program every tick, so none it still runs
+loses it, and a long run that names many paths, such as test binaries with hashed names, never
+runs out. A minute that names more than its 16 MiB or 65,536 programs leaves the rest's programs
+unread for want of room, which their rows keep as their reason.
 
 **zstd's contexts are static.** A context zstd makes itself frees and allocates its working space
 again when an input needs more, and after 128 calls with three times what they need (zstd 1.5.7,
@@ -1024,8 +1032,8 @@ control, `collector/src/recording`, until the switch deletes that module.
    files, whose random values compress worse than real counters. Recommendation: measure an hour of
    a heavy build first, and bring the five-minute span to the owner only if that hour is on track
    past the budget.
-3. **The program dictionary against the 64 MiB cap.** Recommendation: measure the acquisition's
-   footprint without the ring first, and clear the dictionary with each file if it breaks the cap.
+3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
+   new open file what the run no longer names, within a 16 MiB arena.
 4. **Cold reads.** Not settled. On generated files, under Reading costs, with reads at the level
    the plot's width needs, day files, frames behind rankings, merged reads and the current
    minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`, well under 500 ms.

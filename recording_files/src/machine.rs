@@ -61,7 +61,7 @@ const fn readings(code: u16, name: &'static str, kind: Kind, instances: u32) -> 
 /// A CPU's ticks take its CPU as their instance, an interface's counters its interface, a
 /// frequency state's time its state, a core's state time the core times 256 plus the state, a
 /// fan its fan and a disk's counters its disk.
-pub const MACHINE_READINGS: [MachineReading; 74] = [
+pub const MACHINE_READINGS: [MachineReading; 75] = [
     reading(1, "gpu_energy_nj", Counter),
     reading(2, "power_watts", Float),
     reading(3, "soc_celsius", Float),
@@ -141,6 +141,7 @@ pub const MACHINE_READINGS: [MachineReading; 74] = [
     reading(103, "dropped_execs", Counter),
     reading(104, "dropped_exits", Counter),
     reading(105, "machine_values_left_out", Gauge),
+    reading(106, "process_rows_left_out", Gauge),
 ];
 
 const _: () = {
