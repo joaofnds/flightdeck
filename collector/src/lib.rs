@@ -20,6 +20,7 @@ pub mod publication;
 pub mod recording;
 mod registry;
 pub mod ring;
+pub mod run_report;
 pub mod schedule;
 pub mod smc;
 pub mod system;

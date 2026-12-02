@@ -19,13 +19,13 @@ use std::time::Duration;
 
 use collector::clock::{self, Timebase};
 use collector::collector::{Capacities, Collector};
-use collector::cost::{Cost, Meter, Snapshot, Source};
+use collector::cost::{Meter, Source};
 use collector::diagnostics::{self, Group, Role};
-use collector::processes::{self, Unreadable, Usage};
 use collector::recording::{self, Registration};
 use collector::ring::{DEFAULT_RING, DictionaryCapacity, ObservationTimes, Place, Shape, Writer};
+use collector::run_report::{self, Mark, Markers, Span, Starts};
 use collector::schedule::Schedule;
-use collector::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, Noticed};
+use collector::tracker::EVENTS_PER_TICK_MAX;
 use collector::u64_from_usize;
 
 use collector::publication::Publication;
@@ -34,7 +34,6 @@ const QOS_CLASS_DEFAULT: u32 = 0x15;
 const TICK_PERIOD_NS: u64 = 1_000_000_000;
 const TICKS_PER_WINDOW: u64 = 10;
 const TICKS_PER_MINUTE: u64 = 60;
-const BUDGET_SHARE_OF_A_CORE: f64 = 0.05;
 const DEFAULT_RESCAN_INTERVAL: Duration = Duration::ZERO;
 /// The ticks the ring holds, two minutes of them, so a reader that stops for less loses none.
 const RING_SLOTS: u64 = 120;
@@ -186,7 +185,7 @@ fn run(options: &Options) -> io::Result<()> {
     let _stop = stop::Stop::install()?;
 
     let timebase = Timebase::read()?;
-    let first_marker_pid = run_throwaway_child();
+    let first_marker_pid = run_report::marker_child();
     let mut out = diagnostics::stdout_group();
     let place = Place::named(&options.ring_name, options.ring_directory.as_deref())?;
     let recording = options
@@ -379,7 +378,7 @@ fn run_finish(
     let markers = first_marker_pid.and_then(|first| {
         Ok(Markers {
             first,
-            last: run_throwaway_child()?,
+            last: run_report::marker_child()?,
         })
     });
     run.finish(tick, &markers, out)
@@ -478,45 +477,6 @@ fn start_recording_ring(
     Ok(ring)
 }
 
-/// The pids of the children spawned before the first scan and after the last tick, which
-/// bound the pids of the processes that started over the run.
-struct Markers {
-    first: i32,
-    last: i32,
-}
-
-impl Markers {
-    /// The processes that started between the marker children, less those live at the first
-    /// scan, or `None` where the pids may have wrapped. `live_at_first_scan` holds each pid once,
-    /// in increasing order.
-    fn processes_started(&self, live_at_first_scan: &[i32], forks_counted: u64) -> Option<u64> {
-        for listed in live_at_first_scan.windows(2) {
-            assert!(listed[0] < listed[1]);
-        }
-
-        if self.last <= self.first {
-            // The pids wrapped between the marks.
-            return None;
-        }
-        if forks_counted >= processes_started_pid_lap() {
-            // The pids may have wrapped past the first mark again.
-            return None;
-        }
-
-        let between = u64::from((self.last - self.first - 1).cast_unsigned());
-        let mut live_between = 0;
-        for pid in live_at_first_scan {
-            if (self.first + 1..self.last).contains(pid) {
-                live_between += 1;
-            }
-        }
-        // Each pid counted is a distinct one between the marks, and one of the listing's.
-        assert!(live_between <= between);
-        assert!(live_between <= u64_from_usize(live_at_first_scan.len()));
-        Some(between - live_between)
-    }
-}
-
 impl Run {
     /// Starts the collector, reports what starting cost, and runs the warm-up tick, which
     /// no report counts.
@@ -542,10 +502,10 @@ impl Run {
         )?;
 
         let mut publication = Publication::new(&ring)?;
-        let live_at_first_scan = Self::start_live_at_first_scan(collector.tracker.last_listing());
+        let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
         let schedule = Schedule::starting_now(timebase.ticks(tick_period_ns)?)?;
 
-        start_report(out, &meter, timebase)?;
+        run_report::report_start(out, &meter, timebase)?;
 
         publication.wait_until(&mut collector, schedule.deadline(0), &mut meter, &mut ring)?;
         let observed = observation_or_unavailable(recording::observation_times(timebase), out)?;
@@ -553,7 +513,7 @@ impl Run {
         meter.measure(Source::Ring, || {
             publication.publish(&mut ring, &collector, 0, observed.as_ref())
         })?;
-        let warm_up_starts = start_warm_up_starts(collector.events());
+        let warm_up_starts = run_report::warm_up_starts(collector.events());
         publication.report(&ring, "warm-up", out)?;
 
         // Tick 0 is the warm-up tick, so the spans start past it.
@@ -573,15 +533,6 @@ impl Run {
             minute: Span::begin(start, first_tick),
             window: Span::begin(start, first_tick),
         })
-    }
-
-    /// The pids of `listing` in increasing order, each once, where a listing comes in no set
-    /// order and may hold a pid twice.
-    fn start_live_at_first_scan(listing: &[i32]) -> Vec<i32> {
-        let mut live_at_first_scan = listing.to_vec();
-        live_at_first_scan.sort_unstable();
-        live_at_first_scan.dedup();
-        live_at_first_scan
     }
 
     /// Runs one observation after the requested deadline and reports the spans it closes.
@@ -668,7 +619,7 @@ impl Run {
         self.whole
             .report(out, "whole run, ticks", last_tick, &end)?;
         match markers {
-            Ok(markers) => finish_report_missed(
+            Ok(markers) => run_report::report_missed(
                 out,
                 &Starts {
                     started: markers.processes_started(&self.live_at_first_scan, end.counts.forks),
@@ -688,62 +639,6 @@ impl Run {
         self.publication.report(&self.ring, "tail", out)?;
         self.ring.finish();
         Ok(())
-    }
-}
-
-fn start_report(out: &mut impl Write, meter: &Meter, timebase: Timebase) -> io::Result<()> {
-    let snapshot = Snapshot::take(meter, timebase)?;
-    writeln!(
-        out,
-        "started in {:.1} ms of CPU",
-        milliseconds(Duration::from_nanos(snapshot.cpu_ns()))
-    )
-}
-
-struct Span {
-    start: Mark,
-    first_tick: u64,
-    tally: Tally,
-}
-
-impl Span {
-    fn begin(start: Mark, first_tick: u64) -> Self {
-        assert!(first_tick > 0);
-
-        Self {
-            start,
-            first_tick,
-            tally: Tally::default(),
-        }
-    }
-
-    /// The tick after the span's last, since a span runs or slips each of its ticks.
-    fn following(&self) -> u64 {
-        self.first_tick + self.tally.ticks + self.tally.slips
-    }
-
-    /// Writes what the span's ticks, `first_tick` to `last_tick`, cost and counted, with
-    /// `end` taken after its last tick.
-    fn report(
-        &self,
-        out: &mut impl Write,
-        label: &str,
-        last_tick: u64,
-        end: &Mark,
-    ) -> io::Result<()> {
-        assert!(!label.is_empty());
-        assert!(last_tick >= self.first_tick);
-        // A slipped tick is in the span but never ran.
-        assert!(self.tally.ticks <= last_tick - self.first_tick + 1);
-
-        let cost = end.snapshot.cost_since(&self.start.snapshot)?;
-        let counts = end.counts.since(&self.start.counts);
-        let late_average = self.tally.late_average()?;
-
-        write!(out, "{label} {}-{last_tick}: ", self.first_tick)?;
-        report_cost(out, &cost, &self.tally, late_average)?;
-        report_sources(out, &cost)?;
-        report_counts(out, &self.tally, &counts)
     }
 }
 
@@ -769,301 +664,6 @@ impl Step {
     }
 }
 
-fn run_throwaway_child() -> io::Result<i32> {
-    let mut child = std::process::Command::new("/usr/bin/true").spawn()?;
-    child.wait()?;
-    Ok(child.id().cast_signed())
-}
-
-fn start_warm_up_starts(events: &[Event]) -> u64 {
-    let mut starts = 0;
-    for event in events {
-        if matches!(event, Event::Start { .. }) {
-            starts += 1;
-        }
-    }
-
-    assert!(starts <= u64_from_usize(events.len()));
-    starts
-}
-
-/// The pids macOS gives out before it wraps to low pids again.
-fn processes_started_pid_lap() -> u64 {
-    const { assert!(processes::PID_MAX > 0) };
-
-    u64::from(processes::PID_MAX.cast_unsigned())
-}
-
-/// The processes that started over a run, as the run's report counts them.
-struct Starts {
-    /// The processes started over the run, or `None` where pids may have wrapped.
-    started: Option<u64>,
-    /// The starts an event reported.
-    found: u64,
-    /// The starts dropped from a full event list, which no event reported.
-    dropped: u64,
-}
-
-impl Starts {
-    /// The processes started that no event reported, or `None` where the run gives no count
-    /// of the processes started or found more than it counted.
-    fn missed(&self) -> Option<u64> {
-        self.started
-            .and_then(|started| started.checked_sub(self.found))
-    }
-}
-
-/// Writes how many processes started over the run and how many of them no event reported,
-/// which holds the starts dropped from a full event list.
-fn finish_report_missed(out: &mut impl Write, starts: &Starts) -> io::Result<()> {
-    let &Starts {
-        started,
-        found,
-        dropped,
-    } = starts;
-
-    match (started, starts.missed()) {
-        (Some(started), Some(missed)) => {
-            assert!(missed <= started);
-            assert!(found <= started);
-            writeln!(
-                out,
-                "  processes started over the run {started}, found {found}, missed {missed}, \
-             {dropped} of them dropped from a full event list"
-            )
-        }
-        _ => writeln!(
-            out,
-            "  pids may have wrapped over the run, so the processes missed are not counted"
-        ),
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Mark {
-    snapshot: Snapshot,
-    counts: Counts,
-}
-
-impl Mark {
-    fn take(meter: &Meter, timebase: Timebase, collector: &Collector) -> io::Result<Self> {
-        Ok(Self {
-            snapshot: Snapshot::take(meter, timebase)?,
-            counts: collector.tracker.counts(),
-        })
-    }
-}
-
-#[derive(Default)]
-struct Tally {
-    ticks: u64,
-    slips: u64,
-    late_total: Duration,
-    late_max: Duration,
-    starts: u64,
-    execs: u64,
-    seen_exiting: Exits,
-    found_exited: Exits,
-    processes_read: u64,
-    processes_refused: u32,
-    processes_gone: u32,
-    coalitions: u64,
-    interfaces: u64,
-    cpus: u64,
-}
-
-impl Tally {
-    fn add(&mut self, late: Duration, slips: u64, collector: &Collector) {
-        self.ticks += 1;
-        self.slips += slips;
-        self.late_total += late;
-        self.late_max = self.late_max.max(late);
-        assert!(self.late_max <= self.late_total);
-
-        let events_counted = self.events_counted();
-        for event in collector.events() {
-            match event {
-                Event::Start { .. } => self.starts += 1,
-                Event::Exec { .. } => self.execs += 1,
-                Event::Exit {
-                    last,
-                    noticed: Noticed::OnExit,
-                    ..
-                } => self.seen_exiting.add(last),
-                Event::Exit {
-                    last,
-                    noticed: Noticed::AlreadyExited,
-                    ..
-                } => self.found_exited.add(last),
-            }
-        }
-        // Each event counts in exactly one of the counts.
-        assert_eq!(
-            events_counted + u64_from_usize(collector.events().len()),
-            self.events_counted()
-        );
-
-        self.processes_read = u64_from_usize(collector.processes.readings.len());
-        self.processes_refused = collector.processes.refused;
-        self.processes_gone = collector.processes.gone;
-        self.coalitions = u64_from_usize(collector.coalitions.readings.len());
-        self.interfaces = u64_from_usize(collector.interfaces.readings().len());
-        self.cpus = u64_from_usize(collector.machine.cpus().len());
-    }
-
-    /// The events the tally has counted, in all of its counts of them.
-    fn events_counted(&self) -> u64 {
-        let exits = self.seen_exiting.count() + self.found_exited.count();
-        self.starts + self.execs + exits
-    }
-
-    /// The lateness of the average tick the tally counts, floored to the nanosecond, or an
-    /// error where the ticks are more than a u32 holds, which `Duration` divides by.
-    fn late_average(&self) -> io::Result<Duration> {
-        // A span reports only after a tick has added to its tally.
-        assert!(self.ticks > 0);
-
-        let Ok(divisor) = u32::try_from(self.ticks) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "a span of {} ticks, past the {} a lateness averages over",
-                    self.ticks,
-                    u32::MAX
-                ),
-            ));
-        };
-
-        let late_average = self.late_total / divisor;
-        assert!(late_average <= self.late_total);
-        // The average tick is no later than the latest.
-        assert!(late_average <= self.late_max);
-        Ok(late_average)
-    }
-}
-
-#[derive(Default)]
-struct Exits {
-    read: u64,
-    refused: u64,
-    gone: u64,
-}
-
-impl Exits {
-    /// The exits counted, each in exactly one of the three.
-    fn count(&self) -> u64 {
-        self.read + self.refused + self.gone
-    }
-
-    fn add(&mut self, last: &Result<Usage, Unreadable>) {
-        let total = self.count();
-
-        match last {
-            Ok(_) => self.read += 1,
-            Err(Unreadable::Refused) => self.refused += 1,
-            Err(Unreadable::Gone) => self.gone += 1,
-        }
-
-        // Each exit counts in exactly one of the three.
-        assert_eq!(total + 1, self.count());
-    }
-}
-
-impl std::fmt::Display for Exits {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{} ({} read, {} refused, {} gone)",
-            self.count(),
-            self.read,
-            self.refused,
-            self.gone
-        )
-    }
-}
-
-fn report_cost(
-    out: &mut impl Write,
-    cost: &Cost,
-    tally: &Tally,
-    late_average: Duration,
-) -> io::Result<()> {
-    // A span reports after its first tick. The average tick is no later than the latest, and
-    // the latest no later than all of the span's ticks together.
-    assert!(tally.ticks > 0);
-    assert!(late_average <= tally.late_max);
-    assert!(tally.late_max <= tally.late_total);
-
-    let share = cost.share_of_a_core();
-    write!(
-        out,
-        "collector CPU {:.2}% of a core, {:.0}% of the combined budget, {:.2} mW, ",
-        share * 100.0,
-        share / BUDGET_SHARE_OF_A_CORE * 100.0,
-        cost.milliwatts(),
-    )?;
-    match cost.share_on_super_cores() {
-        Some(super_share) => write!(
-            out,
-            "{:.0}% of instructions on Super cores",
-            super_share * 100.0
-        )?,
-        None => write!(out, "no instructions run")?,
-    }
-    writeln!(
-        out,
-        "; ticks late {:.1} ms on average, {:.1} ms at most, {} slips",
-        milliseconds(late_average),
-        milliseconds(tally.late_max),
-        tally.slips,
-    )
-}
-
-fn report_sources(out: &mut impl Write, cost: &Cost) -> io::Result<()> {
-    write!(out, "  ms of CPU a second: ")?;
-    for source in Source::ALL {
-        write!(out, "{} {:.2}, ", source.name(), cost.ms_per_second(source))?;
-    }
-    writeln!(out, "unattributed {:.2}", cost.unattributed_ms_per_second())
-}
-
-fn report_counts(out: &mut impl Write, tally: &Tally, counts: &Counts) -> io::Result<()> {
-    // A span reports after its first tick, whose read these counts hold.
-    assert!(tally.ticks > 0);
-
-    writeln!(
-        out,
-        "  last tick read {} processes ({} refused, {} gone), {} coalitions, {} CPUs, \
-         {} interfaces; over these ticks {} forks, \
-         {} rescans ({} leading, {} trailing, {} listing), \
-         {} starts ({} watches refused), {} execs, exits seen {}, found already exited {}; \
-         {} starts, {} execs and {} exits dropped from a full event list",
-        tally.processes_read,
-        tally.processes_refused,
-        tally.processes_gone,
-        tally.coalitions,
-        tally.cpus,
-        tally.interfaces,
-        counts.forks,
-        counts.rescans(),
-        counts.leading_rescans,
-        counts.trailing_rescans,
-        counts.listing_rescans,
-        tally.starts,
-        counts.refused_watches,
-        tally.execs,
-        tally.seen_exiting,
-        tally.found_exited,
-        counts.dropped_starts,
-        counts.dropped_execs,
-        counts.dropped_exits,
-    )
-}
-
-fn milliseconds(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1_000.0
-}
-
 #[cfg(test)]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -1071,11 +671,13 @@ mod tests {
     use std::panic::AssertUnwindSafe;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use collector::processes;
     use collector::recording::control::{Control, Reporter, Role as Worker, Saved, State};
     use collector::ring::{
         Dropped, Found, FoundEvent, Identity, IdentityObservation, IdentityPublication, Reader,
         Readings, RunIdentity, SEGMENT_EVENTS,
     };
+    use collector::tracker::Event;
 
     use super::*;
 
@@ -1805,211 +1407,6 @@ mod tests {
         // Goal: a flag the collector does not take is a usage error.
         // Method: parse --minutes 5.
         assert!(options_from(&arguments(&["--minutes", "5"])).is_err());
-    }
-
-    #[test]
-    fn counts_the_pids_between_the_marks_less_those_live_at_the_first_scan() {
-        // Goal: the processes started are the pids between the marks, less those the first scan
-        // found already live.
-        // Method: count between pids 100 and 110 with two of the nine pids between them live at the
-        // first scan and three outside them.
-        let markers = Markers {
-            first: 100,
-            last: 110,
-        };
-        assert_eq!(
-            Some(7),
-            markers.processes_started(&[50, 103, 105, 110, 200], 1_000)
-        );
-    }
-
-    #[test]
-    fn keeps_each_pid_live_at_the_first_scan_once_in_order() {
-        // Goal: the first scan's listing, which comes in no set order and may hold a pid
-        // twice as the tracker allows, reaches the count sorted and with each pid once.
-        // Method: take a listing in decreasing order that holds one pid twice.
-        let listing = [103, 101, 103];
-
-        let live_at_first_scan = Run::start_live_at_first_scan(&listing);
-
-        assert_eq!(vec![101, 103], live_at_first_scan);
-    }
-
-    #[test]
-    #[should_panic(expected = "listed[0] < listed[1]")]
-    fn refuses_a_first_scan_out_of_order() {
-        // Goal: the count takes the first scan's pids in increasing order.
-        // Method: count with a listing in decreasing order.
-        let markers = Markers {
-            first: 100,
-            last: 104,
-        };
-        markers.processes_started(&[103, 101], 1_000);
-    }
-
-    #[test]
-    #[should_panic(expected = "listed[0] < listed[1]")]
-    fn refuses_a_first_scan_that_lists_a_pid_twice() {
-        // Goal: the count takes each of the first scan's pids once, since a pid listed
-        // twice would take two pids off the processes started.
-        // Method: count between marks one pid apart with that pid listed twice.
-        let markers = Markers {
-            first: 100,
-            last: 102,
-        };
-        markers.processes_started(&[101, 101], 1_000);
-    }
-
-    #[test]
-    fn gives_no_count_once_the_pids_wrapped() {
-        // Goal: a last mark below the first means the pids wrapped, so no count is given.
-        // Method: count with the last mark's pid below the first's.
-        let markers = Markers {
-            first: 99_000,
-            last: 300,
-        };
-        assert_eq!(None, markers.processes_started(&[], 1_000));
-    }
-
-    #[test]
-    fn gives_no_count_once_the_forks_counted_could_fill_a_lap_of_pids() {
-        // Goal: enough forks to lap the pids could put the last mark past the first again, so
-        // no count is given.
-        // Method: count with as many forks as a lap of pids holds.
-        let markers = Markers {
-            first: 100,
-            last: 110,
-        };
-        assert_eq!(
-            None,
-            markers.processes_started(&[], processes_started_pid_lap())
-        );
-    }
-
-    #[test]
-    fn counts_as_missed_the_processes_started_but_never_found() {
-        // Goal: the processes missed are those started less those found.
-        // Method: take 7 found from 10 started.
-        let starts = Starts {
-            started: Some(10),
-            found: 7,
-            dropped: 0,
-        };
-        assert_eq!(Some(3), starts.missed());
-    }
-
-    #[test]
-    fn gives_no_miss_count_when_more_were_found_than_the_pids_say_started() {
-        // Goal: more found than started means the count of starts is wrong, so no miss count
-        // is given.
-        // Method: take 11 found from 10 started.
-        let starts = Starts {
-            started: Some(10),
-            found: 11,
-            dropped: 0,
-        };
-        assert_eq!(None, starts.missed());
-    }
-
-    #[test]
-    fn reports_the_events_dropped_from_a_full_event_list_by_kind() {
-        // Goal: a window's report names the starts, execs and exits a full event list dropped.
-        // Method: write the counts line for a window with a drop of each kind.
-        let counts = Counts {
-            dropped_starts: 2,
-            dropped_execs: 1,
-            dropped_exits: 3,
-            ..Counts::default()
-        };
-        let tally = Tally {
-            ticks: 1,
-            ..Tally::default()
-        };
-        let mut written = Vec::new();
-
-        report_counts(&mut written, &tally, &counts).unwrap();
-
-        let line = String::from_utf8(written).unwrap();
-        let dropped = "; 2 starts, 1 execs and 3 exits dropped from a full event list\n";
-        assert!(line.ends_with(dropped), "{line}");
-    }
-
-    #[test]
-    fn reports_the_dropped_starts_among_the_processes_missed() {
-        // Goal: the missed line says how many of the processes missed were dropped from a full
-        // event list.
-        // Method: write the missed line for a run that found 7 of 10 starts and dropped 2.
-        let mut written = Vec::new();
-
-        let starts = Starts {
-            started: Some(10),
-            found: 7,
-            dropped: 2,
-        };
-        finish_report_missed(&mut written, &starts).unwrap();
-
-        assert_eq!(
-            "  processes started over the run 10, found 7, missed 3, \
-             2 of them dropped from a full event list\n",
-            String::from_utf8(written).unwrap()
-        );
-    }
-
-    #[test]
-    fn averages_the_lateness_over_the_ticks() {
-        // Goal: a span's average lateness is its total lateness over its ticks.
-        // Method: average 30 ms over 3 ticks, the latest of them 15 ms late.
-        let tally = Tally {
-            ticks: 3,
-            late_total: Duration::from_millis(30),
-            late_max: Duration::from_millis(15),
-            ..Tally::default()
-        };
-
-        assert_eq!(Duration::from_millis(10), tally.late_average().unwrap());
-    }
-
-    #[test]
-    fn refuses_an_average_over_more_ticks_than_a_u32_holds() {
-        // Goal: a span of more ticks than a u32 holds is an error, not an average over
-        // u32::MAX ticks.
-        // Method: average over one tick past u32::MAX.
-        let tally = Tally {
-            ticks: u64::from(u32::MAX) + 1,
-            late_total: Duration::from_secs(1),
-            ..Tally::default()
-        };
-
-        let average = tally.late_average();
-
-        assert_eq!(io::ErrorKind::InvalidData, average.unwrap_err().kind());
-    }
-
-    #[test]
-    fn writes_none_of_a_span_whose_lateness_cannot_be_averaged() {
-        // Goal: a span whose lateness cannot be averaged is an error that writes none of its
-        // line, so no partial reading reaches the report.
-        // Method: report a span counting one tick past u32::MAX into a buffer, between two
-        // snapshots a cost can be taken over.
-        let timebase = Timebase::read().unwrap();
-        let meter = Meter::default();
-        let start = Mark {
-            snapshot: Snapshot::take(&meter, timebase).unwrap(),
-            counts: Counts::default(),
-        };
-        let end = Mark {
-            snapshot: Snapshot::take(&meter, timebase).unwrap(),
-            counts: Counts::default(),
-        };
-        assert!(end.snapshot.cost_since(&start.snapshot).is_ok());
-        let mut span = Span::begin(start, 1);
-        span.tally.ticks = u64::from(u32::MAX) + 1;
-        let mut written = Vec::new();
-
-        let report = span.report(&mut written, "ticks", span.tally.ticks, &end);
-
-        assert_eq!(io::ErrorKind::InvalidData, report.unwrap_err().kind());
-        assert_eq!("", String::from_utf8(written).unwrap());
     }
 
     #[test]
