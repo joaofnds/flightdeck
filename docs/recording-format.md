@@ -215,7 +215,7 @@ raw_length   u32 little-endian, the piece's decompressed length, at most 256 KiB
 payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ```
 
-- The header record comes first: magic `FDOPEN02`, format version, run, part, wall minute, boot,
+- The header record comes first: magic `FDOPEN03`, format version, run, part, wall minute, boot,
   the run's retention offset and the machine's facts. The facts are, in order, the model, the
   chip, the architecture, the CPU and GPU core counts, the memory size, the chip's two
   performance levels (each a name and a count of logical CPUs) and the boot's wall time in
@@ -253,7 +253,7 @@ payload      one zstd frame of raw_length bytes, made with ZSTD_compress2
 ## The minute file
 
 ```
-prefix      64 bytes: magic FDMINUT2, format version, header length, header CRC32C
+prefix      64 bytes: magic FDMINUT3, format version, header length, header CRC32C
 header      run, part, wall minute, boot, retained stamp, machine facts, second count,
             the record count and interval elapsed sum of each ten-second span and of the minute,
             and the column directory
@@ -772,7 +772,11 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 (`persistence/src/retention.rs`): a retention clock counts elapsed time.
 
 - **Within a boot**, the clock follows the continuous clock, which counts sleep, so no step of the
-  wall clock changes any file's age.
+  wall clock changes any file's age. A boot is named by its session UUID
+  (`kern.bootsessionuuid`), as today's rule names it, and a header's boot is its 128 bits, 16
+  bytes big-endian. The boot's wall time, `kern.boottime`, would not do: it is kept in wall-clock
+  terms, so a step of the wall clock that moved it would read as a reboot, while the session UUID
+  changes only at a boot.
 - **Across a reboot**, only the wall clock can say how long the Mac was away. A wall clock that went
   back counts as no time. A wall clock set ahead before a reboot ages the recording as if that time
   had passed, so a clock set a week ahead and a reboot expire a one-day recording, as today's rule

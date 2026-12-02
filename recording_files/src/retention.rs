@@ -11,15 +11,16 @@ use crate::read_at::ReadAt;
 mod tests;
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
-const CLOCK_MAGIC: [u8; 8] = *b"FDCLOCK1";
-const CLOCK_BYTES: usize = 40;
+const CLOCK_MAGIC: [u8; 8] = *b"FDCLOCK2";
+const CLOCK_BYTES: usize = 48;
 const PERIOD_DIGITS_MAX: usize = 20;
 
-/// What the Mac's clocks read at one moment: the boot, as its wall time in seconds, and the
-/// continuous and wall clocks in nanoseconds.
+/// What the Mac's clocks read at one moment: the boot, as the 128 bits of its session UUID,
+/// which a step of the wall clock leaves as it is, and the continuous and wall clocks in
+/// nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockReading {
-    pub boot: u64,
+    pub boot: u128,
     pub continuous_ns: u64,
     pub wall_ns: u64,
 }
@@ -65,9 +66,9 @@ impl Clock {
             Some(length) if length == CLOCK_BYTES && bytes[..8] == CLOCK_MAGIC => Some(Self {
                 progress_ns: word(&bytes, 8),
                 at: ClockReading {
-                    boot: word(&bytes, 16),
-                    continuous_ns: word(&bytes, 24),
-                    wall_ns: word(&bytes, 32),
+                    boot: crate::open_file::boot_of(&bytes[16..32]),
+                    continuous_ns: word(&bytes, 32),
+                    wall_ns: word(&bytes, 40),
                 },
             }),
             Some(_) | None => None,
@@ -88,11 +89,11 @@ impl Clock {
     pub fn write(&self, root: &Directory) -> io::Result<()> {
         let mut bytes = [0_u8; CLOCK_BYTES];
         bytes[..8].copy_from_slice(&CLOCK_MAGIC);
+        bytes[16..32].copy_from_slice(&self.at.boot.to_be_bytes());
         for (offset, value) in [
             (8_usize, self.progress_ns),
-            (16, self.at.boot),
-            (24, self.at.continuous_ns),
-            (32, self.at.wall_ns),
+            (32, self.at.continuous_ns),
+            (40, self.at.wall_ns),
         ] {
             bytes[offset..offset.strict_add(8)].copy_from_slice(&value.to_be_bytes());
         }

@@ -124,7 +124,7 @@ fn written(seconds: &[(u64, u64)]) -> Vec<u8> {
 }
 
 /// A header's fields: run, part, wall minute, boot, retention offset and facts.
-type HeaderFields<'facts> = ([u8; 16], u32, u64, u64, i64, &'facts [u8]);
+type HeaderFields<'facts> = ([u8; 16], u32, u64, u128, i64, &'facts [u8]);
 
 /// The header fields `file` read back.
 fn header_read(file: &DecodedFile) -> HeaderFields<'_> {

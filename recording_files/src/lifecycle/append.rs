@@ -22,8 +22,8 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 #[derive(Clone, Copy, Debug)]
 pub struct AppenderStart<'facts> {
     pub run: [u8; 16],
-    /// The boot the run reads in, as the boot's wall time in seconds.
-    pub boot: u64,
+    /// The boot the run reads in, as the 128 bits of its session UUID.
+    pub boot: u128,
     /// The retention clock less the continuous clock as the run starts.
     pub retention_offset_ns: i64,
     pub facts: &'facts [u8],
@@ -50,7 +50,7 @@ pub enum Outcome {
 pub struct Appender {
     open: Directory,
     run: [u8; 16],
-    boot: u64,
+    boot: u128,
     retention_offset_ns: i64,
     facts: Vec<u8>,
     writer: OpenFileWriter,

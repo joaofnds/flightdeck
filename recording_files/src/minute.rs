@@ -26,7 +26,7 @@ mod whole;
 
 pub use decode::{MinuteFile, MinuteHeader};
 
-pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT2";
+pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT3";
 /// The values of a process in a minute's process table: pid, unique id, pid version, start and
 /// program.
 pub const PROCESS_FIELDS: usize = 5;
@@ -700,7 +700,7 @@ fn header_encode(
     fields.bytes(&file.run)?;
     fields.unsigned(u64::from(file.part))?;
     fields.unsigned(file.wall_minute)?;
-    fields.unsigned(file.boot)?;
+    fields.bytes(&file.boot.to_be_bytes())?;
     fields.signed(file.retention_offset_ns)?;
     fields.unsigned(stamp)?;
     fields.unsigned(u64_from_usize(file.facts.len()))?;

@@ -4,7 +4,7 @@ use crate::directory::tests::Scratch;
 
 const SECOND: u64 = 1_000_000_000;
 
-fn at(boot: u64, continuous: u64, wall: u64) -> ClockReading {
+fn at(boot: u128, continuous: u64, wall: u64) -> ClockReading {
     ClockReading {
         boot,
         continuous_ns: continuous * SECOND,

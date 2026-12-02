@@ -86,7 +86,7 @@ pub struct DecodedFile {
     pub run: [u8; 16],
     pub part: u32,
     pub wall_minute: u64,
-    pub boot: u64,
+    pub boot: u128,
     pub retention_offset_ns: i64,
     pub facts: Vec<u8>,
     pub programs: Vec<FileProgram>,
@@ -410,7 +410,7 @@ impl OpenFileReader {
         if file.wall_minute.checked_mul(MINUTE_NS).is_none() {
             return Err(Refusal);
         }
-        file.boot = cursor.unsigned()?;
+        file.boot = super::boot_of(cursor.take(16)?);
         file.retention_offset_ns = cursor.signed()?;
         let facts = cursor.index(FACTS_BYTES_MAX + 1)?;
         file.facts.extend_from_slice(cursor.take(facts)?);

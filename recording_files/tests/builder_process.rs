@@ -73,7 +73,7 @@ mod tests {
         let recording = Recording::open(&path).unwrap();
         let shared = Shared::new();
         let mut now = ClockReading {
-            boot: START - 3_600,
+            boot: 1,
             continuous_ns: 3_600 * SECOND_NS,
             wall_ns: START * SECOND_NS,
         };

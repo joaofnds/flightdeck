@@ -33,7 +33,7 @@ mod tests {
             &recording,
             &AppenderStart {
                 run: [3; 16],
-                boot: START - 60,
+                boot: 1,
                 retention_offset_ns: 0,
                 facts: b"Mac17,8",
             },

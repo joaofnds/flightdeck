@@ -31,7 +31,7 @@ pub use reader::{
 };
 
 /// The magic an open file's header starts with.
-pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN02";
+pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
 pub const FORMAT_VERSION: u64 = 1;
 
 /// The kinds of record.
@@ -68,8 +68,8 @@ pub struct OpenHeader<'facts> {
     pub part: u32,
     /// The wall minute of the file's seconds, in minutes since the Unix epoch, UTC.
     pub wall_minute: u64,
-    /// The boot the run read in, as the boot's wall time in seconds.
-    pub boot: u64,
+    /// The boot the run read in, as the 128 bits of its session UUID.
+    pub boot: u128,
     /// The retention clock less the continuous clock as the run started, in nanoseconds.
     pub retention_offset_ns: i64,
     /// The machine's facts, as the collector encodes them.
@@ -624,13 +624,20 @@ impl Default for OpenFileWriter {
     }
 }
 
+/// The boot of a header's 16 bytes, which a writer gives as the session UUID's big-endian bits.
+pub(crate) fn boot_of(bytes: &[u8]) -> u128 {
+    let mut boot = [0_u8; 16];
+    boot.copy_from_slice(bytes);
+    u128::from_be_bytes(boot)
+}
+
 fn header_encode(header: &OpenHeader<'_>, writer: &mut Writer<'_>) -> Result<(), crate::Refusal> {
     writer.bytes(&OPEN_MAGIC)?;
     writer.unsigned(FORMAT_VERSION)?;
     writer.bytes(&header.run)?;
     writer.unsigned(u64::from(header.part))?;
     writer.unsigned(header.wall_minute)?;
-    writer.unsigned(header.boot)?;
+    writer.bytes(&header.boot.to_be_bytes())?;
     writer.signed(header.retention_offset_ns)?;
     writer.unsigned(u64_from_usize(header.facts.len()))?;
     writer.bytes(header.facts)

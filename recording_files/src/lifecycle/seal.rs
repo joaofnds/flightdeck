@@ -105,7 +105,7 @@ pub struct Sealer<B: Build> {
     open: Directory,
     path: PathBuf,
     run: [u8; 16],
-    boot: u64,
+    boot: u128,
     shared: Arc<Shared>,
     clock: Clock,
     builder: B,
@@ -1049,7 +1049,7 @@ fn pending_failed(pending: &mut Vec<Pending>, index: usize) -> bool {
 /// The run a sealer seals the files of, and what its appender tells it.
 pub struct SealerRun {
     pub run: [u8; 16],
-    /// The boot the run reads in, as the boot's wall time in seconds.
-    pub boot: u64,
+    /// The boot the run reads in, as the 128 bits of its session UUID.
+    pub boot: u128,
     pub shared: Arc<Shared>,
 }

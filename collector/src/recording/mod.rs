@@ -573,7 +573,10 @@ pub fn boot_identity() -> io::Result<Identity> {
     // the seal thread's read at each pass allocates nothing.
     let mut digits = [0_u8; 32];
     let mut count = 0_usize;
-    for &byte in bytes[..length].iter().filter(|&&byte| byte != b'-' && byte != 0) {
+    for &byte in bytes[..length]
+        .iter()
+        .filter(|&&byte| byte != b'-' && byte != 0)
+    {
         if count == digits.len() {
             return Err(io::ErrorKind::InvalidData.into());
         }

@@ -30,7 +30,7 @@ pub struct MinuteHeader {
     pub run: [u8; 16],
     pub part: u32,
     pub wall_minute: u64,
-    pub boot: u64,
+    pub boot: u128,
     pub retention_offset_ns: i64,
     pub stamp: u64,
     pub facts: Vec<u8>,
@@ -480,7 +480,7 @@ fn header_decode(fields: &[u8], header: &mut MinuteHeader) -> Result<(), Refusal
     run.copy_from_slice(cursor.take(16)?);
     let part = cursor.unsigned_u32()?;
     let wall_minute = cursor.unsigned()?;
-    let boot = cursor.unsigned()?;
+    let boot = crate::open_file::boot_of(cursor.take(16)?);
     let retention_offset_ns = cursor.signed()?;
     let stamp = cursor.unsigned()?;
     let facts_length = cursor.index(FACTS_BYTES_MAX + 1)?;

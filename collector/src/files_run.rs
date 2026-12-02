@@ -27,6 +27,9 @@ use recording_files::second::Second;
 
 use crate::stop;
 
+#[cfg(test)]
+mod tests;
+
 const TICK_PERIOD_NS: u64 = 1_000_000_000;
 /// How often the seal thread passes, and how often it looks whether the run has stopped.
 const PASS_PERIOD: Duration = Duration::from_secs(60);
@@ -202,51 +205,16 @@ fn report(notice: Notice) {
     diagnostics::error(format_args!("collector: recording files: {notice:?}"));
 }
 
-/// The clocks now, and the boot as its wall time in seconds.
+/// The clocks now, and the boot as the 128 bits of its session UUID, which today's retention
+/// keys a boot by and a step of the wall clock leaves as it is.
 fn reading(timebase: Timebase) -> io::Result<ClockReading> {
     let times = collector::recording::observation_times(timebase)?;
+    let session = collector::recording::boot_identity()?;
     Ok(ClockReading {
-        boot: boot_seconds()?,
+        boot: (u128::from(session.0[0]) << 64) | u128::from(session.0[1]),
         continuous_ns: times.continuous_ns,
         wall_ns: times.wall_ns,
     })
-}
-
-/// The wall time of this boot, in seconds, from `kern.boottime`.
-fn boot_seconds() -> io::Result<u64> {
-    #[repr(C)]
-    struct Timeval {
-        seconds: i64,
-        microseconds: i32,
-    }
-    unsafe extern "C" {
-        fn sysctlbyname(
-            name: *const std::ffi::c_char,
-            old: *mut std::ffi::c_void,
-            old_length: *mut usize,
-            new: *const std::ffi::c_void,
-            new_length: usize,
-        ) -> i32;
-    }
-    let mut value = Timeval {
-        seconds: 0,
-        microseconds: 0,
-    };
-    let mut length = size_of::<Timeval>();
-    // SAFETY: the name is NUL-ended, and `sysctlbyname` writes at most `length` bytes of ours.
-    let status = unsafe {
-        sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            (&raw mut value).cast(),
-            &raw mut length,
-            std::ptr::null(),
-            0,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    u64::try_from(value.seconds).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 /// 128 random bits naming the run.

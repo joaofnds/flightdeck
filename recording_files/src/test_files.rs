@@ -93,7 +93,7 @@ pub(crate) fn minute_with_header(
     fields.bytes(&header.run).unwrap();
     fields.unsigned(u64::from(header.part)).unwrap();
     fields.unsigned(header.wall_minute).unwrap();
-    fields.unsigned(header.boot).unwrap();
+    fields.bytes(&header.boot.to_be_bytes()).unwrap();
     fields.signed(header.retention_offset_ns).unwrap();
     fields.unsigned(header.stamp).unwrap();
     fields

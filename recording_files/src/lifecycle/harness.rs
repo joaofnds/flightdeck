@@ -25,7 +25,7 @@ pub(super) const SECOND_NS: u64 = 1_000_000_000;
 /// The Mac's clocks, which a test steps.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mac {
-    pub boot: u64,
+    pub boot: u128,
     pub continuous_ns: u64,
     pub wall_ns: u64,
 }
@@ -34,7 +34,7 @@ impl Mac {
     /// A Mac booted at `wall_seconds`, a minute ago.
     pub(super) fn booted_at(wall_seconds: u64) -> Self {
         Self {
-            boot: wall_seconds,
+            boot: 1,
             continuous_ns: 60 * SECOND_NS,
             wall_ns: (wall_seconds + 60) * SECOND_NS,
         }
@@ -65,7 +65,8 @@ impl Mac {
     /// Restarts the Mac after it was off for `off_seconds`.
     pub(super) fn reboot(&mut self, off_seconds: u64) {
         self.wall_ns += off_seconds * SECOND_NS;
-        self.boot = self.wall_ns / SECOND_NS;
+        // Each boot has a session of its own, whatever the wall clock reads.
+        self.boot += 1;
         self.continuous_ns = 30 * SECOND_NS;
         self.wall_ns += 30 * SECOND_NS;
     }
