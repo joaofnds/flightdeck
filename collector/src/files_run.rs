@@ -122,6 +122,7 @@ impl Acquisition {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
         let mut paused = false;
+        let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
             let deadline = schedule.deadline(tick);
             let waited = collector.wait_until_with_identity(
@@ -143,6 +144,13 @@ impl Acquisition {
                 .fill(&mut self.second, collector, tick, &times, files_entry);
             let dictionary = &self.dictionary;
             let outcome = appender.append(&self.second, |entry| dictionary.program(entry));
+            // A new wall minute begins a new open file, whose program table names only this
+            // second's programs, so the dictionary may give back what the run no longer names.
+            let wall_minute = self.second.tick.wall_ns / 1_000_000_000 / 60;
+            if wall_minute_last != Some(wall_minute) {
+                self.dictionary.reclaim(&self.second);
+                wall_minute_last = Some(wall_minute);
+            }
             if let Outcome::Gap { error, cleanup } = outcome {
                 diagnostics::error(format_args!(
                     "collector: tick {tick} is a gap, its write failed with {error:?}, and \
