@@ -480,3 +480,63 @@ fn rows_past_the_second_s_room_are_counted() {
     assert_eq!(second.processes.len(), SECOND_PROCESSES_MAX);
     assert_eq!(fill.process_rows_left_out(), 1);
 }
+
+#[test]
+fn a_tick_s_fill_allocates_nothing() {
+    // Goal: filling a tick's second allocates nothing, so every tick costs the same
+    // (coding-style.md, Memory).
+    // Method: read this Mac with every source and identity, then count the allocator calls
+    // while the second tick fills its second.
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut collector =
+        crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
+    let mut meter = crate::cost::Meter::default();
+    let mut dictionary = FilesDictionary::new();
+    let mut fill = SecondFill::new(&collector);
+    let mut second = Second::new();
+    let mut calls = 0;
+    for tick in 1..=2 {
+        let times = crate::recording::observation_times(timebase).unwrap();
+        collector
+            .read_battery(times.continuous_ns, &mut meter)
+            .unwrap();
+        collector
+            .read_disks(times.continuous_ns, &mut meter)
+            .unwrap();
+        collector.read_system(&mut meter).unwrap();
+        collector
+            .read_with_identity(&mut meter, &mut dictionary)
+            .unwrap();
+        calls = crate::allocator_count::allocator_calls_in(|| {
+            fill.fill(&mut second, &collector, tick, &times, |reference| {
+                reference.files_number().unwrap()
+            });
+        });
+    }
+
+    assert!(second.processes.len() > 1);
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn interning_and_a_reclaim_allocate_nothing() {
+    // Goal: naming a program, new or met before, and reclaiming the dictionary allocate
+    // nothing, since identity capture interns at every tick (coding-style.md, Memory).
+    // Method: intern a program, then count the allocator calls of a new program, the first
+    // again, and a reclaim.
+    let mut dictionary = FilesDictionary::new();
+    let second = Second::new();
+    intern(&mut dictionary, b"first", None);
+
+    let calls = crate::allocator_count::allocator_calls_in(|| {
+        intern(
+            &mut dictionary,
+            b"second",
+            Some(b"/Applications/Second.app"),
+        );
+        intern(&mut dictionary, b"first", None);
+        dictionary.reclaim(&second);
+    });
+
+    assert_eq!(calls, 0);
+}
