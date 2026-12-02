@@ -1,7 +1,7 @@
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
-use super::{Directory, Listed, Listing};
+use super::{Directory, Listed, Listing, entry_decode};
 use crate::names::{Name, date_name};
 
 /// A new directory under the temporary directory, removed when dropped.
@@ -98,7 +98,7 @@ fn a_listing_gives_each_name_once_without_the_dot_entries() {
 
     names.sort();
     let expected: Vec<String> = (0..300).map(|index| format!("file-{index:04}")).collect();
-    assert_eq!(listed, Listed::Whole);
+    assert_eq!(listed, Listed::default());
     assert_eq!(names, expected);
 }
 
@@ -116,7 +116,7 @@ fn a_listing_stops_at_its_bound_and_says_so() {
 
     let listed = listing.list(&root, 5, |_| count += 1).unwrap();
 
-    assert_eq!(listed, Listed::PastBound);
+    assert!(listed.past_bound);
     assert_eq!(count, 5);
 }
 
@@ -139,4 +139,29 @@ fn renames_into_another_directory_and_removes_a_file_and_an_empty_directory() {
 
     assert!(moved);
     assert!(!scratch.0.join(date.as_str()).exists());
+}
+
+/// A Darwin `dirent64` record of `name`, as `getdirentries` writes one.
+fn entry_of(name: &[u8]) -> Vec<u8> {
+    let record_length = (21 + name.len() + 1).next_multiple_of(4);
+    let mut record = vec![0_u8; record_length];
+    record[16..18].copy_from_slice(&u16::try_from(record_length).unwrap().to_ne_bytes());
+    record[18..20].copy_from_slice(&u16::try_from(name.len()).unwrap().to_ne_bytes());
+    record[21..21 + name.len()].copy_from_slice(name);
+    record
+}
+
+#[test]
+fn an_entry_whose_name_is_not_text_is_skipped_with_its_length() {
+    // Goal: one name that is not UTF-8, which a file system other than APFS may hold, ends no
+    // listing, so it stops no seal (APFS refuses such a name with EILSEQ).
+    // Method: decode the record of a name of bytes that are not UTF-8, then of a text name.
+    let not_text = entry_of(b"bad\xff\xfename");
+    let text = entry_of(b"13-04Z.open");
+
+    let skipped = entry_decode(&not_text).unwrap();
+    let kept = entry_decode(&text).unwrap();
+
+    assert_eq!(skipped, (not_text.len(), None));
+    assert_eq!(kept, (text.len(), Some("13-04Z.open")));
 }

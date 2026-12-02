@@ -85,6 +85,38 @@ pub fn name_parse(directory: &str, file: &str) -> Result<FileName, Refusal> {
     Err(Refusal)
 }
 
+/// The temporary name `file` of `open/`, written back, where it is one a seal or a build of the
+/// process writes, so a start deletes those and leaves every other name alone.
+pub fn temporary_parse(file: &str) -> Result<Name, Refusal> {
+    let inner = file
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .ok_or(Refusal)?;
+    let written = if let Some(rest) = inner.strip_suffix(".day") {
+        let date = rest.get(..10).ok_or(Refusal)?;
+        let stamp = rest.get(10..).and_then(|rest| rest.strip_prefix('-'));
+        day_temp_name(day_of_date(date)?, decimal(stamp.ok_or(Refusal)?)?)
+    } else {
+        // A minute's or an hour's temporary name is its name in a day's directory, and the
+        // epoch's date stands for the day the name leaves out.
+        match name_parse("1970-01-01", inner)? {
+            FileName::Minute {
+                wall_minute,
+                run,
+                part,
+                stamp,
+            } => minute_temp_name(wall_minute, run, part, stamp),
+            FileName::Hour { wall_hour, stamp } => hour_temp_name(wall_hour, stamp),
+            FileName::Day { .. } | FileName::Open { .. } => return Err(Refusal),
+        }
+    };
+    if written.as_str() == file {
+        Ok(written)
+    } else {
+        Err(Refusal)
+    }
+}
+
 /// Parses `HH-MMZ-` at the start of a name, and returns its minute of the day and the rest.
 fn minute_of_day_parse(name: &str) -> Result<(u64, &str), Refusal> {
     let (time, rest) = name.split_once("Z-").ok_or(Refusal)?;
@@ -183,6 +215,27 @@ fn run_parse(text: &str) -> Result<[u8; 16], Refusal> {
 }
 
 impl FileName {
+    /// The name the process writes for this file, which is the name it was parsed from, since a
+    /// parse refuses every other spelling of one file, so a listed name is never used as it came.
+    #[must_use]
+    pub fn name(&self) -> Name {
+        match *self {
+            Self::Minute {
+                wall_minute,
+                run,
+                part,
+                stamp,
+            } => minute_name(wall_minute, run, part, stamp),
+            Self::Hour { wall_hour, stamp } => hour_name(wall_hour, stamp),
+            Self::Day { stamp, .. } => day_name(stamp),
+            Self::Open {
+                minute_of_day,
+                run,
+                part,
+            } => open_name(minute_of_day, run, part),
+        }
+    }
+
     /// Checks a minute file's header against its name: its wall minute, run, part and stamp.
     pub fn minute_check(&self, header: &MinuteHeader) -> Result<(), Refusal> {
         match *self {

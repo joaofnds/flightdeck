@@ -253,7 +253,7 @@ mod when_a_header_is_checked_against_its_name {
 mod written {
     use super::super::{
         FileName, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
-        minute_name, minute_temp_name, name_parse, open_name,
+        minute_name, minute_temp_name, name_parse, open_name, temporary_parse,
     };
     use super::run_bytes;
 
@@ -342,5 +342,72 @@ mod written {
             assert!(name_parse("open", name.as_str()).is_err());
             assert!(name_parse("2026-12-01", name.as_str()).is_err());
         }
+    }
+
+    macro_rules! written_back_cases {
+        ($($name:ident: $directory:expr, $file:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: a name parsed from a listing names the same file when the process
+                    // deletes or opens it, so no listed name is taken as it came.
+                    // Method: parse the name and write it back.
+                    let file = $file;
+
+                    let parsed = name_parse($directory, &file).unwrap();
+
+                    assert_eq!(parsed.name().as_str(), file);
+                }
+            )*
+        };
+    }
+
+    written_back_cases! {
+        a_minute_name_writes_back_as_it_was_listed: "2026-12-01",
+            format!("13-04Z-{}-6-1764595440.minute", super::RUN);
+        an_hour_name_writes_back_as_it_was_listed: "2026-12-01", "12Z-1764590400.hour";
+        a_day_name_writes_back_as_it_was_listed: "2026-12-01", "day-1764590400.day";
+        an_open_name_writes_back_as_it_was_listed: "open", format!("13-04Z-{}-7.open", super::RUN);
+    }
+
+    #[test]
+    fn each_temporary_name_the_process_writes_is_its_own_temporary() {
+        // Goal: a start deletes the seals and builds a crash left under way.
+        // Method: write each temporary name and parse it as a temporary.
+        let day = day_of_date("2026-12-01").unwrap();
+        let names = [
+            minute_temp_name(day * 1_440 + 604, run_bytes(), 1, 5),
+            hour_temp_name(day * 24 + 13, 5),
+            day_temp_name(day, 5),
+        ];
+
+        for name in names {
+            assert_eq!(temporary_parse(name.as_str()), Ok(name), "{name:?}");
+        }
+    }
+
+    macro_rules! not_temporary_cases {
+        ($($name:ident: $file:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: a start deletes no file in `open/` the process did not write.
+                    // Method: parse the name as a temporary.
+                    assert!(temporary_parse(&$file).is_err());
+                }
+            )*
+        };
+    }
+
+    not_temporary_cases! {
+        finder_s_file_is_not_a_temporary: ".DS_Store";
+        a_dot_name_past_every_written_name_is_not_a_temporary: format!(".{}", "a".repeat(120));
+        a_minute_name_without_tmp_is_not_a_temporary:
+            format!(".13-04Z-{}-6-5.minute", super::RUN);
+        a_temporary_stamp_with_a_leading_zero_is_not_a_temporary: ".13Z-05.hour.tmp";
+        a_temporary_of_an_open_file_is_not_a_temporary:
+            format!(".13-04Z-{}-7.open.tmp", super::RUN);
+        a_day_temporary_of_no_date_is_not_a_temporary: ".2026-13-01-5.day.tmp";
+        a_short_dot_name_is_not_a_temporary: ".day.tmp";
     }
 }

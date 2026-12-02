@@ -17,7 +17,7 @@ use crate::directory::{Directory, Listed, Listing, Synced, file_sync};
 use crate::minute::MinuteEncoder;
 use crate::names::{
     FileName, Name, date_name, day_name, day_of_date, day_temp_name, hour_name, hour_temp_name,
-    minute_name, minute_temp_name, name_parse,
+    minute_name, minute_temp_name, name_parse, temporary_parse,
 };
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodName};
@@ -54,6 +54,9 @@ pub enum Notice {
     PlainSync,
     /// A listing passed its bound, and the pass worked on the entries it read.
     ListingPastBound,
+    /// A start found names in the recording that the process does not write, such as
+    /// Finder's `.DS_Store` or a name that is not UTF-8, and left them alone.
+    ForeignNames(usize),
     /// A delete or another step of a pass failed.
     Failed(io::ErrorKind),
     /// More notices came than a sealer keeps until they are read.
@@ -121,6 +124,8 @@ pub struct Sealer<B: Build> {
     /// The wall hour of the last pass or the start, so a pass in a later hour keeps that hour
     /// waiting for its file once it has ended.
     hour_last: u64,
+    /// The names the process does not write that its listings met, which a start reports.
+    foreign: usize,
 }
 
 impl<B: Build> Sealer<B> {
@@ -169,6 +174,7 @@ impl<B: Build> Sealer<B> {
             seal_tries: Vec::with_capacity(OPEN_ENTRIES_MAX),
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: now.wall_ns / NANOSECONDS_PER_SECOND / 3_600,
+            foreign: 0,
             root,
         };
         let newest_stamp = sealer.newest_stamp();
@@ -236,18 +242,28 @@ impl<B: Build> Sealer<B> {
         self.opens_list();
         self.discover(now);
         self.reserve_keep();
+        if self.foreign > 0 {
+            self.notice(Notice::ForeignNames(self.foreign));
+        }
         Ok(())
     }
 
-    /// Deletes each temporary file in `open/`, since no seal or build finished it.
+    /// Deletes each temporary file of a seal or a build in `open/`, since none finished it, and
+    /// counts the names there the process does not write.
     fn temporaries_delete(&mut self) {
         self.deletions.clear();
         let deletions = &mut self.deletions;
+        let mut foreign = 0_usize;
         let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
-            if name.starts_with('.') && deletions.len() < deletions.capacity() {
-                deletions.push(Name::text(name));
+            if let Ok(temporary) = temporary_parse(name) {
+                if deletions.len() < deletions.capacity() {
+                    deletions.push(temporary);
+                }
+            } else if name_parse("open", name).is_err() {
+                foreign = foreign.strict_add(1);
             }
         });
+        self.foreign = self.foreign.strict_add(foreign);
         self.listed(listed);
         for index in 0..self.deletions.len() {
             let name = self.deletions[index];
@@ -260,15 +276,17 @@ impl<B: Build> Sealer<B> {
         self.opens.clear();
         let opens = &mut self.opens;
         let listed = self.listing.list(&self.open, OPEN_ENTRIES_MAX, |name| {
-            if let Ok(FileName::Open {
-                minute_of_day,
-                run,
-                part,
-            }) = name_parse("open", name)
+            if let Ok(
+                parsed @ FileName::Open {
+                    minute_of_day,
+                    run,
+                    part,
+                },
+            ) = name_parse("open", name)
             {
                 if opens.len() < opens.capacity() {
                     opens.push(OpenListed {
-                        name: Name::text(name),
+                        name: parsed.name(),
                         run,
                         part,
                         minute_of_day,
@@ -668,7 +686,8 @@ impl<B: Build> Sealer<B> {
         let inputs = &mut self.inputs;
         let mut stamp_max = 0;
         let listed = self.listing.list(day, DAY_ENTRIES_MAX, |name| {
-            let stamp = match (name_parse(date.as_str(), name), period) {
+            let parsed = name_parse(date.as_str(), name);
+            let stamp = match (parsed, period) {
                 (
                     Ok(FileName::Minute {
                         wall_minute, stamp, ..
@@ -678,8 +697,8 @@ impl<B: Build> Sealer<B> {
                 (Ok(FileName::Hour { stamp, .. }), Period::Day) => stamp,
                 _ => return,
             };
-            if inputs.len() < inputs.capacity() {
-                inputs.push(Name::text(name));
+            if let (Ok(parsed), true) = (parsed, inputs.len() < inputs.capacity()) {
+                inputs.push(parsed.name());
                 stamp_max = stamp_max.max(stamp);
             }
         })?;
@@ -691,7 +710,8 @@ impl<B: Build> Sealer<B> {
 
     /// Deletes each minute, hour and day file whose stamp the retention period no longer keeps,
     /// oldest day first, and each day directory left empty, stopping at the first day that keeps
-    /// a file or after 4,096 deletions.
+    /// a file whose stamp the period keeps, or after 4,096 deletions. A name the process does not
+    /// write is left alone and holds no day back, so a day holding only such names is passed.
     fn retention(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
         let period = match RetentionPeriod::read(&self.root) {
             Ok(period) => period,
@@ -715,21 +735,20 @@ impl<B: Build> Sealer<B> {
             let mut kept = false;
             let room = DELETIONS_PER_PASS_MAX.saturating_sub(deleted);
             let listed = self.listing.list(&day, DAY_ENTRIES_MAX, |name| {
-                let stamp = match name_parse(date.as_str(), name) {
+                let parsed = name_parse(date.as_str(), name);
+                let stamp = match parsed {
                     Ok(
                         FileName::Minute { stamp, .. }
                         | FileName::Hour { stamp, .. }
                         | FileName::Day { stamp, .. },
                     ) => stamp,
-                    Ok(FileName::Open { .. }) | Err(_) => {
-                        kept = true;
-                        return;
-                    }
+                    Ok(FileName::Open { .. }) | Err(_) => return,
                 };
-                if clock.expired(stamp, period) && deletions.len() < room {
-                    deletions.push(Name::text(name));
-                } else {
-                    kept = true;
+                match parsed {
+                    Ok(parsed) if clock.expired(stamp, period) && deletions.len() < room => {
+                        deletions.push(parsed.name());
+                    }
+                    _ => kept = true,
                 }
             });
             self.listed(listed);
@@ -744,8 +763,9 @@ impl<B: Build> Sealer<B> {
             }
             match self.root.remove_dir(&date) {
                 Ok(()) => {}
-                // A file came in after the listing, so the day keeps it.
-                Err(error) if error.raw_os_error() == Some(66) => return Ok(()),
+                // A name the process does not write is left, or a file came in after the
+                // listing, so the day keeps it and the next day may hold expired files.
+                Err(error) if error.raw_os_error() == Some(66) => {}
                 Err(error) => {
                     self.notice(Notice::Failed(error.kind()));
                     return Ok(());
@@ -932,8 +952,12 @@ impl<B: Build> Sealer<B> {
 
     fn listed(&mut self, listed: io::Result<Listed>) {
         match listed {
-            Ok(Listed::Whole) => {}
-            Ok(Listed::PastBound) => self.notice(Notice::ListingPastBound),
+            Ok(listed) => {
+                if listed.past_bound {
+                    self.notice(Notice::ListingPastBound);
+                }
+                self.foreign = self.foreign.strict_add(listed.not_text);
+            }
             Err(error) => self.notice(Notice::Failed(error.kind())),
         }
     }

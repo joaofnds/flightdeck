@@ -205,12 +205,13 @@ fn checked(status: c_int) -> io::Result<()> {
 /// The bytes of the buffer a listing reads entries into, taken once.
 pub const LISTING_BUFFER_BYTES: usize = 64 * 1024;
 
-/// Whether a listing read every entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Listed {
-    Whole,
+/// What a listing met besides the names it handed on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
     /// The directory holds more names than the bound, so the listing stopped there.
-    PastBound,
+    pub past_bound: bool,
+    /// Names that are not UTF-8, which the process never writes, skipped.
+    pub not_text: usize,
 }
 
 /// Lists directories with `getdirentries` into one buffer taken when it is made, keeping no
@@ -227,7 +228,8 @@ impl Listing {
         }
     }
 
-    /// Hands `visit` each name of `directory` but `.` and `..`, at most `bound` of them.
+    /// Hands `visit` each name of `directory` but `.` and `..`, at most `bound` of them, and
+    /// skips and counts each name that is not UTF-8.
     pub fn list(
         &mut self,
         directory: &Directory,
@@ -239,6 +241,7 @@ impl Listing {
         let own = directory.open_dir(&Name::text("."))?;
         let mut base = 0_i64;
         let mut count = 0_usize;
+        let mut listed = Listed::default();
         // Each batch holds at least one entry, and a directory past the bound stops the loop, so
         // it reads at most one batch for each name it hands on and one to find the end.
         for _batch in 0..=bound.strict_add(3) {
@@ -255,7 +258,7 @@ impl Listing {
                 return Err(io::Error::last_os_error());
             };
             if length == 0 {
-                return Ok(Listed::Whole);
+                return Ok(listed);
             }
             if length > self.buffer.len() {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -267,14 +270,18 @@ impl Listing {
                 }
                 let (record_length, name) = entry_decode(&self.buffer[offset..length])?;
                 offset = offset.strict_add(record_length);
-                if name == "." || name == ".." {
+                if name == Some(".") || name == Some("..") {
                     continue;
                 }
                 if count == bound {
-                    return Ok(Listed::PastBound);
+                    listed.past_bound = true;
+                    return Ok(listed);
                 }
                 count = count.strict_add(1);
-                visit(name);
+                match name {
+                    Some(name) => visit(name),
+                    None => listed.not_text = listed.not_text.strict_add(1),
+                }
             }
         }
         Err(io::ErrorKind::InvalidData.into())
@@ -288,8 +295,9 @@ impl Default for Listing {
 }
 
 /// The length and name of the Darwin `dirent64` at the start of `bytes`: `d_ino` and
-/// `d_seekoff` of 8 bytes each, `d_reclen` and `d_namlen` of 2, `d_type` of 1, then the name.
-fn entry_decode(bytes: &[u8]) -> io::Result<(usize, &str)> {
+/// `d_seekoff` of 8 bytes each, `d_reclen` and `d_namlen` of 2, `d_type` of 1, then the name,
+/// `None` where the name is not UTF-8.
+pub(crate) fn entry_decode(bytes: &[u8]) -> io::Result<(usize, Option<&str>)> {
     const NAME_OFFSET: usize = 21;
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let header = bytes.get(..NAME_OFFSET).ok_or_else(invalid)?;
@@ -302,6 +310,6 @@ fn entry_decode(bytes: &[u8]) -> io::Result<(usize, &str)> {
     if name_end >= record_length {
         return Err(invalid());
     }
-    let name = std::str::from_utf8(&bytes[NAME_OFFSET..name_end]).map_err(|_| invalid())?;
+    let name = std::str::from_utf8(&bytes[NAME_OFFSET..name_end]).ok();
     Ok((record_length, name))
 }

@@ -357,3 +357,54 @@ fn day_places(path: &std::path::Path) -> Option<u64> {
             .places,
     )
 }
+
+#[test]
+fn a_foreign_name_in_the_oldest_day_directory_holds_back_no_later_day_s_retention() {
+    // Goal: a file the process did not write, such as Finder's, stops no retention, so the
+    // disk does not grow past the period (AC #3; docs/recording-format.md, Listing directories).
+    // Method: with a period of ten minutes, record two minutes on one day and two the next, put
+    // `.DS_Store` in the first day's directory, let the period pass, and pass three times.
+    let scratch = Scratch::new("foreign-retention");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    period_set(&path, 600);
+    seconds(&mut process, &mut mac, 0, 8, 20);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    std::fs::write(path.join("2026-12-01").join(".DS_Store"), b"").unwrap();
+    mac.wait(86_400);
+    seconds(&mut process, &mut mac, 8, 8, 20);
+    process.appender.close();
+    mac.wait(11 * 60);
+
+    for _pass in 0..3 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    assert_eq!(
+        files(&path),
+        vec![("2026-12-01".to_owned(), ".DS_Store".to_owned())]
+    );
+}
+
+#[test]
+fn a_start_leaves_alone_a_long_dot_name_and_finder_s_file_in_open() {
+    // Goal: a name in `open/` the process did not write neither stops a start nor is deleted
+    // (docs/recording-format.md, Listing directories).
+    // Method: put `.DS_Store` and a dot name longer than any the process writes in `open/`, and
+    // start.
+    let scratch = Scratch::new("foreign-open");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    drop(Process::start(&path, &mac, run(1), &mut no_steps).unwrap());
+    let long = format!(".{}", "a".repeat(120));
+    std::fs::write(path.join("open").join(".DS_Store"), b"").unwrap();
+    std::fs::write(path.join("open").join(&long), b"").unwrap();
+
+    let started = Process::start(&path, &mac, run(2), &mut no_steps);
+
+    let mut left = names(&path.join("open"));
+    left.sort();
+    assert!(started.is_ok());
+    assert_eq!(left, vec![".DS_Store".to_owned(), long]);
+}
