@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod disks;
 pub mod files;
 pub mod gpu_memory;
+pub mod helpers;
 mod identity_report;
 pub mod interfaces;
 pub mod ioreport;

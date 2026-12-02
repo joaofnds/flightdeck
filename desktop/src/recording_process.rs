@@ -37,17 +37,6 @@ const _: () = assert!(
         .is_multiple_of(WAIT_INTERVAL.as_millis())
 );
 
-/// The collector of this test build, which records into files with `--files`, with
-/// `recording_build` beside it: the root workspace's, in the target directory both workspaces
-/// share where `CARGO_TARGET_DIR` names one, and in its own otherwise.
-pub(super) fn collector_of_this_build() -> PathBuf {
-    let target = match option_env!("CARGO_TARGET_DIR") {
-        Some(directory) => PathBuf::from(directory),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target"),
-    };
-    target.join("debug/collector")
-}
-
 pub(super) struct Configuration {
     /// The collector of this build, which records into files with `--files`.
     pub binary: PathBuf,

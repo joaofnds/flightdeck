@@ -231,7 +231,7 @@ Computer access rejected the Flightdeck GPUI app after user authorization. These
 steps require an outside observation; no shell screenshot, accessibility automation
 or alternate input tool substitutes for that denied access.
 
-1. From the repository root, run `open 'desktop/target/Flightdeck.app'`.
+1. From the repository root, run `open 'target/Flightdeck.app'`.
    The default source is `~/Library/Application Support/Flightdeck/flightdeck.recording`.
    Check readable labels, all twelve destinations and populated charts at the normal
    and a narrower window size. Inspect CPU history, all Memory rows, pressure, fan

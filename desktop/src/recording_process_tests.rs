@@ -3,7 +3,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use super::{Configuration, RecordingProcess, collector_of_this_build};
+use super::{Configuration, RecordingProcess};
 
 #[test]
 fn a_started_recording_shows_no_notice_once_the_process_records() {
@@ -178,7 +178,7 @@ fn an_app_that_is_killed_leaves_no_recording_process() {
 /// pid once that records.
 fn killed_app_record(recording: PathBuf) -> ! {
     let mut session = RecordingProcess::new(Configuration {
-        binary: collector_of_this_build(),
+        binary: collector_built(),
         recording,
     });
     assert!(tick_until(
@@ -266,6 +266,16 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
 
 /// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
 /// `limit`.
+/// The collector `just desktop-test` built for these tests, with `recording_build` beside it, which
+/// it names in `FLIGHTDECK_TEST_COLLECTOR`, since a test of this workspace cannot name a program
+/// of the root workspace through Cargo.
+fn collector_built() -> PathBuf {
+    let Some(collector) = std::env::var_os("FLIGHTDECK_TEST_COLLECTOR") else {
+        panic!("run these tests with just desktop-test, which names the collector it built");
+    };
+    PathBuf::from(collector)
+}
+
 fn tick_until(
     session: &mut RecordingProcess,
     limit: Duration,
@@ -312,7 +322,7 @@ impl Scratch {
     /// The session's configuration on the recording in this directory.
     fn configuration(&self) -> Configuration {
         Configuration {
-            binary: collector_of_this_build(),
+            binary: collector_built(),
             recording: self.path.join("recording"),
         }
     }
@@ -364,7 +374,7 @@ mod full_disk {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Configuration, RecordingProcess, Scratch, collector_of_this_build, tick_until};
+    use super::{Configuration, RecordingProcess, Scratch, collector_built, tick_until};
 
     #[test]
     fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
@@ -373,7 +383,7 @@ mod full_disk {
         // Method: record on a small disk image, fill the disk, then free it, ticking the session.
         let disk = Disk::attached();
         let mut session = RecordingProcess::new(Configuration {
-            binary: collector_of_this_build(),
+            binary: collector_built(),
             recording: disk.mount.join("recording"),
         });
         assert!(tick_until(

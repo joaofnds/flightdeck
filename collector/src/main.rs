@@ -102,10 +102,8 @@ fn main() {
     };
     if options.recorder_authority.is_none() {
         use std::os::unix::process::CommandExt;
-        let error = match std::env::current_exe().and_then(|path| path.canonicalize()) {
-            Ok(path) => std::process::Command::new(path.with_file_name("recorder"))
-                .args(arguments)
-                .exec(),
+        let error = match collector::helpers::helper("recorder") {
+            Ok(recorder) => std::process::Command::new(recorder).args(arguments).exec(),
             Err(error) => error,
         };
         diagnostics::install(Role::Collector);

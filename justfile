@@ -26,7 +26,7 @@ sweep:
 
 # Build, package and open the desktop app.
 dev: bundle
-    open desktop/target/Flightdeck.app
+    open target/Flightdeck.app
 
 # The app's own check runs on this release build, since a debug build of the app made for the
 # check alone took CI's desktop job 86 seconds. The release profile keeps every assertion.
@@ -35,17 +35,17 @@ bundle: sweep
     cargo build --locked --release -p collector -p persister --bin collector --bin recorder --bin persister
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck
     target/release/persister --check
-    desktop/target/release/flightdeck --check
-    desktop/target/release/flightdeck --bundle
-    desktop/target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check
+    target/release/flightdeck --check
+    target/release/flightdeck --bundle
+    target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check
 
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
 # Package the app and check that the bundle carries the very executables the build made.
 bundle-check: bundle
     directory="$(mktemp -d)" && trap 'rm -rf "$directory"' EXIT && \
-    contents=desktop/target/Flightdeck.app/Contents && \
-    shasum -a 256 desktop/target/release/flightdeck target/release/collector \
+    contents=target/Flightdeck.app/Contents && \
+    shasum -a 256 target/release/flightdeck target/release/collector \
         target/release/recorder target/release/persister | cut -c 1-64 > "$directory/built" && \
     shasum -a 256 "$contents/MacOS/flightdeck" "$contents/Helpers/collector" \
         "$contents/Helpers/recorder" "$contents/Helpers/persister" | cut -c 1-64 > "$directory/packaged" && \
@@ -183,11 +183,14 @@ desktop-files files recording: sweep
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}} --recording {{recording}}
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
-# start the root workspace's files-mode collector, which needs recording_build beside it.
+# start the root workspace's files-mode collector, which needs recording_build beside it, and
+# take its path from FLIGHTDECK_TEST_COLLECTOR, since Cargo names only a package's own programs.
 desktop-test: sweep
     cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
-    cargo test --locked --manifest-path desktop/Cargo.toml
-    cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
+    FLIGHTDECK_TEST_COLLECTOR="${CARGO_TARGET_DIR:-$PWD/target}/debug/collector" \
+        cargo test --locked --manifest-path desktop/Cargo.toml
+    FLIGHTDECK_TEST_COLLECTOR="${CARGO_TARGET_DIR:-$PWD/target}/debug/collector" \
+        cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
 
 # It shows what a change to sealing costs, and fails only when the run does, never on a

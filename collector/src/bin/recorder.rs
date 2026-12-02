@@ -621,13 +621,12 @@ impl Worker {
             return Ok(());
         }
         self.started_ns = now;
-        let executable = std::env::current_exe()?.canonicalize()?;
         let name = match role {
             Role::Collector => "collector",
             Role::Persister => "persister",
             Role::Controller => unreachable!(),
         };
-        let mut command = Command::new(executable.with_file_name(name));
+        let mut command = Command::new(collector::helpers::helper(name)?);
         command
             .arg("--recording")
             .arg(&options.root)

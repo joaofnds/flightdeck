@@ -1,10 +1,11 @@
-# Both workspaces of this checkout, the one here and desktop/, keep their intermediate
-# artifacts in the target directory beside this file, whatever target directory a build
-# names. A dependency is then compiled once for this checkout rather than once per
-# workspace and per target directory. Final binaries still go to the target directory.
+# Both workspaces of this checkout, the one here and desktop/, build into the target directory
+# beside this file, whatever directory a build runs from. A dependency is then compiled once for
+# this checkout rather than once per workspace, and every program of one profile lies in one
+# directory, the app beside the helpers it starts (collector::helpers). CARGO_TARGET_DIR moves
+# them all together.
 #
 # Another checkout must not share it: Cargo finds a path crate's build fresh by the
 # modification times of its sources, so a copy at another commit whose files are older
 # would take this checkout's build of them without compiling its own.
 [build]
-build-dir = "target"
+target-dir = "target"

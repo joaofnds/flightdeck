@@ -27,7 +27,8 @@ passes for it. A launch on any page, Computer included, starts collection the sa
 A recording supplied with `--recording PATH` opens as Recorded and reads on navigation or Refresh, without idle polling. Add
 `--start-collector` to collect into that root and follow Live readings. When a
 collector of the same build already collects there, the app attaches to it rather than
-starting a second one, on whichever page it opens. The following commands run from `desktop/`:
+starting a second one, on whichever page it opens. Both workspaces build into the repository's
+`target`, so the following commands run from the repository root:
 
 ```sh
 target/release/flightdeck --start-collector
@@ -45,7 +46,7 @@ A build with the `automation` feature can be driven without the screen. With
 per line on that Unix socket with one JSON line. `flightdeck-control` sends them:
 
 ```sh
-cargo +1.98.0 build --locked --features automation
+cargo +1.98.0 build --locked --manifest-path desktop/Cargo.toml --features automation
 target/debug/flightdeck --start-collector --control /tmp/flightdeck.sock &
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock --command help
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
@@ -392,11 +393,11 @@ hardware action plans for the client's replay mode. Historical cross-framework
 measurements remain in [EVALUATION.md](EVALUATION.md); their Swift helper and paired
 runner are available only in Git history before the client retirement.
 
-Allocation experiments accept a frozen 900-point real recording selection. From
-`desktop/`, use fresh output filenames for each invocation:
+Allocation experiments accept a frozen 900-point real recording selection. From the
+repository root, use fresh output filenames for each invocation:
 
 ```sh
-cargo +1.98.0 build --release --locked --bin projection_bench
+cargo +1.98.0 build --release --locked --manifest-path desktop/Cargo.toml --bin projection_bench
 target/release/projection_bench --capture /path/to/session.recording --output target/selection.json
 target/release/projection_bench --input target/selection.json --route memory \
   --iterations 20 --output target/memory-bits.json
@@ -409,7 +410,7 @@ same input and byte-identical output transcripts. Paint counters cover productio
 line preparation, excluding path construction, GPU work and pixels.
 
 To measure a selected App's five chart projections, identify its exact second,
-same-second alternative and captured key bytes. From `desktop/`:
+same-second alternative and captured key bytes. From the repository root:
 
 ```sh
 target/release/projection_bench --capture-app /path/to/session.recording \

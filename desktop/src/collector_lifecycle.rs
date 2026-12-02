@@ -431,16 +431,6 @@ impl CollectorSession {
     }
 }
 
-pub(super) fn binary(executable: &Path) -> io::Result<PathBuf> {
-    let directory = executable.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    if directory.file_name() == Some(std::ffi::OsStr::new("MacOS")) {
-        let contents = directory.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        return Ok(contents.join("Helpers/recorder"));
-    }
-
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release/recorder"))
-}
-
 /// The command that starts the collector on `ring`. It sets the library's thread defaults
 /// whatever settings the app runs with, explicit ones included, since the app sizes its own for
 /// its chart reads, so that the persister the collector starts keeps one Polars thread and

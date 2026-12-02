@@ -2,6 +2,8 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use collector::helpers::{BUNDLE_HELPERS, helper_of};
+
 pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
     let arguments: Vec<_> = std::env::args().skip(1).take(3).collect();
@@ -22,17 +24,12 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .ok_or("Profile has no directory")?
         .join("Flightdeck.app");
-    let collector = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/release/collector");
-    let persister = collector
-        .parent()
-        .ok_or("Collector has no parent")?
-        .join("persister");
-
+    // The build puts the helpers of one profile beside the app, where the app finds them.
     let inputs = Inputs {
+        collector: helper_of(&executable, "collector")?,
+        persister: helper_of(&executable, "persister")?,
+        recorder: helper_of(&executable, "recorder")?,
         executable,
-        recorder: collector.with_file_name("recorder"),
-        collector,
-        persister,
         output,
     };
 
@@ -72,11 +69,12 @@ fn create_from(inputs: &Inputs) -> io::Result<()> {
     let contents = inputs.output.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
-    std::fs::create_dir_all(contents.join("Helpers"))?;
+    let helpers = contents.join(BUNDLE_HELPERS);
+    std::fs::create_dir_all(&helpers)?;
     create_from_executable(&inputs.executable, &contents.join("MacOS/flightdeck"))?;
-    create_from_executable(&inputs.collector, &contents.join("Helpers/collector"))?;
-    create_from_executable(&inputs.persister, &contents.join("Helpers/persister"))?;
-    create_from_executable(&inputs.recorder, &contents.join("Helpers/recorder"))?;
+    create_from_executable(&inputs.collector, &helpers.join("collector"))?;
+    create_from_executable(&inputs.persister, &helpers.join("persister"))?;
+    create_from_executable(&inputs.recorder, &helpers.join("recorder"))?;
     for (name, bytes) in RESOURCES {
         std::fs::write(contents.join(name), bytes)?;
     }
@@ -112,9 +110,10 @@ fn validate_bundle(executable: &Path) -> io::Result<()> {
         ));
     }
 
-    validate_executable(&contents.join("Helpers/collector"))?;
-    validate_executable(&contents.join("Helpers/persister"))?;
-    validate_executable(&contents.join("Helpers/recorder"))?;
+    // The helpers are checked where the packaged app looks for them.
+    validate_executable(&helper_of(executable, "collector")?)?;
+    validate_executable(&helper_of(executable, "persister")?)?;
+    validate_executable(&helper_of(executable, "recorder")?)?;
 
     for (name, expected) in RESOURCES {
         let path = contents.join(name);

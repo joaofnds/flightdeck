@@ -118,11 +118,11 @@ impl Drop for Sealing<'_> {
     }
 }
 
-/// The builder of hour and day files, `recording_build` beside the collector, for the recording
-/// at `path`, or the reason it cannot build, which the start reports, so a run never records
-/// with every build failing.
+/// The builder of hour and day files, the helper `recording_build`, for the recording at `path`,
+/// or the reason it cannot build, which the start reports, so a run never records with every
+/// build failing.
 fn run_builder(path: &Path) -> io::Result<ChildBuild> {
-    let program = std::env::current_exe()?.with_file_name("recording_build");
+    let program = collector::helpers::helper("recording_build")?;
     let executable = std::fs::metadata(&program)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
     if !executable {

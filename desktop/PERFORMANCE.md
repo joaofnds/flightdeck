@@ -90,14 +90,14 @@ revision, including the full schematic and the shared backend.
 ## Repeating an idle observation
 
 Build the app and the repository's `process_watch` as described in the README.
-From `desktop/`, run this while leaving the measured window exposed:
+From the repository root, run this while leaving the measured window exposed:
 
 ```sh
-mkdir -p measurements
-target/release/flightdeck --reference > measurements/app.log 2>&1 &
+mkdir -p desktop/measurements
+target/release/flightdeck --reference > desktop/measurements/app.log 2>&1 &
 measured_pid=$!
 sleep 20
-../target/release/process_watch --pid "$measured_pid" --seconds 15 > measurements/idle.jsonl
+target/release/process_watch --pid "$measured_pid" --seconds 15 > desktop/measurements/idle.jsonl
 kill -TERM "$measured_pid"
 ```
 

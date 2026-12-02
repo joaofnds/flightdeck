@@ -449,7 +449,7 @@ fn session(
     if let Some(files) = &options.source.files {
         return Ok(collection::Session::Files(Box::new(
             recording_process::RecordingProcess::new(recording_process::Configuration {
-                binary: recording_process::collector_of_this_build(),
+                binary: collector::helpers::helper("collector")?,
                 recording: files.clone(),
             }),
         )));
@@ -490,7 +490,7 @@ fn collector_configuration(
     };
     Ok(lifecycle::Configuration {
         root: root.to_owned(),
-        binary: lifecycle::binary(&std::env::current_exe()?)?,
+        binary: collector::helpers::helper("recorder")?,
         // A session on a recording of its own keeps its ring's lock file in the user's temporary
         // directory, which macOS clears, since only the app removes the file and a collector
         // that outlives the app leaves it behind.

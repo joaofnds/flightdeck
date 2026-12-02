@@ -169,7 +169,7 @@ jobs:
       - *checkout
       - *install-toolchain
       - *keep-only-the-pinned-toolchain
-      # Both workspaces compile into the root target, as .cargo/config.toml sets build-dir, and
+      # Both workspaces build into the root target, as .cargo/config.toml sets target-dir, and
       # the action deletes from a listed workspace's target every crate that workspace does not
       # name. The desktop workspace names every crate the root one takes from crates.io, so list
       # it alone.
@@ -187,7 +187,7 @@ jobs:
       # 90 days is the most the repository allows, and README promises it.
       - name: Archive the bundle for a release
         if: github.ref == 'refs/heads/main'
-        run: ditto -c -k --keepParent desktop/target/Flightdeck.app Flightdeck.zip
+        run: ditto -c -k --keepParent target/Flightdeck.app Flightdeck.zip
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

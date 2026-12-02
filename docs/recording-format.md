@@ -878,9 +878,11 @@ reads the recording `--recording` names, since it reads no files until their rea
 app refuses either path where it lies in the user's own Flightdeck folder, taken apart by its
 names alone so nothing there is opened, and such a window keeps out of the user's preferences, so
 a test build never touches the user's recording. It refuses `--files` beside a reference, a probe,
-a check or a smoke run, which would ignore it. The collector it starts is the root workspace's
-test build, in the target directory `CARGO_TARGET_DIR` names where it is set;
-`just desktop-files FILES RECORDING` builds both and runs the window.
+a check or a smoke run, which would ignore it. The app finds the collector as every program of
+Flightdeck finds the programs it starts (`collector::helpers`): in the bundle's `Contents/Helpers`
+for a packaged app, and beside its own executable otherwise, where a build of both workspaces
+puts every program of one profile. `just desktop-files FILES RECORDING` builds them in one
+profile and runs the window.
 
 - **What the process tells the app.** One line on its standard output at each change, each at
   most 512 bytes with its newline (`PIPE_BUF`), laid out on the stack and written at once, so it
