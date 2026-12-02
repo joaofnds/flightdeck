@@ -179,7 +179,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - *install-just
-      - run: just check-desktop
+      # The bundle a release ships is this job's, so it alone carries the release identity.
+      - run: just check-desktop release
       - *refuse-ring-locks
       # A release ships the bundle this job built and checked for its commit on main, so no
       # release builds a commit again. An artifact drops the executables' permissions, which

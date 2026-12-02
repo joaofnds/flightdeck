@@ -22,27 +22,31 @@ sweep:
     [ -n "${CI:-}" ] || cargo run --locked --quiet -p sweep --target-dir target/sweep \
         --config 'build.build-dir="target/sweep"' -- --target target
 
-# Opening brings a running Flightdeck forward instead of the new build, so quit it first.
-
+# The build carries an identity of its own, so it opens beside an installed Flightdeck, but it
+# records the user's own recording as that app does, so quit that first.
 # Build, package and open the desktop app.
 dev: bundle
     open target/Flightdeck.app
 
 # The app's own check runs on this release build, since a debug build of the app made for the
 # check alone took CI's desktop job 86 seconds. The release profile keeps every assertion.
+# Only the bundle CI builds on main, which a release ships, carries the release identity, so a
+# bundle built here is never taken for the installed app: identity is release or build.
 # Build the app with its collector and persister helpers, check it, and package them as one bundle.
-bundle: sweep
+bundle identity="build": sweep
+    [ "{{ identity }}" = release ] || [ "{{ identity }}" = build ] || \
+        { echo "identity is release or build, not {{ identity }}" >&2; exit 1; }
     cargo build --locked --release -p collector -p persister --bin collector --bin recorder --bin persister
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck
     target/release/persister --check
     target/release/flightdeck --check
-    target/release/flightdeck --bundle
-    target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check
+    target/release/flightdeck --bundle {{ if identity == "release" { "--release" } else { "" } }}
+    target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
 
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
 # Package the app and check that the bundle carries the very executables the build made.
-bundle-check: bundle
+bundle-check identity="build": (bundle identity)
     directory="$(mktemp -d)" && trap 'rm -rf "$directory"' EXIT && \
     contents=target/Flightdeck.app/Contents && \
     shasum -a 256 target/release/flightdeck target/release/collector \
@@ -96,7 +100,7 @@ check-root: fmt clippy test
 # The bundle-check comes last, after every other cargo run, so the bundle CI hands to a
 # release is the one whose executables it compared with the build's.
 # Check the desktop workspace and the bundle as CI's desktop job does.
-check-desktop: desktop-lint desktop-test seal-bench bundle-check
+check-desktop identity="build": desktop-lint desktop-test seal-bench (bundle-check identity)
 
 # check and check-desktop both name it, so the desktop workspace's formatting and lint recipes
 # are listed once.

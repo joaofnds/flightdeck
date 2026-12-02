@@ -6,17 +6,27 @@ use collector::helpers::{bundle_contents, helper_of};
 
 pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     let executable = std::env::current_exe()?;
-    let arguments: Vec<_> = std::env::args().skip(1).take(3).collect();
+    let arguments: Vec<_> = std::env::args().skip(1).take(4).collect();
+    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
 
-    if arguments == ["--bundle", "--check"] {
-        validate_bundle(&executable)?;
-        println!("Validated packaged Flightdeck and its helpers");
-        return Ok(());
+    match arguments.as_slice() {
+        ["--bundle", "--check"] => {
+            validate_bundle(&executable, None)?;
+            println!("Validated packaged Flightdeck and its helpers");
+            return Ok(());
+        }
+        ["--bundle", "--check", "--release"] => {
+            validate_bundle(&executable, Some(Identity::Release))?;
+            println!("Validated packaged Flightdeck, its helpers and its release identity");
+            return Ok(());
+        }
+        _ => {}
     }
-
-    if arguments != ["--bundle"] {
-        return Err("Use --bundle or --bundle --check".into());
-    }
+    let identity = match arguments.as_slice() {
+        ["--bundle"] => Identity::Build,
+        ["--bundle", "--release"] => create_release()?,
+        _ => return Err("Use --bundle [--release] or --bundle --check [--release]".into()),
+    };
 
     let output = executable
         .parent()
@@ -24,7 +34,11 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .ok_or("Profile has no directory")?
         .join("Flightdeck.app");
-    let inputs = Inputs { executable, output };
+    let inputs = Inputs {
+        executable,
+        output,
+        identity,
+    };
 
     create_from(&inputs)?;
     println!("{}", inputs.output.display());
@@ -32,18 +46,74 @@ pub fn create() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The release identity, which only a release build carries, so no test build is ever taken for
+/// the app users install.
+fn create_release() -> Result<Identity, &'static str> {
+    if cfg!(debug_assertions) {
+        return Err("A test build packages no bundle under the release identity");
+    }
+    Ok(Identity::Release)
+}
+
+/// Who a bundle is to macOS: Launch Services routes an open to a running app of the same
+/// identifier, defaults keep a domain per identifier, and the app's launch agent takes it as its
+/// label. Only the bundle a release ships carries the release identity, so a bundle a contributor
+/// builds never shadows the installed app nor takes over its agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Identity {
+    /// The app users install, whose Info.plist is the repository's as it is.
+    Release,
+    /// Every other bundle, whose Info.plist names `BUILD_IDENTIFIER` in place of the release's.
+    Build,
+}
+
+/// The identifier `desktop/Info.plist` gives, which is the release's.
+pub const RELEASE_IDENTIFIER: &str = "dev.flightdeck.desktop";
+pub const BUILD_IDENTIFIER: &str = "dev.flightdeck.desktop.build";
+const INFO_PLIST: &[u8] = include_bytes!("../Info.plist");
+
+impl Identity {
+    fn identifier(self) -> &'static str {
+        match self {
+            Self::Release => RELEASE_IDENTIFIER,
+            Self::Build => BUILD_IDENTIFIER,
+        }
+    }
+
+    /// The Info.plist a bundle of this identity carries.
+    fn info_plist(self) -> Vec<u8> {
+        let entry = |identifier: &str| {
+            format!("<key>CFBundleIdentifier</key><string>{identifier}</string>")
+        };
+        let Ok(text) = std::str::from_utf8(INFO_PLIST) else {
+            unreachable!("desktop/Info.plist is UTF-8 text");
+        };
+        let release = entry(RELEASE_IDENTIFIER);
+        assert_eq!(text.matches(&release).count(), 1);
+        text.replacen(&release, &entry(self.identifier()), 1)
+            .into_bytes()
+    }
+
+    /// The identity whose Info.plist `bytes` are, if any.
+    fn of_info_plist(bytes: &[u8]) -> Option<Self> {
+        [Self::Release, Self::Build]
+            .into_iter()
+            .find(|identity| identity.info_plist() == bytes)
+    }
+}
+
 /// The app's executable, beside which the build put the helpers of its profile, and the bundle
 /// to make of them.
 struct Inputs {
     executable: PathBuf,
     output: PathBuf,
+    identity: Identity,
 }
 
 /// The programs the packaged app starts, which the bundle carries in `Contents/Helpers`.
 const HELPERS: [&str; 3] = ["collector", "persister", "recorder"];
 
-const RESOURCES: [(&str, &[u8]); 3] = [
-    ("Info.plist", include_bytes!("../Info.plist")),
+const RESOURCES: [(&str, &[u8]); 2] = [
     (
         "Resources/schematic_chassis.png",
         include_bytes!("../resources/schematic_chassis.png"),
@@ -71,10 +141,11 @@ fn create_from(inputs: &Inputs) -> io::Result<()> {
         std::fs::create_dir_all(helper.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         create_from_executable(&helper_of(&inputs.executable, name)?, &helper)?;
     }
+    std::fs::write(contents.join("Info.plist"), inputs.identity.info_plist())?;
     for (name, bytes) in RESOURCES {
         std::fs::write(contents.join(name), bytes)?;
     }
-    validate_bundle(&packaged)
+    validate_bundle(&packaged, Some(inputs.identity)).map(|_identity| ())
 }
 
 /// Copies an executable beside its place and renames it over the old one. macOS kills a
@@ -87,7 +158,9 @@ fn create_from_executable(source: &Path, target: &Path) -> io::Result<()> {
     std::fs::rename(&staged, target)
 }
 
-fn validate_bundle(executable: &Path) -> io::Result<()> {
+/// Checks the bundle `executable` runs from, of the identity `required` names where it names
+/// one, and gives its identity.
+fn validate_bundle(executable: &Path, required: Option<Identity>) -> io::Result<Identity> {
     validate_name(executable)?;
     validate_executable(executable)?;
     let Some(contents) = bundle_contents(executable) else {
@@ -100,6 +173,23 @@ fn validate_bundle(executable: &Path) -> io::Result<()> {
     // The helpers are checked where the packaged app looks for them.
     for name in HELPERS {
         validate_executable(&helper_of(executable, name)?)?;
+    }
+
+    let info = contents.join("Info.plist");
+    let Some(identity) = Identity::of_info_plist(&std::fs::read(&info)?) else {
+        return Err(resource_error(&info));
+    };
+    if let Some(required) = required
+        && required != identity
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "The bundle is {}, not {}",
+                identity.identifier(),
+                required.identifier()
+            ),
+        ));
     }
 
     for (name, expected) in RESOURCES {
@@ -115,7 +205,7 @@ fn validate_bundle(executable: &Path) -> io::Result<()> {
         }
     }
 
-    Ok(())
+    Ok(identity)
 }
 
 fn validate_name(path: &Path) -> io::Result<()> {

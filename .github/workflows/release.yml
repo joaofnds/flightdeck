@@ -102,7 +102,7 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME names another version than the bundle's $version."
             exit 1
           fi
-          "$directory/Flightdeck.app/Contents/MacOS/flightdeck" --bundle --check
+          "$directory/Flightdeck.app/Contents/MacOS/flightdeck" --bundle --check --release
           archive="Flightdeck_${version}_aarch64.zip"
           mv Flightdeck.zip "$archive"
           echo "version=$version" >> "$GITHUB_OUTPUT"

@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{Inputs, create_from, validate_bundle};
+use super::{BUILD_IDENTIFIER, INFO_PLIST, Identity, Inputs, create_from, validate_bundle};
 
 struct Fixture {
     root: PathBuf,
@@ -20,6 +20,7 @@ impl Fixture {
         let inputs = Inputs {
             executable: root.join("flightdeck"),
             output: root.join("Flightdeck.app"),
+            identity: Identity::Build,
         };
         write_executable(&inputs.executable, b"app");
         write_executable(&root.join("collector"), b"collector");
@@ -48,7 +49,7 @@ fn complete_bundle_keeps_the_built_executables_and_resources() {
 
     create_from(&fixture.inputs).unwrap();
     let contents = fixture.inputs.output.join("Contents");
-    validate_bundle(&contents.join("MacOS/flightdeck")).unwrap();
+    validate_bundle(&contents.join("MacOS/flightdeck"), None).unwrap();
 
     assert_eq!(
         std::fs::read(contents.join("MacOS/flightdeck")).unwrap(),
@@ -77,7 +78,7 @@ fn packaged_check_rejects_a_corrupted_resource() {
     let contents = fixture.inputs.output.join("Contents");
     std::fs::write(contents.join("Resources/schematic_rotor.png"), b"corrupt").unwrap();
 
-    let result = validate_bundle(&contents.join("MacOS/flightdeck"));
+    let result = validate_bundle(&contents.join("MacOS/flightdeck"), None);
 
     assert!(result.is_err());
 }
@@ -134,7 +135,7 @@ fn bundle_launch_starts_with_every_thread_default() {
     // Goal: a launch from Finder or the Dock needs no startup re-exec, which would leave
     // macOS attributing the menu bar item to the replaced program and never showing it.
     // Method: read the packaged environment and look up each default persistence fills in.
-    let plist = std::str::from_utf8(super::RESOURCES[0].1).unwrap();
+    let plist = std::str::from_utf8(INFO_PLIST).unwrap();
     let start = plist.find("<key>LSEnvironment</key><dict>").unwrap();
     let length = plist[start..].find("</dict>").unwrap();
     let environment = &plist[start..start + length];
@@ -171,4 +172,56 @@ fn rebuilt_bundle_replaces_each_executable_with_a_new_file() {
         std::fs::read(contents.join("MacOS/flightdeck")).unwrap(),
         b"rebuilt app"
     );
+}
+
+#[test]
+fn a_bundle_other_than_the_release_s_carries_an_identifier_of_its_own() {
+    // Goal: a bundle a contributor builds is never taken for the installed app, by Launch
+    // Services, by defaults or by the app's launch agent.
+    // Method: package a build bundle and read its identifier with plutil.
+    let fixture = Fixture::new();
+
+    create_from(&fixture.inputs).unwrap();
+
+    let info = fixture.inputs.output.join("Contents/Info.plist");
+    assert_eq!(identifier_of(&info), BUILD_IDENTIFIER);
+}
+
+#[test]
+fn the_release_bundle_carries_the_repository_s_info_plist_as_it_is() {
+    // Goal: the release ships exactly the Info.plist the repository holds.
+    // Method: package a release bundle and compare its Info.plist's bytes.
+    let mut fixture = Fixture::new();
+    fixture.inputs.identity = Identity::Release;
+
+    create_from(&fixture.inputs).unwrap();
+
+    let info = fixture.inputs.output.join("Contents/Info.plist");
+    assert_eq!(std::fs::read(info).unwrap(), INFO_PLIST);
+}
+
+#[test]
+fn the_release_check_refuses_a_bundle_of_another_identity() {
+    // Goal: no bundle but the release's passes the check a release runs.
+    // Method: package a build bundle and check it for the release identity.
+    let fixture = Fixture::new();
+    create_from(&fixture.inputs).unwrap();
+    let executable = fixture.inputs.output.join("Contents/MacOS/flightdeck");
+
+    let result = validate_bundle(&executable, Some(Identity::Release));
+
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "The bundle is dev.flightdeck.desktop.build, not dev.flightdeck.desktop"
+    );
+}
+
+fn identifier_of(info: &std::path::Path) -> String {
+    let output = std::process::Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+        .arg(info)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }

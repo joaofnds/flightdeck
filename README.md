@@ -113,6 +113,10 @@ just dev
 ```
 
 `just bundle` builds and packages without opening, and `just --list` shows each recipe.
+A bundle built here carries the identifier `dev.flightdeck.desktop.build`, so macOS never takes
+it for the installed app, which carries `dev.flightdeck.desktop`. Only the bundle check builds on
+`main`, which a release ships, carries the release identifier, and the release refuses any other.
+The build still records the user's own recording, so quit the installed app before opening it.
 Mise acts only for a contributor who trusts the file, and without it the recipes in
 `justfile` run as they are under Rust 1.98.0.
 
