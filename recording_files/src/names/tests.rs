@@ -329,34 +329,58 @@ mod written {
         );
     }
 
-    #[test]
-    fn a_date_name_gives_back_the_day_it_was_written_from() {
-        // Goal: a day directory's name places its files on the day the process meant.
-        // Method: write the name of the epoch, a leap day and the last day of 9999, and parse.
-        for date in ["1970-01-01", "2024-02-29", "2026-12-01", "9999-12-31"] {
-            let day = day_of_date(date).unwrap();
+    macro_rules! date_cases {
+        ($($name:ident: $date:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: a day directory's name places its files on the day the process
+                    // meant.
+                    // Method: parse the date, and write the name of the day it gives.
+                    let day = day_of_date($date).unwrap();
 
-            assert_eq!(date_name(day).as_str(), date);
-        }
+                    assert_eq!(date_name(day).as_str(), $date);
+                }
+            )*
+        };
     }
 
-    #[test]
-    fn temporary_names_start_with_a_dot_and_parse_as_no_file() {
-        // Goal: no reader takes a build or seal under way for a file of the recording.
-        // Method: write each temporary name and parse it in `open/` and in a day's directory.
-        let day = day_of_date("2026-12-01").unwrap();
-        let names = [
-            minute_temp_name(day * 1_440, run_bytes(), 1, 5),
-            hour_temp_name(day * 24, 5),
-            day_temp_name(day, 5),
-        ];
+    date_cases! {
+        the_epoch_s_date_gives_back_its_day: "1970-01-01";
+        a_leap_day_gives_back_its_day: "2024-02-29";
+        a_day_of_this_year_gives_back_its_day: "2026-12-01";
+        the_last_day_of_9999_gives_back_its_day: "9999-12-31";
+    }
 
-        for name in names {
-            assert!(name.as_str().starts_with('.'));
-            assert_eq!(name.as_str().rsplit('.').next(), Some("tmp"));
-            assert!(name_parse("open", name.as_str()).is_err());
-            assert!(name_parse("2026-12-01", name.as_str()).is_err());
-        }
+    macro_rules! temporary_cases {
+        ($($name:ident: $temporary:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    // Goal: no reader takes a build or seal under way for a file of the
+                    // recording.
+                    // Method: write the temporary name and parse it in `open/` and in a day's
+                    // directory.
+                    let day = day_of_date("2026-12-01").unwrap();
+                    let name = $temporary(day);
+
+                    let in_open = name_parse("open", name.as_str());
+                    let in_day = name_parse("2026-12-01", name.as_str());
+
+                    assert!(name.as_str().starts_with('.'));
+                    assert_eq!(name.as_str().rsplit('.').next(), Some("tmp"));
+                    assert!(in_open.is_err());
+                    assert!(in_day.is_err());
+                }
+            )*
+        };
+    }
+
+    temporary_cases! {
+        a_seal_s_temporary_name_parses_as_no_file:
+            |day| minute_temp_name(day * 1_440, run_bytes(), 1, 5);
+        an_hour_build_s_temporary_name_parses_as_no_file: |day| hour_temp_name(day * 24, 5);
+        a_day_build_s_temporary_name_parses_as_no_file: |day| day_temp_name(day, 5);
     }
 
     macro_rules! written_back_cases {

@@ -42,7 +42,6 @@ mod tests {
             .header()
             .places;
         assert_eq!(places, (1 << 58) | (1 << 59));
-        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -67,7 +66,6 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(open.len(), 1, "{open:?}");
-        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -93,7 +91,6 @@ mod tests {
             }]
         ));
         assert!(took < Duration::from_secs(10), "{took:?}");
-        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -137,7 +134,6 @@ mod tests {
             _ => None,
         });
         assert_eq!(left_out, Some(2), "{notices:?}");
-        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     fn tool(_: u32) -> Program<'static> {
@@ -236,11 +232,33 @@ mod tests {
         });
     }
 
-    /// A new directory under the temporary directory, named for this test.
-    fn scratch(label: &str) -> PathBuf {
+    /// A new directory under the temporary directory, named for this test, removed when
+    /// dropped, whether the test passed or not.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A directory a failed test left half written is still removed; a failure to remove
+            // it while that test unwinds is not asserted, so its own failure shows.
+            let removed = std::fs::remove_dir_all(&self.0);
+            if !std::thread::panicking() {
+                removed.unwrap();
+            }
+        }
+    }
+
+    fn scratch(label: &str) -> Scratch {
         let path =
             std::env::temp_dir().join(format!("recording-files-{label}-{}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
-        path
+        Scratch(path)
     }
 }

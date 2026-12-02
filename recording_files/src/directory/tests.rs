@@ -45,6 +45,7 @@ fn name(text: &str) -> Name {
 fn a_file_it_creates_has_mode_600_and_a_directory_mode_700() {
     // Goal: no other user reads the recording (docs/recording-format.md, Modes).
     // Method: make a directory and a file in a scratch directory under a permissive umask.
+    umask_permissive();
     let scratch = Scratch::new("modes");
     let root = Directory::open(&scratch.0).unwrap();
 
@@ -164,4 +165,15 @@ fn an_entry_whose_name_is_not_text_is_skipped_with_its_length() {
 
     assert_eq!(skipped, (not_text.len(), None));
     assert_eq!(kept, (text.len(), Some("13-04Z.open")));
+}
+
+/// Sets the process's umask to 022, so a file the code made with the default mode, 644, rather
+/// than its own 600, shows in a test's modes whatever umask the test runs under. Every test
+/// that sets it sets the same.
+pub(crate) fn umask_permissive() {
+    unsafe extern "C" {
+        fn umask(mask: u16) -> u16;
+    }
+    // SAFETY: `umask` sets the process's mask and gives back the old one.
+    unsafe { umask(0o022) };
 }

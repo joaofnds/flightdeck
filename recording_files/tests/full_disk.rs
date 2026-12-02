@@ -170,6 +170,14 @@ mod tests {
                     .args(["detach", "-quiet", "-force"])
                     .arg(&self.mount)
                     .status();
+                // A detach that fails while a failed test unwinds is reported, not asserted, so
+                // the test's own failure is the one that shows.
+                if std::thread::panicking() {
+                    if !detached.is_ok_and(|status| status.success()) {
+                        eprintln!("the disk image at {} stayed attached", self.mount.display());
+                    }
+                    return;
+                }
                 assert!(detached.is_ok_and(|status| status.success()));
             }
             std::fs::remove_dir_all(&self.scratch).unwrap();
