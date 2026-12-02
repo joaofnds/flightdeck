@@ -92,6 +92,35 @@ fn a_ten_second_report_becomes_one_tick_report() {
 }
 
 #[test]
+fn a_report_of_every_source_the_collector_reports_keeps_its_unattributed_remainder() {
+    // Goal: the Performance page shows every source the collector reports and the CPU no
+    // source took, however many sources the collector has.
+    // Method: read a report naming each of the ring collector's sources and the remainder, as
+    // its report writes them.
+    let mut reports = SelfReports::default();
+    let named: Vec<String> = collector::cost::Source::OF_RING
+        .iter()
+        .map(|source| format!("{} 0.01", source.name()))
+        .collect();
+    let sources = format!(
+        "  ms of CPU a second: {}, unattributed 0.40",
+        named.join(", ")
+    );
+
+    read(&mut reports, &[HEADER, &sources, COVERAGE], 1_000);
+
+    let tick = &reports.ticks[0];
+    assert_eq!(
+        tick.sources.len(),
+        collector::cost::Source::OF_RING.len() + 1
+    );
+    assert_eq!(
+        tick.sources.last(),
+        Some(&("unattributed".to_owned(), 0.40))
+    );
+}
+
+#[test]
 fn the_minute_summary_of_ticks_adds_no_ten_second_report() {
     // Goal: the minute's own tick summary is not mistaken for a ten-second report.
     // Method: read a ten-second report, then the minute's summary in the same three lines.

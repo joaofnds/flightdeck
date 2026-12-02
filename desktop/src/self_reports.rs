@@ -8,8 +8,9 @@ use std::collections::VecDeque;
 pub const TICK_REPORTS_MAX: usize = 90;
 pub const MINUTE_REPORTS_MAX: usize = 15;
 pub const SEALS_MAX: usize = 16;
-/// The collector's cost sources and its unattributed remainder.
-pub const SOURCES_MAX: usize = 16;
+/// The collector's cost sources and its unattributed remainder, which no report of the collector
+/// passes, since each names at most every source it has.
+pub const SOURCES_MAX: usize = collector::cost::Source::ALL.len() + 1;
 /// The seconds between two ten-second reports, ten ticks of one second.
 pub const TICK_REPORT_SECONDS: u64 = 10;
 /// The seconds between two minute reports.
