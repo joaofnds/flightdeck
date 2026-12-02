@@ -177,8 +177,10 @@ desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features automation \
         -- --deny warnings
 
-# Test the desktop workspace, then check its text backend.
+# Test the desktop workspace, then check its text backend. The tests of the recording process
+# start the root workspace's files-mode collector, which needs recording_build beside it.
 desktop-test: sweep
+    cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
     cargo test --locked --manifest-path desktop/Cargo.toml
     cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check

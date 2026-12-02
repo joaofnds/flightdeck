@@ -55,6 +55,10 @@ pub struct Source {
     pub recording: Option<std::path::PathBuf>,
     pub probe: ProbeMode,
     pub start_collector: bool,
+    /// In a test build, the recording the recording process records files into, which the app
+    /// starts in place of the collector of the ring.
+    #[cfg(debug_assertions)]
+    pub files: Option<std::path::PathBuf>,
     #[cfg(feature = "automation")]
     attach_live: bool,
 }
@@ -113,6 +117,8 @@ impl Options {
         options.validate_seconds()?;
         #[cfg(feature = "automation")]
         options.source.validate_attach()?;
+        #[cfg(debug_assertions)]
+        options.source.validate_files()?;
         Ok(options)
     }
 
@@ -273,6 +279,21 @@ impl Source {
         Ok(())
     }
 
+    /// The window of a recording process on files reads the recording `--recording` names, since
+    /// it does not read the files yet, so no such window opens over the user's own recording.
+    #[cfg(debug_assertions)]
+    fn validate_files(&self) -> Result<(), &'static str> {
+        if self.files.is_some() {
+            if self.recording.is_none() {
+                return Err("--files requires --recording");
+            }
+            if self.start_collector {
+                return Err("--files starts the recording process in place of the collector");
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the named recording uses only saved readings.
     pub(crate) fn read_only(&self) -> bool {
         if self.recording.is_none() {
@@ -306,6 +327,19 @@ impl Source {
                     arguments
                         .get(position)
                         .ok_or("--recording needs a path")?
+                        .into(),
+                );
+                position += 1;
+            }
+            #[cfg(debug_assertions)]
+            "--files" => {
+                if self.files.is_some() {
+                    return Err("--files is given once".into());
+                }
+                self.files = Some(
+                    arguments
+                        .get(position)
+                        .ok_or("--files needs a path")?
                         .into(),
                 );
                 position += 1;
@@ -418,7 +452,8 @@ fn parse_argument_help() -> ! {
          [--reference [--scrub]\n\
          [--hardware] [--smoke] [--minutes 15|60] [--seconds 1..300]\n\
          [--replay ACTIONS.json]] [--check]\n\
-         [--control SOCKET] (automation builds: hidden window, socket commands)"
+         [--control SOCKET] (automation builds: hidden window, socket commands)\n\
+         [--files PATH --recording PATH] (test builds: the recording process on files)"
     );
     println!("--live-soak [--recording PATH] [--seconds 5..1800; default 900]");
     std::process::exit(0);
@@ -427,6 +462,48 @@ fn parse_argument_help() -> ! {
 #[cfg(test)]
 mod tests {
     use super::{Options, ProbeMode};
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_test_build_records_files_where_files_names_them() {
+        // Goal: a test build starts the recording process on the files `--files` names.
+        // Method: parse a launch with `--files` and the recording its window reads.
+        let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
+
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        assert_eq!(
+            options.source.files,
+            Some(std::path::PathBuf::from("/scratch/files"))
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn files_without_a_recording_for_the_window_are_refused() {
+        // Goal: a window over recording files never opens on the user's own recording.
+        // Method: parse a launch with `--files` and no `--recording`.
+        let arguments = ["--files", "/scratch/files"];
+
+        let parsed = Options::parse_arguments(&arguments.map(str::to_owned));
+
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some("--files requires --recording".to_owned())
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn files_with_the_collector_of_the_ring_are_refused() {
+        // Goal: a launch starts one recording, never the ring's collector beside the files'.
+        // Method: parse a launch with `--files` and `--start-collector`.
+        let arguments = ["--files", "/a", "--recording", "/b", "--start-collector"];
+
+        let parsed = Options::parse_arguments(&arguments.map(str::to_owned));
+
+        assert!(parsed.is_err());
+    }
 
     #[cfg(feature = "automation")]
     #[test]

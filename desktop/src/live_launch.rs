@@ -24,6 +24,9 @@ mod lifecycle;
 mod preferences;
 #[path = "collector_lifecycle_readiness.rs"]
 mod readiness;
+#[cfg(debug_assertions)]
+#[path = "recording_process.rs"]
+mod recording_process;
 
 pub use collection::{collector_status, retry_collector};
 
@@ -94,7 +97,7 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let control = control(options)?;
     let root = recording(options)?;
     delete_older_recording(&root, options);
-    let collector = lifecycle::CollectorSession::new(run_configuration(&root, options)?);
+    let collector = session(&root, options)?;
     // A recording opened read-only has no ring to follow, so the store does not hold it yet.
     let mode = if options.source.read_only() {
         crate::live_source_mode::SourceMode::Recorded
@@ -429,6 +432,30 @@ fn own_default_recording(options: &Options) -> bool {
 fn application_support() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
     Ok(PathBuf::from(home).join("Library/Application Support/Flightdeck"))
+}
+
+/// What records for the window `run` opens: in a test build given `--files`, the recording
+/// process on those files, and otherwise the collector of the ring.
+fn session(
+    root: &std::path::Path,
+    options: &Options,
+) -> Result<collection::Session, Box<dyn std::error::Error>> {
+    #[cfg(debug_assertions)]
+    if let Some(files) = &options.source.files {
+        return Ok(collection::Session::Files(Box::new(
+            recording_process::RecordingProcess::new(recording_process::Configuration {
+                binary: files_binary(),
+                recording: files.clone(),
+            }),
+        )));
+    }
+    Ok(lifecycle::CollectorSession::new(run_configuration(root, options)?).into())
+}
+
+/// The collector of the root workspace's test build, the only build with `--files`.
+#[cfg(debug_assertions)]
+fn files_binary() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/collector")
 }
 
 /// The collector configuration of the window `run` opens.

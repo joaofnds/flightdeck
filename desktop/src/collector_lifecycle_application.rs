@@ -16,7 +16,7 @@ mod tests;
 pub(super) const QUICK_POLL_INTERVAL: Duration = Duration::from_millis(8);
 
 struct Collection {
-    session: CollectorSession,
+    session: Session,
     timer: Option<Timer>,
     /// Runs only while the worker owes an answer, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
@@ -33,9 +33,65 @@ struct Collection {
 
 impl Global for Collection {}
 
-pub(super) fn install(session: CollectorSession, cx: &mut App) {
+/// What records for the window: the collector of the ring, or in a test build the recording
+/// process on its files.
+pub(super) enum Session {
+    Ring(CollectorSession),
+    #[cfg(debug_assertions)]
+    Files(Box<super::recording_process::RecordingProcess>),
+}
+
+impl From<CollectorSession> for Session {
+    fn from(session: CollectorSession) -> Self {
+        Self::Ring(session)
+    }
+}
+
+impl Session {
+    fn tick(&mut self) {
+        match self {
+            Self::Ring(session) => session.tick(),
+            #[cfg(debug_assertions)]
+            Self::Files(session) => session.tick(),
+        }
+    }
+
+    fn status(&self) -> Option<(String, bool)> {
+        match self {
+            Self::Ring(session) => session.status(),
+            #[cfg(debug_assertions)]
+            Self::Files(session) => session.status(),
+        }
+    }
+
+    fn retry(&mut self) {
+        match self {
+            Self::Ring(session) => session.retry(),
+            #[cfg(debug_assertions)]
+            Self::Files(session) => session.retry(),
+        }
+    }
+
+    fn quit(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Ring(session) => session.quit(),
+            #[cfg(debug_assertions)]
+            Self::Files(session) => session.quit(),
+        }
+    }
+
+    fn reports(&self) -> &crate::self_reports::SelfReports {
+        match self {
+            Self::Ring(session) => session.reports(),
+            #[cfg(debug_assertions)]
+            Self::Files(session) => session.reports(),
+        }
+    }
+}
+
+pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
     cx.set_global(Collection {
-        session,
+        session: session.into(),
         timer: None,
         quick_timer: None,
         wake: None,
@@ -180,7 +236,11 @@ pub fn collector_status(cx: &App) -> Option<(String, bool)> {
 /// Stops the owned collector and reaps it, which quitting leaves to the collector itself.
 #[cfg(test)]
 pub(super) fn stop_and_wait(cx: &mut App) -> Result<(), String> {
-    cx.global_mut::<Collection>().session.stop_and_wait()
+    match &mut cx.global_mut::<Collection>().session {
+        Session::Ring(session) => session.stop_and_wait(),
+        #[cfg(debug_assertions)]
+        Session::Files(session) => session.quit().map_err(|error| error.to_string()),
+    }
 }
 
 pub fn retry_collector(cx: &mut App) {
