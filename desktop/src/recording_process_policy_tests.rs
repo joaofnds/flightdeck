@@ -139,6 +139,45 @@ fn a_process_that_wrote_no_reason_stops_with_how_it_exited() {
 }
 
 #[test]
+fn a_process_that_paused_and_then_stopped_with_a_reason_shows_that_reason() {
+    // Goal: the reason shown is the one the process gave for stopping, not for its pause.
+    // Method: let three runs each pause, write a reason to stop, and exit quickly.
+    let mut policy = running_since(Duration::ZERO);
+    let mut now = Duration::ZERO;
+    for exit in 0..3 {
+        if exit > 0 {
+            now = started_when_due(&mut policy, now);
+        }
+        policy.told("paused: the disk is full");
+        policy.told("stopped: the seal thread ended");
+        now += 5 * SECOND;
+        policy.exited(now, "exit status: 1");
+    }
+
+    let status = policy.status();
+
+    assert_eq!(
+        status,
+        Some(("Recording stopped: the seal thread ended".to_owned(), true))
+    );
+}
+
+#[test]
+fn a_reason_past_its_bound_is_cut_at_a_character() {
+    // Goal: no line of the process grows what the app keeps past its bound, and a cut never
+    // splits a character.
+    // Method: let three runs exit quickly with a reason of 600 two-byte characters.
+    let policy = quick_exits(3, &format!("stopped: {}", "é".repeat(600)));
+
+    let status = policy.status();
+
+    assert_eq!(
+        status,
+        Some((format!("Recording stopped: {}", "é".repeat(256)), true))
+    );
+}
+
+#[test]
 fn retry_starts_a_stopped_recording_at_once_with_the_count_cleared() {
     // Goal: the user can start a stopped recording again, and it gets three tries again.
     // Method: stop a recording by three quick exits, retry, and let two more runs exit quickly.

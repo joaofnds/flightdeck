@@ -46,22 +46,22 @@ enum State {
         wait: Duration,
         reason: Option<String>,
     },
-    /// A process runs since `started`, and wrote `told` last, with the reason it gave last where
-    /// it wrote one.
+    /// A process runs since `started`, and wrote `told` last, and `stopping`, the reason it gave
+    /// for the exit to come, where it wrote one.
     Running {
         started: Duration,
         told: Told,
-        reason: Option<String>,
+        stopping: Option<String>,
     },
     /// No process runs until the user retries, because of `reason`.
     Stopped { reason: String },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Told {
     Nothing,
     Recording,
-    Paused,
+    /// Paused, for the reason the process gave.
+    Paused(String),
 }
 
 impl Policy {
@@ -91,43 +91,37 @@ impl Policy {
         self.state = State::Running {
             started: now,
             told: Told::Nothing,
-            reason: None,
+            stopping: None,
         };
     }
 
     /// The running process wrote `line`: that it records, that it paused and why, or why it is
     /// about to stop. A line of no known form changes nothing.
     pub fn told(&mut self, line: &str) {
-        let State::Running { told, reason, .. } = &mut self.state else {
+        let State::Running { told, stopping, .. } = &mut self.state else {
             return;
         };
         if line == "recording" {
             *told = Told::Recording;
         } else if let Some(why) = line.strip_prefix("paused: ") {
-            *told = Told::Paused;
-            *reason = Some(reason_bounded(why));
+            *told = Told::Paused(reason_bounded(why));
         } else if let Some(why) = line.strip_prefix("stopped: ") {
-            *reason = Some(reason_bounded(why));
+            *stopping = Some(reason_bounded(why));
         }
     }
 
     /// The running process exited at `now`, as `how` says, such as `exit status: 1`.
     pub fn exited(&mut self, now: Duration, how: &str) {
         let State::Running {
-            started,
-            told,
-            reason,
+            started, stopping, ..
         } = &self.state
         else {
             unreachable!("only a running process exits");
         };
         let ran = now.saturating_sub(*started);
-        // A pause's reason says why the process stopped appending, not why it exited.
-        let reason = match (told, reason) {
-            (Told::Nothing | Told::Recording, Some(reason)) => reason.clone(),
-            (Told::Paused, _) | (_, None) => {
-                reason_bounded(&format!("the recording process exited with {how}"))
-            }
+        let reason = match stopping {
+            Some(reason) => reason.clone(),
+            None => reason_bounded(&format!("the recording process exited with {how}")),
         };
         if ran < QUICK_EXIT_LIMIT {
             self.quick_exits = self.quick_exits.strict_add(1);
@@ -173,13 +167,9 @@ impl Policy {
                 ..
             } => None,
             State::Running {
-                told: Told::Paused,
-                reason,
+                told: Told::Paused(reason),
                 ..
-            } => {
-                let reason = reason.as_deref().unwrap_or("the process gave no reason");
-                Some((format!("Recording paused: {reason}"), false))
-            }
+            } => Some((format!("Recording paused: {reason}"), false)),
             State::Running {
                 told: Told::Nothing,
                 ..
