@@ -130,11 +130,8 @@ interval and its combined percentage remain unavailable. The next complete inter
 can display normally. Missing final footprint samples leave lifetime maxima unavailable;
 the table retains sampled maxima as separate lower bounds.
 
-The app runs from login as a launch agent. Opening the bundled app registers its agent in
-`~/Library/LaunchAgents`, under the bundle's identifier, and hands the window to it, so the
-running app is always launchd's. `--agent-register` registers it without a window and
-`--agent-unregister` removes it, as the cask does at install and uninstall. A build run from
-`target` is no bundle and runs in place.
+In a test build, the app can run from login as a launch agent. Release builds have none of it
+until the release that switches to the recording process's files.
 [Running from login as a launch agent](../docs/architecture.md#running-from-login-as-a-launch-agent)
 gives the design.
 

@@ -8,6 +8,9 @@ use crate::live_source::Worker;
 use crate::performance::Options;
 use crate::time_range::Range;
 
+#[cfg(debug_assertions)]
+#[path = "live_launch_agent.rs"]
+mod agent;
 #[path = "live_app_nap.rs"]
 mod app_nap;
 #[path = "live_background.rs"]
@@ -82,12 +85,24 @@ pub fn probe(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
-    run_validate(options)?;
-    let agent_label = match agent_launch(options)? {
-        Window::None => return Ok(()),
-        Window::Shown => None,
-        Window::Agent(label) => Some(label),
-    };
+    if !ROUTES.iter().any(|(route, _)| *route == options.page()) {
+        return Err(format!("Unknown live route {}", options.page()).into());
+    }
+
+    if options.scrub {
+        return Err("--scrub requires --reference".into());
+    }
+
+    if options.smoke() {
+        return Err("--smoke requires --reference".into());
+    }
+
+    #[cfg(debug_assertions)]
+    match agent::launch(options)? {
+        agent::Window::None => return Ok(()),
+        agent::Window::Agent(label) => return agent::run(options, label),
+        agent::Window::Shown => {}
+    }
     let control = control(options)?;
     let root = recording(options)?;
     delete_older_recording(&root, options);
@@ -111,163 +126,67 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         start: start(options),
         control,
     };
-    let mut application = crate::diagnostics::application();
+    let application = crate::diagnostics::application();
     crate::diagnostics::verify_text_backend(&application.text_system())?;
     if reopening.is_some() {
         application.on_reopen(background::show);
     }
-    if agent_label.is_some() {
-        // The agent's window stays shut until the user asks for it.
-        assert!(
-            reopening.is_some(),
-            "the agent runs the user's own window only"
-        );
-        application = application.with_windowing(gpui::WindowingRequest::Headless);
-    }
     application.run(move |cx: &mut App| {
-        cx.set_global(app_nap::AppNapExemption::begin());
-        if let Some(store) = store {
-            crate::live_dashboard::install_store(store, cx);
-        }
-
-        collection::install(collector, cx);
-        if let Some(preferences_path) = preferences_path {
-            preferences::install(preferences_path, cx);
-        }
-        if let Some(reopening) = reopening {
-            background::install(reopening, cx);
-            background::install_menu_bar(cx);
-        } else {
-            cx.on_window_closed(|cx, _window_id| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-        }
-        run_window(agent_label, opening, cx);
-    });
-    Ok(())
-}
-
-/// Opens the launch's first window, or, in the agent, which opens its window only when the user
-/// asks, records with no window and listens for the user's request and for launchd's SIGTERM.
-fn run_window(agent_label: Option<String>, opening: Opening, cx: &mut App) {
-    let Some(label) = agent_label else {
+        run_install(
+            Installed {
+                store,
+                collector,
+                preferences_path,
+                reopening,
+            },
+            cx,
+        );
         if let Err(error) = open_window(opening, cx) {
             eprintln!("Live window failed: {error}");
             cx.quit();
         }
-        return;
-    };
-    if let Err(error) = collection::start_recording_timer(cx) {
-        eprintln!("Flightdeck's agent cannot record without its window: {error}");
-        cx.quit();
-        return;
-    }
-    crate::agent::handover::answer(&label, background::show, cx);
-    if let Err(error) = crate::agent::termination::quit_on_terminate(cx) {
-        eprintln!("Flightdeck's agent ends at SIGTERM without a Quit: {error}");
-    }
-    // The window the user opens reads through a reader of its own.
-    drop(opening);
-}
-
-/// Refuses the options a live window cannot take.
-fn run_validate(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
-    if !ROUTES.iter().any(|(route, _)| *route == options.page()) {
-        return Err(format!("Unknown live route {}", options.page()).into());
-    }
-
-    if options.scrub {
-        return Err("--scrub requires --reference".into());
-    }
-
-    if options.smoke() {
-        return Err("--smoke requires --reference".into());
-    }
-
+    });
     Ok(())
 }
 
-/// Where a launch's window opens: nowhere, as in a launch that registers, undoes or hands over to
-/// the agent; in this process, shown; or in this process as the agent's, labeled, shut until the
-/// user asks for it.
-enum Window {
-    None,
-    Shown,
-    Agent(String),
+/// What a live app runs on before its first window: the Store, the recording, the user's
+/// preferences, and, for the user's own window, what keeps collection running with it shut.
+struct Installed {
+    store: Option<Store>,
+    collector: collection::Session,
+    preferences_path: Option<PathBuf>,
+    reopening: Option<background::Reopening>,
 }
 
-/// Registers, undoes or hands over to the app's launch agent where the launch asks it, and says
-/// where the launch's window opens. A failed registration of a launch that would hand over leaves
-/// the window to open here, with the reason on standard error, so the user still gets a window.
-fn agent_launch(options: &Options) -> Result<Window, Box<dyn std::error::Error>> {
-    use crate::agent::{Launch, bundle::Bundle, launchctl::Launchctl};
-
-    let bundle = Bundle::main()?;
-    let personal = personal(options, options.control.is_some());
-    let launch = Launch::of(options.agent, personal, bundle.is_some());
-    if launch == Launch::InPlace {
-        return Ok(Window::Shown);
+/// Installs what `installed` holds in the app. An app with no window to reopen quits when its
+/// last window closes.
+fn run_install(installed: Installed, cx: &mut App) {
+    let Installed {
+        store,
+        collector,
+        preferences_path,
+        reopening,
+    } = installed;
+    cx.set_global(app_nap::AppNapExemption::begin());
+    if let Some(store) = store {
+        crate::live_dashboard::install_store(store, cx);
     }
-    let Some(bundle) = bundle else {
-        return Err("Flightdeck's agent runs only from the app's bundle".into());
-    };
-    let mut launchd = Launchctl::new();
-    match launch {
-        Launch::InPlace => unreachable!("an in-place launch returned above"),
-        Launch::Agent => Ok(Window::Agent(bundle.identifier)),
-        Launch::Register => {
-            crate::agent::register(
-                &agent_of(&bundle, options)?,
-                &launch_agents()?,
-                &mut launchd,
-            )?;
-            Ok(Window::None)
-        }
-        Launch::Unregister => {
-            crate::agent::unregister(&bundle.identifier, &launch_agents()?, &mut launchd)?;
-            Ok(Window::None)
-        }
-        Launch::HandOver => {
-            let agent = agent_of(&bundle, options)?;
-            if let Err(error) = crate::agent::register(&agent, &launch_agents()?, &mut launchd) {
-                eprintln!(
-                    "Flightdeck runs without its agent {}: {error}",
-                    agent.label()
-                );
-                return Ok(Window::Shown);
-            }
-            let mut notifications = crate::agent::handover::Notifications::new(agent.label());
-            crate::agent::handover::hand_over(&mut notifications)?;
-            Ok(Window::None)
-        }
-    }
-}
 
-/// The agent of `bundle`, on the recording the launch records, if it names one.
-fn agent_of(
-    bundle: &crate::agent::bundle::Bundle,
-    options: &Options,
-) -> Result<crate::agent::Agent, String> {
-    let recording = if options.source.start_collector {
-        options.source.recording.as_deref()
+    collection::install(collector, cx);
+    if let Some(preferences_path) = preferences_path {
+        preferences::install(preferences_path, cx);
+    }
+    if let Some(reopening) = reopening {
+        background::install(reopening, cx);
+        background::install_menu_bar(cx);
     } else {
-        None
-    };
-    crate::agent::Agent::new(
-        &bundle.identifier,
-        &bundle.executable,
-        recording,
-        bundle.environment.clone(),
-    )
-}
-
-/// The directory launchd reads the user's agents from at login, in the home folder the user's
-/// account names. `HOME` may name another, as in the sandbox Homebrew runs a cask's steps in.
-fn launch_agents() -> Result<PathBuf, String> {
-    Ok(crate::agent::account_home()?.join("Library/LaunchAgents"))
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+    }
 }
 
 struct Backend {

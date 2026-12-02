@@ -46,7 +46,8 @@ pub struct Options {
     pub replay: Option<std::path::PathBuf>,
     /// The control socket an automation build listens on, with its window hidden.
     pub control: Option<std::path::PathBuf>,
-    /// What the launch asks of the app's launch agent, if anything.
+    /// In a test build, what the launch asks of the app's launch agent, if anything.
+    #[cfg(debug_assertions)]
     pub agent: Option<crate::agent::Mode>,
     mode: RunMode,
 }
@@ -103,6 +104,7 @@ impl Options {
             seconds: None,
             replay: None,
             control: None,
+            #[cfg(debug_assertions)]
             agent: None,
             mode: RunMode::Interactive,
         };
@@ -122,10 +124,12 @@ impl Options {
         options.source.validate_attach()?;
         #[cfg(debug_assertions)]
         options.validate_files()?;
+        #[cfg(debug_assertions)]
         options.validate_agent(arguments.len())?;
         Ok(options)
     }
 
+    #[cfg(debug_assertions)]
     /// The agent runs the user's own window and nothing else, and is registered for that window
     /// alone, so `--agent` and `--agent-register` take only the recording the agent keeps, and
     /// `--agent-unregister` takes nothing, since the label alone names what it undoes.
@@ -326,8 +330,11 @@ impl Options {
                 self.seconds = Some(seconds);
                 position += 1;
             }
+            #[cfg(debug_assertions)]
             "--agent" => self.parse_agent(crate::agent::Mode::Run)?,
+            #[cfg(debug_assertions)]
             "--agent-register" => self.parse_agent(crate::agent::Mode::Register)?,
+            #[cfg(debug_assertions)]
             "--agent-unregister" => self.parse_agent(crate::agent::Mode::Unregister)?,
             "--help" => parse_argument_help(),
             _ => return self.source.parse_argument(flag, arguments, position),
@@ -335,6 +342,7 @@ impl Options {
         Ok(position)
     }
 
+    #[cfg(debug_assertions)]
     fn parse_agent(&mut self, mode: crate::agent::Mode) -> Result<(), &'static str> {
         if self.agent.is_some() {
             return Err("--agent, --agent-register and --agent-unregister are given alone");
@@ -568,12 +576,15 @@ fn parse_argument_help() -> ! {
          [--reference [--scrub]\n\
          [--hardware] [--smoke] [--minutes 15|60] [--seconds 1..300]\n\
          [--replay ACTIONS.json]] [--check]\n\
-         [--control SOCKET] (automation builds: hidden window, socket commands)\n\
-         [--agent | --agent-register] [--recording PATH --start-collector]\n\
-         --agent-unregister"
+         [--control SOCKET] (automation builds: hidden window, socket commands)"
     );
     #[cfg(debug_assertions)]
     println!("[--files PATH --recording PATH] (test builds: the recording process on files)");
+    #[cfg(debug_assertions)]
+    println!(
+        "[--agent | --agent-register] [--recording PATH --start-collector] | \
+         --agent-unregister (test builds: the launch agent)"
+    );
     println!("--live-soak [--recording PATH] [--seconds 5..1800; default 900]");
     std::process::exit(0);
 }
@@ -582,6 +593,7 @@ fn parse_argument_help() -> ! {
 mod tests {
     use super::{Options, ProbeMode};
 
+    #[cfg(debug_assertions)]
     #[test]
     fn an_agent_takes_the_recording_it_keeps() {
         // Goal: launchd starts the agent on the recording its plist names.
@@ -597,6 +609,7 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn an_agent_is_refused_every_option_of_a_window_it_does_not_keep() {
         // Goal: the agent runs the user's own window only, so an option that makes another

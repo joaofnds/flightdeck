@@ -1,3 +1,4 @@
+#[cfg(debug_assertions)]
 mod agent;
 mod bounded;
 mod bundle;

@@ -243,6 +243,10 @@ arrives.
 
 ## Running from login as a launch agent
 
+Only test builds have the agent until the switch to the recording process's files, since until
+then today's app gets only fixes for what its user meets (decision.md, Order of work, on the
+board). The switch's one release turns it on for release builds and adds its cask steps.
+
 launchd keeps the app running, and the app keeps collection running. The app starts at
 login with no window, launchd starts it again after a crash, and a Quit stays a Quit. The
 route is the one [the trial](recording-research.md#running-as-a-launch-agent) chose: the app
