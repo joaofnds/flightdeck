@@ -15,7 +15,8 @@ use collector::collector::Collector;
 use collector::cost::Meter;
 use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of};
-use collector::ring::ProgramReference;
+use collector::publication::Publication;
+use collector::ring::{ObservationTimes, ProgramReference};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
@@ -55,7 +56,7 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let now = reading(timebase)?;
     let run = run_identity()?;
     let shared = Shared::new();
-    let builder = builder_beside(path)?;
+    let builder = run_builder(path)?;
     let mut sealer = match Sealer::start(
         &recording,
         SealerRun {
@@ -70,7 +71,7 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
         Ok(sealer) => sealer,
         Err(failure) => return Err(io::Error::other(format!("recovery: {failure:?}"))),
     };
-    sealer.notices(report);
+    sealer.notices(run_notice);
     let mut appender = Appender::new(
         &recording,
         &AppenderStart {
@@ -84,29 +85,46 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let mut acquisition = Acquisition {
         fill: SecondFill::new(&collector),
         dictionary: FilesDictionary::new(),
+        publication: Publication::whole(),
         second: Second::new(),
         meter,
     };
     let stopping = Arc::new(AtomicBool::new(false));
+    let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = {
         let stopping = Arc::clone(&stopping);
+        let sealing = Arc::clone(&sealing);
         std::thread::Builder::new()
             .name("seal".to_owned())
-            .spawn(move || seal_loop(&mut sealer, timebase, &stopping))?
+            .spawn(move || {
+                let _sealing = Sealing(&sealing);
+                seal_loop(&mut sealer, timebase, &stopping)
+            })?
     };
-    let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds);
+    let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
     appender.close();
     stopping.store(true, Ordering::Release);
     let passes = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
-    recorded.and(passes)
+    // A seal thread that ended ends the acquisition too, so its reason comes first.
+    passes.and(recorded)
+}
+
+/// Clears the flag it holds when the seal thread ends, by a return or a panic, so the
+/// acquisition stops rather than append with no seal, build or retention behind it.
+struct Sealing<'flag>(&'flag AtomicBool);
+
+impl Drop for Sealing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// The builder of hour and day files, `recording_build` beside the collector, for the recording
 /// at `path`, or the reason it cannot build, which the start reports, so a run never records
 /// with every build failing.
-fn builder_beside(path: &Path) -> io::Result<ChildBuild> {
+fn run_builder(path: &Path) -> io::Result<ChildBuild> {
     let program = std::env::current_exe()?.with_file_name("recording_build");
     let executable = std::fs::metadata(&program)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0);
@@ -130,42 +148,34 @@ fn builder_beside(path: &Path) -> io::Result<ChildBuild> {
 struct Acquisition {
     fill: SecondFill,
     dictionary: FilesDictionary,
+    /// Reads each tick in the sequence the ring's acquisition reads it in.
+    publication: Publication,
     second: Second,
     meter: Meter,
 }
 
 impl Acquisition {
-    /// Reads and appends a second each tick until `seconds` ticks or a stop.
+    /// Reads and appends a second each tick until `seconds` ticks, a stop, or the end of the
+    /// seal thread, which `sealing` says.
     fn record(
         &mut self,
         collector: &mut Collector,
         appender: &mut Appender,
         timebase: Timebase,
         seconds: Option<u64>,
+        sealing: &AtomicBool,
     ) -> io::Result<()> {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
         let mut paused = false;
         let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
-            let deadline = schedule.deadline(tick);
-            let waited = collector.wait_until_with_identity(
-                deadline,
-                EVENTS_PER_TICK_MAX,
-                &mut self.meter,
-                &mut self.dictionary,
-            );
-            if stopped(&waited) {
+            let Some(times) = self.record_read(collector, timebase, schedule.deadline(tick))?
+            else {
                 return Ok(());
-            }
-            waited?;
-            let times = collector::recording::observation_times(timebase)?;
-            collector.read_battery(times.continuous_ns, &mut self.meter)?;
-            collector.read_disks(times.continuous_ns, &mut self.meter)?;
-            collector.read_system(&mut self.meter)?;
-            collector.read_with_identity(&mut self.meter, &mut self.dictionary)?;
+            };
             self.fill
-                .fill(&mut self.second, collector, tick, &times, files_entry);
+                .fill(&mut self.second, collector, tick, &times, record_entry);
             let dictionary = &self.dictionary;
             let outcome = appender.append(&self.second, |entry| dictionary.program(entry));
             // A new wall minute begins a new open file, whose program table names only this
@@ -175,20 +185,9 @@ impl Acquisition {
                 self.dictionary.reclaim(&self.second);
                 wall_minute_last = Some(wall_minute);
             }
-            if let Outcome::Gap { error, cleanup } = outcome {
-                diagnostics::error(format_args!(
-                    "collector: tick {tick} is a gap, its write failed with {error:?}, and \
-                     taking its file back to its last whole second failed with {cleanup:?}"
-                ));
-            }
-            if (outcome == Outcome::Paused) != paused {
-                paused = outcome == Outcome::Paused;
-                let state = if paused {
-                    "paused, the disk is full"
-                } else {
-                    "resumed"
-                };
-                diagnostics::error(format_args!("collector: the recording is {state}"));
+            paused = record_outcome_report(tick, outcome, paused);
+            if !sealing.load(Ordering::Acquire) {
+                return Err(io::Error::other("the seal thread ended"));
             }
             if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
                 return Ok(());
@@ -197,11 +196,61 @@ impl Acquisition {
         }
         unreachable!("the collector ran past its tick bound");
     }
+
+    /// Waits for the tick at `deadline` and reads it, giving the clocks it was read at, or
+    /// `None` where a stop ended the wait.
+    fn record_read(
+        &mut self,
+        collector: &mut Collector,
+        timebase: Timebase,
+        deadline: u64,
+    ) -> io::Result<Option<ObservationTimes>> {
+        let waited = self.publication.wait_until_into(
+            collector,
+            deadline,
+            &mut self.meter,
+            EVENTS_PER_TICK_MAX,
+            &mut self.dictionary,
+        );
+        if record_stopped(&waited) {
+            return Ok(None);
+        }
+        waited?;
+        let times = collector::recording::observation_times(timebase)?;
+        self.publication.read(
+            collector,
+            &mut self.meter,
+            &mut self.dictionary,
+            Some(&times),
+        )?;
+        Ok(Some(times))
+    }
+}
+
+/// Reports a gap, and a pause or a resume where `outcome` changes whether the recording is
+/// paused, giving whether it is.
+fn record_outcome_report(tick: u64, outcome: Outcome, paused: bool) -> bool {
+    if let Outcome::Gap { error, cleanup } = outcome {
+        diagnostics::error(format_args!(
+            "collector: tick {tick} is a gap, its write failed with {error:?}, and taking its \
+             file back to its last whole second failed with {cleanup:?}"
+        ));
+    }
+    let now_paused = outcome == Outcome::Paused;
+    if now_paused != paused {
+        let state = if now_paused {
+            "paused, the disk is full"
+        } else {
+            "resumed"
+        };
+        diagnostics::error(format_args!("collector: the recording is {state}"));
+    }
+    now_paused
 }
 
 /// The entry a program reference names in the run's own dictionary, the only dictionary the
 /// files mode interns into.
-fn files_entry(reference: ProgramReference) -> u32 {
+fn record_entry(reference: ProgramReference) -> u32 {
     match reference.files_number() {
         Some(entry) => entry,
         None => unreachable!("the files mode interns only into its own dictionary"),
@@ -209,7 +258,7 @@ fn files_entry(reference: ProgramReference) -> u32 {
 }
 
 /// Whether a wait ended for a stop rather than a failure.
-fn stopped(waited: &io::Result<()>) -> bool {
+fn record_stopped(waited: &io::Result<()>) -> bool {
     matches!(waited, Err(error) if error.kind() == io::ErrorKind::Interrupted)
         && stop::Stop::requested()
 }
@@ -231,7 +280,7 @@ fn seal_loop(
         let last = stopping.load(Ordering::Acquire);
         let passed = sealer.pass(&reading(timebase)?, &mut no_steps);
         assert!(passed.is_ok(), "only a test's steps crash a pass");
-        sealer.notices(report);
+        sealer.notices(run_notice);
         if last {
             return Ok(());
         }
@@ -239,7 +288,7 @@ fn seal_loop(
     unreachable!("the seal thread ran past its pass bound");
 }
 
-fn report(notice: Notice) {
+fn run_notice(notice: Notice) {
     diagnostics::error(format_args!("collector: recording files: {notice:?}"));
 }
 
@@ -269,26 +318,28 @@ fn run_identity() -> io::Result<[u8; 16]> {
 }
 
 /// The recording `--files` names in `arguments`, and the ticks `--seconds` asks for, where the
-/// arguments ask for the files mode.
+/// arguments ask for the files mode. Each flag is given at most once, and `--seconds` asks for
+/// at least one tick.
 pub fn options(arguments: &[String]) -> Option<Result<(PathBuf, Option<u64>), String>> {
     if !arguments.iter().any(|argument| argument == "--files") {
         return None;
     }
-    let usage = || "usage: collector --files PATH [--seconds N]".to_owned();
+    let usage = || "usage: collector --files PATH [--seconds N], N at least 1".to_owned();
     let mut path = None;
     let mut seconds = None;
     for pair in arguments.chunks(2) {
         match pair {
-            [flag, value] if flag == "--files" => path = Some(PathBuf::from(value)),
-            [flag, value] if flag == "--seconds" => {
-                seconds = Some(value.parse().map_err(|_| usage()));
+            [flag, value] if flag == "--files" && path.is_none() => {
+                path = Some(PathBuf::from(value));
+            }
+            [flag, value] if flag == "--seconds" && seconds.is_none() => {
+                match value.parse::<u64>() {
+                    Ok(count) if count > 0 => seconds = Some(count),
+                    _ => return Some(Err(usage())),
+                }
             }
             _ => return Some(Err(usage())),
         }
     }
-    let seconds = match seconds.transpose() {
-        Ok(seconds) => seconds,
-        Err(error) => return Some(Err(error)),
-    };
     Some(path.ok_or_else(usage).map(|path| (path, seconds)))
 }

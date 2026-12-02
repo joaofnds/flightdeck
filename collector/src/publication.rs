@@ -4,6 +4,7 @@ use crate::identity_report::IdentityReport;
 
 use crate::collector::Collector;
 use crate::cost::Meter;
+use crate::programs::ProgramDictionary;
 use crate::ring::{
     Dropped, IdentityObservation, IdentityPublication, IdentityUnavailable, ObservationTimes,
     ProcessIdentity, Readings, SupplementalReadings, SystemPublication, UsageAvailability, Writer,
@@ -61,11 +62,26 @@ impl Publication {
         })
     }
 
+    /// A publication of every source, with identities, which the files mode reads a tick
+    /// through, so the ring and the files read a tick in one sequence.
+    #[must_use]
+    pub fn whole() -> Self {
+        Self {
+            identity_enabled: true,
+            tails: Tails::System,
+            events: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+            report: IdentityReport::default(),
+            watch_diagnostics: WatchDiagnostics::default(),
+        }
+    }
+
+    /// Reads a tick's readings, naming the programs of the identities it captures in
+    /// `dictionary`, the ring's or the files'.
     pub fn read(
         &mut self,
         collector: &mut Collector,
         meter: &mut Meter,
-        ring: &mut Writer,
+        dictionary: &mut dyn ProgramDictionary,
         times: Option<&ObservationTimes>,
     ) -> io::Result<()> {
         if self.tails >= Tails::Battery {
@@ -84,7 +100,7 @@ impl Publication {
         }
 
         if self.identity_enabled {
-            collector.read_with_identity(meter, ring)?;
+            collector.read_with_identity(meter, dictionary)?;
             self.report.add(collector.identities.diagnostics());
         } else {
             collector.read(meter)?;
@@ -105,8 +121,21 @@ impl Publication {
         ring: &mut Writer,
     ) -> io::Result<()> {
         let event_room = ring.event_room();
+        self.wait_until_into(collector, deadline, meter, event_room, ring)
+    }
+
+    /// Waits for the tick at `deadline` as `wait_until` does, taking at most `event_room`
+    /// events and naming the programs they capture in `dictionary`.
+    pub fn wait_until_into(
+        &mut self,
+        collector: &mut Collector,
+        deadline: u64,
+        meter: &mut Meter,
+        event_room: usize,
+        dictionary: &mut dyn ProgramDictionary,
+    ) -> io::Result<()> {
         if self.identity_enabled {
-            collector.wait_until_with_identity(deadline, event_room, meter, ring)?;
+            collector.wait_until_with_identity(deadline, event_room, meter, dictionary)?;
 
             self.report.add(collector.identities.diagnostics());
         } else {
