@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 
 use model::programs::Program;
 
-use super::{Recording, Shared};
+use super::{Recording, Run, Shared};
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::names::open_name;
@@ -18,12 +18,9 @@ use crate::second::Second;
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
-/// Who a run is, which every open file's header carries.
+/// What every open file's header carries besides who the run is.
 #[derive(Clone, Copy, Debug)]
 pub struct AppenderStart<'facts> {
-    pub run: [u8; 16],
-    /// The boot the run reads in, as the 128 bits of its session UUID.
-    pub boot: u128,
     /// The retention clock less the continuous clock as the run starts.
     pub retention_offset_ns: i64,
     pub facts: &'facts [u8],
@@ -71,19 +68,20 @@ pub struct Appender {
 }
 
 impl Appender {
-    /// An appender for the run `start` names, over `recording`'s `open/`.
-    pub fn new(
-        recording: &Recording,
-        start: &AppenderStart<'_>,
-        shared: Arc<Shared>,
-    ) -> io::Result<Self> {
+    /// An appender for `run`, the run its sealer seals, over `recording`'s `open/`.
+    pub fn new(recording: &Recording, run: Run, start: &AppenderStart<'_>) -> io::Result<Self> {
+        let Run {
+            identity: run,
+            boot,
+            shared,
+        } = run;
         assert!(start.facts.len() <= FACTS_BYTES_MAX);
         let mut facts = Vec::with_capacity(FACTS_BYTES_MAX);
         facts.extend_from_slice(start.facts);
         Ok(Self {
             open: recording.open_directory().duplicate()?,
-            run: start.run,
-            boot: start.boot,
+            run,
+            boot,
             retention_offset_ns: start.retention_offset_ns,
             facts,
             writer: OpenFileWriter::new(),
@@ -204,10 +202,20 @@ impl Appender {
         let part = self.next_part;
         self.next_part = part.strict_add(1);
         let name = open_name(wall_minute, self.run, part);
-        let mut file = self
-            .open
-            .create_file(&name)
-            .map_err(|error| (error, None))?;
+        // The minute is shared before its file is made, so a listing that finds the file finds
+        // it held, and no seal pass builds the hour the run has just stepped back into.
+        self.shared
+            .current_minute
+            .store(wall_minute, Ordering::Release);
+        let mut file = match self.open.create_file(&name) {
+            Ok(file) => file,
+            Err(error) => {
+                self.shared
+                    .current_minute
+                    .store(u64::MAX, Ordering::Release);
+                return Err((error, None));
+            }
+        };
         let header = OpenHeader {
             run: self.run,
             part,
@@ -219,11 +227,11 @@ impl Appender {
         if let Err(error) = self.writer.begin(&header, &mut file) {
             drop(file);
             let cleanup = self.open.remove(&name).err().map(|cleanup| cleanup.kind());
+            self.shared
+                .current_minute
+                .store(u64::MAX, Ordering::Release);
             return Err((error, cleanup));
         }
-        self.shared
-            .current_minute
-            .store(wall_minute, Ordering::Release);
         self.current = Some(Current {
             file,
             wall_minute,

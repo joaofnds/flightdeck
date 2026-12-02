@@ -31,7 +31,7 @@ mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
 pub use child::{BUILD_DEADLINE, ChildBuild, RECORDING_PATH_BYTES_MAX};
-pub use seal::{Failure, Notice, PassStep, Sealer, SealerRun};
+pub use seal::{Failure, Notice, PassStep, Sealer};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries
 /// `open/` holds, that the process lists (docs/recording-format.md, Listing directories).
@@ -213,6 +213,16 @@ impl DirBuilderPrivate for std::fs::DirBuilder {
         use std::os::unix::fs::DirBuilderExt;
         self.mode(0o700)
     }
+}
+
+/// Who a run is, and what its appender tells its sealer: the one value both take, so the two
+/// never disagree on whose files are the run's.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub identity: [u8; 16],
+    /// The boot the run reads in, as the 128 bits of its session UUID.
+    pub boot: u128,
+    pub shared: Arc<Shared>,
 }
 
 /// What the appender tells the sealer: the parts below which every open file of the run is

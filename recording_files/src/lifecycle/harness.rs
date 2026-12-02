@@ -3,12 +3,11 @@
 //! lifecycle's tests.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use model::programs::Program;
 
 use super::{
-    Appender, AppenderStart, Crash, Failure, InProcessBuild, Outcome, Recording, Sealer, SealerRun,
+    Appender, AppenderStart, Crash, Failure, InProcessBuild, Outcome, Recording, Run, Sealer,
     Shared, Step,
 };
 use crate::minute::MinuteFile;
@@ -135,29 +134,23 @@ impl Process {
         steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
     ) -> Result<Self, Failure> {
         let recording = Recording::open(path).unwrap();
-        let shared = Shared::new();
+        let run_of = Run {
+            identity: run,
+            boot: mac.boot,
+            shared: Shared::new(),
+        };
         let sealer = Sealer::start(
             &recording,
-            SealerRun {
-                run,
-                boot: mac.boot,
-                shared: Arc::clone(&shared),
-            },
+            run_of.clone(),
             InProcessBuild,
             &mac.reading(),
             steps,
         )?;
-        let appender = Appender::new(
-            &recording,
-            &AppenderStart {
-                run,
-                boot: mac.boot,
-                retention_offset_ns: sealer.clock().offset_ns(),
-                facts: b"Mac17,8",
-            },
-            shared,
-        )
-        .unwrap();
+        let start = AppenderStart {
+            retention_offset_ns: sealer.clock().offset_ns(),
+            facts: b"Mac17,8",
+        };
+        let appender = Appender::new(&recording, run_of, &start).unwrap();
         Ok(Self {
             recording,
             appender,

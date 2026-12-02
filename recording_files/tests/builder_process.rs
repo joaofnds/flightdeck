@@ -5,12 +5,11 @@
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use model::programs::Program;
     use recording_files::lifecycle::{
-        Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Sealer, SealerRun, Shared,
+        Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Run, Sealer, Shared,
         no_steps,
     };
     use recording_files::period::{Period, PeriodFile};
@@ -107,7 +106,6 @@ mod tests {
         let scratch = scratch("builder-left-out");
         let path = scratch.join("recording");
         let recording = Recording::open(&path).unwrap();
-        let shared = Shared::new();
         let mut now = ClockReading {
             boot: 1,
             continuous_ns: 3_600 * SECOND_NS,
@@ -115,8 +113,9 @@ mod tests {
         };
         let builder =
             ChildBuild::new(Path::new(env!("CARGO_BIN_EXE_recording_build")), DEADLINE).unwrap();
-        let mut sealer = sealer_started(&recording, &shared, builder, &now);
-        let mut appender = appender_of(&recording, &shared, &sealer, &now);
+        let run = run_of(&now);
+        let mut sealer = sealer_started(&recording, &run, builder, &now);
+        let mut appender = appender_of(&recording, &run, &sealer);
         let mut second = Second::new();
         for tick in 0..122 {
             second_at(&mut second, &now, tick);
@@ -153,14 +152,14 @@ mod tests {
     fn record_and_pass(scratch: &Path, builder: ChildBuild) -> (Vec<PathBuf>, Vec<Notice>) {
         let path = scratch.join("recording");
         let recording = Recording::open(&path).unwrap();
-        let shared = Shared::new();
         let mut now = ClockReading {
             boot: 1,
             continuous_ns: 3_600 * SECOND_NS,
             wall_ns: START * SECOND_NS,
         };
-        let mut sealer = sealer_started(&recording, &shared, builder, &now);
-        let mut appender = appender_of(&recording, &shared, &sealer, &now);
+        let run = run_of(&now);
+        let mut sealer = sealer_started(&recording, &run, builder, &now);
+        let mut appender = appender_of(&recording, &run, &sealer);
         let mut second = Second::new();
         for tick in 0..7 {
             second_at(&mut second, &now, tick);
@@ -184,35 +183,32 @@ mod tests {
         (hours, notices)
     }
 
-    /// A sealer of run 7 of `recording`, started at `now` with `builder`.
+    /// Run 7, in the boot of `now`.
+    fn run_of(now: &ClockReading) -> Run {
+        Run {
+            identity: [7; 16],
+            boot: now.boot,
+            shared: Shared::new(),
+        }
+    }
+
+    /// A sealer of `run` over `recording`, started at `now` with `builder`.
     fn sealer_started(
         recording: &Recording,
-        shared: &Arc<Shared>,
+        run: &Run,
         builder: ChildBuild,
         now: &ClockReading,
     ) -> Sealer<ChildBuild> {
-        let run = SealerRun {
-            run: [7; 16],
-            boot: now.boot,
-            shared: Arc::clone(shared),
-        };
-        Sealer::start(recording, run, builder, now, &mut no_steps).unwrap()
+        Sealer::start(recording, run.clone(), builder, now, &mut no_steps).unwrap()
     }
 
-    /// The appender of run 7 of `recording`, beside `sealer`.
-    fn appender_of(
-        recording: &Recording,
-        shared: &Arc<Shared>,
-        sealer: &Sealer<ChildBuild>,
-        now: &ClockReading,
-    ) -> Appender {
+    /// The appender of `run` over `recording`, beside `sealer`.
+    fn appender_of(recording: &Recording, run: &Run, sealer: &Sealer<ChildBuild>) -> Appender {
         let start = AppenderStart {
-            run: [7; 16],
-            boot: now.boot,
             retention_offset_ns: sealer.clock().offset_ns(),
             facts: b"Mac17,8",
         };
-        Appender::new(recording, &start, Arc::clone(shared)).unwrap()
+        Appender::new(recording, run.clone(), &start).unwrap()
     }
 
     fn second_at(second: &mut Second, now: &ClockReading, tick: u64) {

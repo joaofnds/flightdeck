@@ -10,7 +10,7 @@ mod tests {
     use std::process::Command;
 
     use model::programs::Program;
-    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Shared};
+    use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
     use recording_files::second::{
         Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Tick, Usage,
@@ -29,17 +29,16 @@ mod tests {
         let disk = Disk::attached();
         let path = disk.mount.join("recording");
         let recording = Recording::open(&path).unwrap();
-        let mut appender = Appender::new(
-            &recording,
-            &AppenderStart {
-                run: [3; 16],
-                boot: 1,
-                retention_offset_ns: 0,
-                facts: b"Mac17,8",
-            },
-            Shared::new(),
-        )
-        .unwrap();
+        let run = Run {
+            identity: [3; 16],
+            boot: 1,
+            shared: Shared::new(),
+        };
+        let start = AppenderStart {
+            retention_offset_ns: 0,
+            facts: b"Mac17,8",
+        };
+        let mut appender = Appender::new(&recording, run, &start).unwrap();
         let mut second = Second::new();
         append(&mut appender, &mut second, 0, 0);
         let filler = disk.mount.join("filler");

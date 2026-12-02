@@ -22,7 +22,7 @@ use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Notice, Outcome, RECORDING_PATH_BYTES_MAX,
-    Recording, Sealer, SealerRun, Shared, no_steps,
+    Recording, Run, Sealer, Shared, no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -54,34 +54,22 @@ pub fn run(path: &Path, seconds: Option<u64>) -> io::Result<()> {
     let mut facts = vec![0; FACTS_BYTES_MAX];
     let facts_length = facts_encode_of(&collector, &mut facts);
     let now = reading(timebase)?;
-    let run = run_identity()?;
-    let shared = Shared::new();
+    let run = Run {
+        identity: run_identity()?,
+        boot: now.boot,
+        shared: Shared::new(),
+    };
     let builder = run_builder(path)?;
-    let mut sealer = match Sealer::start(
-        &recording,
-        SealerRun {
-            run,
-            boot: now.boot,
-            shared: Arc::clone(&shared),
-        },
-        builder,
-        &now,
-        &mut no_steps,
-    ) {
+    let mut sealer = match Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps) {
         Ok(sealer) => sealer,
         Err(failure) => return Err(io::Error::other(format!("recovery: {failure:?}"))),
     };
     sealer.notices(run_notice);
-    let mut appender = Appender::new(
-        &recording,
-        &AppenderStart {
-            run,
-            boot: now.boot,
-            retention_offset_ns: sealer.clock().offset_ns(),
-            facts: &facts[..facts_length],
-        },
-        shared,
-    )?;
+    let start = AppenderStart {
+        retention_offset_ns: sealer.clock().offset_ns(),
+        facts: &facts[..facts_length],
+    };
+    let mut appender = Appender::new(&recording, run, &start)?;
     let mut acquisition = Acquisition {
         fill: SecondFill::new(&collector),
         dictionary: FilesDictionary::new(),

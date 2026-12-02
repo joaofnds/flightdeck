@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use super::{
     Build, BuildRequest, Crash, DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, DELETIONS_PER_PASS_MAX,
-    OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, SEALS_PER_PASS_MAX, Shared,
-    Step, Steps, TRIES_MAX,
+    OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, Run, SEALS_PER_PASS_MAX,
+    Shared, Step, Steps, TRIES_MAX,
 };
 use crate::convert::usize_from_u64;
 use crate::directory::{Directory, Listed, Listing, Synced, file_sync};
@@ -171,7 +171,7 @@ impl<B: Build> Sealer<B> {
     /// have no file yet.
     pub fn start(
         recording: &Recording,
-        run: SealerRun,
+        run: Run,
         builder: B,
         now: &ClockReading,
         steps: Steps<'_>,
@@ -181,13 +181,12 @@ impl<B: Build> Sealer<B> {
         Ok(sealer)
     }
 
-    fn new(
-        recording: &Recording,
-        run: SealerRun,
-        builder: B,
-        now: &ClockReading,
-    ) -> io::Result<Self> {
-        let SealerRun { run, boot, shared } = run;
+    fn new(recording: &Recording, run: Run, builder: B, now: &ClockReading) -> io::Result<Self> {
+        let Run {
+            identity: run,
+            boot,
+            shared,
+        } = run;
         let root = recording.root().duplicate()?;
         let mut sealer = Self {
             run,
@@ -629,11 +628,14 @@ impl<B: Build> Sealer<B> {
         Ok(())
     }
 
-    /// Whether `hour` has ended: it is before the current hour, and no open file of the run
-    /// that a seal will still try may be of it. An open file's name gives only its minute of
-    /// the day, so a file of the same hour of any day counts. A file whose seal was dropped
-    /// holds nothing, and neither does another run's, which the start has tried, so the hour is
-    /// built without it, as a day is built without an hour whose build was dropped.
+    /// Whether `hour` has ended: it is before the current hour, the appender's current minute
+    /// is not of it, and no closed open file of the run that a seal will still try may be of
+    /// it. An open file's name gives only its minute of the day, so a file of the same hour of
+    /// any day counts. A file whose seal was dropped holds nothing, and neither does another
+    /// run's, which the start has tried, so the hour is built without it, as a day is built
+    /// without an hour whose build was dropped. The appender shares a file's minute before it
+    /// makes the file, and closes a file before it clears the minute, so every file of the run
+    /// is current or closed whenever a listing finds it.
     fn hour_ended(&self, hour: u64, now_hour: u64) -> bool {
         let current = self
             .shared
@@ -1221,12 +1223,4 @@ fn pending_failed(pending: &mut Vec<Pending>, index: usize) -> bool {
     } else {
         false
     }
-}
-
-/// The run a sealer seals the files of, and what its appender tells it.
-pub struct SealerRun {
-    pub run: [u8; 16],
-    /// The boot the run reads in, as the 128 bits of its session UUID.
-    pub boot: u128,
-    pub shared: Arc<Shared>,
 }

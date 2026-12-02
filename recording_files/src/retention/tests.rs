@@ -1,7 +1,7 @@
 use super::{Clock, ClockReading, RetentionPeriod};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
-use crate::lifecycle::{InProcessBuild, Recording, Sealer, SealerRun, Shared, no_steps};
+use crate::lifecycle::{InProcessBuild, Recording, Run, Sealer, Shared, no_steps};
 use crate::names::{date_name, minute_name};
 
 const SECOND: u64 = 1_000_000_000;
@@ -135,8 +135,8 @@ fn a_start_whose_clock_file_does_not_open_keeps_the_newest_stamp_as_the_floor() 
 
     let sealer = Sealer::start(
         &recording,
-        SealerRun {
-            run: [2; 16],
+        Run {
+            identity: [2; 16],
             boot: 1,
             shared: Shared::new(),
         },
@@ -165,8 +165,8 @@ fn a_crafted_name_past_the_clock_s_range_sets_no_floor_for_a_lost_clock() {
 
     let sealer = Sealer::start(
         &recording,
-        SealerRun {
-            run: [2; 16],
+        Run {
+            identity: [2; 16],
             boot: 1,
             shared: Shared::new(),
         },
