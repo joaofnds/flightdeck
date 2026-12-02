@@ -301,9 +301,10 @@ columns one page reads next to each other, so a reader merges them into one read
   better than data sorted by time first.
 - The same for coalitions.
 - The events, each with the index of its second.
-- The six ten-second summaries, under Summaries: one column for each whole-Mac reading, holding
-  every instance of it, since a page draws a reading's instances together, such as every CPU,
-  and one column for each App measure and each process group measure.
+- The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
+  of the minute read, holding every instance of it, since a page draws a reading's instances
+  together, such as every CPU, and one column for each App measure and each process group
+  measure. A reader takes a reading with no column as one the minute never read, not as damage.
 
 **Column order.** The App and process group tables come first, then every App measure's
 summaries, then every process group measure's, then the whole-Mac summaries, and only then the seconds, the identity
@@ -392,10 +393,10 @@ changes when the app's reader moves to these files.
 
 ```
 prefix      64 bytes: magic FDHOURF3 or FDDAYFL2, format version, header length, header CRC32C
-header      wall hour or wall day, retained stamp, the counts of inputs, Apps and process groups
-            left out, a bit for each minute of the hour or hour of the day an input filled, the
-            counts of runs, Apps and process groups, the record count and interval elapsed sum
-            of each span of each level, and the column directory
+header      wall hour or wall day, retained stamp, the counts of inputs, columns, Apps and process
+            groups left out, a bit for each minute of the hour or hour of the day an input
+            filled, the counts of runs, Apps and process groups, the record count and interval
+            elapsed sum of each span of each level, and the column directory
 columns     as in a minute file, and frames columns
 ```
 
@@ -496,7 +497,11 @@ A day file exists only for an ended day: one whose wall day is before the curren
 
 An hour build reads at most 120 minute files of the hour, and a day build at most 48 hour files of
 the day. An input that fails its checks, belongs to another period, comes past the bound, or names
-runs past the run table's room, is left out and counted, so a page can say so. The recording
+runs past the run table's room, is left out and counted, so a page can say so. So is a column of a
+kept input that fails its checks. A whole-Mac reading an input holds no column of is not left out,
+since an input holds a reading's column only where it read the reading: a minute holds none where
+no second of it read the reading, such as a minute the battery's once-a-minute read fell outside,
+and the period merges the inputs that hold it. The recording
 process lists every input of the period, keeps the first up to the bound in the order of their
 places, then their runs and parts, the newer of two hour files of one hour first, and passes the
 builder the count it left out, which the file's header adds to its own (`--inputs-past-bound`).

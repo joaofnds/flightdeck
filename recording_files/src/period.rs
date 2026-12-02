@@ -803,7 +803,9 @@ impl PeriodFile {
     }
 
     /// Decodes each chunk column of whole-Mac reading `code` at `level` in turn and hands `each`
-    /// each instance's summary over each span, the instances increasing across the chunks.
+    /// each instance's summary over each span, the instances increasing across the chunks. A
+    /// reading the file holds no column of hands nothing, since none of the period's inputs held
+    /// it: a minute holds a reading only where one of its seconds read it.
     fn machine_chunks_decode(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -820,11 +822,7 @@ impl PeriodFile {
         for chunk in 0..MACHINE_CHUNKS_MAX {
             let id = ids::machine(level, code, chunk);
             if self.columns.entry(id).is_none() {
-                return if chunk == 0 {
-                    Err(ReadError::Refused)
-                } else {
-                    Ok(())
-                };
+                return Ok(());
             }
             let (entry, bytes) = self.column(source, id)?;
             machine_decode(bytes, &entry, (reading, shape), &mut instances, each)?;

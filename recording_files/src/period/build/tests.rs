@@ -96,6 +96,17 @@ fn minute_file_of(
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
 ) -> Vec<u8> {
+    minute_file_reading((run, wall_minute), seconds, processes, |_| None)
+}
+
+/// The minute file `minute_file_of` makes, each second also holding the whole-Mac reading
+/// `reading` makes from its offset, if any.
+fn minute_file_reading(
+    (run, wall_minute): (u8, u64),
+    seconds: impl IntoIterator<Item = u64>,
+    processes: impl Fn(u64) -> Vec<SecondProcess>,
+    reading: impl Fn(u64) -> Option<MachineValue>,
+) -> Vec<u8> {
     let header = OpenHeader {
         run: [run; 16],
         part: 0,
@@ -123,6 +134,7 @@ fn minute_file_of(
             series: CPU_USER,
             value: 10 + spike,
         });
+        second.machine.extend(reading(offset));
         second.processes.extend(processes(offset));
         writer.append(&second, programs, &mut open).unwrap();
     }
@@ -428,6 +440,76 @@ fn a_day_merges_its_hours_into_hour_spans() {
     assert_eq!(hour.high.unwrap().name.offset, 2 * 3_600 + 4 * 60 + 45);
     assert_eq!(totals.seconds, 120);
     assert!(hours[row][1].is_none());
+}
+
+/// The battery's charge, a whole-Mac reading the collector reads once a minute, so a minute
+/// file may hold none of it.
+const BATTERY_CHARGE: Series = Series {
+    reading: 60,
+    instance: 0,
+};
+
+/// Minute `minute` of `hour`, read by run 1 from 0 to 59 s with one tool, holding the battery's
+/// charge of 80 at second 20 where `battery` says so.
+fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
+    let reading = |offset| {
+        (battery && offset == 20).then_some(MachineValue {
+            series: BATTERY_CHARGE,
+            value: 80,
+        })
+    };
+    minute_file_reading(
+        (1, hour * 60 + minute),
+        0..60,
+        |_| vec![tool(0, 1, 1)],
+        reading,
+    )
+}
+
+#[test]
+fn an_hour_of_a_minute_that_never_read_a_reading_counts_no_column_left_out() {
+    // Goal: a minute that holds none of a reading another minute of its hour holds, as the
+    // battery read once a minute leaves, is whole: the hour leaves nothing out, counts nothing
+    // and keeps the other minute's reading.
+    // Method: build an hour from a minute holding the battery's charge and one without it.
+    let minutes = [
+        minute_of_battery(HOUR, 4, true),
+        minute_of_battery(HOUR, 5, false),
+    ];
+
+    let (bytes, left_out) = hour_built(HOUR, &minutes);
+
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+    let charge = hour
+        .machine_summaries(bytes.as_slice(), Level::Minute, BATTERY_CHARGE.reading)
+        .unwrap();
+    assert_eq!(left_out, LeftOut::default());
+    assert_eq!(charge.len(), 1);
+    assert_eq!(charge[0].1[4].first.unwrap().reading.value, 80);
+    assert!(charge[0].1[5].first.is_none());
+}
+
+#[test]
+fn a_day_of_an_hour_that_never_read_a_reading_counts_no_column_left_out() {
+    // Goal: an hour that holds none of a reading another hour of its day holds is whole: the
+    // day leaves nothing out, counts nothing and keeps the other hour's reading.
+    // Method: build hour 0 from a minute holding the battery's charge, hour 1 from one without
+    // it, and the day from both.
+    let hours = [
+        hour_built(HOUR, &[minute_of_battery(HOUR, 4, true)]).0,
+        hour_built(HOUR + 1, &[minute_of_battery(HOUR + 1, 4, false)]).0,
+    ];
+
+    let (bytes, left_out) = day_built(&hours);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let charge = day
+        .machine_summaries(bytes.as_slice(), Level::Hour, BATTERY_CHARGE.reading)
+        .unwrap();
+    assert_eq!(left_out, LeftOut::default());
+    assert_eq!(charge.len(), 1);
+    assert_eq!(charge[0].1[0].first.unwrap().reading.value, 80);
+    assert!(charge[0].1[1].first.is_none());
 }
 
 #[test]

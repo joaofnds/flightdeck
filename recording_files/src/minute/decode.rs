@@ -132,15 +132,18 @@ impl MinuteFile {
     }
 
     /// The summaries of each instance of whole-Mac reading `code`: its instance and its six
-    /// spans.
+    /// spans. A reading the file holds no column of has none, since no second of the minute read
+    /// it.
     pub fn machine_summaries(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         code: u16,
     ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, ReadError> {
         let seconds = self.header.seconds;
-        let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
         let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
+        let Some((entry, bytes)) = self.machine_column(source, code)? else {
+            return Ok(summaries);
+        };
         machine_decode(
             bytes,
             &entry,
@@ -158,7 +161,8 @@ impl MinuteFile {
     }
 
     /// Hands `each` the summary of each instance of whole-Mac reading `code` over each span,
-    /// once the whole column has passed its checks.
+    /// once the whole column has passed its checks, and nothing for a reading the file holds no
+    /// column of.
     pub fn machine_summaries_each(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -166,9 +170,27 @@ impl MinuteFile {
         mut each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
         let seconds = self.header.seconds;
-        let (entry, bytes) = self.column(source, ids::machine_summary(ids::TEN_SECONDS, code))?;
+        let Some((entry, bytes)) = self.machine_column(source, code)? else {
+            return Ok(());
+        };
         machine_decode(bytes, &entry, (code, seconds), &mut |_, _, _| {})?;
         machine_decode(bytes, &entry, (code, seconds), &mut each).map_err(ReadError::from)
+    }
+
+    /// The decompressed summary column of whole-Mac reading `code` and its entry, or none where
+    /// the file holds no column of it. A minute holds a reading's column only where a second of
+    /// it read the reading, so its absence is no damage: the battery is read once a minute, and
+    /// a source can fail every second of a minute.
+    fn machine_column(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        code: u16,
+    ) -> Result<Option<(Entry, &[u8])>, ReadError> {
+        let id = ids::machine_summary(ids::TEN_SECONDS, code);
+        if self.columns.entry(id).is_none() {
+            return Ok(None);
+        }
+        self.column(source, id).map(Some)
     }
 
     /// The summaries of measure `measure` for each App of the file, or each process group, in
