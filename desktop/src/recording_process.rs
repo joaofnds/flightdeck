@@ -164,6 +164,16 @@ impl RecordingProcess {
     }
 }
 
+/// A session that goes, by a quit or by a test that failed, ends its process and the group's, so
+/// none outlives it.
+impl Drop for RecordingProcess {
+    fn drop(&mut self) {
+        if let Err(error) = self.quit() {
+            eprintln!("Flightdeck could not end its recording process: {error}");
+        }
+    }
+}
+
 /// Reads the process's lines until it closes its standard output, passing each on.
 fn start_read(stdout: ChildStdout, sender: &SyncSender<String>) {
     for line in BufReader::new(stdout).lines() {

@@ -123,6 +123,35 @@ fn quitting_leaves_no_process_of_the_recording() {
     assert_eq!(session.process_id(), None);
 }
 
+#[test]
+fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
+    // Goal: the user sees that a full disk paused the recording, and the notice goes once the
+    // process finds room again, with nothing for the user to do.
+    // Method: record on a small disk image, fill the disk, then free it, ticking the session.
+    let disk = Disk::attached();
+    let mut session = RecordingProcess::new(Configuration {
+        binary: collector_binary(),
+        recording: disk.mount.join("recording"),
+    });
+    assert!(tick_until(
+        &mut session,
+        Duration::from_secs(30),
+        Option::is_none
+    ));
+    let filler = disk.mount.join("filler");
+    fill(&filler);
+
+    let paused = tick_until(&mut session, Duration::from_secs(30), |status| {
+        status == &Some(("Recording paused: the disk is full".to_owned(), false))
+    });
+    std::fs::remove_file(&filler).unwrap();
+    let resumed = tick_until(&mut session, Duration::from_secs(150), Option::is_none);
+
+    assert!(paused, "{:?}", session.status());
+    assert!(resumed, "{:?}", session.status());
+    session.quit().unwrap();
+}
+
 /// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
 /// `limit`.
 fn tick_until(
@@ -147,6 +176,86 @@ fn signal(pid: u32, signal: libc::c_int) {
     assert_eq!(sent, 0);
 }
 
+/// The files-mode collector the root workspace's test build makes, with `recording_build` beside
+/// it.
+fn collector_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/collector")
+}
+
+/// Writes zeros to `path` until the disk refuses more.
+fn fill(path: &std::path::Path) {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).unwrap();
+    // Each size down to a byte, so no room a smaller write could take is left.
+    for size in [65_536, 4_096, 512, 1] {
+        let chunk = vec![0_u8; size];
+        for _chunk in 0..1_024 * 1_024 {
+            if let Err(error) = file.write_all(&chunk) {
+                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                break;
+            }
+        }
+    }
+}
+
+/// An 8 MiB disk image attached under a scratch directory, detached when dropped, before the
+/// directory goes.
+struct Disk {
+    mount: PathBuf,
+    // Dropped after the image is detached, as fields drop in their order after `drop`.
+    scratch: Scratch,
+}
+
+impl Disk {
+    fn attached() -> Self {
+        let scratch = Scratch::new("disk");
+        let image = scratch.0.join("disk.dmg");
+        let mount = scratch.0.join("mount");
+        run(std::process::Command::new("hdiutil")
+            .args([
+                "create", "-quiet", "-size", "8m", "-fs", "HFS+", "-layout", "NONE",
+            ])
+            .args(["-volname", "fdpause"])
+            .arg(&image));
+        run(std::process::Command::new("hdiutil")
+            .args([
+                "attach",
+                "-quiet",
+                "-nobrowse",
+                "-noautoopen",
+                "-mountpoint",
+            ])
+            .arg(&mount)
+            .arg(&image));
+        Self { mount, scratch }
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let detached = std::process::Command::new("hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(&self.mount)
+            .status()
+            .is_ok_and(|status| status.success());
+        // A detach that fails while a failed test unwinds is reported, not asserted, so the
+        // test's own failure is the one that shows.
+        if std::thread::panicking() {
+            if !detached {
+                eprintln!("the disk image at {} stayed attached", self.mount.display());
+            }
+            return;
+        }
+        assert!(detached, "{}", self.mount.display());
+        assert!(self.scratch.0.exists());
+    }
+}
+
+fn run(command: &mut std::process::Command) {
+    let status = command.status().unwrap();
+    assert!(status.success(), "{command:?}: {status}");
+}
+
 /// A new directory under the temporary directory, removed when dropped.
 struct Scratch(PathBuf);
 
@@ -164,11 +273,10 @@ impl Scratch {
         Self(path)
     }
 
-    /// The session's configuration on the recording in this directory, with the files-mode
-    /// collector the root workspace's test build makes.
+    /// The session's configuration on the recording in this directory.
     fn configuration(&self) -> Configuration {
         Configuration {
-            binary: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/collector"),
+            binary: collector_binary(),
             recording: self.0.join("recording"),
         }
     }
