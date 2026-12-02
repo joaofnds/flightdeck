@@ -1,17 +1,23 @@
 //! The collector's files mode run as a process of its own, killed in the middle of a minute and
 //! started again (docs/recording-format.md, Recovery).
 
+#[cfg(test)]
+#[path = "support/scratch.rs"]
+mod scratch;
+
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
     use recording_files::minute::MinuteFile;
     use recording_files::names::{FileName, name_parse};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
+
+    use super::scratch::Scratch;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
@@ -21,8 +27,8 @@ mod tests {
         // Method: record until the open file holds three seconds, kill the collector, tear a
         // record onto its open file as a kill mid-write would, start it again for two seconds,
         // and compare the killed run's seconds in its minute files with its whole records.
-        let scratch = Scratch::new();
-        let recording = scratch.0.join("recording");
+        let scratch = Scratch::new("files-kill");
+        let recording = scratch.path.join("recording");
         let mut first = Running(collector(COLLECTOR.as_ref(), &recording, None));
         assert!(wait_for_seconds(&recording, 3));
         first.0.kill().unwrap();
@@ -50,13 +56,13 @@ mod tests {
         // Goal: a collector whose builder program is missing says so at its start, rather than
         // record with every hour and day build failing.
         // Method: copy the collector alone into a scratch directory and start it there.
-        let scratch = Scratch::new();
-        let alone = scratch.0.join("collector");
+        let scratch = Scratch::new("files-kill");
+        let alone = scratch.path.join("collector");
         std::fs::copy(COLLECTOR, &alone).unwrap();
 
         let output = Command::new(&alone)
             .arg("--files")
-            .arg(scratch.0.join("recording"))
+            .arg(scratch.path.join("recording"))
             .arg("--seconds")
             .arg("1")
             .output()
@@ -171,29 +177,5 @@ mod tests {
             .open(recording.join("open").join(newest.0))
             .unwrap();
         file.write_all(&[0x40, 0, 0, 0, 1, 2, 3]).unwrap();
-    }
-
-    /// A new directory under the temporary directory, removed when dropped.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            let since = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap();
-            let path = std::env::temp_dir().join(format!(
-                "collector-files-kill-{}-{}",
-                std::process::id(),
-                since.as_nanos()
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
-        }
     }
 }

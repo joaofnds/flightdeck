@@ -1,6 +1,10 @@
 //! What the collector's files mode tells the app that starts it, one line on its standard output
 //! at each change (docs/recording-format.md, What the process tells the app).
 
+#[cfg(test)]
+#[path = "support/scratch.rs"]
+mod scratch;
+
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
@@ -23,6 +27,8 @@ mod tests {
     use recording_files::retention::ClockReading;
     use recording_files::second::{Second, Tick};
 
+    use super::scratch::Scratch;
+
     const SECOND_NS: u64 = 1_000_000_000;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
@@ -31,7 +37,7 @@ mod tests {
     fn a_process_that_records_says_so_once() {
         // Goal: the app learns from the process itself that the recording is under way.
         // Method: record two seconds and read what the process wrote on its standard output.
-        let scratch = Scratch::new("records");
+        let scratch = Scratch::new("files-state-records");
 
         let output = timed(&scratch.path.join("recording"), 2).output().unwrap();
 
@@ -46,7 +52,7 @@ mod tests {
     fn a_second_process_on_a_held_recording_stops_with_the_lock_s_reason() {
         // Goal: a process that cannot take the recording says why, so the app can show it.
         // Method: start a process on a recording another process is recording into.
-        let scratch = Scratch::new("held");
+        let scratch = Scratch::new("files-state-held");
         let recording = scratch.path.join("recording");
         let first = Running::start(&recording);
         assert_eq!(first.line_past_greeting(), Some("recording".to_owned()));
@@ -64,7 +70,7 @@ mod tests {
     fn a_recording_others_may_open_stops_the_process_with_the_refusal() {
         // Goal: a process refused its recording directory says why, so the app can show it.
         // Method: start a process on a recording directory of mode 755.
-        let scratch = Scratch::new("refused");
+        let scratch = Scratch::new("files-state-refused");
         let recording = scratch.path.join("recording");
         std::fs::DirBuilder::new()
             .mode(0o755)
@@ -129,7 +135,7 @@ mod tests {
         // goes, and the process seals its last file as it stops.
         // Method: start a process told to stop when its piped input ends, wait for it to record,
         // close the input, and wait for the process to exit.
-        let scratch = Scratch::new("input");
+        let scratch = Scratch::new("files-state-input");
         let recording = scratch.path.join("recording");
         let mut running = Running::start_held(&recording);
         assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
@@ -149,7 +155,7 @@ mod tests {
         // builder that writes without end, `yes`, beside a copy of the collector; start that
         // collector in a group of its own, close its input once the builder runs, and look for
         // any process left in the group.
-        let scratch = Scratch::new("input-build");
+        let scratch = Scratch::new("files-state-input-build");
         let recording = scratch.path.join("recording");
         open_file_of_an_ended_hour(&recording);
         let collector = collector_beside_a_hanging_builder(&scratch.path);
@@ -374,40 +380,5 @@ mod tests {
 
     unsafe extern "C" {
         fn killpg(group: i32, signal: i32) -> i32;
-    }
-
-    /// A new directory under the temporary directory, removed when dropped.
-    struct Scratch {
-        path: PathBuf,
-    }
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let since = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap();
-            let path = std::env::temp_dir().join(format!(
-                "collector-files-state-{label}-{}-{}",
-                std::process::id(),
-                since.as_nanos()
-            ));
-            std::fs::create_dir(&path).unwrap();
-            Self { path }
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            // A failure to remove the directory while a failed test unwinds is reported, not
-            // asserted, since a panic during the unwind would abort every test of the binary.
-            let removed = std::fs::remove_dir_all(&self.path);
-            if std::thread::panicking() {
-                if let Err(error) = removed {
-                    eprintln!("{} stayed: {error}", self.path.display());
-                }
-                return;
-            }
-            removed.unwrap();
-        }
     }
 }
