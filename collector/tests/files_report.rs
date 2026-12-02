@@ -30,7 +30,7 @@ mod tests {
             .output()
             .unwrap();
 
-        assert!(output.status.success());
+        assert!(output.status.success(), "{output:?}");
         let errors = String::from_utf8(output.stderr).unwrap();
         let report: Vec<&str> = errors
             .lines()
@@ -38,17 +38,54 @@ mod tests {
             .collect();
         assert_eq!(report.len(), 6, "{errors}");
         assert!(report[0].contains(": collector CPU "), "{}", report[0]);
-        assert!(report[1].starts_with("  ms of CPU a second: processes "));
-        assert!(report[1].contains(", appending "), "{}", report[1]);
-        assert!(report[1].contains(", sealing "), "{}", report[1]);
         assert!(!report[1].contains(" ring "), "{}", report[1]);
-        assert!(report[2].starts_with("  last tick read "));
-        assert!(report[3].starts_with("  processes started over the run "));
         assert!(
-            report[4].starts_with("  builder processes "),
+            report[1].starts_with("  ms of CPU a second: processes "),
             "{}",
-            report[4]
+            report[1]
         );
+        assert!(source_ms(report[1], "appending") > 0.0, "{}", report[1]);
+        assert!(source_ms(report[1], "sealing") > 0.0, "{}", report[1]);
+        assert!(report[2].starts_with("  last tick read "), "{}", report[2]);
+        assert!(
+            report[3].starts_with("  processes started over the run ") || report[3] == WRAPPED,
+            "{}",
+            report[3]
+        );
+        assert!(builder_ms(report[4]).is_finite(), "{}", report[4]);
+        assert!(written_bytes(report[5]) > 0, "{}", report[5]);
+    }
+
+    /// What the report says when the pids may have wrapped over the run, so no count is given.
+    const WRAPPED: &str =
+        "  pids may have wrapped over the run, so the processes missed are not counted";
+
+    /// The ms of CPU a second the report's `line` of sources gives `source`.
+    fn source_ms(line: &str, source: &str) -> f64 {
+        let sources = line.strip_prefix("  ms of CPU a second: ").unwrap();
+        let value = sources
+            .split(", ")
+            .find_map(|pair| pair.strip_prefix(source)?.strip_prefix(' '))
+            .unwrap();
+        value.parse().unwrap()
+    }
+
+    /// The ms of CPU a second the report's `line` gives its builder processes.
+    fn builder_ms(line: &str) -> f64 {
+        let value = line.strip_prefix("  builder processes ").unwrap();
+        value
+            .strip_suffix(" ms of CPU a second")
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// The bytes the report's `line` says the process wrote to disk.
+    fn written_bytes(line: &str) -> u64 {
+        let value = line
+            .strip_prefix("  disk written by this process ")
+            .unwrap();
+        value.strip_suffix(" bytes").unwrap().parse().unwrap()
     }
 
     #[test]
