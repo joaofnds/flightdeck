@@ -884,3 +884,89 @@ fn a_seal_pass_allocates_nothing() {
     assert_eq!(calls, 0);
     assert_eq!(minute_files(&path), before + 2);
 }
+
+/// A builder whose builds of one hour fail, as one whose disk refuses its output would, and
+/// whose others are built in the test's process.
+struct FailingBuild {
+    hour: u64,
+}
+
+impl super::Build for FailingBuild {
+    fn build(
+        &mut self,
+        recording: &std::path::Path,
+        request: &super::BuildRequest<'_>,
+    ) -> std::io::Result<crate::period::LeftOut> {
+        if request.period == Period::Hour && request.name.start == self.hour {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        super::InProcessBuild.build(recording, request)
+    }
+}
+
+#[test]
+fn a_build_that_fails_three_times_is_dropped_and_its_day_built_without_it() {
+    // Goal: a build that keeps failing costs three tries and leaves its hour to its minute
+    // files, and its day is built from its other hours (docs/recording-format.md, Building one,
+    // Which days get a file).
+    // Method: with a builder whose builds of 10:00 fail, record a minute of 10:00 and one of
+    // 11:00, let both hours and then the day end, and pass until the day is built.
+    let scratch = Scratch::new("build-dropped");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let recording = Recording::open(&path).unwrap();
+    period_set(&path, 7 * 86_400);
+    let run = super::Run {
+        identity: run(1),
+        boot: mac.boot,
+        shared: super::Shared::new(),
+    };
+    let builder = FailingBuild {
+        hour: day_of_date("2026-12-01").unwrap() * 24 + 10,
+    };
+    let mut sealer = super::Sealer::start(
+        &recording,
+        run.clone(),
+        builder,
+        &mac.reading(),
+        &mut no_steps,
+    )
+    .unwrap();
+    let start = super::AppenderStart {
+        retention_offset_ns: sealer.clock().offset_ns(),
+        facts: b"Mac17,8",
+    };
+    let mut appender = super::Appender::new(&recording, run, &start).unwrap();
+    let mut second = Second::new();
+    for tick in 0..2 {
+        second_at(&mut second, &mac, tick, 3);
+        appender.append(&second, super::harness::programs);
+        mac.wait(3_600);
+    }
+    appender.close();
+    mac.wait(86_400);
+
+    for _pass in 0..6 {
+        sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+
+    let mut notices = Vec::new();
+    sealer.notices(|notice| notices.push(notice));
+    let failed = notices
+        .iter()
+        .filter(|notice| matches!(notice, super::Notice::BuildFailed { .. }))
+        .count();
+    let dropped = notices.iter().any(|notice| {
+        matches!(
+            notice,
+            super::Notice::BuildDropped {
+                period: Period::Hour,
+                ..
+            }
+        )
+    });
+    assert_eq!(failed, 3, "{notices:?}");
+    assert!(dropped, "{notices:?}");
+    assert_eq!(hour_places(&path), None);
+    assert_eq!(day_places(&path), Some(1 << 11));
+}

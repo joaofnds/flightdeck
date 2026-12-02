@@ -120,9 +120,10 @@ clippy: sweep
     cargo clippy --locked -p persister --features event-capacity --test event_stream -- --deny warnings
     cargo clippy --locked -p recording_files --all-targets --features capacity -- --deny warnings
 
-# Test the root workspace.
+# Test the root workspace. The files mode's tests start the collector, which refuses to start
+# without recording_build beside it, so both are built whatever packages are tested.
 test: sweep
-    cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister
+    cargo build --locked -p collector -p persister -p recording_files --bin collector --bin recorder --bin persister --bin recording_build
     cargo test --locked {{test_packages}} --no-fail-fast -- {{test_arguments}}
 
 # Opt-in optimized maximum native event fidelity and worker resource observations.

@@ -4,6 +4,7 @@
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -26,7 +27,8 @@ mod tests {
 
     #[test]
     fn the_builder_process_writes_the_hour_file_of_an_ended_hour() {
-        // Goal: an ended hour gets its file from a builder process the sealer starts and waits for.
+        // Goal: an ended hour gets its file, mode 600, from a builder process the sealer starts
+        // and waits for.
         // Method: record from 10:58 to 11:01 with `recording_build` as the builder, and pass.
         let scratch = scratch("builder");
         let builder =
@@ -36,6 +38,11 @@ mod tests {
 
         assert_eq!(notices, []);
         assert_eq!(hour_files.len(), 1);
+        let mode = std::fs::metadata(&hour_files[0])
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         let file = std::fs::File::open(&hour_files[0]).unwrap();
         let places = PeriodFile::read(&file, Period::Hour)
             .unwrap()
