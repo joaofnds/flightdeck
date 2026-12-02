@@ -220,6 +220,22 @@ fn a_series_highest_names_its_second_and_tick() {
 }
 
 #[test]
+fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
+    // Goal: a reading this build knows that no second of the minute read is a gap to a page,
+    // not damage (commit c7281434).
+    // Method: seal a minute whose only whole-Mac reading is CPU 3, and read the power reading's
+    // summaries.
+    let open = open_minute(60, 3);
+    let bytes = sealed(&open);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    assert!(crate::machine::machine_reading(POWER).is_some());
+
+    let summaries = minute.machine_summaries(bytes.as_slice(), POWER);
+
+    assert_eq!(summaries, Ok(Vec::new()));
+}
+
+#[test]
 fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
     // Goal: an App's CPU over a span sums every member whose change is known, leaves out a
     // withheld change and one across an exec, and counts them as partial.
@@ -503,8 +519,12 @@ fn a_row_withheld_in_every_reading_takes_its_place_once() {
 }
 
 /// The minute of `open_minute_withholding` with its process absences column's values changed by
-/// `edit`, CRCs made to match.
-fn with_process_absences(edit: impl FnOnce(&mut Vec<u64>)) -> Vec<u8> {
+/// `edit` and the count of values its entry gives changed from theirs by `count`, CRCs made to
+/// match.
+fn with_process_absences(
+    edit: impl FnOnce(&mut Vec<u64>),
+    count: impl FnOnce(u32) -> u32,
+) -> Vec<u8> {
     use super::ids;
     use crate::test_files::{columns_of, columns_written};
     use crate::varint::{Cursor, Writer};
@@ -528,46 +548,62 @@ fn with_process_absences(edit: impl FnOnce(&mut Vec<u64>)) -> Vec<u8> {
     let length = writer.length();
     bytes.truncate(length);
     column.bytes = bytes;
-    column.count = u32::try_from(values.len()).unwrap();
+    column.count = count(u32::try_from(values.len()).unwrap());
     columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap()
 }
 
-/// A damage done to a column's values, and what it is.
-type Damage = (&'static str, fn(&mut Vec<u64>));
-
 #[test]
-fn absences_past_the_rows_or_naming_no_reading_are_refused() {
-    // Goal: the reader refuses an absences column that places a row past the file's rows,
-    // names no absent reading or a reading past the readings, or holds values past its last
-    // row, so a damaged column never withholds a reading of another row.
-    // Method: rewrite the column of `open_minute_withholding`, whose first row is process 1 at
-    // second 0 withheld in every reading, with each damage, CRCs made to match, and read the
-    // minute whole. The minute has 48 process rows. The column rewritten unchanged reads.
-    let damages: [Damage; 4] = [
-        ("a place past the rows", |values| values[0] = 48),
-        ("no absent reading", |values| {
+fn an_absences_column_rewritten_unchanged_reads() {
+    // Goal: the damage cases below fail on their damage alone, since rewriting the column as it
+    // was keeps a minute that reads.
+    // Method: rewrite the process absences column of `open_minute_withholding` unchanged and
+    // read the minute whole.
+    let bytes = with_process_absences(|_| {}, |count| count);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let decoded = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+    assert!(decoded.is_ok());
+}
+
+/// A test for each damage to the process absences column of `open_minute_withholding`, whose
+/// first row is process 1 at second 0 withheld in every reading and which has 48 process rows:
+/// the edit to its values and the change to the count of values its entry gives.
+macro_rules! refused_absences_cases {
+    ($($name:ident: $edit:expr, $count:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the reader refuses an absences column so damaged, so a damaged column never
+            // withholds a reading of another row.
+            // Method: rewrite the column with the damage, CRCs made to match, and read the
+            // minute whole.
+            let bytes = with_process_absences($edit, $count);
+            let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+            let decoded = minute.decode_whole(bytes.as_slice(), &mut DecodedFile::new());
+
+            assert!(decoded.is_err());
+        }
+    )*};
+}
+
+refused_absences_cases! {
+    refuses_absences_placing_a_row_past_the_rows: |values| values[0] = 48, |count| count;
+    refuses_absences_naming_no_absent_reading:
+        |values| {
             values[1] = 0;
             values.drain(2..2 + PROCESS_READINGS);
-        }),
-        ("a reading past the readings", |values| {
+        },
+        |count| count;
+    refuses_absences_naming_a_reading_past_the_readings:
+        |values| {
             values[1] = (1 << (PROCESS_READINGS + 1)) - 1;
             values.insert(2, 2);
-        }),
-        ("a value past the last row", |values| values.push(0)),
-    ];
-    let valid = with_process_absences(|_| {});
-    let mut read = DecodedFile::new();
-    let mut minute = MinuteFile::read(valid.as_slice()).unwrap();
-    assert!(minute.decode_whole(valid.as_slice(), &mut read).is_ok());
-
-    for (damage, edit) in damages {
-        let bytes = with_process_absences(edit);
-        let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-
-        let decoded = minute.decode_whole(bytes.as_slice(), &mut read);
-
-        assert!(decoded.is_err(), "{damage}");
-    }
+        },
+        |count| count;
+    refuses_absences_holding_a_value_past_the_last_row: |values| values.push(0), |count| count;
+    refuses_absences_whose_count_names_a_value_more_than_they_hold: |_| {}, |count| count + 1;
+    refuses_absences_whose_count_names_a_value_fewer_than_they_hold: |_| {}, |count| count - 1;
 }
 
 #[test]
