@@ -117,7 +117,8 @@ refused_cases! {
         format!("13-04Z-{RUN}-07.open");
     a_minute_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01",
         format!("13-04Z-{RUN}-6-9223372037.minute");
-    an_hour_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01", "12Z-18446744073709551615.hour";
+    an_hour_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01",
+        "12Z-18446744073709551615.hour";
     a_day_s_stamp_past_the_clock_s_range_is_refused: "2026-12-01", "day-9223372037.day";
 }
 

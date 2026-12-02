@@ -12,10 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::directory::Directory;
-use crate::names::Name;
+use crate::directory::{Directory, Listing};
+use crate::names::{Name, date_name, day_of_date};
 use crate::period::{LeftOut, Period, PeriodName};
 
+mod acl;
+#[cfg(test)]
+mod acl_tests;
 mod append;
 mod child;
 #[cfg(test)]
@@ -48,8 +51,8 @@ pub const TRIES_MAX: u8 = 3;
 /// Why a start was refused, which the process writes as the reason it stopped.
 #[derive(Debug)]
 pub enum StartRefusal {
-    /// The recording directory is not a directory the user owns with mode 700, or `open/` is
-    /// not one, so the process changes and deletes nothing it found.
+    /// The recording directory, `open/` or a day directory is not a directory the user owns
+    /// with mode 700 and no ACL entry, so the process changes and deletes nothing it found.
     DirectoryRefused,
     /// Another recording process holds the lock.
     LockHeld,
@@ -81,15 +84,19 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Opens the recording at `path`, making it mode 700 where it is new, checks that it is a
-    /// directory the user owns with mode 700, takes its lock and makes `open/` where it is new.
+    /// Opens the recording at `path`, making it mode 700 with no ACL entry where it is new,
+    /// checks that it is a private directory the user owns, takes its lock, makes `open/` where
+    /// it is new, and checks `open/` and each day directory.
     pub fn open(path: &Path) -> Result<Self, StartRefusal> {
-        match std::fs::DirBuilder::new().mode_700().create(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        let made = match std::fs::DirBuilder::new().mode_700().create(path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(StartRefusal::Io(error)),
-        }
+        };
         let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
+        if made {
+            inherited_clear(&root)?;
+        }
         if !owned_private(root.file())? {
             return Err(StartRefusal::DirectoryRefused);
         }
@@ -101,17 +108,24 @@ impl Recording {
             Err(error) => return Err(StartRefusal::Io(error)),
         };
         let open_name = Name::text("open");
-        match root.make_dir(&open_name) {
+        let open_made = match root.make_dir(&open_name) {
             Ok(()) => {
                 root.sync()?;
+                true
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
             Err(error) => return Err(StartRefusal::Io(error)),
-        }
+        };
         let open = root
             .open_dir(&open_name)
             .map_err(|_| StartRefusal::DirectoryRefused)?;
+        if open_made {
+            inherited_clear(&open)?;
+        }
         if !owned_private(open.file())? {
+            return Err(StartRefusal::DirectoryRefused);
+        }
+        if !days_private(&root)? {
             return Err(StartRefusal::DirectoryRefused);
         }
         Ok(Self {
@@ -136,7 +150,8 @@ impl Recording {
     }
 }
 
-/// Whether `directory` belongs to this user and no one else may enter it.
+/// Whether `directory` belongs to this user and no one else may enter it, by its mode or by an
+/// ACL entry.
 fn owned_private(directory: &File) -> io::Result<bool> {
     unsafe extern "C" {
         fn getuid() -> u32;
@@ -144,7 +159,49 @@ fn owned_private(directory: &File) -> io::Result<bool> {
     let metadata = directory.metadata()?;
     // SAFETY: `getuid` takes nothing and always succeeds.
     let user = unsafe { getuid() };
-    Ok(metadata.is_dir() && metadata.uid() == user && metadata.mode() & 0o777 == 0o700)
+    let by_mode = metadata.is_dir() && metadata.uid() == user && metadata.mode() & 0o777 == 0o700;
+    Ok(by_mode && !acl::acl_carried(directory)?)
+}
+
+/// Removes the ACL entries a directory the process just made inherited from its parent, so a
+/// folder that shares its contents does not share the recording.
+fn inherited_clear(directory: &Directory) -> io::Result<()> {
+    if acl::acl_carried(directory.file())? {
+        acl::acl_clear(directory.file())?;
+    }
+    Ok(())
+}
+
+/// Whether every day directory of `root` is private, as `owned_private` says, so a start
+/// refuses a recording whose sealed files another user may read. A listing past its bound
+/// checks the days it read, as the sealer's listing does.
+fn days_private(root: &Directory) -> io::Result<bool> {
+    let mut days = Vec::with_capacity(DAY_DIRECTORIES_MAX);
+    Listing::new().list(root, DAY_DIRECTORIES_MAX, |name| {
+        if let Ok(day) = day_of_date(name) {
+            days.push(day);
+        }
+    })?;
+    for day in days {
+        let directory = match root.open_dir(&date_name(day)) {
+            Ok(directory) => directory,
+            // A day directory retention deleted since the listing is no longer a question, and
+            // a file named as a date is a name the process did not write, which it leaves alone.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if !owned_private(directory.file())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 trait DirBuilderPrivate {

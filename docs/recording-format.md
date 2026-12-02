@@ -58,9 +58,13 @@ process replace all of them.
 - **Open and temporary files live in `open/`.** A start then finds a crash's leftovers by listing
   one directory. A rename from `open/` into a day directory stays on one volume, so it is atomic.
 - **Modes.** Directories are made with mode 700 and files with mode 600, with
-  `O_CREAT | O_EXCL | O_NOFOLLOW`. At start the process checks that the recording directory is a
-  directory the user owns, with mode 700. Anything else stops it with the reason "the data
-  directory is refused", and it changes and deletes nothing it found.
+  `O_CREAT | O_EXCL | O_NOFOLLOW`. At start the process checks that the recording directory,
+  `open/` and each day directory are directories the user owns, with mode 700 and no ACL entry,
+  since an entry can let another user list and read what the mode keeps private. Anything else
+  stops it with the reason "the data directory is refused", and it changes and deletes nothing it
+  found. A directory the process makes, the recording directory and `open/`, loses the entries it
+  inherited, so a folder whose ACL shares its contents does not share the recording, and what
+  the process makes inside those inherits nothing.
 - **The lock.** The process opens `lock` and takes `flock(LOCK_EX | LOCK_NB)` before it touches
   anything else. A refusal stops it with the reason "another recording process holds the lock".
   The kernel drops the lock when the process exits, by a crash too, so the file is never deleted
