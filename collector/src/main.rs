@@ -1359,7 +1359,8 @@ mod tests {
 
     #[test]
     fn takes_no_rescan_interval_without_arguments() {
-        // Goal: a run given no arguments rescans after every wake that carries a fork.
+        // Goal: a run given no arguments looks for new processes after every wake that carries a
+        // fork.
         // Method: parse an empty argument list.
         assert_eq!(
             Duration::ZERO,
