@@ -348,22 +348,17 @@ mod tests {
     #[test]
     fn concurrent_new_root_initialization_keeps_one_versioned_identity() {
         // Goal: two creating writers cannot publish distinct identities for the same root.
-        // Method: race the production registration lock and initialization in two threads. A
-        // writer whose wait outlasts the lock's bound, as on a disk slow enough, publishes nothing,
-        // so the identities are compared among the writers that got the lock.
+        // Method: race the production registration lock and initialization in two threads.
         let root = Root::new();
         let barrier = std::sync::Barrier::new(2);
-
         let identities = std::thread::scope(|scope| {
             let mut children = Vec::new();
             for _writer in 0..2 {
                 children.push(scope.spawn(|| {
                     barrier.wait();
-                    private::FileLock::wait_short(&root.0.join("registration.lock")).map(
-                        |registration| {
-                            crate::recording::recording_identity(&root.0, &registration).unwrap()
-                        },
-                    )
+                    let registration =
+                        private::FileLock::wait_short(&root.0.join("registration.lock")).unwrap();
+                    crate::recording::recording_identity(&root.0, &registration).unwrap()
                 }));
             }
             children
@@ -371,27 +366,10 @@ mod tests {
                 .map(|child| child.join().unwrap())
                 .collect::<Vec<_>>()
         });
-
-        let published = identities
-            .iter()
-            .filter_map(|identity| identity.as_ref().ok())
-            .collect::<Vec<_>>();
-        let refused = identities
-            .iter()
-            .filter_map(|identity| identity.as_ref().err())
-            .map(io::Error::kind)
-            .collect::<Vec<_>>();
-        assert!(
-            refused
-                .iter()
-                .all(|kind| *kind == io::ErrorKind::WouldBlock),
-            "{refused:?}"
-        );
-        assert!(!published.is_empty());
-        assert!(published.iter().all(|identity| *identity == published[0]));
+        assert_eq!(identities[0], identities[1]);
         assert_eq!(
             classify(&root.0).unwrap(),
-            Classification::Initialized(*published[0])
+            Classification::Initialized(identities[0])
         );
     }
 
