@@ -6,6 +6,9 @@
 #[path = "support/builds.rs"]
 mod builds;
 #[cfg(test)]
+#[path = "support/process.rs"]
+mod process;
+#[cfg(test)]
 #[path = "support/scratch.rs"]
 mod scratch;
 
@@ -19,6 +22,7 @@ mod tests {
     use recording_files::open_file::{DecodedFile, OpenFileReader};
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
+    use super::process::OwnedChild;
     use super::scratch::Scratch;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
@@ -27,8 +31,10 @@ mod tests {
     fn a_run_that_ends_reports_its_cost_by_source_and_the_processes_it_missed() {
         // Goal: a files run says what it cost, by the sources it has, and how many processes it
         // missed, as the ring's run does.
-        // Method: record three seconds into a new recording and read the standard error.
+        // Method: record three seconds into a new recording, started where the run ends before
+        // the next hour does, and read the standard error.
         let scratch = Scratch::new("files-report-ends");
+        hour_end_passed(Duration::from_secs(5));
 
         let output = Command::new(COLLECTOR)
             .arg("--files")
@@ -60,7 +66,8 @@ mod tests {
             "{}",
             report[3]
         );
-        // A new recording has no ended hour, so the run starts no builder.
+        // A new recording has no ended hour, and no hour ends in the run, so it starts no
+        // builder, and the marker children the report starts are not counted as builders.
         assert_eq!(report[4], "  builder processes 0.00 ms of CPU a second");
         assert!(written_bytes(report[5]) > 0, "{}", report[5]);
     }
@@ -156,40 +163,66 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stopped_after_its_second_tick_reports_what_it_cost() {
+    fn a_run_stopped_by_a_signal_reports_what_it_cost() {
         // Goal: a stop, which most often lands inside a tick's wait, ends the run with its
         // report, as a run that ends after its ticks does (docs/recording-format.md, What the
         // process reports of itself).
         // Method: record until the open file holds three seconds, send SIGTERM, and read the
-        // exit status and the standard error.
+        // exit status and the standard error; the process is killed if the test fails first.
         let scratch = Scratch::new("files-report-stopped");
         let recording = scratch.path.join("recording");
-        let child = Command::new(COLLECTOR)
-            .arg("--files")
-            .arg(&recording)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut collector = OwnedChild::spawn(
+            Command::new(COLLECTOR)
+                .arg("--files")
+                .arg(&recording)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        );
+        let errors = text_read(collector.child.stderr.take().unwrap());
         assert!(seconds_recorded_within(
             &recording,
             3,
             Duration::from_secs(30)
         ));
-        let pid = i32::try_from(child.id()).unwrap();
+        let pid = i32::try_from(collector.child.id()).unwrap();
 
         // SAFETY: the child is not yet reaped, so its pid names no other process.
         let sent = unsafe { kill(pid, SIGTERM) };
-        let output = child.wait_with_output().unwrap();
-
         assert_eq!(sent, 0);
-        assert!(output.status.success(), "{output:?}");
-        let errors = String::from_utf8(output.stderr).unwrap();
+        let status = collector.wait(Duration::from_secs(10));
+
+        assert!(status.success(), "{status:?}");
+        let errors = errors.join().unwrap();
         let report: Vec<&str> = errors
             .lines()
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
         assert_eq!(report.len(), 6, "{errors}");
+    }
+
+    /// Reads `stream` to its end on a thread of its own, so a child writing to it never waits
+    /// on a full pipe.
+    fn text_read(
+        mut stream: impl std::io::Read + Send + 'static,
+    ) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            stream.read_to_string(&mut text).unwrap();
+            text
+        })
+    }
+
+    /// Waits, where the wall clock is within `margin` of the end of an hour, until that hour
+    /// has ended, so a run of less than `margin` sees no hour end.
+    fn hour_end_passed(margin: Duration) {
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let into_hour = Duration::from_secs(since_epoch.as_secs() % 3_600);
+        let left = Duration::from_secs(3_600).saturating_sub(into_hour);
+        if left <= margin {
+            std::thread::sleep(left + Duration::from_secs(1));
+        }
     }
 
     /// Whether the open files of `recording` hold `count` whole seconds within `limit`.
