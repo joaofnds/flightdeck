@@ -57,8 +57,10 @@ they did in 53 of 60 windows here, and rose to 3.3 to 8.7% in bursts of 316 to 1
 Under one process forking at a steady rate it cost 3.0 to 4.7% a minute from 100 to
 1,000 forks a second, and at 1,600 it cost 9.9% over a minute, over the budget, and
 19.8% in the 10 seconds the Mac forked 2,932 times a second, mostly from rescanning the
-pid list after forks. The collector rescans after every wake that carries a fork,
-because that misses the fewest processes. A minute holding a generated 30-second burst
+pid list after forks. The collector rescanned after every wake that carries a fork,
+because that missed the fewest processes; it now walks the pids past the newest one it knows
+and rescans only where a walk falls short (How the collector finds new processes). A minute
+holding a generated 30-second burst
 of 1,744 forks a second cost 4.87 and 5.04% of a core, the second just over the budget,
 and 8.1% in a third run where a burst of this Mac's own fell in the same
 minute. Those runs used the build before the interval existed, which rescans after every
@@ -403,10 +405,12 @@ placed on every process without root, root's included: 3,037 watches in one minu
 none refused, and the collector placed about 8,700 in five minutes with none refused,
 finding the other 16,947 of its 25,647 new processes already exited. The kernel no
 longer names the child on a fork (`sys/event.h` says `NOTE_TRACK` has been unsupported
-since 10.5), so after a fork the collector rescans the pid list, once per wake that
-carries a fork, and watches whatever is new. Two runs of a lab probe that rescanned after every
-fork found 835 of 845 and 2,024 of 2,025 new pids, each in the rescan right after its
-parent's fork, and a poll once a second found none the rescans had missed. `posix_spawn` reports a fork to the watch on its parent the
+since 10.5), so after a fork the collector looks for the new processes, once per wake that
+carries a fork, and watches whatever is new: it rescanned the pid list until 2026-12-03, and
+now walks the pids past the newest one it knows (How the collector finds new processes).
+Two runs of a lab probe that rescanned after every fork found 835 of 845 and 2,024 of 2,025
+new pids, each in the rescan right after its parent's fork, and a poll once a second found
+none the rescans had missed. `posix_spawn` reports a fork to the watch on its parent the
 same as `fork` does, so the rescan catches processes started either way.
 
 An exited process's final usage stays readable until its parent reaps it. Reading it
@@ -418,6 +422,72 @@ it found them (16,283 of 16,947). Over every exit, seen on its event or found al
 exited, the collector read the final usage of 82 to 84% in three five-minute runs. The
 rest still count in their coalition's totals, provided the collector learned that
 coalition.
+
+### How the collector finds new processes
+
+After a wake that carries a fork, the collector walks the pids past the newest pid it knows: it
+asks each pid with `kill(pid, 0)` whether a process holds it, running or exited and not yet
+reaped, skips the pids of processes it already knows, and stops after 16 pids in a row that no
+process holds. Where the pids it accounted for up to the last new process it found are fewer
+than the forks since it last looked, the walk has lost its place, and it lists every pid and
+compares, as it did after every such wake before 038f3845. The tick's listing once a second
+stays, and moves the newest pid known to the newest new process it finds. *Measured* on
+2026-12-03 in a pre-registered experiment on a build of fb36cd1f with the three ways side by
+side, five runs each, interleaved, at a load under 4 (TASK-223's evidence
+`f12-rescan-experiment.md` on the board, which holds the plan as written before the runs, every
+run and the deviations):
+
+| Load | Rescan after every wake (before) | Walk of 64, no rescan | Walk of 16, rescan when short (now) |
+|---|---|---|---|
+| Rest, CPU | 2.36% | 2.28% | 2.35% |
+| Rest, missed | 4.5 | 31 | 5 |
+| 100 forks a second, CPU | 3.58% | 3.44% | 2.88% |
+| 100 forks a second, missed | 41 | 47 | 35 |
+| 1,000 forks a second, CPU | 4.98%, two of five runs over 5% | 5.62% | 3.79%, none over |
+| 1,000 forks a second, scans ms a second | 17.59 | 21.94 | 4.66 |
+| 1,000 forks a second, missed | 176 | 1,218 | 180 |
+| 1,744 forks a second, CPU | 7.09% | 8.43% | 5.26% |
+| 1,744 forks a second, missed | 301 | 2,134 | 320 |
+| The collector's unit tests, CPU | 2.20% | 2.19% | 2.13% |
+| The collector's unit tests, missed | 51 | 69 | 52.5 |
+| Today's collector at 1,000 forks a second, CPU | 4.68% | 5.54% | 3.61% |
+| Today's collector at 1,000 forks a second, missed | 203 | 221.5 | 192 |
+
+Medians of the runs the plan kept, the recording process unless named, a minute each, 40 s at
+1,744; figures beside the installed app's collector are upper bounds. Misses are counted
+against the pids handed out between a marker child before the first scan and one after the
+last tick. The walk of 16 missed no more than the rescan within the plan's bound, its median at
+most 1.1 times the rescan's plus 10, at every load, and put the recording process under 5% of a
+core at 1,000 forks a second, where the rescan's median was 4.98%. A walk of 64 cost more than a
+listing, 65 probes of about 0.3 µs each in the running collector against one listing of about
+800 pids, and missed seven times as many: a walk alone loses its place whenever more pids than
+it walks go by unseen, as before its first walk, and only the next listing finds it again,
+while the rescan when short finds it at the next fork.
+
+Pids are handed out one past the last, skipping pids in use, and wrap from 99,998 to 100 (a run
+of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent between
+two reads into one event, so the forks counted are at most the pids handed out, and a walk that
+accounted for fewer pids than forks is short. A zombie answers `kill` and `proc_pid_rusage` and
+is listed, but not `proc_pidinfo` with `PROC_PIDT_SHORTBSDINFO`, so the walk asks with `kill`,
+and where a pid's process exited before, asks `proc_pidinfo` whether a new one holds it. Costs a
+call at a load of 2 to 4: `proc_listallpids` of about 800 pids 6.7 to 7.9 µs, `kill(pid, 0)` on a
+pid no process holds 0.088 µs, `proc_listchildpids` 6.8 to 7.1 µs whatever the parent, since the
+kernel walks every process either way, which is why listing the children of each forking parent
+was not tried.
+
+What the walk leaves open: a process whose pid is handed out while a walk passes it, and that
+becomes visible only after a later pid is found, falls behind the newest pid known, and only a
+listing finds it, where the rescan found it at the next fork. In the unit-test load, where many
+processes fork at once, the walk's misses ranged 24 to 105 against the rescan's 36 to 113, so
+four runs each cannot tell the two apart.
+
+Why today's collector seemed to miss fewer processes than the recording process: until d7cb013b,
+the recording process's report took its last marker child after the stop's seal pass, so it
+counted the processes started in its own stop, 40 to 300 ms of them, as missed. With the marker
+taken after the last tick, as today's collector takes it, the two missed the same: 173 to 216
+against 200 to 203 at 1,000 forks a second (*measured* by switching where the marker is taken,
+the same evidence). What both miss, about 3 a second at 1,000 forks a second, comes from the
+13.5 ms a tick the tracker does not drain while the tick reads.
 
 kqueue does not report file opens, file closes or socket connections. Those come from
 Endpoint Security, which needs root and an entitlement Apple grants, or from
