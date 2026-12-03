@@ -58,6 +58,8 @@ enum State {
         greeted: bool,
         /// What it wrote last of its state.
         told: Told,
+        /// Whether it said a minute is left unsealed, which only a new start tries again.
+        unsaved: bool,
         /// The reason it gave for the exit to come, where it wrote one.
         stopping: Option<String>,
         /// Why the app cannot follow it, where it cannot, which stops the recording at its exit.
@@ -101,18 +103,21 @@ impl Policy {
             started: now,
             greeted: false,
             told: Told::Nothing,
+            unsaved: false,
             stopping: None,
             refused: None,
         };
     }
 
     /// The running process wrote `line`: first the protocol it speaks, then that it records,
-    /// that it paused and why, or why it is about to stop. A first line of another protocol asks
-    /// for the process to end, and a later line of no known form changes nothing.
+    /// that it paused and why, that a minute is unsaved, or why it is about to stop. A first line
+    /// of another protocol asks for the process to end, and a later line of no known form changes
+    /// nothing.
     pub fn told(&mut self, line: &str) -> Action {
         let State::Running {
             greeted,
             told,
+            unsaved,
             stopping,
             ..
         } = &mut self.state
@@ -134,6 +139,8 @@ impl Policy {
             *told = Told::Recording;
         } else if let Some(why) = line.strip_prefix(told::PAUSED) {
             *told = Told::Paused(reason_bounded(why));
+        } else if line == told::UNSAVED {
+            *unsaved = true;
         } else if let Some(why) = line.strip_prefix(told::STOPPED) {
             *stopping = Some(reason_bounded(why));
         }
@@ -207,8 +214,19 @@ impl Policy {
         match &self.state {
             State::Running {
                 told: Told::Recording,
+                unsaved: false,
                 ..
             } => None,
+            State::Running {
+                told: Told::Recording,
+                unsaved: true,
+                ..
+            } => Some((
+                "Recording, but a minute could not be saved. The next start of the recording \
+                 tries again."
+                    .to_owned(),
+                false,
+            )),
             State::Running {
                 told: Told::Paused(reason),
                 ..

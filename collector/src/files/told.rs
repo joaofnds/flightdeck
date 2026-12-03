@@ -9,6 +9,8 @@ pub const PROTOCOL: &str = "flightdeck recording process 1";
 pub const RECORDING: &str = "recording";
 /// The start of the line that says appending paused, followed by why.
 pub const PAUSED: &str = "paused: ";
+/// The line that says a minute the run recorded is left unsealed until the next start.
+pub const UNSAVED: &str = "unsaved";
 /// The start of the line that says why the process is about to stop, its last.
 pub const STOPPED: &str = "stopped: ";
 /// The longest line with its newline, `PIPE_BUF` of <sys/syslimits.h>, so a pipe takes each

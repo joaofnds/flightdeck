@@ -43,7 +43,8 @@ pub enum Notice {
     /// A seal of the open file of `part` of this run, or of another run's at a start, failed,
     /// and is tried again at the next two passes.
     SealFailed { part: u32, error: io::ErrorKind },
-    /// A seal failed three times, so the open file is left until the next start.
+    /// A seal failed three times in a run, or once in a start's recovery, so the open file is
+    /// left until the next start.
     SealDropped { part: u32 },
     /// An open file's header names another file than its name does, so it is left alone.
     OpenFileMisnamed,
@@ -286,10 +287,14 @@ impl<Builder: Build> Sealer<Builder> {
             match self.seal(&listed.name, steps) {
                 Ok(()) => {}
                 Err(Failure::Crash) => return Err(Failure::Crash),
-                Err(Failure::Io(error)) => self.notice(Notice::SealFailed {
-                    part: listed.part,
-                    error: error.kind(),
-                }),
+                Err(Failure::Io(error)) => {
+                    // A recovery is the open file's one try in this run.
+                    self.notice(Notice::SealFailed {
+                        part: listed.part,
+                        error: error.kind(),
+                    });
+                    self.notice(Notice::SealDropped { part: listed.part });
+                }
             }
         }
         self.opens_list();

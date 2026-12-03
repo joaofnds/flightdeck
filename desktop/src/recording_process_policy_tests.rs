@@ -286,6 +286,37 @@ fn a_full_disk_shows_the_recording_paused_until_the_process_says_it_records_agai
 }
 
 #[test]
+fn an_unsaved_minute_shows_until_the_process_exits_and_a_pause_comes_first() {
+    // Goal: the user sees that a minute could not be saved while the process records, behind a
+    // pause's notice, until a new start tries that minute again.
+    // Method: let a recording process write that a minute is unsaved, that it records, that it
+    // paused and that it records again, then exit and start again.
+    let mut policy = running_since(Duration::ZERO);
+    policy.told("unsaved");
+    policy.told("recording");
+
+    let unsaved = policy.status(SECOND);
+    policy.told("paused: the disk is full");
+    let paused = policy.status(SECOND);
+    policy.told("recording");
+    let resumed = policy.status(SECOND);
+    policy.exited(60 * SECOND, "exited with code 1");
+    let now = started_when_due(&mut policy, 60 * SECOND);
+    policy.told("recording");
+    let started_again = policy.status(now);
+
+    let notice = "Recording, but a minute could not be saved. The next start of the recording \
+                  tries again.";
+    assert_eq!(unsaved, Some((notice.to_owned(), false)));
+    assert_eq!(
+        paused,
+        Some(("Recording paused: the disk is full".to_owned(), false))
+    );
+    assert_eq!(resumed, Some((notice.to_owned(), false)));
+    assert_eq!(started_again, None);
+}
+
+#[test]
 fn a_line_the_policy_does_not_know_changes_nothing() {
     // Goal: output the app does not understand never changes what it shows.
     // Method: let a recording process write a line of no known form.

@@ -788,8 +788,9 @@ rename keeps the open file, deletes the temporary file and reports the failure. 
 header names another file than its name does, such as a copy under another part's name, is never
 sealed, and fails as a seal does, so it is tried no more than three times. The open file is
 deleted only after the minute file and its directory are synced. The seal is tried again at the
-next two seals, then the open file is reported and left until the next start, which tries it once
-more as a recovery.
+next two seals, then the open file is reported, to the app too, and left until the next start,
+which tries it once more as a recovery. A recovery that fails leaves it until the start after, and
+is reported the same way.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
@@ -932,6 +933,8 @@ profile and runs the window.
   - `flightdeck recording process 1`, first, naming the protocol;
   - `recording`, once its first second is written, and again when appending resumes;
   - `paused: the disk is full`, when a full disk stops appending;
+  - `unsaved`, when the seal of an open file is dropped, after its third try in a run or its one
+    try in a start's recovery, so a minute the run recorded is left unsealed until the next start;
   - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
     process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
     `EDQUOT`, at start too), or the error's own words, cut to fit the line.
@@ -975,6 +978,9 @@ profile and runs the window.
   reason a process stopped. Each reason the app keeps is cut to 512 bytes at a character.
 - **Paused.** While the process says it is paused, the window shows "Recording paused: the disk is
   full", and the notice goes once the process says it records again.
+- **Unsaved.** Once the process says a minute is unsaved, the window shows "Recording, but a minute
+  could not be saved. The next start of the recording tries again." while it records, until the
+  process exits, since only a start tries that minute again. A pause's notice comes first.
 - **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
   way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
   `SIGKILL`, so no process of it, a builder included, outlives the app. The app is ending, so only

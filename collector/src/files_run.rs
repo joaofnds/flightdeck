@@ -596,8 +596,13 @@ fn seal_loop(
     unreachable!("the seal thread ran past its pass bound");
 }
 
+/// Reports `notice` to the diagnostics, and tells the app of a seal it dropped, which leaves a
+/// minute unsealed until the next start.
 fn run_notice(notice: Notice) {
     diagnostics::error(format_args!("collector: recording files: {notice:?}"));
+    if let Notice::SealDropped { .. } = notice {
+        tell(&[told::UNSAVED]);
+    }
 }
 
 /// The clocks now, and the boot as the 128 bits of its session UUID, which today's retention

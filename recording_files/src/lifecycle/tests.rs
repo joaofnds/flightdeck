@@ -629,7 +629,8 @@ fn a_seal_left_after_three_tries_holds_back_no_hour_or_day_file() {
 #[test]
 fn an_open_file_whose_header_names_another_part_is_left_and_reported() {
     // Goal: a copy of an open file under another name is never sealed as a second minute, so
-    // no second is taken twice (docs/recording-format.md, Recovery).
+    // no second is taken twice, and its seal is reported dropped until the next start
+    // (docs/recording-format.md, Recovery, When a seal step fails).
     // Method: record a minute, copy its open file under part 7's name, and start again.
     let scratch = Scratch::new("misnamed");
     let path = recording_path(&scratch.0);
@@ -649,7 +650,9 @@ fn an_open_file_whose_header_names_another_part_is_left_and_reported() {
         .iter()
         .filter(|(_, name)| extension(name) == "minute")
         .count();
-    assert!(notices_of(&mut started).contains(&super::Notice::OpenFileMisnamed));
+    let notices = notices_of(&mut started);
+    assert!(notices.contains(&super::Notice::OpenFileMisnamed));
+    assert!(notices.contains(&super::Notice::SealDropped { part: 7 }));
     assert!(copy.exists());
     assert_eq!(minute_files, 1);
 }
