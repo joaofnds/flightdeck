@@ -1,4 +1,5 @@
-//! Startup-only spawning and allocation-free observation of the persistence child.
+//! Startup-only spawning of the persistence child, and allocation-free observation and reaping
+//! of a process's children: the recorder's workers and the run report's marker children.
 mod native;
 
 use std::io;
@@ -49,8 +50,6 @@ enum State {
     Unmeasured,
 }
 
-/// Read native resource usage. An observer must verify process creation on both sides;
-/// an unreaped child can instead be identified by the caller's exclusive wait ownership.
 /// Waits for this process's child `pid` to end and reaps it, giving how it finished.
 pub fn reap(pid: i32) -> io::Result<Finished> {
     native::wait(pid, true)?
@@ -58,6 +57,8 @@ pub fn reap(pid: i32) -> io::Result<Finished> {
         .finished()
 }
 
+/// Read native resource usage. An observer must verify process creation on both sides;
+/// an unreaped child can instead be identified by the caller's exclusive wait ownership.
 pub fn sample_process(pid: i32, timebase: Timebase) -> io::Result<ChildCost> {
     native::sample(pid, timebase)
 }
