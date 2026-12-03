@@ -97,21 +97,8 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     // A seal thread that ended ends the acquisition too, so its reason comes first.
     let ended = passes.and(recorded)?;
     acquisition.meter.absorb(&sealing_meter)?;
-    match ended {
-        Ended::BetweenTicks => acquisition.report(
-            &mut *out,
-            &collector,
-            timebase,
-            first_marker,
-            &live_at_first_scan,
-        )?,
-        // A stop that ends the tracker's wait leaves what it holds unknown, so nothing reads it,
-        // as the ring's run does.
-        Ended::InWait => io::Write::write_all(
-            &mut *out,
-            b"whole run: stopped during a wait, so not reported\n",
-        )?,
-    }
+    let markers = (first_marker, live_at_first_scan.as_slice());
+    acquisition.report(&mut *out, ended, &collector, timebase, markers)?;
     out.submit();
     Ok(())
 }
@@ -376,16 +363,21 @@ impl Acquisition {
     }
 
     /// Writes what the run cost and counted over the ticks after its first, and the processes
-    /// it missed, which started after the `first_marker` child and before a last one it starts
-    /// now, less those `live_at_first_scan`, with what `collector` counted.
+    /// it missed, which started after the first marker child of `markers` and before a last one
+    /// it starts now, less those live at the first scan, with what `collector` counted. A run
+    /// that `ended` inside a wait writes none of it: a stop that ends the tracker's wait leaves
+    /// what it holds unknown, so nothing reads it, as the ring's run does.
     fn report(
         &self,
         out: &mut impl io::Write,
+        ended: Ended,
         collector: &Collector,
         timebase: Timebase,
-        first_marker: io::Result<i32>,
-        live_at_first_scan: &[i32],
+        (first_marker, live_at_first_scan): (io::Result<i32>, &[i32]),
     ) -> io::Result<()> {
+        if ended == Ended::InWait {
+            return writeln!(out, "whole run: stopped during a wait, so not reported");
+        }
         let whole = match &self.whole {
             Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
