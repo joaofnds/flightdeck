@@ -10,7 +10,7 @@ use model::programs::{AppKey, Program};
 
 use crate::bounds::{PROCESS_ROWS_MAX, PROGRAMS_MAX};
 use crate::convert::{u32_from_usize, usize_from_u32};
-use crate::open_file::{DecodedFile, FileProgram};
+use crate::open_file::{FileProgram, OpenTables};
 
 #[cfg(test)]
 mod tests;
@@ -89,7 +89,7 @@ impl AppGrouping {
     }
 
     /// Groups the processes of `file`.
-    pub fn group(&mut self, file: &DecodedFile) {
+    pub fn group(&mut self, file: &OpenTables) {
         let text = &file.program_text;
         self.order.clear();
         self.order
@@ -130,7 +130,7 @@ impl AppGrouping {
     }
 
     /// Sorts the programs by App and executable name and numbers the process groups.
-    fn group_groups(&mut self, file: &DecodedFile) {
+    fn group_groups(&mut self, file: &OpenTables) {
         let text = &file.program_text;
         let program_app = &self.program_app;
         self.order.sort_unstable_by(|left, right| {
@@ -174,7 +174,7 @@ impl AppGrouping {
         }
     }
 
-    fn group_processes(&mut self, file: &DecodedFile) {
+    fn group_processes(&mut self, file: &OpenTables) {
         let ungrouped_app = u32_from_usize(self.apps.len().saturating_sub(1));
         let ungrouped_group = u32_from_usize(self.groups.len().saturating_sub(1));
         self.process_app.clear();

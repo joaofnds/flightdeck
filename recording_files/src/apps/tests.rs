@@ -5,22 +5,22 @@ use crate::second::ProcessIdentity;
 /// Adds a program of `name`, run from `bundle` where it has one, to `file`.
 fn program(file: &mut DecodedFile, name: &str, bundle: Option<&str>) -> u32 {
     let mut add = |bytes: &str| {
-        let start = u32::try_from(file.program_text.len()).unwrap();
-        file.program_text.extend_from_slice(bytes.as_bytes());
-        start..u32::try_from(file.program_text.len()).unwrap()
+        let start = u32::try_from(file.tables.program_text.len()).unwrap();
+        file.tables.program_text.extend_from_slice(bytes.as_bytes());
+        start..u32::try_from(file.tables.program_text.len()).unwrap()
     };
     let executable_name = add(name);
     let app_path = bundle.map(&mut add);
-    file.programs.push(FileProgram {
+    file.tables.programs.push(FileProgram {
         executable_name,
         app_path,
     });
-    u32::try_from(file.programs.len() - 1).unwrap()
+    u32::try_from(file.tables.programs.len() - 1).unwrap()
 }
 
 fn process(file: &mut DecodedFile, program: Option<u32>) {
-    let unique_id = u64::try_from(file.processes.len()).unwrap();
-    file.processes.push(FileProcess {
+    let unique_id = u64::try_from(file.tables.processes.len()).unwrap();
+    file.tables.processes.push(FileProcess {
         identity: ProcessIdentity {
             pid: 1,
             unique_id,
@@ -59,14 +59,14 @@ fn a_bundle_s_processes_are_one_app() {
     let file = file();
     let mut grouping = AppGrouping::new();
 
-    grouping.group(&file);
+    grouping.group(&file.tables);
 
     let names: Vec<&[u8]> = grouping
         .process_app
         .iter()
         .map(|&app| {
             slice(
-                &file.program_text,
+                &file.tables.program_text,
                 &grouping.apps[usize::try_from(app).unwrap()].key,
             )
         })
@@ -85,7 +85,7 @@ fn apps_sort_bundles_first_then_executables_then_the_ungrouped() {
     let file = file();
     let mut grouping = AppGrouping::new();
 
-    grouping.group(&file);
+    grouping.group(&file.tables);
 
     let kinds: Vec<KeyKind> = grouping.apps.iter().map(|app| app.kind).collect();
     assert_eq!(
@@ -101,7 +101,7 @@ fn an_app_s_process_groups_are_its_executables() {
     let file = file();
     let mut grouping = AppGrouping::new();
 
-    grouping.group(&file);
+    grouping.group(&file.tables);
 
     let groups = &grouping.process_group;
     assert_eq!(grouping.groups.len(), 4);

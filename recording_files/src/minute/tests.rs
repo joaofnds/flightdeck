@@ -4,7 +4,7 @@ use model::programs::Program;
 
 use super::{MinuteEncoder, MinuteFile, SPANS};
 use crate::allocator_count::allocator_calls_in;
-use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
     Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, ProcessIdentity,
     RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
@@ -212,20 +212,20 @@ fn a_sealed_minute_reads_back_as_its_open_file_held_it() {
     assert_eq!(read.coalition_rows, open.coalition_rows);
     assert_eq!(read.machine, open.machine);
     assert_eq!(read.events, open.events);
-    assert_eq!(read.processes, open.processes);
-    assert_eq!(read.programs, open.programs);
-    assert_eq!(read.program_text, open.program_text);
-    assert_eq!(read.labels, open.labels);
-    assert_eq!(read.label_text, open.label_text);
-    assert_eq!(read.coalitions, open.coalitions);
+    assert_eq!(read.tables.processes, open.tables.processes);
+    assert_eq!(read.tables.programs, open.tables.programs);
+    assert_eq!(read.tables.program_text, open.tables.program_text);
+    assert_eq!(read.tables.labels, open.tables.labels);
+    assert_eq!(read.tables.label_text, open.tables.label_text);
+    assert_eq!(read.tables.coalitions, open.tables.coalitions);
     assert_eq!(
         (
-            read.run,
-            read.part,
-            read.wall_minute,
-            read.boot,
-            read.retention_offset_ns,
-            read.facts.as_slice()
+            read.tables.run,
+            read.tables.part,
+            read.tables.wall_minute,
+            read.tables.boot,
+            read.tables.retention_offset_ns,
+            read.tables.facts.as_slice()
         ),
         ([9; 16], 4, MINUTE, 77, 12, &b"facts"[..])
     );
@@ -686,7 +686,7 @@ fn processes_and_events_out_of_order_read_back() {
 
     minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
 
-    assert_eq!(read.processes, open.processes);
+    assert_eq!(read.tables.processes, open.tables.processes);
     assert_eq!(read.events, open.events);
     assert_eq!(read.seconds, open.seconds);
 }
@@ -742,23 +742,21 @@ fn a_seal_from_the_open_file_s_passes_writes_what_a_seal_of_the_whole_minute_wri
     let mut whole = DecodedFile::new();
     let mut reader = OpenFileReader::new();
     reader.read(bytes.as_slice(), &mut whole);
-    let mut tables = DecodedFile::new();
-    let recovered = reader.read_tables(bytes.as_slice(), &mut tables);
-    let mut passes = super::OpenFileRows {
-        reader: &mut reader,
-        source: bytes.as_slice(),
-        whole_length: recovered.whole_length,
-    };
+    let mut tables = OpenTables::new();
+    reader.read_tables(bytes.as_slice(), &mut tables);
     let mut sealed_passes = Vec::new();
 
     MinuteEncoder::new()
-        .encode_passes(&tables, &mut passes, 1_234, &mut sealed_passes)
+        .encode_open(
+            &tables,
+            &mut reader,
+            bytes.as_slice(),
+            1_234,
+            &mut sealed_passes,
+        )
         .unwrap();
 
-    assert!(tables.process_rows.is_empty());
-    assert!(tables.machine.is_empty());
-    assert!(tables.events.is_empty());
-    assert_eq!(tables.processes, whole.processes);
+    assert_eq!(tables.processes, whole.tables.processes);
     assert_eq!(digest(&sealed_passes), digest(&sealed(&whole)));
 }
 
@@ -837,4 +835,116 @@ fn each_column_id_names_the_column_it_was_made_for() {
         .collect();
     assert_eq!(read, expected);
     assert_eq!(ids::column_of(42 << 56), None);
+}
+
+/// Rows whose first `passes_first` passes hand out `first`'s seconds and whose later passes
+/// hand out `later`'s, as an open file changed between two passes of its seal would.
+struct Changing<'file> {
+    first: &'file DecodedFile,
+    later: &'file DecodedFile,
+    passes_first: usize,
+    passes: usize,
+}
+
+impl super::encode::MinuteRows for Changing<'_> {
+    fn pass(&mut self, visit: &mut impl crate::open_file::Visit) -> std::io::Result<()> {
+        let file = if self.passes < self.passes_first {
+            self.first
+        } else {
+            self.later
+        };
+        self.passes += 1;
+        super::encode::DecodedRows(file).pass(visit)
+    }
+}
+
+/// `open_minute(4, 3)` with process 2 absent from its second 1.
+fn open_minute_without_a_row() -> DecodedFile {
+    open_minute_with(4, 3, |offset, second| {
+        if offset == 1 {
+            second.processes.pop();
+        }
+    })
+}
+
+/// `open_minute(4, 3)` changed by `change`.
+fn open_minute_changed(change: fn(&mut DecodedFile)) -> DecodedFile {
+    let mut file = open_minute(4, 3);
+    change(&mut file);
+    file
+}
+
+/// Pushes `count` whole-Mac values of series of their own onto the file's last second.
+fn values_pushed(file: &mut DecodedFile, count: u32) {
+    for instance in 0..count {
+        file.machine.push(MachineValue {
+            series: Series {
+                reading: 31,
+                instance,
+            },
+            value: 1,
+        });
+    }
+    let end = u32::try_from(file.machine.len()).unwrap();
+    file.seconds.last_mut().unwrap().machine.end = end;
+}
+
+macro_rules! changed_between_passes_cases {
+    ($($name:ident: $first:expr, $later:expr, $passes_first:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: an open file that changed between the read of its tables and a pass of
+                // its seal fails the seal as an operating error, never a panic or a minute file
+                // whose rows sit in another's place (docs/recording-format.md, How a seal
+                // transposes).
+                // Method: seal the tables of one file from passes that hand out another's
+                // seconds after the first passes, and read the error.
+                let first: DecodedFile = $first;
+                let later: DecodedFile = $later;
+                let mut rows = Changing {
+                    first: &first,
+                    later: &later,
+                    passes_first: $passes_first,
+                    passes: 0,
+                };
+
+                let sealed = MinuteEncoder::new().encode_passes(
+                    &first.tables,
+                    &mut rows,
+                    9,
+                    &mut Vec::new(),
+                );
+
+                assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            }
+        )*
+    };
+}
+
+changed_between_passes_cases! {
+    a_pass_naming_a_whole_mac_series_the_census_did_not_list_fails:
+        open_minute(4, 3),
+        open_minute_changed(|file| file.machine[0].series = Series { reading: 77, instance: 1 }),
+        1;
+    a_pass_holding_a_row_where_the_census_found_none_fails:
+        open_minute_without_a_row(), open_minute(4, 3), 1;
+    a_pass_holding_a_row_of_a_process_past_the_tables_fails:
+        open_minute(4, 3), open_minute_changed(|file| file.process_rows[0].process = 3), 1;
+    a_pass_holding_a_row_of_a_coalition_past_the_tables_fails:
+        open_minute(4, 3), open_minute_changed(|file| file.coalition_rows[0].coalition = 1), 1;
+    a_census_of_a_row_of_a_process_past_the_tables_fails:
+        open_minute(4, 3), open_minute_changed(|file| file.process_rows[0].process = 3), 0;
+    a_census_of_a_coalition_past_the_tables_fails:
+        open_minute(4, 3), open_minute_changed(|file| file.coalition_rows[0].coalition = 1), 0;
+    a_census_of_a_second_of_more_values_than_its_list_holds_fails:
+        open_minute(4, 3), open_minute_changed(|file| values_pushed(file, 20_481)), 0;
+    a_pass_of_more_seconds_than_the_tables_fails:
+        open_minute(4, 3), open_minute(5, 3), 1;
+    a_pass_of_fewer_seconds_than_the_tables_fails:
+        open_minute(4, 3), open_minute(3, 3), 1;
+    a_census_of_fewer_seconds_than_the_tables_fails:
+        open_minute(4, 3), open_minute(3, 3), 0;
+    a_pass_of_a_second_of_another_tick_fails:
+        open_minute(4, 3), open_minute_changed(|file| file.tables.ticks[1].tick = 99), 1;
 }

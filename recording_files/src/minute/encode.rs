@@ -23,7 +23,8 @@ use crate::column::{
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
-    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, OpenFileReader, Visit,
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileProcess, OpenFileReader,
+    OpenHeader, OpenTables, Visit,
 };
 use crate::read_at::ReadAt;
 use crate::second::{
@@ -59,21 +60,22 @@ const _: () = assert!(COALITION_ROWS_MAX <= STAGED_VALUES_MAX);
 
 /// Where a seal reads a minute's seconds from, a pass at a time: each second's tick, whole-Mac
 /// values, rows and events, in the order the open file holds them.
-pub trait MinuteRows {
+pub(crate) trait MinuteRows {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()>;
 }
 
 /// A decoded file hands out its seconds from memory, for tests and tools that hold a minute.
-pub struct DecodedRows<'file>(pub &'file DecodedFile);
+pub(crate) struct DecodedRows<'file>(pub(crate) &'file DecodedFile);
 
 impl MinuteRows for DecodedRows<'_> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         let file = self.0;
+        assert_eq!(file.seconds.len(), file.tables.ticks.len());
         let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
         let of =
             |range: &std::ops::Range<u32>| usize_from_u32(range.start)..usize_from_u32(range.end);
-        for second in &file.seconds {
-            visit.second(second.tick).map_err(refused)?;
+        for (second, &tick) in file.seconds.iter().zip(&file.tables.ticks) {
+            visit.second(tick).map_err(refused)?;
             for &value in &file.machine[of(&second.machine)] {
                 visit.machine(value).map_err(refused)?;
             }
@@ -92,17 +94,99 @@ impl MinuteRows for DecodedRows<'_> {
     }
 }
 
-/// An open file hands out its seconds by reading its first `whole_length` bytes again, which a
-/// first read found whole, each pass.
-pub struct OpenFileRows<'pass, Source: ReadAt + ?Sized> {
-    pub reader: &'pass mut OpenFileReader,
-    pub source: &'pass Source,
-    pub whole_length: u64,
+/// An open file hands out its seconds by reading its first `whole_length` bytes again, which
+/// the read of its tables found whole, each pass.
+struct OpenFileRows<'pass, Source: ReadAt + ?Sized> {
+    reader: &'pass mut OpenFileReader,
+    source: &'pass Source,
+    whole_length: u64,
 }
 
 impl<Source: ReadAt + ?Sized> MinuteRows for OpenFileRows<'_, Source> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         self.reader.replay(self.source, self.whole_length, visit)
+    }
+}
+
+/// Rows whose every pass must hand out the seconds of `ticks`, in their order, and no other, so
+/// a file that changed between the read of its tables and a pass fails the seal.
+struct TicksChecked<'pass, Rows: MinuteRows> {
+    rows: &'pass mut Rows,
+    ticks: &'pass [Tick],
+}
+
+impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
+    fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
+        let mut checked = TickCheck {
+            ticks: self.ticks,
+            seconds: 0,
+            visit,
+        };
+        self.rows.pass(&mut checked)?;
+        if checked.seconds == self.ticks.len() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    }
+}
+
+/// A pass's visitor that refuses a second the tables do not hold in its place, and hands every
+/// item on to `visit`.
+struct TickCheck<'pass, V: Visit> {
+    ticks: &'pass [Tick],
+    /// The seconds the pass has handed out.
+    seconds: usize,
+    visit: &'pass mut V,
+}
+
+impl<V: Visit> Visit for TickCheck<'_, V> {
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        self.visit.header(header)
+    }
+
+    fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
+        if self.ticks.get(self.seconds) != Some(&tick) {
+            return Err(Refusal);
+        }
+        self.seconds = self.seconds.strict_add(1);
+        self.visit.second(tick)
+    }
+
+    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+        self.visit.program(executable_name, app_path)
+    }
+
+    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+        self.visit.process(process)
+    }
+
+    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+        self.visit.coalition(coalition)
+    }
+
+    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal> {
+        self.visit.label(series, number, text)
+    }
+
+    fn machine(&mut self, value: MachineValue) -> Result<(), Refusal> {
+        self.visit.machine(value)
+    }
+
+    fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
+        self.visit.process_row(row)
+    }
+
+    fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
+        self.visit.coalition_row(row)
+    }
+
+    fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
+        self.visit.event(event)
+    }
+
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        self.visit.second_end()
     }
 }
 
@@ -161,9 +245,15 @@ impl Owners {
         self.starts.clear();
     }
 
-    fn row_add(&mut self, owner: u32, second: usize) {
+    /// Counts `owner`'s row of `second`, or refuses an owner the tables do not name.
+    fn row_add(&mut self, owner: u32, second: usize) -> Result<(), Refusal> {
         let bit = 1_u128.strict_shl(u32_from_usize(second));
-        self.presence[usize_from_u32(owner)] |= bit;
+        let presence = self
+            .presence
+            .get_mut(usize_from_u32(owner))
+            .ok_or(Refusal)?;
+        *presence |= bit;
+        Ok(())
     }
 
     /// Numbers each owner's rows from where the owner before it ends.
@@ -176,15 +266,27 @@ impl Owners {
         }
     }
 
+    /// The rows the census counted, which `starts_count` numbered.
     fn rows(&self) -> usize {
-        usize_from_u32(self.starts.last().copied().unwrap_or(0))
+        let Some(&end) = self.starts.last() else {
+            unreachable!("the census numbers the rows before any pass places one");
+        };
+        usize_from_u32(end)
     }
 
-    /// The place of `owner`'s row of `second` in the owner order.
-    fn place(&self, owner: u32, second: usize) -> usize {
+    /// The place of `owner`'s row of `second` in the owner order, or a refusal where the census
+    /// counted no such row.
+    fn place(&self, owner: u32, second: usize) -> Result<usize, Refusal> {
         let owner = usize_from_u32(owner);
-        let before = self.presence[owner] & 1_u128.strict_shl(u32_from_usize(second)).strict_sub(1);
-        usize_from_u32(self.starts[owner].strict_add(before.count_ones()))
+        let bit = 1_u128.strict_shl(u32_from_usize(second));
+        let presence = *self.presence.get(owner).ok_or(Refusal)?;
+        if presence & bit == 0 {
+            return Err(Refusal);
+        }
+        let before = presence & bit.strict_sub(1);
+        Ok(usize_from_u32(
+            self.starts[owner].strict_add(before.count_ones()),
+        ))
     }
 
     /// The places of `owner`'s rows.
@@ -292,21 +394,45 @@ impl MinuteEncoder {
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
-        self.encode_passes(file, &mut DecodedRows(file), stamp, out)
+        self.encode_passes(&file.tables, &mut DecodedRows(file), stamp, out)
     }
 
-    /// Writes the minute file whose header and tables `tables` holds and whose seconds `rows`
-    /// hands out a pass at a time, retained at `stamp`, to `out`, and returns its length.
-    pub fn encode_passes(
+    /// Writes the minute file of the open file `source`, whose header, tables and ticks
+    /// `read_tables` read into `tables`, retained at `stamp`, to `out`, and returns its length.
+    /// It reads the file's seconds again in passes, through `reader`, so it never holds them.
+    pub fn encode_open(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
+        reader: &mut OpenFileReader,
+        source: &(impl ReadAt + ?Sized),
+        stamp: u64,
+        out: &mut impl WriteAt,
+    ) -> io::Result<u64> {
+        let mut rows = OpenFileRows {
+            reader,
+            source,
+            whole_length: tables.whole_length,
+        };
+        self.encode_passes(tables, &mut rows, stamp, out)
+    }
+
+    /// Writes the minute file whose header, tables and ticks `tables` holds and whose seconds
+    /// `rows` hands out a pass at a time, retained at `stamp`, to `out`, and returns its length.
+    /// A pass whose seconds are not the tables' ticks fails it.
+    pub(crate) fn encode_passes(
+        &mut self,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
         let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
-        assert!(!tables.seconds.is_empty(), "an empty minute is not saved");
-        assert!(tables.seconds.len() <= SECONDS_MAX);
+        assert!(!tables.ticks.is_empty(), "an empty minute is not saved");
+        assert!(tables.ticks.len() <= SECONDS_MAX);
+        let rows = &mut TicksChecked {
+            rows,
+            ticks: &tables.ticks,
+        };
         self.grouping.group(tables);
         self.census(tables, rows)?;
         let readings = summary_readings(&self.series);
@@ -333,7 +459,7 @@ impl MinuteEncoder {
 
     /// The first pass: each process's and coalition's seconds, the whole-Mac series, sorted, and
     /// the events column's measure. Refuses a minute that names more series than a file holds.
-    fn census(&mut self, tables: &DecodedFile, rows: &mut impl MinuteRows) -> io::Result<()> {
+    fn census(&mut self, tables: &OpenTables, rows: &mut impl MinuteRows) -> io::Result<()> {
         self.processes.clear(tables.processes.len());
         self.coalitions.clear(tables.coalitions.len());
         self.series.clear();
@@ -417,21 +543,22 @@ impl<Events: Segments> Visit for Census<'_, Events> {
     }
 
     fn machine(&mut self, value: MachineValue) -> Result<(), Refusal> {
-        // A second holds at most 4,096 values, so the list holds a file's series and a second's.
-        assert!(self.series.len() < self.series.capacity());
+        // The list holds a file's series and a second's values, which a read checks as the
+        // second ends, so only a file that changed since that read fills it.
+        if self.series.len() == self.series.capacity() {
+            return Err(Refusal);
+        }
         self.series.push(value.series);
         Ok(())
     }
 
     fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
-        self.processes.row_add(row.process, second_of(self.second));
-        Ok(())
+        self.processes.row_add(row.process, second_of(self.second))
     }
 
     fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
         self.coalitions
-            .row_add(row.coalition, second_of(self.second));
-        Ok(())
+            .row_add(row.coalition, second_of(self.second))
     }
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
@@ -539,12 +666,15 @@ impl Visit for Stage<'_> {
         let Some((series, staged)) = &mut self.machine else {
             return Ok(());
         };
-        let Ok(index) = series.binary_search(&value.series) else {
-            unreachable!("the census listed every series of the minute");
-        };
+        // The census listed every series of the minute, and a file holds at most the values
+        // the staging does, so a pass that meets another series or more values read a file
+        // that changed since.
+        let index = series.binary_search(&value.series).map_err(|_| Refusal)?;
+        if staged.len() == staged.capacity() {
+            return Err(Refusal);
+        }
         let place = u64_from_usize(staged.len());
         let second = u64_from_usize(second_of(self.second));
-        assert!(staged.len() < staged.capacity());
         staged.push(MachineStaged {
             key: (u64_from_usize(index) << 32) | (place << 7) | second,
             value: value.value,
@@ -553,6 +683,8 @@ impl Visit for Stage<'_> {
     }
 
     fn process_row(&mut self, row: &DecodedProcess) -> Result<(), Refusal> {
+        // The census counted the row, so its process is one the tables and the grouping name.
+        let place = self.processes.place(row.process, second_of(self.second))?;
         for column in self.apps.clone() {
             let (groups, measure) = app_column(column);
             let owner = if groups {
@@ -571,7 +703,6 @@ impl Visit for Stage<'_> {
                 MEASURES[measure],
             )?;
         }
-        let place = self.processes.place(row.process, second_of(self.second));
         self.plan
             .processes
             .stage(place, &row.usage.values, self.values);
@@ -584,7 +715,9 @@ impl Visit for Stage<'_> {
     }
 
     fn coalition_row(&mut self, row: &DecodedCoalition) -> Result<(), Refusal> {
-        let place = self.coalitions.place(row.coalition, second_of(self.second));
+        let place = self
+            .coalitions
+            .place(row.coalition, second_of(self.second))?;
         self.plan
             .coalitions
             .stage(place, &row.usage.values, self.values);
@@ -646,11 +779,7 @@ impl MinuteEncoder {
     /// The first staging pass: the App summary columns that fit, every whole-Mac value, and as
     /// many process and then coalition readings as fit, with every row's presence, absences and
     /// attribution.
-    fn stage_first(
-        &mut self,
-        tables: &DecodedFile,
-        rows: &mut impl MinuteRows,
-    ) -> io::Result<Plan> {
+    fn stage_first(&mut self, tables: &OpenTables, rows: &mut impl MinuteRows) -> io::Result<Plan> {
         let process_rows = self.processes.rows();
         let coalition_rows = self.coalitions.rows();
         let processes =
@@ -686,7 +815,7 @@ impl MinuteEncoder {
     /// the first, of every whole-Mac value and each row's presence, absences and attribution.
     fn stage(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         (apps, plan): (std::ops::Range<usize>, Plan),
         pass: StagePass,
@@ -733,7 +862,7 @@ impl MinuteEncoder {
 
     fn columns_app_tables(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let (writer, grouping) = (&mut self.writer, &self.grouping);
@@ -765,7 +894,7 @@ impl MinuteEncoder {
     /// passes of their own.
     fn columns_app_summaries(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
@@ -808,7 +937,7 @@ impl MinuteEncoder {
     /// instance and its six spans.
     fn columns_machine_summaries(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let (writer, series, machine) = (&mut self.writer, &self.series, &self.machine);
@@ -844,15 +973,13 @@ impl MinuteEncoder {
 
     fn columns_seconds_and_tables(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let writer = &mut self.writer;
         column_streamed!(writer, out, ids::SECONDS, FORM_UNSIGNED, |segments| {
-            for second in &tables.seconds {
-                segments.segment(7 * VARINT_BYTES_MAX, |values| {
-                    second_encode(second.tick, values)
-                })?;
+            for &tick in &tables.ticks {
+                segments.segment(7 * VARINT_BYTES_MAX, |values| second_encode(tick, values))?;
             }
             Ok(())
         });
@@ -902,9 +1029,9 @@ impl MinuteEncoder {
 
     /// One column a whole-Mac series: a bitmap of the file's seconds that hold it, then its
     /// value in each of them, the first where a second holds two.
-    fn columns_machine(&mut self, tables: &DecodedFile, out: &mut impl WriteAt) -> io::Result<()> {
+    fn columns_machine(&mut self, tables: &OpenTables, out: &mut impl WriteAt) -> io::Result<()> {
         let (writer, series, machine) = (&mut self.writer, &self.series, &self.machine);
-        let seconds = tables.seconds.len();
+        let seconds = tables.ticks.len();
         let mut staged = 0_usize;
         for (index, &one) in series.iter().enumerate() {
             let end = staged.strict_add(
@@ -930,7 +1057,7 @@ impl MinuteEncoder {
     /// value before, then the absences, then the rows whose App takes none of their changes.
     fn columns_processes(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         plan: &mut Plan,
         out: &mut impl WriteAt,
@@ -966,7 +1093,7 @@ impl MinuteEncoder {
 
     fn columns_coalitions(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         plan: &mut Plan,
         out: &mut impl WriteAt,
@@ -996,7 +1123,7 @@ impl MinuteEncoder {
     /// stage it, by a pass of as many readings as fit.
     fn columns_readings(
         &mut self,
-        tables: &DecodedFile,
+        tables: &OpenTables,
         rows: &mut impl MinuteRows,
         plan: &mut Plan,
         out: &mut impl WriteAt,
@@ -1246,10 +1373,7 @@ fn absences_segments<const READINGS: usize>(
 /// the process before it, and its program's number plus one, or zero for none. The table lists
 /// processes as the file first names them, so most of them started one after the other, and
 /// their changes are small where their values are not.
-fn processes_segments(
-    processes: &[crate::open_file::FileProcess],
-    segments: &mut impl Segments,
-) -> io::Result<()> {
+fn processes_segments(processes: &[FileProcess], segments: &mut impl Segments) -> io::Result<()> {
     let mut before = crate::second::ProcessIdentity {
         pid: 0,
         unique_id: 0,
@@ -1313,7 +1437,7 @@ fn app_summaries_segments(spans: &[AppSpans], segments: &mut impl Segments) -> i
 /// from place `series.0` of the list, from their staged `values`: each instance, then its six
 /// spans.
 fn machine_summaries_segments(
-    tables: &DecodedFile,
+    tables: &OpenTables,
     kind: Kind,
     series: (usize, &[Series]),
     values: &[MachineStaged],
@@ -1330,7 +1454,7 @@ fn machine_summaries_segments(
         );
         let mut spans = [SeriesSummary::default(); SPANS];
         for value in &values[staged..end] {
-            let tick = tables.seconds[value.second()].tick;
+            let tick = tables.ticks[value.second()];
             let offset = minute_offset(tick.wall_ns);
             let elapsed = match kind {
                 Kind::Counter => tick.elapsed_ns.unwrap_or(0),
@@ -1391,11 +1515,11 @@ fn machine_column_encode(
 
 /// The second count and elapsed sum of each ten-second span and of the minute. Refuses a file
 /// whose elapsed times pass a minute file's sum bound, which only a hand or a fault makes.
-fn span_totals(file: &DecodedFile) -> Result<[SpanTotals; SPANS + 1], Refusal> {
+fn span_totals(tables: &OpenTables) -> Result<[SpanTotals; SPANS + 1], Refusal> {
     let mut spans = [SpanTotals::default(); SPANS + 1];
-    for second in &file.seconds {
-        let span = usize_from_u32(minute_offset(second.tick.wall_ns) / 10);
-        let elapsed_ns = second.tick.elapsed_ns.unwrap_or(0);
+    for tick in &tables.ticks {
+        let span = usize_from_u32(minute_offset(tick.wall_ns) / 10);
+        let elapsed_ns = tick.elapsed_ns.unwrap_or(0);
         for index in [span, SPANS] {
             spans[index].seconds = spans[index].seconds.strict_add(1);
             let elapsed_sum = spans[index].elapsed_ns.checked_add(elapsed_ns);
@@ -1408,7 +1532,7 @@ fn span_totals(file: &DecodedFile) -> Result<[SpanTotals; SPANS + 1], Refusal> {
 }
 
 fn header_encode(
-    file: &DecodedFile,
+    file: &OpenTables,
     stamp: u64,
     spans: &[SpanTotals; SPANS + 1],
     fields: &mut Writer<'_>,
@@ -1421,7 +1545,7 @@ fn header_encode(
     fields.unsigned(stamp)?;
     fields.unsigned(u64_from_usize(file.facts.len()))?;
     fields.bytes(&file.facts)?;
-    fields.unsigned(u64_from_usize(file.seconds.len()))?;
+    fields.unsigned(u64_from_usize(file.ticks.len()))?;
     for span in spans {
         fields.unsigned(span.seconds)?;
         fields.unsigned(span.elapsed_ns)?;

@@ -27,9 +27,11 @@ use recording_files::ReadAt;
 use recording_files::apps::KeyKind;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::level::{Level, level_for};
-use recording_files::minute::{MinuteEncoder, MinuteFile, OpenFileRows, ids as minute_ids};
+use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
-use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use recording_files::open_file::{
+    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
+};
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
 };
@@ -478,7 +480,7 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
     };
     let mut writer = OpenFileWriter::new();
     let mut reader = OpenFileReader::new();
-    let mut file = DecodedFile::new();
+    let mut tables = OpenTables::new();
     let mut encoder = MinuteEncoder::new();
     let mut second = Second::new();
     let open_path = directory.join("open");
@@ -504,14 +506,9 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
         drop(open);
         let started = Instant::now();
         let source = File::open(&open_path)?;
-        let recovered = reader.read_tables(&source, &mut file);
-        let mut rows = OpenFileRows {
-            reader: &mut reader,
-            source: &source,
-            whole_length: recovered.whole_length,
-        };
+        reader.read_tables(&source, &mut tables);
         let mut sealed = File::create(&sealed_path)?;
-        encoder.encode_passes(&file, &mut rows, wall_minute * 60, &mut sealed)?;
+        encoder.encode_open(&tables, &mut reader, &source, wall_minute * 60, &mut sealed)?;
         seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
         fs::remove_file(&open_path)?;
         fs::remove_file(&sealed_path)?;
@@ -1130,7 +1127,7 @@ fn open_replayed(
     (reader, decoded): &mut (OpenFileReader, DecodedFile),
 ) -> usize {
     let recovered = reader.read(file, decoded);
-    if !recovered.header || name.is_none_or(|name| name.open_check(decoded).is_err()) {
+    if !recovered.header || name.is_none_or(|name| name.open_check(&decoded.tables).is_err()) {
         return 0;
     }
     decoded.process_rows.len()

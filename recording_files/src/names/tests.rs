@@ -245,13 +245,13 @@ mod when_a_header_is_checked_against_its_name {
                     // Method: change one field of the header and check it against the name.
                     let name = name_parse("open", &format!("13-05Z-{RUN}-7.open")).unwrap();
                     let mut file = DecodedFile::new();
-                    file.run = run_bytes();
-                    file.part = 7;
-                    file.wall_minute = 20_788 * 1_440 + 13 * 60 + 5;
+                    file.tables.run = run_bytes();
+                    file.tables.part = 7;
+                    file.tables.wall_minute = 20_788 * 1_440 + 13 * 60 + 5;
                     let change: fn(&mut DecodedFile) = $change;
                     change(&mut file);
 
-                    assert_eq!(name.open_check(&file).is_ok(), $read);
+                    assert_eq!(name.open_check(&file.tables).is_ok(), $read);
                 }
             )*
         };
@@ -259,9 +259,9 @@ mod when_a_header_is_checked_against_its_name {
 
     open_cases! {
         an_open_file_under_its_own_name_reads: |_| {} => true;
-        an_open_file_of_another_minute_is_refused: |file| file.wall_minute += 1 => false;
-        an_open_file_of_another_run_is_refused: |file| file.run[15] ^= 1 => false;
-        an_open_file_of_another_part_is_refused: |file| file.part += 1 => false;
+        an_open_file_of_another_minute_is_refused: |file| file.tables.wall_minute += 1 => false;
+        an_open_file_of_another_run_is_refused: |file| file.tables.run[15] ^= 1 => false;
+        an_open_file_of_another_part_is_refused: |file| file.tables.part += 1 => false;
     }
 }
 

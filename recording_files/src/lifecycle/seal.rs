@@ -15,12 +15,12 @@ use super::{
 };
 use crate::convert::usize_from_u64;
 use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
-use crate::minute::{MinuteEncoder, OpenFileRows};
+use crate::minute::MinuteEncoder;
 use crate::names::{
     FileName, Name, date_name, day_of_date, minute_name, minute_temp_name, name_parse, period_name,
     period_temp_name, temporary_parse,
 };
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::{OpenFileReader, OpenTables};
 use crate::period::{LeftOut, Period, PeriodName};
 use crate::retention::{
     Clock, ClockReading, NANOSECONDS_PER_SECOND, RetentionPeriod, STAMP_MAX, stamp_of,
@@ -152,7 +152,8 @@ pub struct Sealer<Builder: Build> {
     builder: Builder,
     listing: Listing,
     reader: OpenFileReader,
-    decoded: DecodedFile,
+    /// The header, tables and ticks of the open file under seal, which holds none of its rows.
+    tables: OpenTables,
     encoder: MinuteEncoder,
     opens: Vec<OpenListed>,
     days: Vec<u64>,
@@ -210,7 +211,7 @@ impl<Builder: Build> Sealer<Builder> {
             builder,
             listing: Listing::new(),
             reader: OpenFileReader::new(),
-            decoded: DecodedFile::new(),
+            tables: OpenTables::new(),
             encoder: MinuteEncoder::new(),
             opens: Vec::with_capacity(OPEN_ENTRIES_MAX),
             days: Vec::with_capacity(DAY_DIRECTORIES_MAX),
@@ -411,17 +412,18 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
-    /// The stamp of the minute the decoded open file seals into, whose newest second was read
-    /// at `continuous_ns`: its place in the same boot, and the clock now in another.
+    /// The stamp of the minute the open file whose tables were read last seals into, whose
+    /// newest second was read at `continuous_ns`: its place in the same boot, and the clock now
+    /// in another.
     fn seal_stamp(&mut self, continuous_ns: u64) -> Result<u64, Failure> {
-        let place = stamp_of(self.decoded.retention_offset_ns, continuous_ns);
+        let place = stamp_of(self.tables.retention_offset_ns, continuous_ns);
         if place > STAMP_MAX {
             // No run of this clock places a second past its range, so the header is not one
             // the process wrote, and a stamp from it would name no file of the recording.
             self.notice(Notice::OpenFileMisnamed);
             return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
         }
-        if self.decoded.boot == self.boot {
+        if self.tables.boot == self.boot {
             return Ok(place);
         }
         // A recovery in another boot can only count the newest second as taken now. A wall
@@ -436,17 +438,17 @@ impl<Builder: Build> Sealer<Builder> {
     /// file is already in its day's directory or it holds no whole second.
     fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
         let file = self.open.open_file(name)?;
-        let recovered = self.reader.read_tables(&file, &mut self.decoded);
+        let recovered = self.reader.read_tables(&file, &mut self.tables);
         if let Some(kind) = recovered.unreadable {
             return Err(Failure::Io(kind.into()));
         }
-        let Some(newest) = self.decoded.seconds.last() else {
+        let Some(&newest) = self.tables.ticks.last() else {
             // An open file with no whole second, or no whole header, holds nothing to save.
             self.open.remove(name)?;
             return Ok(());
         };
         let named = name_parse("open", name.as_str()).and_then(|parsed| {
-            parsed.open_check(&self.decoded)?;
+            parsed.open_check(&self.tables)?;
             Ok(parsed)
         });
         if named.is_err() {
@@ -455,12 +457,8 @@ impl<Builder: Build> Sealer<Builder> {
             self.notice(Notice::OpenFileMisnamed);
             return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
         }
-        let stamp = self.seal_stamp(newest.tick.continuous_ns)?;
-        let (wall_minute, run, part) = (
-            self.decoded.wall_minute,
-            self.decoded.run,
-            self.decoded.part,
-        );
+        let stamp = self.seal_stamp(newest.continuous_ns)?;
+        let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         if self.minute_present(&day, wall_minute, run, part)? {
             // A crash after the rename left the open file, so this start finishes the seal.
@@ -471,8 +469,7 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let temporary = minute_temp_name(wall_minute, run, part, stamp);
         self.remove_quietly(&temporary)?;
-        let open = (&file, recovered.whole_length);
-        let written = self.minute_write(open, &temporary, stamp, steps);
+        let written = self.seal_write(&file, &temporary, stamp, steps);
         drop(file);
         if let Err(failure) = written {
             if let Failure::Io(_) = failure {
@@ -501,25 +498,19 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(())
     }
 
-    /// Writes the minute file of the open file `open`, its first `open.1` bytes whole and its
-    /// tables decoded, under `temporary` in `open/`, synced. The encoder reads the file's seconds
-    /// again in passes, so the seal never holds the minute.
-    fn minute_write(
+    /// Writes the minute file of the open file `source`, whose tables were read last, under
+    /// `temporary` in `open/`, synced. The encoder reads the file's seconds again in passes, so
+    /// the seal never holds the minute.
+    fn seal_write(
         &mut self,
-        open: (&File, u64),
+        source: &File,
         temporary: &Name,
         stamp: u64,
         steps: Steps<'_>,
     ) -> Result<(), Failure> {
-        let (source, whole_length) = open;
         let mut out = self.open.create_file(temporary)?;
-        let mut rows = OpenFileRows {
-            reader: &mut self.reader,
-            source,
-            whole_length,
-        };
         self.encoder
-            .encode_passes(&self.decoded, &mut rows, stamp, &mut out)?;
+            .encode_open(&self.tables, &mut self.reader, source, stamp, &mut out)?;
         steps(Step::MinuteWritten)?;
         if file_sync(&out)? == Synced::Plain {
             self.notice(Notice::PlainSync);

@@ -25,9 +25,10 @@ mod reader;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use reader::Visit;
 pub use reader::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
-    FileProgram, OpenFileReader, Recovered, Visit,
+    FileProgram, OpenFileReader, OpenTables, Recovered,
 };
 
 /// The magic an open file's header starts with.

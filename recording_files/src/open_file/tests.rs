@@ -130,12 +130,12 @@ type HeaderFields<'facts> = ([u8; 16], u32, u64, u128, i64, &'facts [u8]);
 /// The header fields `file` read back.
 fn header_read(file: &DecodedFile) -> HeaderFields<'_> {
     (
-        file.run,
-        file.part,
-        file.wall_minute,
-        file.boot,
-        file.retention_offset_ns,
-        &file.facts,
+        file.tables.run,
+        file.tables.part,
+        file.tables.wall_minute,
+        file.tables.boot,
+        file.tables.retention_offset_ns,
+        &file.tables.facts,
     )
 }
 
@@ -193,7 +193,7 @@ fn a_second_reads_back_as_it_was_written() {
     assert_eq!(recovered.whole_length, u64::try_from(sink.len()).unwrap());
     assert_eq!(header_read(&file), header_written(&header()));
     assert_eq!(file.seconds.len(), 2);
-    assert_eq!(file.seconds[1].tick, second.tick);
+    assert_eq!(file.tables.ticks[1], second.tick);
     let rows = &file.process_rows[3..6];
     for (row, written) in rows.iter().zip(&second.processes) {
         assert_eq!(row.usage, written.usage);
@@ -201,7 +201,7 @@ fn a_second_reads_back_as_it_was_written() {
     }
     assert_eq!(file.machine[2..4], second.machine[..]);
     assert_eq!(file.coalition_rows[0].usage, second.coalitions[0].usage);
-    assert_eq!(file.coalitions, [41]);
+    assert_eq!(file.tables.coalitions, [41]);
     let event = file.events[0];
     let written_event = second.events[0];
     assert_eq!(
@@ -214,11 +214,11 @@ fn a_second_reads_back_as_it_was_written() {
         )
     );
     assert_eq!(
-        file.processes[crate::convert::usize_from_u32(event.process)].identity,
+        file.tables.processes[crate::convert::usize_from_u32(event.process)].identity,
         written_event.identity
     );
-    assert_eq!(file.processes.len(), 4);
-    assert_eq!(file.labels.len(), 1);
+    assert_eq!(file.tables.processes.len(), 4);
+    assert_eq!(file.tables.labels.len(), 1);
 }
 
 #[test]
@@ -248,8 +248,8 @@ fn a_second_larger_than_a_piece_spans_pieces_and_reads_back() {
         file.process_rows[8_999].usage,
         second.processes[8_999].usage
     );
-    assert_eq!(file.programs.len(), 9_000);
-    assert!(file.program_text.len() > crate::bounds::PIECE_RAW_BYTES_MAX);
+    assert_eq!(file.tables.programs.len(), 9_000);
+    assert!(file.tables.program_text.len() > crate::bounds::PIECE_RAW_BYTES_MAX);
 }
 
 #[test]
@@ -371,8 +371,8 @@ mod when_the_file_is_damaged {
 
         assert_eq!(file.seconds.len(), 1);
         assert_eq!(file.process_rows.len(), 10);
-        assert_eq!(file.processes.len(), 10);
-        assert_eq!(file.programs.len(), 10);
+        assert_eq!(file.tables.processes.len(), 10);
+        assert_eq!(file.tables.programs.len(), 10);
         assert_eq!(recovered.whole_length, u64::try_from(one).unwrap());
     }
 
@@ -458,7 +458,7 @@ fn a_failed_write_leaves_the_writer_as_before_the_second() {
     assert!(failed.is_err());
     assert!(!recovered.stopped_early);
     assert_eq!(file.seconds.len(), 2);
-    assert_eq!(file.processes.len(), 30);
+    assert_eq!(file.tables.processes.len(), 30);
     assert_eq!(file.process_rows[20].usage, second.processes[0].usage);
     assert_eq!(file.process_rows[49].usage, second.processes[29].usage);
 }
@@ -537,6 +537,7 @@ fn processes_whose_creation_was_not_read_keep_an_entry_each() {
 
     let (file, _) = read(&sink);
     let pids: Vec<i32> = file
+        .tables
         .processes
         .iter()
         .map(|process| process.identity.pid)
@@ -559,30 +560,48 @@ fn a_replay_hands_out_what_a_read_keeps() {
         .unwrap();
 
     assert_eq!(replayed.seconds, file.seconds);
-    assert_eq!(replayed.processes, file.processes);
+    assert_eq!(replayed.tables.processes, file.tables.processes);
     assert_eq!(replayed.process_rows, file.process_rows);
     assert_eq!(replayed.events, file.events);
     assert_eq!(header_read(&replayed), header_read(&file));
 }
 
-#[test]
-fn a_replay_of_bytes_no_longer_whole_fails() {
-    // Goal: a replay reads bytes an earlier read found whole, so bytes that now end early or no
-    // longer check, as a file changed between two passes gives, fail the pass rather than hand
-    // out a part of the minute.
-    // Method: replay a file cut short of its whole length, and one with a byte of its last
-    // second changed.
-    let bytes = written(&[(0, 30), (1, 30)]);
+/// The bytes of a file of two seconds, `change`d after a first read found them whole, which a
+/// file that changed between two passes of a seal gives.
+fn replayed_after(change: fn(&mut Vec<u8>)) -> io::Result<()> {
+    let mut bytes = written(&[(0, 30), (1, 30)]);
     let (_, recovered) = read(&bytes);
-    let cut = &bytes[..bytes.len() - 3];
-    let mut changed = bytes.clone();
-    let last = changed.len() - 1;
-    changed[last] ^= 0xFF;
+    change(&mut bytes);
+    OpenFileReader::new().replay(
+        bytes.as_slice(),
+        recovered.whole_length,
+        &mut DecodedFile::new(),
+    )
+}
 
-    for source in [cut, changed.as_slice()] {
-        let replayed =
-            OpenFileReader::new().replay(source, recovered.whole_length, &mut DecodedFile::new());
+macro_rules! replay_no_longer_whole_cases {
+    ($($name:ident: $change:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a replay reads bytes an earlier read found whole, so bytes that now end
+                // early or no longer check, as a file changed between two passes gives, fail
+                // the pass rather than hand out a part of the minute.
+                // Method: replay the whole length of a file changed after the first read.
+                let replayed = replayed_after($change);
 
-        assert_eq!(replayed.unwrap_err().kind(), io::ErrorKind::InvalidData);
-    }
+                assert_eq!(replayed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        )*
+    };
+}
+
+replay_no_longer_whole_cases! {
+    a_replay_of_a_file_cut_inside_a_record_fails: |bytes| bytes.truncate(bytes.len() - 3);
+    a_replay_of_a_file_cut_where_a_second_ends_fails:
+        |bytes| bytes.truncate(written(&[(0, 30)]).len());
+    a_replay_of_a_file_whose_last_byte_changed_fails: |bytes| {
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xFF;
+    };
 }

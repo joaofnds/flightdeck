@@ -1,10 +1,8 @@
 //! Reads an open file back, record by record, for recovery and for the seal. It stops at the
 //! first record that fails a check, and drops the second that record belonged to, so everything
 //! it gives back is whole (docs/recording-format.md, The open file, Recovery). It hands each item
-//! to a visitor in the file's order: a decoded file keeps them all, and a seal takes what one pass
-//! over the file needs. It hands each item
-//! to a visitor in the file's order: a decoded file keeps them all, and a seal takes what one pass
-//! over the file needs.
+//! to a visitor in the file's order: a decoded file keeps them all, a file's tables keep its
+//! header, tables and ticks, and a seal takes what one pass over the file needs.
 use std::ops::Range;
 
 use super::{
@@ -47,10 +45,9 @@ pub struct FileProcess {
     pub program: Option<u32>,
 }
 
-/// A second of a file, and the ranges of its rows in the file's lists.
+/// The ranges of a second's rows in a decoded file's lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedSecond {
-    pub tick: Tick,
     pub machine: Range<u32>,
     pub processes: Range<u32>,
     pub coalitions: Range<u32>,
@@ -80,9 +77,10 @@ pub struct DecodedEvent {
     pub noticed: u8,
 }
 
-/// Everything an open file holds, in lists with room for the format's bounds, so a seal that
-/// reads into it again and again allocates nothing after the first.
-pub struct DecodedFile {
+/// An open file's header, its tables and the tick of each whole second, in lists with room for
+/// the format's bounds: what a seal reads whole before it reads the seconds' rows in passes, and
+/// holds no row.
+pub struct OpenTables {
     pub run: [u8; 16],
     pub part: u32,
     pub wall_minute: u64,
@@ -95,14 +93,27 @@ pub struct DecodedFile {
     pub coalitions: Vec<u64>,
     pub labels: Vec<Label>,
     pub label_text: Vec<u8>,
+    pub ticks: Vec<Tick>,
+    /// The bytes of the whole records the read that filled the tables kept, which the seal's
+    /// passes read again.
+    pub(crate) whole_length: u64,
+    /// The lengths of the lists where the last whole second ended, which a read that stops at a
+    /// record that failed a check cuts the lists back to.
+    whole: TableLengths,
+}
+
+/// Everything an open file holds: its tables, and each whole second's rows, in lists with room
+/// for the format's bounds, so a read into it again and again allocates nothing after the first.
+/// The seconds are the tables' ticks, one for one.
+pub struct DecodedFile {
+    pub tables: OpenTables,
     pub seconds: Vec<DecodedSecond>,
     pub machine: Vec<MachineValue>,
     pub process_rows: Vec<DecodedProcess>,
     pub coalition_rows: Vec<DecodedCoalition>,
     pub events: Vec<DecodedEvent>,
-    /// The lengths of the lists where the last whole second ended, which a read that stops at a
-    /// record that failed a check cuts the lists back to.
-    whole: Lengths,
+    /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
+    whole: RowLengths,
 }
 
 /// What a read of an open file found.
@@ -119,7 +130,7 @@ pub struct Recovered {
     pub unreadable: Option<std::io::ErrorKind>,
 }
 
-impl DecodedFile {
+impl OpenTables {
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -135,12 +146,9 @@ impl DecodedFile {
             coalitions: Vec::with_capacity(COALITION_ROWS_MAX),
             labels: Vec::with_capacity(LABELS_MAX),
             label_text: Vec::with_capacity(LABEL_TEXT_BYTES_MAX),
-            seconds: Vec::with_capacity(SECONDS_MAX),
-            machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
-            process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
-            coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
-            events: Vec::with_capacity(EVENTS_MAX),
-            whole: Lengths::default(),
+            ticks: Vec::with_capacity(SECONDS_MAX),
+            whole_length: 0,
+            whole: TableLengths::default(),
         }
     }
 
@@ -152,32 +160,20 @@ impl DecodedFile {
         self.coalitions.clear();
         self.labels.clear();
         self.label_text.clear();
-        self.seconds.clear();
-        self.machine.clear();
-        self.process_rows.clear();
-        self.coalition_rows.clear();
-        self.events.clear();
-        self.whole = Lengths::default();
+        self.ticks.clear();
+        self.whole_length = 0;
+        self.whole = TableLengths::default();
     }
 
-    #[must_use]
-    pub fn text<'text>(text: &'text [u8], range: &Range<u32>) -> &'text [u8] {
-        &text[usize_from_u32(range.start)..usize_from_u32(range.end)]
-    }
-
-    fn lengths(&self) -> Lengths {
-        Lengths {
+    fn lengths(&self) -> TableLengths {
+        TableLengths {
             programs: self.programs.len(),
             program_text: self.program_text.len(),
             processes: self.processes.len(),
             coalitions: self.coalitions.len(),
             labels: self.labels.len(),
             label_text: self.label_text.len(),
-            seconds: self.seconds.len(),
-            machine: self.machine.len(),
-            process_rows: self.process_rows.len(),
-            coalition_rows: self.coalition_rows.len(),
-            events: self.events.len(),
+            ticks: self.ticks.len(),
         }
     }
 
@@ -190,6 +186,59 @@ impl DecodedFile {
         self.coalitions.truncate(lengths.coalitions);
         self.labels.truncate(lengths.labels);
         self.label_text.truncate(lengths.label_text);
+        self.ticks.truncate(lengths.ticks);
+    }
+}
+
+impl Default for OpenTables {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DecodedFile {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tables: OpenTables::new(),
+            seconds: Vec::with_capacity(SECONDS_MAX),
+            machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
+            process_rows: Vec::with_capacity(PROCESS_ROWS_MAX),
+            coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
+            events: Vec::with_capacity(EVENTS_MAX),
+            whole: RowLengths::default(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.tables.clear();
+        self.seconds.clear();
+        self.machine.clear();
+        self.process_rows.clear();
+        self.coalition_rows.clear();
+        self.events.clear();
+        self.whole = RowLengths::default();
+    }
+
+    #[must_use]
+    pub fn text<'text>(text: &'text [u8], range: &Range<u32>) -> &'text [u8] {
+        &text[usize_from_u32(range.start)..usize_from_u32(range.end)]
+    }
+
+    fn lengths(&self) -> RowLengths {
+        RowLengths {
+            seconds: self.seconds.len(),
+            machine: self.machine.len(),
+            process_rows: self.process_rows.len(),
+            coalition_rows: self.coalition_rows.len(),
+            events: self.events.len(),
+        }
+    }
+
+    /// Drops what came after the last whole second, the second a failed record belonged to.
+    fn whole_keep(&mut self) {
+        self.tables.whole_keep();
+        let lengths = self.whole;
         self.seconds.truncate(lengths.seconds);
         self.machine.truncate(lengths.machine);
         self.process_rows.truncate(lengths.process_rows);
@@ -202,6 +251,28 @@ impl Default for DecodedFile {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The lengths of a file's table lists and ticks.
+#[derive(Clone, Copy, Default)]
+struct TableLengths {
+    programs: usize,
+    program_text: usize,
+    processes: usize,
+    coalitions: usize,
+    labels: usize,
+    label_text: usize,
+    ticks: usize,
+}
+
+/// The lengths of a decoded file's row lists.
+#[derive(Clone, Copy, Default)]
+struct RowLengths {
+    seconds: usize,
+    machine: usize,
+    process_rows: usize,
+    coalition_rows: usize,
+    events: usize,
 }
 
 /// The lengths of a file's lists, as a read counts them.
@@ -221,10 +292,12 @@ struct Lengths {
 }
 
 /// What a read hands out, item by item, in the file's order. Every count and index an item names
-/// is checked against the format's bounds before it is handed out, and each item follows the
+/// is checked against the format's bounds before it is handed out, but for the bounds on a
+/// second's rows of each kind, which are checked as the second ends, and each item follows the
 /// identities it names, so a visitor takes only what it keeps, and passes over the rest. A
-/// visitor refuses an item only for a bound of its own.
-pub trait Visit {
+/// visitor refuses an item for a bound of its own, or where it does not fit what an earlier read
+/// of the file found.
+pub(crate) trait Visit {
     /// The file's header record.
     fn header(&mut self, _header: &OpenHeader<'_>) -> Result<(), Refusal> {
         Ok(())
@@ -236,7 +309,7 @@ pub trait Visit {
     /// The file's next program.
     fn program(
         &mut self,
-        __executable_name: &[u8],
+        _executable_name: &[u8],
         _app_path: Option<&[u8]>,
     ) -> Result<(), Refusal> {
         Ok(())
@@ -272,8 +345,8 @@ pub trait Visit {
     }
 }
 
-/// A decoded file keeps every item.
-impl Visit for DecodedFile {
+/// A file's tables keep its header, tables and ticks, and pass over its rows.
+impl Visit for OpenTables {
     fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
         self.run = header.run;
         self.part = header.part;
@@ -286,15 +359,7 @@ impl Visit for DecodedFile {
     }
 
     fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
-        let lengths = self.lengths();
-        let at = |length: usize| u32_from_usize(length)..u32_from_usize(length);
-        self.seconds.push(DecodedSecond {
-            tick,
-            machine: at(lengths.machine),
-            processes: at(lengths.process_rows),
-            coalitions: at(lengths.coalition_rows),
-            events: at(lengths.events),
-        });
+        self.ticks.push(tick);
         Ok(())
     }
 
@@ -335,6 +400,47 @@ impl Visit for DecodedFile {
         Ok(())
     }
 
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        self.whole = self.lengths();
+        Ok(())
+    }
+}
+
+/// A decoded file keeps every item: the header, tables and ticks in its tables, and the rows in
+/// its own lists.
+impl Visit for DecodedFile {
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        self.tables.header(header)
+    }
+
+    fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
+        let lengths = self.lengths();
+        let at = |length: usize| u32_from_usize(length)..u32_from_usize(length);
+        self.seconds.push(DecodedSecond {
+            machine: at(lengths.machine),
+            processes: at(lengths.process_rows),
+            coalitions: at(lengths.coalition_rows),
+            events: at(lengths.events),
+        });
+        self.tables.second(tick)
+    }
+
+    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+        self.tables.program(executable_name, app_path)
+    }
+
+    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+        self.tables.process(process)
+    }
+
+    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+        self.tables.coalition(coalition)
+    }
+
+    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal> {
+        self.tables.label(series, number, text)
+    }
+
     fn machine(&mut self, value: MachineValue) -> Result<(), Refusal> {
         self.machine.push(value);
         Ok(())
@@ -365,40 +471,7 @@ impl Visit for DecodedFile {
         second.coalitions.end = u32_from_usize(lengths.coalition_rows);
         second.events.end = u32_from_usize(lengths.events);
         self.whole = lengths;
-        Ok(())
-    }
-}
-
-/// A decoded file that keeps a file's header, tables and ticks, and passes over the rest.
-struct Tables<'file>(&'file mut DecodedFile);
-
-impl Visit for Tables<'_> {
-    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
-        self.0.header(header)
-    }
-
-    fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
-        self.0.second(tick)
-    }
-
-    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
-        self.0.program(executable_name, app_path)
-    }
-
-    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
-        self.0.process(process)
-    }
-
-    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
-        self.0.coalition(coalition)
-    }
-
-    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal> {
-        self.0.label(series, number, text)
-    }
-
-    fn second_end(&mut self) -> Result<(), Refusal> {
-        self.0.second_end()
+        self.tables.second_end()
     }
 }
 
@@ -472,23 +545,25 @@ impl OpenFileReader {
         recovered
     }
 
-    /// Reads `source`'s header, tables and ticks into `file`, which it clears first, as `read`
-    /// does, and leaves out its rows, whole-Mac values and events, which a seal reads in passes.
+    /// Reads `source`'s header, tables and ticks into `tables`, which it clears first, as
+    /// `read` does, and leaves out its rows, whole-Mac values and events, which a seal reads in
+    /// passes over the same bytes.
     pub fn read_tables(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &mut DecodedFile,
+        tables: &mut OpenTables,
     ) -> Recovered {
-        file.clear();
-        let recovered = self.visit(source, u64::MAX, &mut Tables(file));
-        file.whole_keep();
+        tables.clear();
+        let recovered = self.visit(source, u64::MAX, tables);
+        tables.whole_keep();
+        tables.whole_length = recovered.whole_length;
         recovered
     }
 
     /// Hands each item of `source` to `visit`, up to its first `length` bytes and to the first
     /// record that fails a check. A visitor that keeps items keeps only those of the seconds
     /// before `Recovered::whole_length`, the last it saw end.
-    pub fn visit(
+    pub(crate) fn visit(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         length: u64,
@@ -552,7 +627,7 @@ impl OpenFileReader {
     /// Hands each item of the first `whole_length` bytes of `source` to `visit`, bytes an
     /// earlier read found whole, so a read that stops before them is an error: the file changed,
     /// or the disk failed.
-    pub fn replay(
+    pub(crate) fn replay(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         whole_length: u64,

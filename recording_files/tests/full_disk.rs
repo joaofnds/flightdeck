@@ -124,7 +124,7 @@ mod tests {
             let mut decoded = DecodedFile::new();
             let recovered = OpenFileReader::new().read(&file, &mut decoded);
             assert!(!recovered.stopped_early, "{recovered:?}");
-            ticks.extend(decoded.seconds.iter().map(|second| second.tick.tick));
+            ticks.extend(decoded.tables.ticks.iter().map(|tick| tick.tick));
         }
         ticks.sort_unstable();
         ticks

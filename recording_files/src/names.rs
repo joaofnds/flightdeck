@@ -3,7 +3,7 @@
 //! and refuses a copy under another name rather than counting it twice.
 use crate::Refusal;
 use crate::minute::MinuteHeader;
-use crate::open_file::DecodedFile;
+use crate::open_file::OpenTables;
 use crate::period::{Period, PeriodHeader, PeriodName};
 
 #[cfg(test)]
@@ -304,7 +304,7 @@ impl FileName {
 
     /// Checks an open file's header, as its reader decoded it, against its name: its minute of
     /// the day, run and part.
-    pub fn open_check(&self, file: &DecodedFile) -> Result<(), Refusal> {
+    pub fn open_check(&self, file: &OpenTables) -> Result<(), Refusal> {
         match *self {
             Self::Open {
                 minute_of_day,

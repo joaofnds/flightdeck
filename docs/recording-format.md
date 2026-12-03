@@ -810,6 +810,12 @@ one piece at a time (`recording_files/src/minute/encode.rs`):
    columns are written;
 4. a last pass writes the events as it reads them.
 
+Every pass reads again the bytes the read of the tables found whole, and must hand out the
+tables' ticks in their order, and only rows, series and values the census counted, so an open file
+that changed between two passes fails the seal as a failed read does (When a seal step fails),
+never sealing a row in another's place. The read of the tables holds no row of the minute, by its
+type.
+
 Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
 that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
 holds, 131,072, stages four readings a pass, so its eighteen readings take five passes.

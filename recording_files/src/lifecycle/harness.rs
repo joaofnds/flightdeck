@@ -254,9 +254,9 @@ pub(super) fn read_after(
 }
 
 fn add(seconds: &mut BTreeMap<Named, u32>, decoded: &DecodedFile) {
-    for second in &decoded.seconds {
+    for tick in &decoded.tables.ticks {
         *seconds
-            .entry((decoded.run, decoded.part, second.tick.tick))
+            .entry((decoded.tables.run, decoded.tables.part, tick.tick))
             .or_default() += 1;
     }
 }

@@ -30,12 +30,12 @@ impl MinuteFile {
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
         file.clear();
-        file.run = self.header.run;
-        file.part = self.header.part;
-        file.wall_minute = self.header.wall_minute;
-        file.boot = self.header.boot;
-        file.retention_offset_ns = self.header.retention_offset_ns;
-        file.facts.extend_from_slice(&self.header.facts);
+        file.tables.run = self.header.run;
+        file.tables.part = self.header.part;
+        file.tables.wall_minute = self.header.wall_minute;
+        file.tables.boot = self.header.boot;
+        file.tables.retention_offset_ns = self.header.retention_offset_ns;
+        file.tables.facts.extend_from_slice(&self.header.facts);
         self.seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;
@@ -73,16 +73,17 @@ impl MinuteFile {
             };
             let in_minute = tick.wall_ns / MINUTE_NS == wall_minute;
             let later = file
-                .seconds
+                .tables
+                .ticks
                 .last()
-                .is_none_or(|last| tick.tick > last.tick.tick && tick.wall_ns >= last.tick.wall_ns);
+                .is_none_or(|last| tick.tick > last.tick && tick.wall_ns >= last.wall_ns);
             if !in_minute || !later || offset != minute_offset(tick.wall_ns) {
                 return Err(ReadError::Refused);
             }
             let span = &mut spans[usize::try_from(offset / 10).map_err(|_| Refusal)?];
             *span = span.strict_add(1);
+            file.tables.ticks.push(tick);
             file.seconds.push(DecodedSecond {
-                tick,
                 machine: 0..0,
                 processes: 0..0,
                 coalitions: 0..0,
@@ -107,18 +108,21 @@ impl MinuteFile {
         }
         let mut cursor = Cursor::new(bytes);
         for _program in 0..count {
-            let executable_name =
-                name_read(&mut cursor, &mut file.program_text, PROGRAM_TEXT_BYTES_MAX)?;
+            let executable_name = name_read(
+                &mut cursor,
+                &mut file.tables.program_text,
+                PROGRAM_TEXT_BYTES_MAX,
+            )?;
             let app_path = match cursor.unsigned()? {
                 0 => None,
                 1 => Some(name_read(
                     &mut cursor,
-                    &mut file.program_text,
+                    &mut file.tables.program_text,
                     PROGRAM_TEXT_BYTES_MAX,
                 )?),
                 _ => return Err(ReadError::Refused),
             };
-            file.programs.push(FileProgram {
+            file.tables.programs.push(FileProgram {
                 executable_name,
                 app_path,
             });
@@ -135,7 +139,7 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let programs = file.programs.len();
+        let programs = file.tables.programs.len();
         let (entry, bytes) = self.column(source, ids::PROCESSES)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
         if values % PROCESS_FIELDS != 0 || values / PROCESS_FIELDS > PROCESS_ROWS_MAX {
@@ -165,7 +169,9 @@ impl MinuteFile {
                 return Err(ReadError::Refused);
             }
             let program = reference.checked_sub(1).map(u32_from_usize);
-            file.processes.push(FileProcess { identity, program });
+            file.tables
+                .processes
+                .push(FileProcess { identity, program });
         }
         if cursor.is_empty() {
             Ok(())
@@ -186,7 +192,7 @@ impl MinuteFile {
         }
         let mut cursor = Cursor::new(bytes);
         for _coalition in 0..count {
-            file.coalitions.push(cursor.unsigned()?);
+            file.tables.coalitions.push(cursor.unsigned()?);
         }
         if !cursor.is_empty() {
             return Err(ReadError::Refused);
@@ -203,8 +209,12 @@ impl MinuteFile {
                 instance: cursor.unsigned_u32()?,
             };
             let number = cursor.unsigned()?;
-            let text = name_read(&mut cursor, &mut file.label_text, LABEL_TEXT_BYTES_MAX)?;
-            file.labels.push(Label {
+            let text = name_read(
+                &mut cursor,
+                &mut file.tables.label_text,
+                LABEL_TEXT_BYTES_MAX,
+            )?;
+            file.tables.labels.push(Label {
                 series,
                 number,
                 text,
@@ -308,13 +318,13 @@ impl MinuteFile {
         let seconds = file.seconds.len();
         let (owners, presence, bound) = if coalitions {
             (
-                file.coalitions.len(),
+                file.tables.coalitions.len(),
                 ids::COALITION_PRESENCE,
                 COALITION_ROWS_MAX,
             )
         } else {
             (
-                file.processes.len(),
+                file.tables.processes.len(),
                 ids::PROCESS_PRESENCE,
                 PROCESS_ROWS_MAX,
             )
@@ -472,7 +482,7 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &DecodedFile,
     ) -> Result<Vec<(u32, DecodedEvent)>, ReadError> {
-        let (seconds, processes) = (file.seconds.len(), file.processes.len());
+        let (seconds, processes) = (file.seconds.len(), file.tables.processes.len());
         let (entry, bytes) = self.column(source, ids::EVENTS)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
         if values % EVENT_FIELDS != 0 || values / EVENT_FIELDS > EVENTS_MAX {

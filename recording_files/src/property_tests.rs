@@ -15,7 +15,7 @@ use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
-use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
     Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, ProcessIdentity,
@@ -435,17 +435,22 @@ fn survives(case: u64, bytes: &[u8], decode: impl FnOnce(&[u8])) {
 fn decoded_valid(file: &DecodedFile) {
     let in_table = |index: u32, length: usize| usize::try_from(index).unwrap() < length;
     assert!(file.seconds.len() <= crate::bounds::SECONDS_MAX);
-    for program in file.processes.iter().filter_map(|process| process.program) {
-        assert!(in_table(program, file.programs.len()));
+    for program in file
+        .tables
+        .processes
+        .iter()
+        .filter_map(|process| process.program)
+    {
+        assert!(in_table(program, file.tables.programs.len()));
     }
     for row in &file.process_rows {
-        assert!(in_table(row.process, file.processes.len()));
+        assert!(in_table(row.process, file.tables.processes.len()));
     }
     for row in &file.coalition_rows {
-        assert!(in_table(row.coalition, file.coalitions.len()));
+        assert!(in_table(row.coalition, file.tables.coalitions.len()));
     }
     for event in &file.events {
-        assert!(in_table(event.process, file.processes.len()));
+        assert!(in_table(event.process, file.tables.processes.len()));
     }
     let mut ends = [0_u32; 4];
     for second in &file.seconds {
@@ -856,12 +861,14 @@ fn the_readers_survive_files_past_their_first_read() {
 fn the_seal_survives_any_open_file() {
     // Goal: the seal of whatever a crash, a disk or a hand left in `open/` writes a minute every
     // reader takes, or refuses it, never a panic, so recovery never aborts the recording.
-    // Method: read random, cut, flipped and re-framed mutated open files, seal what reads, and
-    // read the minute back.
+    // Method: read random, cut, flipped and re-framed mutated open files, seal what reads both
+    // from the whole decoded minute and, as the recording process does, from the tables and
+    // passes over the bytes, and read each minute back.
     let valid = open_file();
     let mut random = Random(0x5EA1);
     let mut reader = OpenFileReader::new();
     let mut file = DecodedFile::new();
+    let mut tables = OpenTables::new();
     let mut encoder = MinuteEncoder::new();
     let mut sealed = Vec::new();
 
@@ -879,6 +886,14 @@ fn the_seal_survives_any_open_file() {
             }
             sealed.clear();
             if encoder.encode(&file, 5, &mut sealed).is_ok() {
+                assert!(MinuteFile::read(sealed.as_slice()).is_ok());
+            }
+            reader.read_tables(bytes, &mut tables);
+            sealed.clear();
+            if encoder
+                .encode_open(&tables, &mut reader, bytes, 5, &mut sealed)
+                .is_ok()
+            {
                 assert!(MinuteFile::read(sealed.as_slice()).is_ok());
             }
         });
