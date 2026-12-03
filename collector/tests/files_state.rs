@@ -76,6 +76,7 @@ mod tests {
         open_file_of_an_ended_hour(&recording);
         let open = only_open_file(&recording);
         let copy = open.to_str().unwrap().replace("-0.open", "-7.open");
+        assert_ne!(Path::new(&copy), open);
         std::fs::copy(&open, &copy).unwrap();
 
         let output = timed(&recording, 2).output().unwrap();

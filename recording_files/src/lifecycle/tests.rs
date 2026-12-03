@@ -7,7 +7,7 @@ use super::{Crash, Outcome, Recording, StartRefusal, Step, no_steps};
 use crate::directory::tests::{Scratch, umask_permissive};
 use crate::names::{FileName, day_of_date, name_parse};
 use crate::period::{Period, PeriodFile};
-use crate::second::Second;
+use crate::second::{RESIDENT_BYTES, Second};
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
@@ -1027,7 +1027,7 @@ fn a_seal_whose_write_fails_deletes_its_temporary_file() {
     let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
     let mut second = Second::new();
     second_at(&mut second, &mac, 0, 3);
-    second.processes[0].usage.values[15] = 1 << 60;
+    second.processes[0].usage.values[RESIDENT_BYTES] = 1 << 60;
     process.append(&second);
     mac.wait(20);
     seconds(&mut process, &mut mac, 1, 3, 20);
