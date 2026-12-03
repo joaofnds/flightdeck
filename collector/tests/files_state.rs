@@ -2,6 +2,9 @@
 //! at each change (docs/recording-format.md, What the process tells the app).
 
 #[cfg(test)]
+#[path = "support/builds.rs"]
+mod builds;
+#[cfg(test)]
 #[path = "support/scratch.rs"]
 mod scratch;
 
@@ -10,7 +13,7 @@ mod scratch;
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::os::unix::fs::DirBuilderExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
@@ -18,18 +21,10 @@ mod tests {
     use std::os::unix::process::CommandExt;
 
     use collector::files::told::PROTOCOL;
-    use model::programs::Program;
     use recording_files::full_disk::{Disk, fill};
-    use recording_files::lifecycle::{
-        Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Outcome, Recording, Run, Sealer,
-        Shared, no_steps,
-    };
-    use recording_files::retention::ClockReading;
-    use recording_files::second::{Second, Tick};
 
+    use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::scratch::Scratch;
-
-    const SECOND_NS: u64 = 1_000_000_000;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
 
@@ -158,7 +153,8 @@ mod tests {
         let scratch = Scratch::new("files-state-input-build");
         let recording = scratch.path.join("recording");
         open_file_of_an_ended_hour(&recording);
-        let collector = collector_beside_a_hanging_builder(&scratch.path);
+        let collector =
+            collector_beside_builder(COLLECTOR.as_ref(), &scratch.path, Path::new("/usr/bin/yes"));
         let mut command = Command::new(&collector);
         command
             .arg("--files")
@@ -175,16 +171,6 @@ mod tests {
 
         assert!(status.is_some_and(|status| status.success()), "{status:?}");
         assert!(emptied, "a process of the group outlived the stop");
-    }
-
-    /// A copy of the collector in `directory` with `yes`, which writes without end, beside it
-    /// under the builder's name, so every build hangs until it is killed. `yes` is linked, not
-    /// copied, since macOS kills a copy of a program of its own at its start.
-    fn collector_beside_a_hanging_builder(directory: &Path) -> PathBuf {
-        let collector = directory.join("collector");
-        std::fs::copy(COLLECTOR, &collector).unwrap();
-        std::os::unix::fs::symlink("/usr/bin/yes", directory.join("recording_build")).unwrap();
-        collector
     }
 
     /// Whether a builder runs in the process group `group` within ten seconds.
@@ -220,55 +206,6 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        false
-    }
-
-    /// Writes, into a new recording at `path`, the open file of a run that ended without a seal
-    /// in the hour before this one, an hour that has ended and has no hour file.
-    fn open_file_of_an_ended_hour(path: &Path) {
-        let now_s = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let past = ClockReading {
-            boot: 1,
-            continuous_ns: 3_600 * SECOND_NS,
-            wall_ns: (now_s / 3_600 - 1) * 3_600 * SECOND_NS + 600 * SECOND_NS,
-        };
-        let recording = Recording::open(path).unwrap();
-        let run = Run {
-            identity: [7; 16],
-            boot: past.boot,
-            shared: Shared::new(),
-        };
-        let builder = ChildBuild::new(Path::new("/usr/bin/false"), BUILD_DEADLINE, never).unwrap();
-        let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
-        let start = AppenderStart {
-            retention_offset_ns: sealer.clock().offset_ns(),
-            facts: b"Mac17,8",
-        };
-        let mut appender = Appender::new(&recording, run, &start).unwrap();
-        let mut second = Second::new();
-        for tick in 0..2 {
-            second.clear();
-            second.tick = Tick {
-                tick,
-                wall_ns: past.wall_ns + tick * SECOND_NS,
-                continuous_ns: past.continuous_ns + tick * SECOND_NS,
-                awake_ns: past.continuous_ns + tick * SECOND_NS,
-                elapsed_ns: (tick > 0).then_some(SECOND_NS),
-                sources: 0,
-            };
-            let outcome = appender.append(&second, |_| Program {
-                executable_name: b"tool",
-                app_path: None,
-            });
-            assert_eq!(outcome, Outcome::Written);
-        }
-    }
-
-    /// A run that never stops.
-    fn never() -> bool {
         false
     }
 

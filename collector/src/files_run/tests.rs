@@ -123,10 +123,10 @@ fn a_recording_path_past_the_builder_s_bound_says_so() {
 
 #[test]
 fn the_children_s_cpu_over_a_span_is_what_it_grew_by() {
-    // Goal: the report gives the builders' CPU over the span it covers, which the files mode
-    // alone reads, so the ring's run reads none of it.
+    // Goal: the report gives the builders' CPU over the span it covers as what the children's
+    // CPU time grew by.
     // Method: give the span a start and an end of the children's CPU time.
-    let spent = super::children_spent(3_000, 200_003_000).unwrap();
+    let spent = super::report_children_spent(3_000, 200_003_000).unwrap();
 
     assert_eq!(std::time::Duration::from_millis(200), spent);
 }
@@ -135,7 +135,7 @@ fn the_children_s_cpu_over_a_span_is_what_it_grew_by() {
 fn a_children_s_cpu_time_that_went_back_is_an_error() {
     // Goal: a children's CPU time lower than before is an error, never a subtraction that traps.
     // Method: end the span a nanosecond before it began.
-    let spent = super::children_spent(3_000, 2_999);
+    let spent = super::report_children_spent(3_000, 2_999);
 
     assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
 }

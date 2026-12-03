@@ -3,6 +3,9 @@
 //! them, so the two can be measured against each other.
 
 #[cfg(test)]
+#[path = "support/builds.rs"]
+mod builds;
+#[cfg(test)]
 #[path = "support/scratch.rs"]
 mod scratch;
 
@@ -15,6 +18,7 @@ mod tests {
 
     use recording_files::open_file::{DecodedFile, OpenFileReader};
 
+    use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::scratch::Scratch;
 
     const COLLECTOR: &str = env!("CARGO_BIN_EXE_collector");
@@ -56,8 +60,42 @@ mod tests {
             "{}",
             report[3]
         );
-        assert!(builder_ms(report[4]).is_finite(), "{}", report[4]);
+        // A new recording has no ended hour, so the run starts no builder.
+        assert_eq!(report[4], "  builder processes 0.00 ms of CPU a second");
         assert!(written_bytes(report[5]) > 0, "{}", report[5]);
+    }
+
+    #[test]
+    fn a_run_that_builds_reports_the_builder_s_cpu() {
+        // Goal: the report counts the CPU of the builder processes the run waited for over the
+        // ticks it reports.
+        // Method: leave an open file of an ended hour beside a collector whose builder is
+        // `false`, so the start's build of that hour fails and the stop's pass builds it again,
+        // record three seconds, and read the builders' line of the report.
+        let scratch = Scratch::new("files-report-builds");
+        let recording = scratch.path.join("recording");
+        open_file_of_an_ended_hour(&recording);
+        let collector = collector_beside_builder(
+            COLLECTOR.as_ref(),
+            &scratch.path,
+            Path::new("/usr/bin/false"),
+        );
+
+        let output = Command::new(collector)
+            .arg("--files")
+            .arg(&recording)
+            .arg("--seconds")
+            .arg("3")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let builders = errors
+            .lines()
+            .find(|line| line.starts_with("  builder processes "))
+            .unwrap();
+        assert!(builder_ms(builders) > 0.0, "{errors}");
     }
 
     /// What the report says when the pids may have wrapped over the run, so no count is given.
