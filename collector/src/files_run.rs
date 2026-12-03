@@ -26,9 +26,8 @@ use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, Failure, Notice,
-    Outcome,
-    PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
-    no_steps,
+    Outcome, PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared,
+    StartRefusal, no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;

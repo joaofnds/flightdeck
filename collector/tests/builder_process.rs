@@ -116,9 +116,13 @@ mod tests {
         // Method: record as above with a builder program that writes without end, `yes`, and a
         // deadline of half a second.
         let scratch = Scratch::new("hanging-builder");
-        let builder =
-            ChildBuild::new(Path::new("/usr/bin/yes"), BUILD, Duration::from_millis(500), never)
-                .unwrap();
+        let builder = ChildBuild::new(
+            Path::new("/usr/bin/yes"),
+            BUILD,
+            Duration::from_millis(500),
+            never,
+        )
+        .unwrap();
         let started = Instant::now();
 
         let (hour_files, notices) = record_and_pass(&scratch.path, builder);

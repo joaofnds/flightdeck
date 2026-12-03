@@ -36,7 +36,8 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
         collector::recording::BUILD,
         BUILD_DEADLINE,
         never,
-    ).unwrap();
+    )
+    .unwrap();
     let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
