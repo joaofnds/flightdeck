@@ -1455,6 +1455,40 @@ recording process records, so during a seal the two together can reach about 76 
 the highest each reached here, 42.0 and 34.5 MB, past 64 MiB. Whether the cap covers the builder
 too is the owner's to decide.
 
+**The seal back in the recording process, a chunk at a time.** Moving the seal out moved its
+memory rather than removing it, and made two programs replaced apart agree on a protocol, so
+fd19cb90 reverted it. Since faa097e5 the recording process seals each minute itself, reading the
+open file's tables whole and its seconds in passes, through buffers taken at startup and sized by
+a chunk (recording-format.md, How a seal transposes). *Measured* on 2026-12-03 on this Mac,
+optimized with assertions on, under `/usr/bin/time -l`, beside the installed app's collector, so
+every figure is an upper bound (`evidence/TASK-223/f7-runs/`, with the commands in `runs.sh.txt`):
+
+| Run, 130 s unless named | The chunked seal, 8 MiB staged, per-pid tables | The fill's entries by the processes alive | And 4 MiB staged |
+|---|---|---|---|
+| At rest | 35.8 MB | 35.8 MB | 43.5 MB, with 12,572 forks of another program in the run |
+| 1,000 forks a second | 58.1 and 60.1 MB | 45.4 and 44.3 MB | 40.3 and 41.7 MB |
+| 1,744 forks a second from two generators | 69.4 and 71.8 MB | 56.3 and 56.0 MB | 55.2 MB, which 65,000 forks of another program joined, and 51.7 MB |
+| 15 minutes beside clean release builds of this repository | not run | 60.7 MB, eight builds | 44.7 MB, nine builds |
+
+The first column passed the cap at 1,744 forks a second. Forking walks the pids across the whole
+pid space, and the second's fill kept each pid's state in tables of 100,000 pids, every page of
+which was touched once the pids wrapped; 2109e57d keeps it in entries a pid's slot names, with room
+for twice `kern.maxproc` and two ticks' events, freeing each tick the entries of pids the tracker
+no longer lists, which took about 14 MB off at 1,000 forks a second. The seal's staged readings
+filled their 8 MiB at every minute of more than about 58,000 rows, so 61cb3c91 halved them, which
+leaves the highest peak measured, 55.2 MB, 11.9 MB under the cap's 67.1 MB. The first two columns'
+runs were gated on a one-minute load under 4 only; the last column's on a one-minute and a
+five-minute load under 4 and no compiler of another session running, though other programs still
+forked during two of its runs.
+
+Sealing, in milliseconds of CPU a second, the share of the process the seal thread took, against
+the builder's when it sealed: 0.88 to 1.08 at rest and in the heavy hour, 1.97 and 2.02 at 1,000
+forks a second, 3.06 and 4.27 at 1,744, where the builder took 0.94, 1.40 to 2.25 and 1.69 to
+1.74. Estimated beforehand at 0.4% of a core at 1,000 forks a second, about 4 ms a second, the
+seal took half that. The whole process took 4.97% and 5.09% of a core at 1,000 forks a second,
+one run under the gate's 5% and one over it, the rescans its largest part, as under The gate
+fails.
+
 **What the recording process can still touch.** The bytes each part allocates at startup, which
 bound what its pages can reach, from a scratch test with a byte-counting allocator at
 `kern.maxproc` 12,000:
@@ -1479,7 +1513,11 @@ room for a tick's processes and the tick before's, up to twice 28,384, which is 
 than its size suggests. What remains is sized by the format's own bounds, the appender's indexes
 by the processes a file holds and the second by the rows a tick reads, so a bound under the cap
 by construction also needs those bounds lowered or the state the fill, the second and the
-appender each keep of a process held once. None of that is built.
+appender each keep of a process held once. A bound by construction at the format's bounds was
+given up on 2026-12-03 (TASK-223's notes): the closest table, 65.8 MiB, needed files of a quarter
+the rows, which put a heavy day past 1.5 GB. The cap is the footprint measured at the heaviest
+loads the acceptance names, as above, and of these sizings only the fill's, by the processes alive
+(2109e57d), is built; the tracker still keeps a table of every pid.
 
 ## Recommended pipeline
 

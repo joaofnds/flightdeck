@@ -823,6 +823,11 @@ for each megabyte of uncompressed seconds a pass.
   rows: seven passes a part, about 210 ms, and compressing about 30 ms, about 0.4% of a core,
   against about 0.2% for a seal that decoded the whole minute in three passes, which held about
   30 MiB to do it.
+- Those were estimated with 8 MiB staged. *Measured* on 2026-12-03 with 4 MiB staged, which takes
+  two more passes of a busy part (recording-research.md, Where the recording process's memory
+  goes): 0.88 to 1.08 ms of CPU a second at rest and beside heavy builds, about 0.1% of a core,
+  1.97 and 2.02 ms at 1,000 forks a second, about 0.2%, half the estimate, and 3.06 and 4.27 ms at
+  1,744.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1080,12 +1085,18 @@ build alone, which the seal tries again (Which hours get a file).
 Memory). Every buffer is sized there, and is reused, never freed and allocated again. The tables
 sized for a file's bounds, the open file's process, coalition, series and label indexes and each
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
-so a file of a thousand processes touches the pages of a thousand. The seal's buffers are touched as
-far as the largest file they have sealed.
+so a file of a thousand processes touches the pages of a thousand. The seal's buffers are sized by
+a chunk of a minute, not by the minute (How a seal transposes): 4 MiB of staged readings, the
+summaries of at most 16,385 Apps or groups, a 128 KiB chunk of a column and a streaming context of
+zstd's window; the tables it reads whole, the minute's programs, processes, coalitions and labels,
+are touched as far as the largest file it has sealed. The second's fill keeps each process's state
+in entries by the processes alive, twice `kern.maxproc` and two ticks' events, never one for each
+pid, so forking across the pid space touches no more of it than the processes alive at once.
 
 *Measured* on 2026-12-01 on generated minutes (recording-research.md, The recording's files
 measured), the peak footprint of `recording_bench seal`, which writes and seals three minutes
-through one writer, reader and encoder made at its start, with zstd's contexts:
+through one writer, reader and encoder made at its start, with zstd's contexts, when a seal decoded
+the whole minute:
 
 | Processes a second | Peak footprint |
 |---|---|
@@ -1128,7 +1139,10 @@ inference is mostly the shared-memory ring's pages that this format removes. So 
 the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB. It does
 not: *measured* on 2026-12-02 beside clean builds of this repository, the acquisition and the
 appender held about 47 MB and the seal of a busy minute about 33 MiB more (recording-research.md,
-Where the recording process's memory goes), so the process as built passes the cap. The run's
+Where the recording process's memory goes), so the process as then built passed the cap. With the
+seal taking a chunk of a minute and the fill's entries by the processes alive it peaked at 40.3 to
+41.7 MB at 1,000 forks a second, 51.7 and 55.2 MB at 1,744 and 44.7 MB over 15 minutes beside
+clean builds (*measured* on 2026-12-03, the same section), 11.9 MB under the cap at the highest. The run's
 program dictionary does not grow with the run: when a new open file begins, after its first
 second, it frees each program no read named since the one before and
 that second does not name, as the open file's program table starts empty, so it holds what about
