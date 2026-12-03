@@ -1105,3 +1105,45 @@ fn an_open_file_whose_seconds_lie_past_the_clock_s_range_is_left_and_reported() 
         1
     );
 }
+
+#[test]
+fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start() {
+    // Goal: however many closed files wait, the stop's pass seals the file the run closed as it
+    // ended, within the app's quit deadline, and leaves the rest to the next start's recovery
+    // (docs/recording-format.md, Which thread seals, The stop's pass).
+    // Method: append three seconds each a second earlier on the wall than the one before, so
+    // each opens a part of its own, close the run, and take the stop's pass.
+    let scratch = Scratch::new("stop-pass");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 0..3 {
+        second_at(&mut second, &mac, tick, 3);
+        process.append(&second);
+        mac.wait(1);
+        mac.step_wall(-2);
+    }
+    process.appender.close();
+
+    process
+        .sealer
+        .pass_last(&mac.reading(), &mut no_steps)
+        .unwrap();
+
+    let mut open = names(&path.join("open"));
+    open.sort();
+    let minute_parts: Vec<u32> = files(&path)
+        .iter()
+        .filter_map(|(date, name)| match name_parse(date, name) {
+            Ok(FileName::Minute { part, .. }) => Some(part),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(minute_parts, [2]);
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!(
+        open.iter().all(|name| extension(name) == "open"),
+        "{open:?}"
+    );
+}

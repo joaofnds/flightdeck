@@ -22,7 +22,7 @@ use super::harness::{
     Mac, Named, OpenListing, Process, SECOND_NS, extension, files, names, open_listing, period_set,
     read_after, read_seconds, recording_path, second_at,
 };
-use super::{Crash, Failure, SEALS_PER_PASS_MAX, Step};
+use super::{Crash, Failure, SEALS_PER_PASS_MAX, Step, no_steps};
 use crate::directory::tests::Scratch;
 use crate::names::{FileName, name_parse};
 use crate::period::{Period, PeriodFile};
@@ -347,7 +347,7 @@ impl Driven {
         let closed = closed_count(self.process.as_ref().unwrap());
         assert_eq!(
             closed,
-            closed_before.saturating_sub(SEALS_PER_PASS_MAX),
+            closed_before.saturating_sub(usize::try_from(SEALS_PER_PASS_MAX).unwrap()),
             "closed open files of the run left after a pass\n{context}"
         );
     }
@@ -382,10 +382,7 @@ impl Driven {
             let mac = self.mac;
             self.model.live = Some(self.model.clock().advanced(&mac));
             let process = self.process.as_mut().unwrap();
-            process
-                .sealer
-                .pass(&mac.reading(), &mut super::no_steps)
-                .unwrap();
+            process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
             self.model.saved = self.model.live;
             self.mac.wait(60);
         }
@@ -665,4 +662,33 @@ fn no_second_is_lost_duplicated_or_read_twice_through_steps_reboots_and_crashes(
         .filter(|step| !crashed[step_index(*step)])
         .collect();
     assert!(missed.is_empty(), "no crash came at {missed:?}");
+}
+
+#[test]
+fn minutes_of_one_second_parts_never_grow_the_backlog_of_closed_files() {
+    // Goal: a pass seals as many parts as can close in the minute between two passes, the most
+    // a part holding at least one second allows, so no load leaves the seals behind
+    // (docs/recording-format.md, Which thread seals, Why 61).
+    // Method: for three minutes, append sixty seconds each a second earlier on the wall than
+    // the one before, so each opens a part of its own, and pass after each minute; count the
+    // run's closed open files after each pass.
+    let scratch = Scratch::new("one-second-parts");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let mut closed_after = Vec::new();
+
+    for minute in 0..3_u64 {
+        for offset in 0..60 {
+            second_at(&mut second, &mac, minute * 60 + offset, 2);
+            process.append(&second);
+            mac.wait(1);
+            mac.step_wall(-2);
+        }
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        closed_after.push(closed_count(&process));
+    }
+
+    assert_eq!(closed_after, [0, 0, 0]);
 }

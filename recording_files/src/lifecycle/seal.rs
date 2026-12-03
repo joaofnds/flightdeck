@@ -1,8 +1,8 @@
 //! The seal thread's part (docs/recording-format.md, Sealing, Recovery, Which hours get a file,
-//! Which days get a file and Retention): once a minute it seals at most four open files the
-//! appender has left, oldest first, has the builder write at most one pending hour file and one
-//! pending day file, deletes what the retention period no longer keeps, and saves the clock. A
-//! start first recovers what a crash or a quit left.
+//! Which days get a file and Retention): once a minute it seals at most 61 open files the
+//! appender has left, oldest first, or at a stop only the run's last, has the builder write at
+//! most one pending hour file and one pending day file, deletes what the retention period no
+//! longer keeps, and saves the clock. A start first recovers what a crash or a quit left.
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -255,6 +255,34 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// One pass of the seal thread at `now`.
     pub fn pass(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        self.pass_begin(now);
+        self.seal_closed(steps)?;
+        self.pass_end(now, steps)
+    }
+
+    /// The pass of a stop at `now`: it seals the run's last file, the one the appender closed as
+    /// the run ended, and no other, so it ends within the app's quit deadline however many
+    /// closed files wait, which the next start's recovery seals, then builds and runs retention
+    /// as a pass does.
+    pub fn pass_last(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        self.pass_begin(now);
+        let last = self.shared.closed_below().checked_sub(1);
+        let listed = self
+            .opens
+            .iter()
+            .copied()
+            .find(|open| open.run == self.run && Some(open.part) == last);
+        if let Some(listed) = listed
+            && !self.tries_spent(listed.part)
+        {
+            self.seal_listed(listed, steps)?;
+        }
+        self.pass_end(now, steps)
+    }
+
+    /// Advances the clock to `now`, takes the hour of the last pass as pending where it has
+    /// ended, and lists `open/`.
+    fn pass_begin(&mut self, now: &ClockReading) {
         self.clock = self.clock.advanced_to(now);
         let now_hour = wall_hour(now);
         if self.hour_last < now_hour {
@@ -264,7 +292,11 @@ impl<Builder: Build> Sealer<Builder> {
         }
         self.hour_last = now_hour;
         self.opens_list();
-        self.seal_closed(steps)?;
+    }
+
+    /// Lists `open/` again after a pass's seals, builds at most one pending hour and one day file
+    /// that have ended at `now`, runs retention, and saves the clock.
+    fn pass_end(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         self.opens_list();
         self.build_pending_hour(now, steps)?;
         self.build_pending_day(now, steps)?;
@@ -362,10 +394,11 @@ impl<Builder: Build> Sealer<Builder> {
             .sort_unstable_by_key(|open| (open.run, open.part));
     }
 
-    /// Seals at most four of the open files the appender has closed, oldest first.
+    /// Seals at most `SEALS_PER_PASS_MAX` of the open files the appender has closed, oldest
+    /// first.
     fn seal_closed(&mut self, steps: Steps<'_>) -> Result<(), Crash> {
         let closed_below = self.shared.closed_below();
-        let mut sealed = 0_usize;
+        let mut sealed = 0_u64;
         for index in 0..self.opens.len() {
             if sealed == SEALS_PER_PASS_MAX {
                 break;
@@ -376,11 +409,17 @@ impl<Builder: Build> Sealer<Builder> {
                 continue;
             }
             sealed = sealed.strict_add(1);
-            match self.seal(&listed.name, steps) {
-                Ok(()) => self.seal_tries.retain(|&(part, _)| part != listed.part),
-                Err(Failure::Crash) => return Err(Crash),
-                Err(Failure::Io(error)) => self.seal_failed(listed.part, &error),
-            }
+            self.seal_listed(listed, steps)?;
+        }
+        Ok(())
+    }
+
+    /// Seals the open file `listed`, and counts a try that failed.
+    fn seal_listed(&mut self, listed: OpenListed, steps: Steps<'_>) -> Result<(), Crash> {
+        match self.seal(&listed.name, steps) {
+            Ok(()) => self.seal_tries.retain(|&(part, _)| part != listed.part),
+            Err(Failure::Crash) => return Err(Crash),
+            Err(Failure::Io(error)) => self.seal_failed(listed.part, &error),
         }
         Ok(())
     }

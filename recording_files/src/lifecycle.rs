@@ -43,8 +43,13 @@ pub const OPEN_ENTRIES_MAX: usize = 4_096;
 /// The most ended hours and days the process keeps waiting for their files.
 pub const PENDING_HOURS_MAX: usize = 1_024;
 pub const PENDING_DAYS_MAX: usize = 64;
-/// The most open files a seal pass seals, oldest first.
-pub const SEALS_PER_PASS_MAX: usize = 4;
+/// The seconds from the start of one seal pass to the start of the next.
+pub const PASS_PERIOD_SECONDS: u64 = 60;
+/// The most open files a seal pass seals, oldest first. A part holds at least one second, since
+/// a new file takes any second, and a tick comes once a second, so at most a pass period's
+/// seconds of parts close between two passes, whatever the load; one more keeps up and drains a
+/// backlog by one a pass (docs/recording-format.md, Which thread seals).
+pub const SEALS_PER_PASS_MAX: u64 = PASS_PERIOD_SECONDS + 1;
 /// The most files retention deletes in one pass.
 pub const DELETIONS_PER_PASS_MAX: usize = 4_096;
 /// The tries a seal or a build gets: the first and the next two passes'.

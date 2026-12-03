@@ -26,7 +26,8 @@ use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Failure, Notice, Outcome,
-    RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal, no_steps,
+    PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
+    no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -37,8 +38,9 @@ use crate::stop;
 mod tests;
 
 const TICK_PERIOD_NS: u64 = 1_000_000_000;
-/// How often the seal thread passes, and how often it looks whether the run has stopped.
-const PASS_PERIOD: Duration = Duration::from_secs(60);
+/// How often the seal thread passes, from the start of one pass to the start of the next, and
+/// how often it looks whether the run has stopped.
+const PASS_PERIOD: Duration = Duration::from_secs(PASS_PERIOD_SECONDS);
 const STOP_LOOK: Duration = Duration::from_millis(200);
 
 /// Records into the recording `options` names for its ticks, or until a stop is requested or,
@@ -566,8 +568,8 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
         && stop::Stop::requested()
 }
 
-/// Passes once a minute until `stopping`, then once more, so a stop seals the run's last file,
-/// charging each pass to sealing in `meter`.
+/// Passes once a minute, each a minute after the last began, until `stopping`, then once more,
+/// the stop's pass, which seals the run's last file, charging each pass to sealing in `meter`.
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
@@ -575,16 +577,23 @@ fn seal_loop(
     meter: &mut Meter,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
+    let mut began = std::time::Instant::now();
     for _pass in 0..u64::MAX {
         for _look in 0..looks {
-            if stopping.load(Ordering::Acquire) {
+            if stopping.load(Ordering::Acquire) || began.elapsed() >= PASS_PERIOD {
                 break;
             }
             std::thread::sleep(STOP_LOOK);
         }
+        began = std::time::Instant::now();
         let last = stopping.load(Ordering::Acquire);
         meter.measure(Source::Sealing, || {
-            let passed = sealer.pass(&reading(timebase)?, &mut no_steps);
+            let now = reading(timebase)?;
+            let passed = if last {
+                sealer.pass_last(&now, &mut no_steps)
+            } else {
+                sealer.pass(&now, &mut no_steps)
+            };
             assert!(passed.is_ok(), "only a test's steps crash a pass");
             sealer.notices(run_notice);
             Ok(())

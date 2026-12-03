@@ -796,10 +796,21 @@ which tries it once more as a recovery. A recovery that fails leaves it until th
 is reported the same way.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
-tick. Once a minute it seals at most four open files that the acquisition thread has left, oldest
-first, then starts the builder process for at most one pending hour file, then for at most one
-pending day file, waiting for each to exit, then runs retention. The acquisition thread only
-appends.
+tick. Its passes start a minute apart, or as soon as the last ends where one takes longer. A pass
+seals at most 61 open files that the acquisition thread has left, oldest first, then starts the
+builder process for at most one pending hour file, then for at most one pending day file, waiting
+for each to exit, then runs retention. The acquisition thread only appends.
+- **Why 61.** A part holds at least one second, since a new file takes any second (Bounds and what
+  the writer does at each), so at most 60 parts close between two passes, whatever the load: 6 a
+  minute from the rows of `kern.maxproc` processes, 10 from the process table at the tracker's
+  16,384 events a second, and 60 where each second fills the program table. Sealing one more than
+  that keeps up at any load and drains a backlog, such as one a full disk left, by one a minute.
+  A pass's work goes with the rows it seals, not the parts, so one-second parts cost what a minute
+  of rows costs, and their syncs.
+- **The stop's pass** seals the run's last file, the one the acquisition thread closed as the run
+  ended, and no other, then builds and runs retention as a pass does. A full part takes about
+  0.1 s to seal at 1,000 forks a second, so 61 pending full parts would take about 6 s, past the
+  5 s the app's quit waits; the next start's recovery seals the rest.
 
 **How a seal transposes.** A seal never holds the minute. It reads the open file's header, tables
 and ticks whole, then reads its seconds again in passes, through a 1 MiB buffer that decompresses
