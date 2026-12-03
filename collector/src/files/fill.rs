@@ -21,8 +21,6 @@ use crate::ring::{
 };
 use crate::tracker::{EVENTS_PER_TICK_MAX, Event, EventCreation, EventIdentity, Noticed};
 
-/// The largest pid macOS gives, `PID_MAX` of `sys/proc_internal.h`, plus one.
-const PIDS: usize = 100_000;
 /// The counters of a process: its readings before its gauges.
 const COUNTERS: usize = PROCESS_GAUGE_FIRST;
 /// The counters of the memory readings, of an interface and of a disk.
@@ -34,12 +32,13 @@ const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
 // A second holds every event a tick drains.
 const _: () = assert!(EVENTS_PER_TICK_MAX <= SECOND_EVENTS_MAX);
 
-/// The room a run's tables take: the CPUs and cores the collector reads and the coalitions it
-/// may read in a tick.
+/// The room a run's tables take: the CPUs and cores the collector reads, the coalitions it may
+/// read in a tick, and the processes macOS runs at once, `kern.maxproc`.
 #[derive(Clone, Copy)]
 pub struct Room {
     pub cpus: usize,
     pub coalitions: usize,
+    pub processes: usize,
 }
 
 /// What the filling of a second keeps from one tick to the next. Each table's `at` is the tick
@@ -69,11 +68,24 @@ pub struct SecondFill {
     process_rows_left_out: u64,
 }
 
-/// Each pid's counters, creation, start, program and tick at its last read, the creation and
+/// Each process's counters, creation, start, program and tick at its last read, the creation and
 /// program of its last start or exec, which name the program of a process that exits before a
-/// tick reads it, and its row in the tick's second. Each table is in zeroed memory, so a run
-/// touches the pages of the pids it meets.
+/// tick reads it, and its row in the tick's second, as entries a pid's slot names. A tick keeps
+/// the entry of each pid the tracker lists or the tick read or started, and frees the rest, so
+/// the entries hold the processes alive and a tick's newly gone, never every pid a run meets,
+/// and a freed entry is taken again first, so a run touches the pages of as many entries as
+/// were ever alive at once.
 struct ProcessTables {
+    /// Each slot's entry number plus one, zero where empty, found by the pid's hash and the
+    /// slots after it.
+    slots: Vec<u32>,
+    /// Each entry's pid, `NO_PID` where the entry is free.
+    pids: Vec<i32>,
+    free: Vec<u32>,
+    /// One past the highest entry ever taken, so a sweep visits only entries a run has touched.
+    taken_end: usize,
+    /// The tick each entry's pid was last listed in plus one.
+    listed_at: Vec<u64>,
     counters: Vec<i64>,
     unique_ids: Vec<u64>,
     pid_versions: Vec<i32>,
@@ -122,6 +134,9 @@ struct CoalitionSlot {
     counters: [u64; COALITION_READINGS],
 }
 
+/// The pid of a free entry, which no process has.
+const NO_PID: i32 = -1;
+
 impl SecondFill {
     #[must_use]
     pub fn new(collector: &Collector) -> Self {
@@ -129,6 +144,7 @@ impl SecondFill {
         Self::with_room(Room {
             cpus: capacities.cpus.max(capacities.cores),
             coalitions: capacities.coalitions,
+            processes: capacities.processes,
         })
     }
 
@@ -143,20 +159,7 @@ impl SecondFill {
             count: 0,
         };
         Self {
-            processes: ProcessTables {
-                counters: vec![0; PIDS * COUNTERS],
-                unique_ids: vec![0; PIDS],
-                pid_versions: vec![0; PIDS],
-                starts: vec![0; PIDS],
-                programs: vec![0; PIDS],
-                read_at: vec![0; PIDS],
-                started_unique_ids: vec![0; PIDS],
-                started_programs: vec![0; PIDS],
-                started_at: vec![0; PIDS],
-                rows: vec![0; PIDS],
-                rows_at: vec![0; PIDS],
-                replaced: Vec::with_capacity(EVENTS_PER_TICK_MAX),
-            },
+            processes: ProcessTables::with_room(room.processes),
             previous: None,
             cpus: vec![[0; 4]; room.cpus],
             cpus_at: 0,
@@ -211,6 +214,7 @@ impl SecondFill {
             identities: collector.identities.observations(),
             events: collector.events(),
             event_identities: collector.event_identities(),
+            listing: collector.tracker.last_listing(),
         };
         self.fill_processes(second, &read, tick, &program_number);
         self.fill_coalitions(second, collector, tick);
@@ -557,6 +561,7 @@ impl SecondFill {
             self.fill_processes_live(second, process, identity, tick, program_number);
         }
         self.fill_processes_events(second, read, tick, program_number);
+        self.processes.keep_alive(read.listing, tick);
     }
 
     /// Pushes `process`'s row: its counters as changes since the tick before, where the same
@@ -569,17 +574,14 @@ impl SecondFill {
         tick: u64,
         program_number: &impl Fn(ProgramReference) -> u32,
     ) {
-        let pid_index = usize::try_from(process.pid)
-            .ok()
-            .filter(|&index| index < PIDS);
-        let Some(pid_index) = pid_index else {
-            self.process_rows_left_out += 1;
-            return;
-        };
         if second.processes.len() == second.processes.capacity() {
             self.process_rows_left_out += 1;
             return;
         }
+        let Some(pid_index) = self.processes.entry(process.pid) else {
+            self.process_rows_left_out += 1;
+            return;
+        };
         let identity = identity.map_or(IdentityObservation::EMPTY.identity, |observation| {
             observation.identity
         });
@@ -678,8 +680,7 @@ impl SecondFill {
         };
         let (creation, program) = program_of_identity(identity, program_number);
         let read = identity_of(pid, creation, 0);
-        let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
-        let Some(index) = pid_index else {
+        let Some(index) = self.processes.entry(pid) else {
             return (read, program.unwrap_or(PROGRAM_UNREAD));
         };
         if let (Some(creation), Ok(program)) = (creation, program) {
@@ -710,9 +711,8 @@ impl SecondFill {
         tick: u64,
     ) -> (ProcessIdentity, u32) {
         let start = last.as_ref().map_or(0, |usage| usage.awake_ns_at_start);
-        let pid_index = usize::try_from(pid).ok().filter(|&index| index < PIDS);
         let identity = identity_of(pid, creation.ok(), start);
-        let Some(index) = pid_index else {
+        let Some(index) = self.processes.entry(pid) else {
             self.process_rows_left_out += 1;
             return (identity, PROGRAM_UNREAD);
         };
@@ -822,6 +822,118 @@ impl SecondFill {
 }
 
 impl ProcessTables {
+    /// Tables with room for the entries of `processes` processes alive at once over two ticks,
+    /// and of two ticks' events, whose processes may have started or exited between listings.
+    fn with_room(processes: usize) -> Self {
+        let entries = processes.strict_add(EVENTS_PER_TICK_MAX).strict_mul(2);
+        assert!(entries < usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        let mut free: Vec<u32> = Vec::with_capacity(entries);
+        // The lowest entries are taken first, so a run touches as few pages as it can.
+        free.extend((0..entries).rev().map(u32_of));
+        Self {
+            slots: vec![0; entries.strict_mul(2).next_power_of_two()],
+            pids: vec![NO_PID; entries],
+            free,
+            taken_end: 0,
+            listed_at: vec![0; entries],
+            counters: vec![0; entries * COUNTERS],
+            unique_ids: vec![0; entries],
+            pid_versions: vec![0; entries],
+            starts: vec![0; entries],
+            programs: vec![0; entries],
+            read_at: vec![0; entries],
+            started_unique_ids: vec![0; entries],
+            started_programs: vec![0; entries],
+            started_at: vec![0; entries],
+            rows: vec![0; entries],
+            rows_at: vec![0; entries],
+            replaced: Vec::with_capacity(EVENTS_PER_TICK_MAX),
+        }
+    }
+
+    /// The slot of `pid`'s entry, or the empty slot it would take.
+    fn slot_of(&self, pid: i32) -> usize {
+        let mask = self.slots.len().strict_sub(1);
+        // Fibonacci hashing spreads pids, which come one after another, over the slots.
+        let hash = u64::from(pid.cast_unsigned()).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+        let start = usize::try_from(hash).unwrap_or(0) & mask;
+        for probe in 0..self.slots.len() {
+            let slot = start.strict_add(probe) & mask;
+            let entry = self.slots[slot];
+            if entry == 0 || self.pids[crate::usize_from_u32(entry - 1)] == pid {
+                return slot;
+            }
+        }
+        unreachable!("the slots are twice the entries, so one is always empty");
+    }
+
+    /// `pid`'s entry, taken where it has none, or none where every entry is taken.
+    fn entry(&mut self, pid: i32) -> Option<usize> {
+        assert!(pid != NO_PID);
+        let slot = self.slot_of(pid);
+        if self.slots[slot] != 0 {
+            return Some(crate::usize_from_u32(self.slots[slot] - 1));
+        }
+        let entry = crate::usize_from_u32(self.free.pop()?);
+        assert_eq!(self.pids[entry], NO_PID);
+        self.pids[entry] = pid;
+        self.listed_at[entry] = 0;
+        self.read_at[entry] = 0;
+        self.started_unique_ids[entry] = 0;
+        self.started_at[entry] = 0;
+        self.rows_at[entry] = 0;
+        self.slots[slot] = u32_of(entry) + 1;
+        self.taken_end = self.taken_end.max(entry + 1);
+        Some(entry)
+    }
+
+    /// Frees each entry whose pid the tracker no longer lists, `listing`, and that tick `tick`
+    /// neither read nor started, since no later tick asks for its process: it is gone, and its
+    /// exit, if any, came in this tick.
+    fn keep_alive(&mut self, listing: &[i32], tick: u64) {
+        for &pid in listing {
+            let slot = self.slot_of(pid);
+            if self.slots[slot] != 0 {
+                let entry = crate::usize_from_u32(self.slots[slot] - 1);
+                self.listed_at[entry] = tick + 1;
+            }
+        }
+        for entry in 0..self.taken_end {
+            let pid = self.pids[entry];
+            let kept = [
+                self.listed_at[entry],
+                self.read_at[entry],
+                self.started_at[entry],
+            ]
+            .contains(&(tick + 1));
+            if pid != NO_PID && !kept {
+                self.entry_free(pid, entry);
+            }
+        }
+    }
+
+    /// Frees `pid`'s entry `entry`, and places each entry of the slots after its own again, up
+    /// to an empty slot, so none is left behind an empty slot its probe would stop at.
+    fn entry_free(&mut self, pid: i32, entry: usize) {
+        let mask = self.slots.len().strict_sub(1);
+        let emptied = self.slot_of(pid);
+        assert_eq!(crate::usize_from_u32(self.slots[emptied]), entry + 1);
+        self.slots[emptied] = 0;
+        self.pids[entry] = NO_PID;
+        assert!(self.free.len() < self.free.capacity());
+        self.free.push(u32_of(entry));
+        for probe in 1..self.slots.len() {
+            let slot = emptied.strict_add(probe) & mask;
+            let moved = self.slots[slot];
+            if moved == 0 {
+                return;
+            }
+            self.slots[slot] = 0;
+            let home = self.slot_of(self.pids[crate::usize_from_u32(moved - 1)]);
+            self.slots[home] = moved;
+        }
+    }
+
     /// The read of the process `creation` names at pid `index` at the tick before, as the App
     /// rule finds it: a read at that tick of the same unique id, where the creation was read.
     fn previous(
@@ -853,7 +965,7 @@ impl ProcessTables {
         if let Some(previous) = self.previous(index, Some(ended), tick) {
             return Some(previous);
         }
-        let pid = u32_of(index);
+        let pid = self.pids[index];
         let place = self
             .replaced
             .iter()
@@ -881,7 +993,7 @@ impl ProcessTables {
         let mut counters = [0; COUNTERS];
         counters.copy_from_slice(&self.counters[row..row + COUNTERS]);
         self.replaced.push(Replaced {
-            pid: u32_of(index),
+            pid: self.pids[index],
             unique_id: self.unique_ids[index],
             pid_version: self.pid_versions[index],
             start: self.starts[index],
@@ -968,7 +1080,7 @@ impl ProcessTables {
         if self.read_at[index] != 0 && self.unique_ids[index] == ended.unique_id {
             return known(self.programs[index]);
         }
-        let pid = u32_of(index);
+        let pid = self.pids[index];
         if let Some(replaced) = self
             .replaced
             .iter()
@@ -1016,7 +1128,7 @@ enum PreviousRow {
 /// A pid's read that a live read of another creation took the place of in this tick.
 #[derive(Clone, Copy)]
 struct Replaced {
-    pid: u32,
+    pid: i32,
     unique_id: u64,
     pid_version: i32,
     start: u64,
@@ -1031,6 +1143,8 @@ pub(crate) struct ProcessesRead<'tick> {
     pub identities: &'tick [IdentityObservation],
     pub events: &'tick [Event],
     pub event_identities: &'tick [EventIdentity],
+    /// The pids the tracker last listed, whose state the fill keeps.
+    pub listing: &'tick [i32],
 }
 
 /// A process's readings, counters as changes since `baseline`, the read at the tick before and

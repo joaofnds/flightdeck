@@ -112,6 +112,8 @@ struct TickRead {
     identities: Vec<IdentityObservation>,
     events: Vec<Event>,
     event_identities: Vec<EventIdentity>,
+    /// The pids the tracker last listed.
+    listing: Vec<i32>,
 }
 
 impl TickRead {
@@ -148,6 +150,7 @@ fn fill() -> SecondFill {
     SecondFill::with_room(Room {
         cpus: 1,
         coalitions: 1,
+        processes: SECOND_PROCESSES_MAX,
     })
 }
 
@@ -159,6 +162,7 @@ fn second_of(fill: &mut SecondFill, read: &TickRead, tick: u64) -> Second {
         identities: &read.identities,
         events: &read.events,
         event_identities: &read.event_identities,
+        listing: &read.listing,
     };
     fill.fill_processes(&mut second, &read, tick, &|reference| {
         reference.files_number().unwrap()
@@ -540,4 +544,40 @@ fn interning_and_a_reclaim_allocate_nothing() {
     });
 
     assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_run_meeting_far_more_pids_than_its_room_keeps_the_state_of_those_alive() {
+    // Goal: the fill keeps each process's state from one tick to the next in room for the
+    // processes macOS runs at once, not for every pid, so a run that forks across the whole pid
+    // space touches the memory of the processes alive, and none is left out.
+    // Method: give the fill room for 10 processes, read 3,000 ticks of 5 processes, each tick 4
+    // new pids, the last tick's 5 listed, and count the rows left out and the change of the one
+    // process alive throughout.
+    let mut fill = SecondFill::with_room(Room {
+        cpus: 1,
+        coalitions: 1,
+        processes: 10,
+    });
+    let alive = measured(creation(1, 0), 1);
+    let mut left_out = 0;
+    let mut last = Err(None);
+
+    for tick in 0..3_000_u64 {
+        let user_ns = 100 * tick;
+        let mut read = TickRead::default().live(process(1, user_ns), alive);
+        read.listing.push(1);
+        for new in 0..4 {
+            let pid = i32::try_from(2 + (tick * 4 + new) % 90_000).unwrap();
+            let unique_id = 2 + tick * 4 + new;
+            read = read.live(process(pid, 1), measured(creation(unique_id, 0), 1));
+            read.listing.push(pid);
+        }
+        let second = second_of(&mut fill, &read, tick);
+        left_out += fill.process_rows_left_out();
+        last = user_time(&second.processes[0]);
+    }
+
+    assert_eq!(left_out, 0);
+    assert_eq!(last, Ok(100));
 }
