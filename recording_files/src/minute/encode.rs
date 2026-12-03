@@ -22,7 +22,10 @@ use crate::column::{
 };
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
 use crate::machine::{Kind, machine_reading};
-use crate::open_file::{DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, Visit};
+use crate::open_file::{
+    DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, OpenFileReader, Visit,
+};
+use crate::read_at::ReadAt;
 use crate::second::{
     Absence, Attribution, COALITION_READINGS, MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS,
     Series, Tick,
@@ -83,6 +86,20 @@ impl MinuteRows for DecodedRows<'_> {
             visit.second_end().map_err(refused)?;
         }
         Ok(())
+    }
+}
+
+/// An open file hands out its seconds by reading its first `whole_length` bytes again, which a
+/// first read found whole, each pass.
+pub struct OpenFileRows<'pass, Source: ReadAt + ?Sized> {
+    pub reader: &'pass mut OpenFileReader,
+    pub source: &'pass Source,
+    pub whole_length: u64,
+}
+
+impl<Source: ReadAt + ?Sized> MinuteRows for OpenFileRows<'_, Source> {
+    fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
+        self.reader.replay(self.source, self.whole_length, visit)
     }
 }
 

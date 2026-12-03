@@ -369,6 +369,39 @@ impl Visit for DecodedFile {
     }
 }
 
+/// A decoded file that keeps a file's header, tables and ticks, and passes over the rest.
+struct Tables<'file>(&'file mut DecodedFile);
+
+impl Visit for Tables<'_> {
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        self.0.header(header)
+    }
+
+    fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
+        self.0.second(tick)
+    }
+
+    fn program(&mut self, executable_name: &[u8], app_path: Option<&[u8]>) -> Result<(), Refusal> {
+        self.0.program(executable_name, app_path)
+    }
+
+    fn process(&mut self, process: FileProcess) -> Result<(), Refusal> {
+        self.0.process(process)
+    }
+
+    fn coalition(&mut self, coalition: u64) -> Result<(), Refusal> {
+        self.0.coalition(coalition)
+    }
+
+    fn label(&mut self, series: Series, number: u64, text: &[u8]) -> Result<(), Refusal> {
+        self.0.label(series, number, text)
+    }
+
+    fn second_end(&mut self) -> Result<(), Refusal> {
+        self.0.second_end()
+    }
+}
+
 /// Reads open files through buffers it takes once: a record, its piece decompressed, and each
 /// process's gauges as the file last held them, which a row's gauge changes add to.
 pub struct OpenFileReader {
@@ -435,6 +468,19 @@ impl OpenFileReader {
     pub fn read(&mut self, source: &(impl ReadAt + ?Sized), file: &mut DecodedFile) -> Recovered {
         file.clear();
         let recovered = self.visit(source, u64::MAX, file);
+        file.whole_keep();
+        recovered
+    }
+
+    /// Reads `source`'s header, tables and ticks into `file`, which it clears first, as `read`
+    /// does, and leaves out its rows, whole-Mac values and events, which a seal reads in passes.
+    pub fn read_tables(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Recovered {
+        file.clear();
+        let recovered = self.visit(source, u64::MAX, &mut Tables(file));
         file.whole_keep();
         recovered
     }

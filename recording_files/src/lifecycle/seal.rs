@@ -3,6 +3,7 @@
 //! appender has left, oldest first, has the builder write at most one pending hour file and one
 //! pending day file, deletes what the retention period no longer keeps, and saves the clock. A
 //! start first recovers what a crash or a quit left.
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::convert::usize_from_u64;
 use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
-use crate::minute::MinuteEncoder;
+use crate::minute::{MinuteEncoder, OpenFileRows};
 use crate::names::{
     FileName, Name, date_name, day_of_date, minute_name, minute_temp_name, name_parse, period_name,
     period_temp_name, temporary_parse,
@@ -430,8 +431,7 @@ impl<Builder: Build> Sealer<Builder> {
     /// file is already in its day's directory or it holds no whole second.
     fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
         let file = self.open.open_file(name)?;
-        let recovered = self.reader.read(&file, &mut self.decoded);
-        drop(file);
+        let recovered = self.reader.read_tables(&file, &mut self.decoded);
         if let Some(kind) = recovered.unreadable {
             return Err(Failure::Io(kind.into()));
         }
@@ -466,7 +466,9 @@ impl<Builder: Build> Sealer<Builder> {
         }
         let temporary = minute_temp_name(wall_minute, run, part, stamp);
         self.remove_quietly(&temporary)?;
-        let written = self.minute_write(&temporary, stamp, steps);
+        let open = (&file, recovered.whole_length);
+        let written = self.minute_write(open, &temporary, stamp, steps);
+        drop(file);
         if let Err(failure) = written {
             if let Failure::Io(_) = failure {
                 self.remove_quietly(&temporary)?;
@@ -494,15 +496,25 @@ impl<Builder: Build> Sealer<Builder> {
         Ok(())
     }
 
-    /// Writes the minute file of the decoded open file under `temporary` in `open/`, synced.
+    /// Writes the minute file of the open file `open`, its first `open.1` bytes whole and its
+    /// tables decoded, under `temporary` in `open/`, synced. The encoder reads the file's seconds
+    /// again in passes, so the seal never holds the minute.
     fn minute_write(
         &mut self,
+        open: (&File, u64),
         temporary: &Name,
         stamp: u64,
         steps: Steps<'_>,
     ) -> Result<(), Failure> {
+        let (source, whole_length) = open;
         let mut out = self.open.create_file(temporary)?;
-        self.encoder.encode(&self.decoded, stamp, &mut out)?;
+        let mut rows = OpenFileRows {
+            reader: &mut self.reader,
+            source,
+            whole_length,
+        };
+        self.encoder
+            .encode_passes(&self.decoded, &mut rows, stamp, &mut out)?;
         steps(Step::MinuteWritten)?;
         if file_sync(&out)? == Synced::Plain {
             self.notice(Notice::PlainSync);

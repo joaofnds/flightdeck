@@ -27,7 +27,7 @@ use recording_files::ReadAt;
 use recording_files::apps::KeyKind;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::level::{Level, level_for};
-use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
+use recording_files::minute::{MinuteEncoder, MinuteFile, OpenFileRows, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use recording_files::period::{
@@ -503,9 +503,15 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
         open.flush()?;
         drop(open);
         let started = Instant::now();
-        reader.read(&File::open(&open_path)?, &mut file);
+        let source = File::open(&open_path)?;
+        let recovered = reader.read_tables(&source, &mut file);
+        let mut rows = OpenFileRows {
+            reader: &mut reader,
+            source: &source,
+            whole_length: recovered.whole_length,
+        };
         let mut sealed = File::create(&sealed_path)?;
-        encoder.encode(&file, wall_minute * 60, &mut sealed)?;
+        encoder.encode_passes(&file, &mut rows, wall_minute * 60, &mut sealed)?;
         seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
         fs::remove_file(&open_path)?;
         fs::remove_file(&sealed_path)?;

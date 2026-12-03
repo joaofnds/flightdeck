@@ -797,21 +797,32 @@ first, then starts the builder process for at most one pending hour file, then f
 pending day file, waiting for each to exit, then runs retention. The acquisition thread only
 appends.
 
-**How a seal transposes.** The seal reads the open file back through a 1 MiB buffer, decompressing
-one piece at a time, in three passes: one counts each process's and coalition's seconds and fills
-every whole-Mac column, one fills every process reading into the staging in process order, and one
-does the same for coalitions and the events. It then encodes and compresses each column from the
-staging and writes it.
+**How a seal transposes.** A seal never holds the minute. It reads the open file's header, tables
+and ticks whole, then reads its seconds again in passes, through a 1 MiB buffer that decompresses
+one piece at a time (`recording_files/src/minute/encode.rs`):
+1. a census counts each process's and coalition's seconds, lists the whole-Mac series and measures
+   the events column;
+2. a staging pass gathers each App and process group summary column that fits room for 16,385
+   owners, every whole-Mac value, at most 491,520, and as many process and then coalition readings
+   as fit 1,048,576 values, 8 MiB, with each row's presence, absences and attribution;
+3. further staging passes gather the summary columns and readings that did not fit, each as its
+   columns are written;
+4. a last pass writes the events as it reads them.
 
-**What a seal costs**, *estimated*, for measurement. Decoding takes about 3 ms for each megabyte of
-uncompressed seconds a pass.
-- At rest, an open file holds about 1.1 MB of seconds a minute. Three passes take about 10 ms, and
-  compressing at level 3 and the syncs add about 10 ms, about 0.03% of a core.
-- At 1,000 forks a second, each fork adds about 145 bytes a second (two identities, three events
-  and one or two process rows), so the open files hold about 9.8 MB a minute. Three passes take
-  about 90 ms, and compressing about 30 ms more, about 0.2% of a core. One pass for each reading,
-  about 30 passes, would take about 0.9 s a minute, 1.5% of a core, beside acquisition's 3 to 4.7%
-  under the 5% gate, which is why the seal stages every reading in one pass.
+Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
+that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
+holds, 131,072, stages eight readings a pass, so its eighteen readings take three passes.
+
+**What a seal costs**, *estimated* on 2026-12-03 before it was measured. Decoding takes about 3 ms
+for each megabyte of uncompressed seconds a pass.
+- At rest, 1,000 processes, about 60,000 rows a minute: the tables, the census, the staging of
+  seventeen readings, one more for the eighteenth and the coalitions', and the events take six
+  passes over about 1.1 MB, about 20 ms, and compressing at level 3 and the syncs about 10 ms, about
+  0.05% of a core.
+- At 1,000 forks a second the open files hold about 9.8 MB a minute in 1.15 parts of up to 131,072
+  rows: seven passes a part, about 210 ms, and compressing about 30 ms, about 0.4% of a core,
+  against about 0.2% for a seal that decoded the whole minute in three passes, which held about
+  30 MiB to do it.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).

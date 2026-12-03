@@ -14,7 +14,7 @@ mod tests;
 mod whole;
 
 pub use decode::{MinuteFile, MinuteHeader};
-pub use encode::{DecodedRows, MinuteEncoder, MinuteRows};
+pub use encode::{DecodedRows, MinuteEncoder, MinuteRows, OpenFileRows};
 
 pub const MINUTE_MAGIC: [u8; 8] = *b"FDMINUT4";
 /// The values of a process in a minute's process table: pid, unique id, pid version, start and

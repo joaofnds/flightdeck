@@ -145,6 +145,19 @@ fn open_minute_programs(
     programs_of: fn(u32) -> Program<'static>,
     edit: impl Fn(u64, &mut Second),
 ) -> DecodedFile {
+    let bytes = open_minute_bytes(seconds, processes, programs_of, edit);
+    let mut file = DecodedFile::new();
+    OpenFileReader::new().read(bytes.as_slice(), &mut file);
+    file
+}
+
+/// The bytes of the open file `open_minute_programs` reads back.
+fn open_minute_bytes(
+    seconds: u64,
+    processes: u64,
+    programs_of: fn(u32) -> Program<'static>,
+    edit: impl Fn(u64, &mut Second),
+) -> Vec<u8> {
     let mut writer = OpenFileWriter::new();
     let mut second = Second::new();
     let mut bytes = Vec::new();
@@ -170,9 +183,7 @@ fn open_minute_programs(
         edit(offset, &mut second);
         writer.append(&second, programs_of, &mut bytes).unwrap();
     }
-    let mut file = DecodedFile::new();
-    OpenFileReader::new().read(bytes.as_slice(), &mut file);
-    file
+    bytes
 }
 
 fn sealed(file: &DecodedFile) -> Vec<u8> {
@@ -718,4 +729,40 @@ fn a_chunked_seal_writes_the_whole_minute_seal_s_bytes_but_for_long_columns() {
         .collect();
 
     assert_eq!(written, SEALED);
+}
+
+#[test]
+fn a_seal_from_the_open_file_s_passes_writes_what_a_seal_of_the_whole_minute_writes() {
+    // Goal: the recording process reads an open file's tables and then its seconds in passes,
+    // never holding its rows, and writes the minute file a seal of the whole decoded minute
+    // writes.
+    // Method: write the open file of a minute of 2,000 processes, read its tables alone, seal it
+    // from passes over its bytes, and compare with the seal of the whole minute read back.
+    let bytes = open_minute_bytes(60, 2_000, programs, |_offset, _second| {});
+    let mut whole = DecodedFile::new();
+    let mut reader = OpenFileReader::new();
+    reader.read(bytes.as_slice(), &mut whole);
+    let mut tables = DecodedFile::new();
+    let recovered = reader.read_tables(bytes.as_slice(), &mut tables);
+    let mut passes = super::OpenFileRows {
+        reader: &mut reader,
+        source: bytes.as_slice(),
+        whole_length: recovered.whole_length,
+    };
+    let mut sealed_passes = Vec::new();
+
+    MinuteEncoder::new()
+        .encode_passes(&tables, &mut passes, 1_234, &mut sealed_passes)
+        .unwrap();
+
+    assert!(tables.process_rows.is_empty());
+    assert!(tables.machine.is_empty());
+    assert!(tables.events.is_empty());
+    assert_eq!(tables.processes, whole.processes);
+    assert_eq!(digest(&sealed_passes), digest(&sealed(&whole)));
+}
+
+/// The length and CRC32C of `bytes`.
+fn digest(bytes: &[u8]) -> (usize, u32) {
+    (bytes.len(), crate::crc::crc32c(bytes))
 }
