@@ -515,14 +515,18 @@ impl Tracker {
 
         loop {
             let first = self.events.len();
-            let woken = self.follow_until_wake(meter)?;
-            assert!(self.timers.is_empty());
-            let Some((woke, count)) = woken else {
-                // A signal ended the wait before it returned an event, so the tracker holds what
-                // it held before the wait, with its timers armed, and can still be read.
-                self.failed = false;
-                return Err(io::ErrorKind::Interrupted.into());
+            let (woke, count) = match self.follow_until_wake(meter) {
+                Ok(woken) => woken,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    // A signal ended the wait before it returned an event, so the tracker holds
+                    // what it held before the wait, with its timers armed, and can still be read.
+                    assert!(self.timers.is_empty());
+                    self.failed = false;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
             };
+            assert!(self.timers.is_empty());
 
             self.follow_until_read_execs(
                 first..self.events.len(),
@@ -914,13 +918,11 @@ impl Tracker {
     }
 
     /// Waits for one wake and handles its events, charged to events, giving what woke the
-    /// tracker and how many events the wait returned, or none where a signal ended the wait
-    /// first.
-    fn follow_until_wake(&mut self, meter: &mut Meter) -> io::Result<Option<(Wake, usize)>> {
+    /// tracker and how many events the wait returned, or `Interrupted` where a signal ended the
+    /// wait first.
+    fn follow_until_wake(&mut self, meter: &mut Meter) -> io::Result<(Wake, usize)> {
         meter.measure(Source::Events, || {
-            let Some(count) = self.follow_until_wait()? else {
-                return Ok(None);
-            };
+            let count = self.follow_until_wait()?;
             let woke = follow_until_handle(
                 &self.eventlist[..count],
                 &mut self.events,
@@ -929,14 +931,14 @@ impl Tracker {
                 &mut self.counts,
                 &mut self.exits,
             )?;
-            Ok(Some((woke, count)))
+            Ok((woke, count))
         })
     }
 
-    /// Arms the timers and waits for events, giving how many the list holds, or none where a
-    /// signal ended the wait first. macOS applies the timers before it waits, so they are armed
-    /// either way.
-    fn follow_until_wait(&mut self) -> io::Result<Option<usize>> {
+    /// Arms the timers and waits for events, giving how many the list holds, or `Interrupted`
+    /// where a signal ended the wait first. macOS applies the timers before it waits, so they are
+    /// armed either way.
+    fn follow_until_wait(&mut self) -> io::Result<usize> {
         assert!(self.timers.len() <= TIMER_COUNT_MAX);
         assert!(EVENTS_PER_WAIT_MAX <= self.eventlist.len());
         let timer_count = c_int::try_from(self.timers.len()).map_err(io::Error::other)?;
@@ -956,7 +958,6 @@ impl Tracker {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 self.timers.clear();
-                return Ok(None);
             }
             return Err(error);
         };
@@ -965,7 +966,7 @@ impl Tracker {
         if count <= EVENTS_PER_WAIT_MAX {
             // The caller reads the events up to `count`, which the list holds.
             assert!(count <= self.eventlist.len());
-            Ok(Some(count))
+            Ok(count)
         } else {
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
