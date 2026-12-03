@@ -25,6 +25,7 @@ fn main_fingerprint(directory: &Path, output: &mut impl Write) -> io::Result<u64
         "../persister/src",
         "../persistence/src",
         "../model/src",
+        "../recording_files/src",
     ] {
         writeln!(output, "cargo::rerun-if-changed={root}")?;
         for path in main_sources(&directory.join(root))? {
@@ -44,6 +45,7 @@ fn main_fingerprint(directory: &Path, output: &mut impl Write) -> io::Result<u64
         "../persister/Cargo.toml",
         "../persistence/Cargo.toml",
         "../model/Cargo.toml",
+        "../recording_files/Cargo.toml",
     ] {
         writeln!(output, "cargo::rerun-if-changed={manifest}")?;
         files.push(PathBuf::from(manifest));
@@ -127,11 +129,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    const INPUTS: [&str; 11] = [
+    const INPUTS: [&str; 13] = [
         "collector/src/worker.rs",
         "persister/src/worker.rs",
         "persistence/src/worker.rs",
         "model/src/worker.rs",
+        "recording_files/src/worker.rs",
         "collector/Cargo.toml",
         "collector/build.rs",
         "Cargo.toml",
@@ -139,6 +142,7 @@ mod tests {
         "persister/Cargo.toml",
         "persistence/Cargo.toml",
         "model/Cargo.toml",
+        "recording_files/Cargo.toml",
     ];
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -162,6 +166,10 @@ mod tests {
     required_input!(requires_persister_source, "persister/src/worker.rs");
     required_input!(requires_persistence_source, "persistence/src/worker.rs");
     required_input!(requires_model_source, "model/src/worker.rs");
+    required_input!(
+        requires_recording_files_source,
+        "recording_files/src/worker.rs"
+    );
     required_input!(requires_collector_manifest, "collector/Cargo.toml");
     required_input!(requires_build_script, "collector/build.rs");
     required_input!(requires_workspace_manifest, "Cargo.toml");
@@ -169,6 +177,10 @@ mod tests {
     required_input!(requires_persister_manifest, "persister/Cargo.toml");
     required_input!(requires_persistence_manifest, "persistence/Cargo.toml");
     required_input!(requires_model_manifest, "model/Cargo.toml");
+    required_input!(
+        requires_recording_files_manifest,
+        "recording_files/Cargo.toml"
+    );
 
     #[test]
     fn cargo_rechecks_every_selected_directory_and_manifest() {
@@ -191,6 +203,7 @@ mod tests {
                 "../persister/src",
                 "../persistence/src",
                 "../model/src",
+                "../recording_files/src",
                 "Cargo.toml",
                 "build.rs",
                 "../Cargo.toml",
@@ -198,6 +211,7 @@ mod tests {
                 "../persister/Cargo.toml",
                 "../persistence/Cargo.toml",
                 "../model/Cargo.toml",
+                "../recording_files/Cargo.toml",
             ]
         );
     }
