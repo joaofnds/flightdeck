@@ -1220,8 +1220,12 @@ the format's bounds and by every pid, and their reservations alone come to 115.8
 footprint there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and
 the App summaries (*computed*, recording-research.md, What the recording process can still touch).
 The cap holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and 15
-minutes beside heavy builds. An hour of heavy builds, which ends an hour and so runs an hour
-build, is not measured on 93314941 or later; the last, on the build of 12de17d2, peaked at 77.6 MB
+minutes beside heavy builds. An hour's end adds no work to the recording process, since the
+builder process seals each minute and builds each hour (The builder process above). A longer run
+can still peak higher than 15 minutes did, without any growth, where it meets a busier second or
+minute, because each buffer keeps the pages its largest use touched (Pages a spike touched). No
+whole hour of heavy builds ran on 93314941 or later, since it loads this Mac for the hour. The
+last, on the build of 12de17d2, which sealed in the recording process, peaked at 77.6 MB
 (recording-research.md, An hour of a heavy build). The cap is made to hold at any load together
 with the user's memory budget, which needs the same sizing (the owner's ruling of 2026-12-03).
 Forks, not the processes alive, fill the largest of those buffers, the open file's tables by a
