@@ -11,6 +11,37 @@ use crate::live_source::Snapshot;
 use collector::recording::control::{Control, Reporter, Role, State as WorkerState};
 
 #[test]
+fn a_recorder_that_met_a_worker_of_another_build_says_flightdeck_was_replaced() {
+    // Goal: a recording that stopped because a worker beside the recorder is of another build,
+    // as when Flightdeck is replaced while it runs, tells the user to reopen Flightdeck rather
+    // than show the recorder's diagnostics.
+    // Method: the production text for a recorder's exit with the other-build status.
+    use std::os::unix::process::ExitStatusExt;
+    let status = std::process::ExitStatus::from_raw(
+        i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS) << 8,
+    );
+
+    let text = exit_text(status, "recorder: the persister is of another build", "");
+
+    assert_eq!(text, REPLACED_FAILURE);
+}
+
+#[test]
+fn any_other_exit_of_the_recorder_names_its_status_and_its_output() {
+    // Goal: every other exit keeps naming the status and what the recorder wrote.
+    // Method: the production text for a recorder's exit with status 1.
+    use std::os::unix::process::ExitStatusExt;
+    let status = std::process::ExitStatus::from_raw(1 << 8);
+
+    let text = exit_text(status, "recorder: failed", "out");
+
+    assert_eq!(
+        text,
+        "Collector exited (exit status: 1). recorder: failed out"
+    );
+}
+
+#[test]
 fn attached_health_separates_acquisition_and_durable_failure_without_output() {
     // Goal: an attaching GUI observes durable failure without any stderr/stdout channel.
     // Method: publish real lifecycle records with advancing acquisition and a failed persister.

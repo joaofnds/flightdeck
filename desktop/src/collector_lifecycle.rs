@@ -61,6 +61,10 @@ const OUTPUT_BYTES_MAX: usize = 16_384;
 /// follow the new one, which a recording its holder kept in place until now still needs.
 const OLDER_RECORDING_FAILURE: &str = "This recording comes from an older Flightdeck. Quit \
      Flightdeck from its menu bar item and open it again to delete it and start a new one.";
+/// The recorder stopped the recording because a worker beside it is of another build, which a
+/// bundle replaced while the app ran holds, so only a new launch of the app records again.
+const REPLACED_FAILURE: &str = "Flightdeck was replaced while it ran, so recording stopped. Quit \
+     Flightdeck from its menu bar item and open it again to go on recording.";
 const STOP_INTERVAL: Duration = Duration::from_millis(25);
 const STOP_ATTEMPTS_MAX: u128 = 5082;
 const _: () = {
@@ -367,10 +371,9 @@ impl CollectorSession {
             if !diagnostic.is_empty() {
                 eprintln!("Owned collector {pid} diagnostics:\n{diagnostic}");
             }
-            self.0.policy.exited(
-                &format!("Collector exited ({status}). {diagnostic} {standard}"),
-                status.success(),
-            );
+            self.0
+                .policy
+                .exited(&exit_text(status, &diagnostic, &standard), status.success());
             if let Some(directory) = &self.0.configuration.isolated_ring_directory {
                 self.remove_isolated_ring(directory);
             }
@@ -429,6 +432,16 @@ impl CollectorSession {
             .policy
             .fail(&message.chars().take(OUTPUT_BYTES_MAX).collect::<String>());
     }
+}
+
+/// What the app says of its recorder's exit with `status`, which wrote `diagnostic` and
+/// `standard`.
+fn exit_text(status: std::process::ExitStatus, diagnostic: &str, standard: &str) -> String {
+    let other_build = i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS);
+    if status.code() == Some(other_build) {
+        return REPLACED_FAILURE.to_owned();
+    }
+    format!("Collector exited ({status}). {diagnostic} {standard}")
 }
 
 /// The command that starts the collector on `ring`. It sets the library's thread defaults
