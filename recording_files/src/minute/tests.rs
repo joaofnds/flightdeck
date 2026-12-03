@@ -194,42 +194,74 @@ fn sealed(file: &DecodedFile) -> Vec<u8> {
     bytes
 }
 
-#[test]
-fn a_sealed_minute_reads_back_as_its_open_file_held_it() {
-    // Goal: a seal loses nothing: every second, reading, absence, attribution, identity and
-    // event of the open file reads back from the minute file.
-    // Method: seal a minute of sixty seconds of twelve processes and compare the whole minute
-    // read back with the open file read back.
-    let open = open_minute(60, 12);
-    let bytes = sealed(&open);
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let mut read = DecodedFile::new();
+/// `open_minute(seconds, processes)` with `coalitions` more coalitions in each second, each with
+/// readings of its own.
+fn open_minute_of_coalitions(seconds: u64, processes: u64, coalitions: u64) -> DecodedFile {
+    open_minute_with(seconds, processes, move |offset, second| {
+        for coalition in 0..coalitions {
+            second.coalitions.push(SecondCoalition {
+                coalition: 100 + coalition,
+                usage: Usage::read(
+                    [offset, coalition, offset * coalition, 0, 1, 2, 3, 4, 5]
+                        .map(|value| i64::try_from(value).unwrap()),
+                ),
+            });
+        }
+    })
+}
 
-    minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+macro_rules! reads_back_cases {
+    ($($name:ident: $open:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a seal loses nothing: every second, reading, absence, attribution,
+                // identity and event of the open file reads back from the minute file, however
+                // many passes its staging takes.
+                // Method: seal the minute and compare the whole minute read back with the open
+                // file read back.
+                let open: DecodedFile = $open;
+                let bytes = sealed(&open);
+                let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+                let mut read = DecodedFile::new();
 
-    assert_eq!(read.seconds, open.seconds);
-    assert_eq!(read.process_rows, open.process_rows);
-    assert_eq!(read.coalition_rows, open.coalition_rows);
-    assert_eq!(read.machine, open.machine);
-    assert_eq!(read.events, open.events);
-    assert_eq!(read.tables.processes, open.tables.processes);
-    assert_eq!(read.tables.programs, open.tables.programs);
-    assert_eq!(read.tables.program_text, open.tables.program_text);
-    assert_eq!(read.tables.labels, open.tables.labels);
-    assert_eq!(read.tables.label_text, open.tables.label_text);
-    assert_eq!(read.tables.coalitions, open.tables.coalitions);
-    assert_eq!(
-        (
-            read.tables.run,
-            read.tables.part,
-            read.tables.wall_minute,
-            read.tables.boot,
-            read.tables.retention_offset_ns,
-            read.tables.facts.as_slice()
-        ),
-        ([9; 16], 4, MINUTE, 77, 12, &b"facts"[..])
-    );
-    assert_eq!(minute.header.stamp, 1_234);
+                minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+
+                assert_eq!(read.tables.ticks, open.tables.ticks);
+                assert_eq!(read.seconds, open.seconds);
+                assert_eq!(read.process_rows, open.process_rows);
+                assert_eq!(read.coalition_rows, open.coalition_rows);
+                assert_eq!(read.machine, open.machine);
+                assert_eq!(read.events, open.events);
+                assert_eq!(read.tables.processes, open.tables.processes);
+                assert_eq!(read.tables.programs, open.tables.programs);
+                assert_eq!(read.tables.program_text, open.tables.program_text);
+                assert_eq!(read.tables.labels, open.tables.labels);
+                assert_eq!(read.tables.label_text, open.tables.label_text);
+                assert_eq!(read.tables.coalitions, open.tables.coalitions);
+                assert_eq!(
+                    (
+                        read.tables.run,
+                        read.tables.part,
+                        read.tables.wall_minute,
+                        read.tables.boot,
+                        read.tables.retention_offset_ns,
+                        read.tables.facts.as_slice()
+                    ),
+                    ([9; 16], 4, MINUTE, 77, 12, &b"facts"[..])
+                );
+                assert_eq!(minute.header.stamp, 1_234);
+            }
+        )*
+    };
+}
+
+reads_back_cases! {
+    a_sealed_minute_of_twelve_processes_reads_back_as_its_open_file_held_it: open_minute(60, 12);
+    a_sealed_minute_staged_in_several_passes_reads_back_as_its_open_file_held_it:
+        open_minute(60, 2_000);
+    a_sealed_minute_of_more_coalitions_than_processes_reads_back_as_its_open_file_held_it:
+        open_minute_of_coalitions(60, 400, 700);
 }
 
 #[test]
@@ -304,23 +336,35 @@ fn an_app_s_summary_sums_its_members_and_leaves_out_withheld_changes() {
     assert_eq!(summaries[tool].len(), SPANS);
 }
 
-#[test]
-fn a_seal_allocates_nothing() {
-    // Goal: the collector seals every minute, so a seal may not allocate (coding-style.md,
-    // Memory).
-    // Method: make the encoder and an output with room for the file, then count the allocator's
-    // calls over two seals of a minute of a thousand processes.
-    let open = open_minute(60, 1_000);
-    let mut encoder = MinuteEncoder::new();
-    let mut bytes = vec![0_u8; 64 << 20];
+macro_rules! allocates_nothing_cases {
+    ($($name:ident: $open:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: the collector seals every minute, so a seal may not allocate
+                // (coding-style.md, Memory).
+                // Method: make the encoder and an output with room for the file, then count the
+                // allocator's calls over two seals of the minute.
+                let open: DecodedFile = $open;
+                let mut encoder = MinuteEncoder::new();
+                let mut bytes = vec![0_u8; 64 << 20];
 
-    let calls = allocator_calls_in(|| {
-        for _seal in 0..2 {
-            encoder.encode(&open, 9, &mut bytes).unwrap();
-        }
-    });
+                let calls = allocator_calls_in(|| {
+                    for _seal in 0..2 {
+                        encoder.encode(&open, 9, &mut bytes).unwrap();
+                    }
+                });
 
-    assert_eq!(calls, 0);
+                assert_eq!(calls, 0);
+            }
+        )*
+    };
+}
+
+allocates_nothing_cases! {
+    a_seal_of_a_thousand_processes_allocates_nothing: open_minute(60, 1_000);
+    a_seal_of_more_coalitions_than_processes_allocates_nothing:
+        open_minute_of_coalitions(60, 400, 700);
 }
 
 #[test]

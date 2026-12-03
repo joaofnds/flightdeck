@@ -473,35 +473,44 @@ fn a_streamed_column_is_the_column_one_call_writes() {
     assert_eq!(streamed_bytes, whole_bytes);
 }
 
-#[test]
-fn a_streamed_column_whose_values_differ_from_their_measure_fails() {
-    // Goal: a column is measured and then written from a second read of its values, so values
-    // that changed between the two, as a file changed on disk would give, fail the column rather
-    // than write an entry that does not describe it.
-    // Method: measure 300,000 values, then write them with one value changed, which encodes to
-    // another length, and with one value left out; and measure one value, stored raw, then
-    // write two.
-    let values = streamed_values(30);
-    let mut changed = values.clone();
-    changed[5] = 1 << 40;
-    let fewer = &values[1..];
-    let one = streamed_values(10);
-    let mut writer = StreamedColumnWriter::new(3);
+/// `values` with its value at 5 encoding to another length.
+fn values_changed(mut values: Vec<i64>) -> Vec<i64> {
+    values[5] = 1 << 40;
+    values
+}
 
-    for (measured_values, written) in [
-        (values.as_slice(), changed.as_slice()),
-        (values.as_slice(), fewer),
-        (one.as_slice(), &[7, 7][..]),
-    ] {
-        let mut bytes = Vec::new();
-        writer.begin(1, |fields| fields.bytes(b"m")).unwrap();
-        let measured = writer
-            .measure(|measure| segments_of(measured_values, measure))
-            .unwrap();
-        let column = writer.column(&mut bytes, 30, FORM_SIGNED, measured, |write| {
-            segments_of(written, write)
-        });
+macro_rules! values_differ_cases {
+    ($($name:ident: $measured:expr, $written:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a column is measured and then written from a second read of its values,
+                // so values that changed between the two, as a file changed on disk would give,
+                // fail the column rather than write an entry that does not describe it.
+                // Method: measure one list of values and write another.
+                let measured_values: Vec<i64> = $measured;
+                let written: Vec<i64> = $written;
+                let mut writer = StreamedColumnWriter::new(3);
+                let mut bytes = Vec::new();
+                writer.begin(1, |fields| fields.bytes(b"m")).unwrap();
+                let measured = writer
+                    .measure(|measure| segments_of(&measured_values, measure))
+                    .unwrap();
 
-        assert_eq!(column.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-    }
+                let column = writer.column(&mut bytes, 30, FORM_SIGNED, measured, |write| {
+                    segments_of(&written, write)
+                });
+
+                assert_eq!(column.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+            }
+        )*
+    };
+}
+
+values_differ_cases! {
+    a_streamed_column_with_a_value_changed_since_its_measure_fails:
+        streamed_values(30), values_changed(streamed_values(30));
+    a_streamed_column_with_a_value_fewer_than_its_measure_fails:
+        streamed_values(30), streamed_values(30)[1..].to_vec();
+    a_raw_column_with_more_values_than_its_measure_fails: streamed_values(10), vec![7, 7];
 }
