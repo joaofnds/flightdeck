@@ -36,9 +36,12 @@ use crate::summary::{
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 
-/// The values a seal stages in one pass for the process and coalition readings' columns: 8 MiB,
-/// so a minute of the most rows a file holds, 131,072, stages eight readings a pass.
-const STAGED_VALUES_MAX: usize = 1 << 20;
+/// The values a seal stages in one pass for the process and coalition readings' columns: 4 MiB,
+/// so a minute of the most rows a file holds, 131,072, stages four readings a pass. Each pass
+/// costs a read of the open file, and each value staged a page the process keeps touched, so the
+/// room is what kept the process's peak 8 MiB under its cap beside heavy builds
+/// (docs/recording-research.md, Where the recording process's memory goes).
+const STAGED_VALUES_MAX: usize = 1 << 19;
 /// The App and process group summaries one pass gathers: one column of the most Apps a file
 /// names, or more columns of fewer.
 const STAGED_OWNERS_MAX: usize = PROGRAMS_MAX + 1;

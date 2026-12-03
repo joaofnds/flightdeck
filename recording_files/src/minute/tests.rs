@@ -709,7 +709,7 @@ fn a_chunked_seal_writes_the_whole_minute_seal_s_bytes_but_for_long_columns() {
     // Goal: sealing a chunk of a minute at a time writes the minute file the whole-minute seal
     // wrote, but for the frames of columns longer than a chunk, so the format stays as it was.
     // Method: seal the open files the other seal tests use, one of 2,000 processes, whose
-    // readings take three passes over the open file, and one of 1,200 Apps, whose summaries take
+    // readings take five passes over the open file, and one of 1,200 Apps, whose summaries take
     // two, and compare each file's length and CRC32C with those pinned.
     let opens = [
         open_minute(60, 12),

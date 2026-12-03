@@ -804,14 +804,14 @@ one piece at a time (`recording_files/src/minute/encode.rs`):
    the events column;
 2. a staging pass gathers each App and process group summary column that fits room for 16,385
    owners, every whole-Mac value, at most 491,520, and as many process and then coalition readings
-   as fit 1,048,576 values, 8 MiB, with each row's presence, absences and attribution;
+   as fit 524,288 values, 4 MiB, with each row's presence, absences and attribution;
 3. further staging passes gather the summary columns and readings that did not fit, each as its
    columns are written;
 4. a last pass writes the events as it reads them.
 
 Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
 that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
-holds, 131,072, stages eight readings a pass, so its eighteen readings take three passes.
+holds, 131,072, stages four readings a pass, so its eighteen readings take five passes.
 
 **What a seal costs**, *estimated* on 2026-12-03 before it was measured. Decoding takes about 3 ms
 for each megabyte of uncompressed seconds a pass.
