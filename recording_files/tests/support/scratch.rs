@@ -2,20 +2,19 @@
 
 use std::path::{Path, PathBuf};
 
-/// A new directory in the test process's directory, named for the test that made it, its process
-/// and the moment it was made, and removed when dropped, whether the test passed or not.
+/// A new directory in the test process's directory, named for the test that made it and a count of
+/// the directories made before it, and removed when dropped, whether the test passed or not.
 pub struct Scratch(PathBuf);
+
+/// The serial of the next directory a test of this process makes.
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Scratch {
     pub fn new(label: &str) -> Self {
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let path = scratch::directory().join(format!(
-            "recording-files-{label}-{}-{}",
-            std::process::id(),
-            since.as_nanos()
-        ));
+        // A count, not the time, since tests that run at once can read one microsecond, the
+        // finest macOS gives, and the directory is the test process's own.
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = scratch::directory().join(format!("recording-files-{label}-{serial}"));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }

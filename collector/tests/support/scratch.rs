@@ -6,16 +6,15 @@ pub struct Scratch {
     pub path: PathBuf,
 }
 
+/// The serial of the next directory a test of this process makes.
+static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Scratch {
     pub fn new(label: &str) -> Self {
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let path = scratch::directory().join(format!(
-            "collector-{label}-{}-{}",
-            std::process::id(),
-            since.as_nanos()
-        ));
+        // A count, not the time, since tests that run at once can read one microsecond, the
+        // finest macOS gives, and the directory is the test process's own.
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = scratch::directory().join(format!("collector-{label}-{serial}"));
         std::fs::create_dir(&path).unwrap();
         Self { path }
     }
