@@ -77,10 +77,12 @@ does not wait for it, while closing the window leaves the recording running.
 If the recorder dies, healthy workers continue. Automatic recovery then needs a recorder
 start, which the app's next launch makes on its default recording; no installed service
 restarts it. A new recorder adopts workers only when their native creation identity, authority
-and build protocol match. To request shutdown from another terminal, run
-`recorder --recording PATH --stop yes` with the build that started it. A stop requested after a
-recorder process started stops the cohort it starts, however far that start has got, while a
-stop from before it, or a stale mapped request, cannot target that later cohort.
+and build protocol match. Deleting or moving a recording while it records ends its recorder
+and workers and removes the readings not yet saved, as no later start could save them. To
+request shutdown from another terminal, run `recorder --recording PATH --stop yes` with the
+build that started it. A stop requested after a recorder process started stops the cohort it
+starts, however far that start has got, while a stop from before it, or a stale mapped request,
+cannot target that later cohort.
 The recorder measures all three processes; a
 final CPU total for an adopted worker it cannot reap is reported as unavailable. Recording directories are created with
 owner-only access; files use mode 0600 and inherited access-control entries are removed.

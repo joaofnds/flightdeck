@@ -148,6 +148,7 @@ fn run() -> io::Result<()> {
         acquisition: Worker::new(),
         persistence: Worker::new(),
         finished: false,
+        removed: false,
         drain_started_awake_ns: None,
         costs: resources::Accounting::new()?,
     };
@@ -167,6 +168,9 @@ struct Supervisor {
     acquisition: Worker,
     persistence: Worker,
     finished: bool,
+    /// Whether the recording was deleted or moved away while this recorder ran, after which
+    /// nothing can be saved there and no worker is started again.
+    removed: bool,
     /// When the first drain step ran on awake time, from which the drain limit counts, since
     /// the app's deadlines for a recorder it stopped count only awake time too.
     drain_started_awake_ns: Option<u64>,
@@ -221,7 +225,8 @@ impl Supervisor {
     fn step_supervise(&mut self, stop_asked: bool, clocks: Clocks) -> io::Result<bool> {
         let now = clocks.now;
         self.reporter.refresh()?;
-        if stop_asked && !self.reporter.control().stopping() {
+        self.removed = self.removed || self.reporter.control().removed()?;
+        if (stop_asked || self.removed) && !self.reporter.control().stopping() {
             self.reporter.control().request_stop()?;
         }
         let persister_exit = self.step_supervise_reap(now)?;
@@ -439,7 +444,8 @@ impl Supervisor {
         // A persister that ended for good saves nothing more, so the drain ends once the
         // collector has, leaving what the ring holds to the next recorder.
         let completed = workers_idle
-            && (finished_every_run(step.persister_exit)
+            && (self.removed
+                || finished_every_run(step.persister_exit)
                 || self.persistence.ended.is_some()
                 || self.current_completed()?);
         if completed {
@@ -448,7 +454,7 @@ impl Supervisor {
                 &mut self.acquisition.cost,
                 &mut self.persistence.cost,
             )?;
-            let state = if self.ended() {
+            let state = if self.ended() || self.removed {
                 State::Failed
             } else {
                 State::Stopped
@@ -468,7 +474,7 @@ impl Supervisor {
         if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
             return Err(self.drain_limit_error()?);
         }
-        if persistence_idle && self.persistence.ended.is_none() {
+        if persistence_idle && self.persistence.ended.is_none() && !self.removed {
             self.persistence.start(
                 &self.options,
                 Role::Persister,
@@ -480,9 +486,16 @@ impl Supervisor {
         Ok(false)
     }
 
-    /// How the recording this recorder stopped ended: failed where a worker's exit could not be
-    /// healed, which the error names.
+    /// How the recording this recorder stopped ended: failed where it was removed or a worker's
+    /// exit could not be healed, which the error names.
     fn outcome(&self) -> io::Result<()> {
+        if self.removed {
+            return Err(io::Error::other(format!(
+                "the recording at {} was removed or moved while it recorded, so its workers \
+                 ended and nothing more is saved there",
+                self.options.root.display()
+            )));
+        }
         match self.acquisition.ended.or(self.persistence.ended) {
             // The message is allocated as the recorder ends.
             Some(ended) => Err(io::Error::other(ended)),

@@ -91,7 +91,8 @@ fingerprint. Durable health advances after canonical commit synchronization. The
 record also names the end of the run's events it has saved. The collector reads that end each
 tick, and its event log keeps every event the record has not reported saved while it has room
 ([`collector.md`](collector.md), The ring). Recorder loss
-leaves healthy workers running; a relaunch verifies survivors before adopting them.
+leaves healthy workers running; a relaunch verifies survivors before adopting them. A recording
+deleted or moved away ends every process of it, recorder or not, and its ring.
 A persister operating failure receives bounded retries while acquisition continues.
 
 The persister first reads timing and completion information to decide whether a window is

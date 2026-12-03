@@ -403,6 +403,17 @@ other. A new recorder, which the app's next launch starts on its default recordi
 authority, protocol, build and native creation identity
 before adopting a surviving cohort. Worker locks prevent competing writers.
 
+A recording deleted, moved to the Trash or made again while it records ends every process of
+it, since no stop request, no new recorder and no persister can reach them through it again.
+The recorder and the collector each look, once a step and once a tick, whether the recording's
+path still holds the control file they map. The collector that finds it gone ends its run and
+unlinks its ring, since only that recording's registry named the ring for a persister to save.
+The persister fails on its next read of the recording. The recorder that finds it gone asks
+the stop through its own mapping, starts no worker again, waits for its workers to exit and
+exits with an error naming the recording, so the app starts a recorder that makes a new
+recording at that path. This holds for workers whose recorder died too, so a deleted recording
+leaves no process behind whoever deleted it.
+
 A source that fails to open at startup, such as an SMC or IOReport a Mac does not have, is left
 out and every other source is recorded. A failed battery or disk read is reported and the tick
 goes on. A returned SMC or IOReport read error is reported through the bounded diagnostic queue

@@ -337,11 +337,11 @@ fn run_collect(
         } else {
             out.begin();
         }
-        let requested = if let Some(health) = health {
+        let (requested, removed) = if let Some(health) = health {
             run_collect_report(health, &mut run.ring)?;
-            health.control().stopping()
+            (health.control().stopping(), health.control().removed()?)
         } else {
-            false
+            (false, false)
         };
         let owner_departed = owner.departed() || requested;
         let step = match result {
@@ -360,6 +360,10 @@ fn run_collect(
         };
         assert_eq!(step.requested, tick);
         assert!(step.following > step.observed);
+        if removed {
+            run_finish(run, step.observed, first_marker_pid, out)?;
+            return run_collect_removed(&run.ring);
+        }
         let elapsed = options
             .seconds
             .is_some_and(|seconds| step.following > seconds.get());
@@ -376,6 +380,17 @@ fn run_collect(
         tick = step.following;
     }
     unreachable!("collector exhausted its process-lifetime tick bound");
+}
+
+/// Unlinks the ring of a run whose recording was deleted or moved away, since only that
+/// recording's registry named the ring for a persister to save.
+fn run_collect_removed(ring: &Writer) -> io::Result<()> {
+    diagnostics::error(format_args!(
+        "collector: its recording was removed or moved while it recorded, so the run ends and \
+         its ring {} goes, which nothing could save",
+        ring.name()
+    ));
+    collector::ring::unlink_generation(ring.name())
 }
 
 fn run_finish(

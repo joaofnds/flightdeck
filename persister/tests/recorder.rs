@@ -242,6 +242,78 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_moved_away_ends_its_recorder_its_workers_and_its_ring() {
+        // Goal: a recording deleted or moved to the Trash while it records leaves no process
+        // running and no ring in shared memory, since nothing can reach or save them again.
+        // Method: move the live recording's directory away, as the Trash does, until the
+        // recorder exits, and see each worker gone and the ring unlinked.
+        let mut recording = Recording::new("moved-away", 120);
+        let diagnostics = recording.beside_root().join("diagnostics");
+        recording.launch_with(
+            Recording::recorder_executable(),
+            Stdio::null(),
+            Stdio::from(fs::File::create_new(&diagnostics).unwrap()),
+        );
+        let control = recording.wait_for(|control| {
+            control.settled(Role::Collector).state == State::Running
+                && control.settled(Role::Persister).alive().unwrap()
+        });
+        let ring = recording.last_ring();
+
+        let ended = recording.moved_away_until(|recording| {
+            recording
+                .child
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_some()
+        });
+
+        assert!(ended, "the recorder outlived its recording");
+        assert!(!recording.wait_for_status().success());
+        assert!(!control.settled(Role::Collector).alive().unwrap());
+        assert!(!control.settled(Role::Persister).alive().unwrap());
+        assert_eq!(
+            unlink_generation(&ring).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(
+            fs::read_to_string(&diagnostics)
+                .unwrap()
+                .contains("was removed or moved while it recorded")
+        );
+    }
+
+    #[test]
+    fn a_collector_with_no_recorder_ends_and_unlinks_its_ring_when_its_recording_moves_away() {
+        // Goal: a collector whose recorder died, which no stop request can reach once its
+        // recording is gone, ends by itself rather than collecting for ever into a ring no
+        // persister can save.
+        // Method: kill the recorder, move the recording away until the workers have exited.
+        let mut recording = Recording::start("orphan-moved-away", 120);
+        let control = recording.wait_for(|control| {
+            control.settled(Role::Collector).state == State::Running
+                && control.settled(Role::Persister).alive().unwrap()
+        });
+        let ring = recording.last_ring();
+        let mut dead = recording.child.take().unwrap();
+        dead.kill().unwrap();
+        dead.wait().unwrap();
+
+        let ended = recording.moved_away_until(|_| {
+            !control.settled(Role::Collector).alive().unwrap()
+                && !control.settled(Role::Persister).alive().unwrap()
+        });
+
+        assert!(ended, "a worker outlived its recording");
+        assert_eq!(
+            unlink_generation(&ring).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
     fn replaces_a_failed_persister_without_replacing_acquisition() {
         // Goal: a worker death cannot permanently stop saving a healthy collector's tail.
         // Method: kill the owned persister, observe replacement and drain a finite real run.
@@ -1058,6 +1130,29 @@ mod tests {
             }
 
             beside
+        }
+
+        /// The ring of the newest run the recording registered.
+        fn last_ring(&self) -> String {
+            let registry = collector::recording::Registry::read(&self.root).unwrap();
+            registry.runs.last().unwrap().ring_name.clone()
+        }
+
+        /// Moves the recording's directory away, as the Trash does, until `ended` holds or 30
+        /// seconds pass, then moves it back so the fixture removes it, and says whether `ended`
+        /// held.
+        fn moved_away_until(&mut self, mut ended: impl FnMut(&mut Self) -> bool) -> bool {
+            let moved = self.root.with_extension("moved");
+            fs::rename(&self.root, &moved).unwrap();
+            let start = Instant::now();
+            let mut held = false;
+            while !held && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+                held = ended(self);
+            }
+            fs::rename(&moved, &self.root).unwrap();
+
+            held
         }
 
         /// Ends the cohort at once and removes the last run's ring, which is what a power loss

@@ -1,8 +1,11 @@
 //! Bounded lifecycle health, independent of diagnostics and canonical history. A persister's
 //! record also says how far it has saved a run, which the collector's event log acts on.
-use std::ffi::{c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,10 +32,36 @@ const _: () = assert!(BUILD_WORD < RECORD_START);
 const _: () = assert!(RECORD_START + 3 * RECORD_WORDS <= WORDS);
 const _: () = assert!(STOP_BOOT_WORDS[1] < RECORD_START);
 
+const O_RDONLY: c_int = 0;
+const O_NOFOLLOW: c_int = 0x0100;
+const O_CLOEXEC: c_int = 0x0100_0000;
+const ENOENT: i32 = 2;
+const ENOTDIR: i32 = 20;
+const ELOOP: i32 = 62;
+
 /// The mapping never owns any worker's lifetime lock and never unlinks its backing.
 pub struct Control {
     words: NonNull<AtomicU64>,
     writable: bool,
+    /// Where the recording keeps the file this maps, and which file that was.
+    path: CString,
+    file: FileIdentity,
+}
+
+/// A file as the file system names it, whatever path it is reached by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
 }
 
 /// A control file that a recorder of another build wrote, which this build refuses, since it
@@ -157,6 +186,7 @@ unsafe extern "C" {
         offset: i64,
     ) -> *mut c_void;
     fn munmap(address: *mut c_void, length: usize) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn mach_absolute_time() -> u64;
     fn mach_continuous_time() -> u64;
 }
@@ -213,7 +243,7 @@ impl Control {
             bytes[index * 8..(index + 1) * 8].copy_from_slice(&word.to_ne_bytes());
         }
         private::atomic_write(root, "recorder.control", &bytes)?;
-        let control = Self::map(&private::open_private_file_writable(&path)?, true)?;
+        let control = Self::map(&path, &private::open_private_file_writable(&path)?, true)?;
         control.validate(identity)?.map_err(refused)?;
         Ok(control)
     }
@@ -221,8 +251,9 @@ impl Control {
     /// Opens the recording's control file to read. A file of another build is refused as
     /// `InvalidData`, which allocates nothing, since a reader that polls goes on from it.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let file = private::open_private_file(&root.join("recorder.control"), false)?;
-        let control = Self::map(&file, false)?;
+        let path = root.join("recorder.control");
+        let file = private::open_private_file(&path, false)?;
+        let control = Self::map(&path, &file, false)?;
         control.validate(read_identity(root)?)?.map_err(refused)?;
         Ok(control)
     }
@@ -246,10 +277,8 @@ impl Control {
     }
 
     fn open_writable_checked(root: &Path) -> io::Result<Result<Self, OtherBuild>> {
-        let control = Self::map(
-            &private::open_private_file_writable(&root.join("recorder.control"))?,
-            true,
-        )?;
+        let path = root.join("recorder.control");
+        let control = Self::map(&path, &private::open_private_file_writable(&path)?, true)?;
         Ok(control.validate(read_identity(root)?)?.map(|()| control))
     }
 
@@ -273,15 +302,18 @@ impl Control {
         } else {
             private::open_private_file(&path, false)?
         };
-        let control = Self::map(&file, writable)?;
+        let control = Self::map(&path, &file, writable)?;
         control.validate_recording(read_identity(root)?)?;
         Ok(control)
     }
 
-    fn map(file: &std::fs::File, writable: bool) -> io::Result<Self> {
-        if file.metadata()?.len() != u64::try_from(BYTES).map_err(io::Error::other)? {
+    /// Maps `file`, which was opened at `path`.
+    fn map(path: &Path, file: &File, writable: bool) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        if metadata.len() != u64::try_from(BYTES).map_err(io::Error::other)? {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
+        let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let protection = if writable { 3 } else { 1 };
         let pointer = unsafe {
             mmap(
@@ -298,7 +330,30 @@ impl Control {
         }
         let words =
             NonNull::new(pointer.cast()).ok_or_else(|| io::Error::from(io::ErrorKind::Other))?;
-        Ok(Self { words, writable })
+        Ok(Self {
+            words,
+            writable,
+            path,
+            file: FileIdentity::of(&metadata),
+        })
+    }
+
+    /// Whether the recording no longer keeps the file this maps, as when it was deleted, moved to
+    /// the Trash or made again, or a link was put in its place, so that no stop request and no
+    /// recorder can reach a process through this file again. Allocates nothing, so the collector
+    /// asks after every tick.
+    pub fn removed(&self) -> io::Result<bool> {
+        let descriptor = unsafe { open(self.path.as_ptr(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC) };
+        if descriptor < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(ENOENT | ENOTDIR | ELOOP) => Ok(true),
+                _ => Err(error),
+            };
+        }
+        let file = unsafe { File::from_raw_fd(descriptor) };
+
+        Ok(FileIdentity::of(&file.metadata()?) != self.file)
     }
 
     /// Checks that the file keeps this layout, belongs to the recording `identity` names and
@@ -780,6 +835,39 @@ mod tests {
             assert!(health.alive().unwrap());
         });
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_control_file_still_at_its_path_is_not_removed_and_asking_allocates_nothing() {
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+
+        let mut removed = None;
+        let calls = allocator_calls_in(|| removed = Some(control.removed().unwrap()));
+
+        assert_eq!(removed, Some(false));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn a_control_file_whose_recording_was_deleted_is_removed() {
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+
+        std::fs::remove_file(directory.0.join("recorder.control")).unwrap();
+
+        assert!(control.removed().unwrap());
+    }
+
+    #[test]
+    fn a_control_file_made_again_at_its_path_is_removed() {
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+        let bytes = std::fs::read(directory.0.join("recorder.control")).unwrap();
+
+        private::atomic_write(&directory.0, "recorder.control", &bytes).unwrap();
+
+        assert!(control.removed().unwrap());
     }
 
     #[test]

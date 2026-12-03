@@ -836,6 +836,7 @@ impl DrainRoot {
             acquisition: Worker::new(),
             persistence,
             finished: false,
+            removed: false,
             drain_started_awake_ns: None,
             costs: resources::Accounting::new().unwrap(),
         }
