@@ -1066,6 +1066,41 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_pid_held_where_the_signal_check_succeeds() {
+        // Goal: a pid kill with signal 0 may signal is held by a process.
+        // Method: read a check that returned 0.
+        assert!(pid_held_of(0, io::Error::from_raw_os_error(0)).unwrap());
+    }
+
+    #[test]
+    fn finds_a_pid_another_user_s_process_holds_held() {
+        // Goal: a pid whose process refuses this user's signal is held, so a walk counts a
+        // root-owned process as one and does not stop at it as at an empty pid.
+        // Method: read a check that failed with EPERM, then ask about launchd, which is root's.
+        let refused = pid_held_of(-1, io::Error::from_raw_os_error(EPERM));
+
+        assert!(refused.unwrap());
+        assert!(pid_held(1).unwrap());
+    }
+
+    #[test]
+    fn finds_a_pid_no_process_holds_empty() {
+        // Goal: a pid kill reports no process for is empty.
+        // Method: read a check that failed with ESRCH.
+        assert!(!pid_held_of(-1, io::Error::from_raw_os_error(ESRCH)).unwrap());
+    }
+
+    #[test]
+    fn refuses_a_signal_check_that_returned_neither_success_nor_failure() {
+        // Goal: kill returns 0 or -1, so any other value is an error rather than a reading taken
+        // from whatever errno an earlier call left.
+        // Method: read a check that returned 5 with ESRCH left in errno.
+        let returned = pid_held_of(5, io::Error::from_raw_os_error(ESRCH));
+
+        assert_eq!(io::ErrorKind::InvalidData, returned.unwrap_err().kind());
+    }
+
+    #[test]
     fn finds_this_process_alive() {
         // Goal: a running process is alive.
         // Method: ask about this process.

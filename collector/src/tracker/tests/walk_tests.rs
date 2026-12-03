@@ -49,30 +49,25 @@ fn a_tracker_starts_from_the_newest_process_it_lists() {
 }
 
 #[test]
-fn a_fork_is_found_by_a_walk_without_listing_every_pid() {
-    // Goal: after a wake that carries a fork, the tracker finds the new process by walking the
-    // pids past the newest one it knows, rather than by listing every pid.
-    // Method: start a child while following until its start is reported, and count the walks.
+fn a_look_finds_a_new_process_by_walking_without_listing_every_pid() {
+    // Goal: a look finds a process started past the newest pid the tracker knows by walking the
+    // pids past it, rather than by listing every pid.
+    // Method: start a child, put the newest pid known just before the child's, look with no
+    // fork counted, so no shortfall can list, and read the starts and the listings.
     let mut tracker = tests::tracker(Duration::ZERO);
     let mut meter = Meter::default();
-    let before = tracker.counts();
-    let scans_before = tracker.scans;
-
     let mut child = tests::spawn_sleeper();
     let child_pid = i32::try_from(child.id()).unwrap();
-    follow_until_started(&mut tracker, &mut meter, child_pid);
+    tracker.newest = pid_before(child_pid);
+    tracker.drain_observations().for_each(drop);
+    let scans_before = tracker.scans;
+
+    tracker.look(&mut meter, None).unwrap();
+    let starts = starts_of(&mut tracker);
     child.wait().unwrap();
 
-    let since = tracker.counts().since(&before);
-    assert!(since.walks() > 0, "{since:?}");
-    // A walk lists every pid only where it fell short, which a busy Mac makes rare and never
-    // every time.
-    assert!(since.short_walk_rescans < since.walks(), "{since:?}");
-    assert_eq!(
-        scans_before + since.short_walk_rescans,
-        tracker.scans,
-        "{since:?}"
-    );
+    assert!(starts.contains(&child_pid), "{starts:?}");
+    assert_eq!(scans_before, tracker.scans);
 }
 
 #[test]
@@ -108,7 +103,7 @@ fn a_walk_takes_no_exited_process_s_unreaped_pid_for_a_new_one() {
     let mut tracker = tests::tracker(Duration::ZERO);
     let mut meter = Meter::default();
     let index = known_index(exited_pid, tracker.known.len()).unwrap();
-    assert_eq!(tracker.scans, tracker.known[index].listed_in);
+    assert_eq!(tracker.scans, tracker.known[index].found_in);
     tracker.known[index].exited = true;
     tracker.newest = exited_pid - 1;
     tracker.drain_observations().for_each(drop);
@@ -128,10 +123,7 @@ fn follow_until_started(tracker: &mut Tracker, meter: &mut Meter, pid: i32) -> V
     let mut starts = Vec::new();
     for _ in 0..tests::STEPS_MAX {
         tests::follow_for(tracker, meter, tests::STEP_MS);
-        starts.extend(tracker.drain_events().filter_map(|event| match event {
-            Event::Start { pid, .. } => Some(pid),
-            Event::Exec { .. } | Event::Exit { .. } => None,
-        }));
+        starts.extend(starts_of(tracker));
         if starts.contains(&pid) {
             return starts;
         }
@@ -139,17 +131,45 @@ fn follow_until_started(tracker: &mut Tracker, meter: &mut Meter, pid: i32) -> V
     panic!("no start of {pid} after {} steps", tests::STEPS_MAX);
 }
 
+/// The pids of the starts `tracker` reported since they were last drained.
+fn starts_of(tracker: &mut Tracker) -> Vec<i32> {
+    tracker
+        .drain_events()
+        .filter_map(|event| match event {
+            Event::Start { pid, .. } => Some(pid),
+            Event::Exec { .. } | Event::Exit { .. } => None,
+        })
+        .collect()
+}
+
+/// The pid macOS hands out before `pid`, counting across a wrap.
+fn pid_before(pid: i32) -> i32 {
+    pid_back(pid, 1)
+}
+
+/// The pid macOS handed out `back` pids before `pid`, counting across a wrap.
+fn pid_back(pid: i32, back: i32) -> i32 {
+    let lap = walk::PID_LAST_BEFORE_WRAP - walk::PID_FIRST_AFTER_WRAP + 1;
+    (pid - walk::PID_FIRST_AFTER_WRAP - back).rem_euclid(lap) + walk::PID_FIRST_AFTER_WRAP
+}
+
 /// A pid behind the newest one `tracker` knows, after which at least the pids a walk stops at
-/// hold no process the tracker lists.
+/// hold no process the tracker lists, counting across a wrap.
 fn empty_run_start(tracker: &Tracker) -> i32 {
-    let empty_max = i32::try_from(walk::WALK_EMPTY_PIDS_MAX).unwrap();
-    let listed = |pid: i32| {
+    let empty_max = walk::WALK_EMPTY_PIDS_MAX + 4;
+    let known = |pid: i32| {
         let index = known_index(pid, tracker.known.len()).unwrap();
-        tracker.known[index].listed_in == tracker.scans
+        tracker.known[index].found_in == tracker.scans
+    };
+    let empty_after = |start: i32| {
+        let mut pid = start;
+        (0..empty_max).all(|_| {
+            pid = pid_after(pid);
+            !known(pid)
+        })
     };
     (1_000..90_000)
-        .map(|back| tracker.newest - back)
-        .filter(|&start| start > 100)
-        .find(|&start| (1..=empty_max + 4).all(|ahead| !listed(start + ahead)))
+        .map(|back| pid_back(tracker.newest, back))
+        .find(|&start| empty_after(start))
         .expect("a run of pids no listed process holds")
 }

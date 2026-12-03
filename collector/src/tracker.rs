@@ -250,7 +250,9 @@ struct ProgramCapture<'a> {
 
 #[derive(Clone, Copy, Default)]
 struct Known {
-    listed_in: u64,
+    /// The scan whose listing, or a walk after that listing, last found a process at this pid,
+    /// so the next listing takes a process a walk found as one it knew.
+    found_in: u64,
     watch: watches::Watch,
     exited: bool,
 }
@@ -692,19 +694,19 @@ impl Tracker {
         for &pid in listing {
             let index = known_index(pid, self.known.len())?;
             let known = &mut self.known[index];
-            if known.listed_in == self.scans {
+            if known.found_in == self.scans {
                 // A pid the listing already held names the process compared there.
                 continue;
             }
 
-            assert!(known.listed_in <= previous);
+            assert!(known.found_in <= previous);
             let listed_before = if reporting {
-                known.listed_in == previous
+                known.found_in == previous
             } else {
                 false
             };
 
-            known.listed_in = self.scans;
+            known.found_in = self.scans;
             if listed_before {
                 if known.exited {
                     push_without_growing(&mut self.reuse_candidates, (pid, index));
@@ -730,7 +732,7 @@ impl Tracker {
 
         for &(pid, index) in &self.reuse_candidates {
             assert!(self.known[index].exited);
-            assert_eq!(self.scans, self.known[index].listed_in);
+            assert_eq!(self.scans, self.known[index].found_in);
             if processes::is_alive(pid)? {
                 self.known[index].exited = false;
                 push_without_growing(&mut self.changes, watch(index));

@@ -16,8 +16,8 @@ use crate::processes::{self, Unreadable};
 /// The last pid macOS hands out before it wraps to `PID_FIRST_AFTER_WRAP`: XNU's `forkproc`
 /// moves to 100 once the next pid reaches `PID_MAX`, and a run of children here went 99,997,
 /// 99,998, 100, 101.
-const PID_LAST_BEFORE_WRAP: i32 = processes::PID_MAX - 1;
-const PID_FIRST_AFTER_WRAP: i32 = 100;
+pub(super) const PID_LAST_BEFORE_WRAP: i32 = processes::PID_MAX - 1;
+pub(super) const PID_FIRST_AFTER_WRAP: i32 = 100;
 
 /// The pids in a row no process holds after which a walk stops. Sixteen kept the misses of
 /// today's rescan at every load measured, for a quarter of the probes of sixty-four, which cost
@@ -125,8 +125,8 @@ impl Tracker {
     }
 }
 
-/// What a walk reads and fills: the known pids, as the listing of scan `scans` left them, and
-/// the watches and starts it queues.
+/// What a walk reads and fills: the known pids, as the listing of scan `scans` and the walks
+/// since left them, and the watches and starts it queues.
 struct Pids<'a> {
     known: &'a mut [Known],
     scans: u64,
@@ -155,15 +155,16 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
     let mut empty_in_a_row = 0;
     let mut accounted = 0;
     let mut accounted_to_last_found = 0;
-    // A walk finds at most a process for each entry a listing holds, which bounds it.
+    // Each step queues at most one watch and one start, so a walk of as many steps as the
+    // change list holds never grows it or the start list, which holds as many.
     for _step in 0..changes.capacity() {
         if empty_in_a_row == WALK_EMPTY_PIDS_MAX {
             break;
         }
         pid = pid_after(pid);
         let index = known_index(pid, known.len())?;
-        let listed = known[index].listed_in == scans;
-        if listed && !known[index].exited {
+        let found_now = known[index].found_in == scans;
+        if found_now && !known[index].exited {
             continue;
         }
         if !processes::pid_held(pid)? {
@@ -171,7 +172,7 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
             accounted += 1;
             continue;
         }
-        if listed && !processes::is_alive(pid)? {
+        if found_now && !processes::is_alive(pid)? {
             // The process the tracker saw exit holds the pid until its parent reaps it.
             continue;
         }
@@ -180,7 +181,7 @@ fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
         accounted += 1;
         accounted_to_last_found = accounted;
         newest = pid;
-        known[index].listed_in = scans;
+        known[index].found_in = scans;
         known[index].exited = false;
         push_without_growing(changes, watch(index));
         push_without_growing(starts, pid);
