@@ -130,14 +130,14 @@ impl<Rows: MinuteRows> MinuteRows for TicksChecked<'_, Rows> {
 
 /// A pass's visitor that refuses a second the tables do not hold in its place, and hands every
 /// item on to `visit`.
-struct TickCheck<'pass, V: Visit> {
+struct TickCheck<'pass, Visitor: Visit> {
     ticks: &'pass [Tick],
     /// The seconds the pass has handed out.
     seconds: usize,
-    visit: &'pass mut V,
+    visit: &'pass mut Visitor,
 }
 
-impl<V: Visit> Visit for TickCheck<'_, V> {
+impl<Visitor: Visit> Visit for TickCheck<'_, Visitor> {
     fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
         self.visit.header(header)
     }
@@ -458,13 +458,13 @@ impl MinuteEncoder {
             header_encode(tables, stamp, &spans, fields)
         })?;
         let mut plan = self.encode_passes_stage_first(tables, rows)?;
-        self.columns_app_tables(tables, out)?;
-        self.columns_app_summaries(tables, rows, out)?;
-        self.columns_machine_summaries(tables, out)?;
-        self.columns_seconds_and_tables(tables, out)?;
-        self.columns_machine(tables, out)?;
-        self.columns_processes(tables, rows, &mut plan, out)?;
-        self.columns_coalitions(tables, rows, &mut plan, out)?;
+        self.encode_passes_columns_app_tables(tables, out)?;
+        self.encode_passes_columns_app_summaries(tables, rows, out)?;
+        self.encode_passes_columns_machine_summaries(tables, out)?;
+        self.encode_passes_columns_seconds_and_tables(tables, out)?;
+        self.encode_passes_columns_machine(tables, out)?;
+        self.encode_passes_columns_processes(tables, rows, &mut plan, out)?;
+        self.encode_passes_columns_coalitions(tables, rows, &mut plan, out)?;
         self.encode_passes_events(rows, out)?;
         self.writer.finish(out, MINUTE_MAGIC)
     }
@@ -896,7 +896,7 @@ impl MinuteEncoder {
         rows.pass(&mut stage)
     }
 
-    fn columns_app_tables(
+    fn encode_passes_columns_app_tables(
         &mut self,
         tables: &OpenTables,
         out: &mut impl WriteAt,
@@ -928,7 +928,7 @@ impl MinuteEncoder {
 
     /// The App and process group summary columns, those the first pass did not stage staged by
     /// passes of their own.
-    fn columns_app_summaries(
+    fn encode_passes_columns_app_summaries(
         &mut self,
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
@@ -972,7 +972,7 @@ impl MinuteEncoder {
 
     /// One column a whole-Mac reading of its summaries: for each of its instances, the
     /// instance and its six spans.
-    fn columns_machine_summaries(
+    fn encode_passes_columns_machine_summaries(
         &mut self,
         tables: &OpenTables,
         out: &mut impl WriteAt,
@@ -1015,7 +1015,7 @@ impl MinuteEncoder {
         Ok(())
     }
 
-    fn columns_seconds_and_tables(
+    fn encode_passes_columns_seconds_and_tables(
         &mut self,
         tables: &OpenTables,
         out: &mut impl WriteAt,
@@ -1073,7 +1073,11 @@ impl MinuteEncoder {
 
     /// One column a whole-Mac series: a bitmap of the file's seconds that hold it, then its
     /// value in each of them, the first where a second holds two.
-    fn columns_machine(&mut self, tables: &OpenTables, out: &mut impl WriteAt) -> io::Result<()> {
+    fn encode_passes_columns_machine(
+        &mut self,
+        tables: &OpenTables,
+        out: &mut impl WriteAt,
+    ) -> io::Result<()> {
         let (writer, series, machine) = (&mut self.writer, &self.series, &self.machine);
         let seconds = tables.ticks.len();
         let mut staged = 0_usize;
@@ -1099,7 +1103,7 @@ impl MinuteEncoder {
     /// The process columns: each process's bitmap of seconds, then a column a reading of the
     /// values present, sorted by process and second, gauges as their change from the process's
     /// value before, then the absences, then the rows whose App takes none of their changes.
-    fn columns_processes(
+    fn encode_passes_columns_processes(
         &mut self,
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
@@ -1135,7 +1139,7 @@ impl MinuteEncoder {
         Ok(())
     }
 
-    fn columns_coalitions(
+    fn encode_passes_columns_coalitions(
         &mut self,
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
@@ -1593,20 +1597,20 @@ fn span_totals(tables: &OpenTables) -> Result<[SpanTotals; SPANS + 1], Refusal> 
 }
 
 fn header_encode(
-    file: &OpenTables,
+    tables: &OpenTables,
     stamp: u64,
     spans: &[SpanTotals; SPANS + 1],
     fields: &mut Writer<'_>,
 ) -> Result<(), Refusal> {
-    fields.bytes(&file.run)?;
-    fields.unsigned(u64::from(file.part))?;
-    fields.unsigned(file.wall_minute)?;
-    fields.bytes(&file.boot.to_be_bytes())?;
-    fields.signed(file.retention_offset_ns)?;
+    fields.bytes(&tables.run)?;
+    fields.unsigned(u64::from(tables.part))?;
+    fields.unsigned(tables.wall_minute)?;
+    fields.bytes(&tables.boot.to_be_bytes())?;
+    fields.signed(tables.retention_offset_ns)?;
     fields.unsigned(stamp)?;
-    fields.unsigned(u64_from_usize(file.facts.len()))?;
-    fields.bytes(&file.facts)?;
-    fields.unsigned(u64_from_usize(file.ticks.len()))?;
+    fields.unsigned(u64_from_usize(tables.facts.len()))?;
+    fields.bytes(&tables.facts)?;
+    fields.unsigned(u64_from_usize(tables.ticks.len()))?;
     for span in spans {
         fields.unsigned(span.seconds)?;
         fields.unsigned(span.elapsed_ns)?;

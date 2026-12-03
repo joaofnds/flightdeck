@@ -304,15 +304,15 @@ impl FileName {
 
     /// Checks an open file's header, as its reader decoded it, against its name: its minute of
     /// the day, run and part.
-    pub fn open_check(&self, file: &OpenTables) -> Result<(), Refusal> {
+    pub fn open_check(&self, tables: &OpenTables) -> Result<(), Refusal> {
         match *self {
             Self::Open {
                 minute_of_day,
                 run,
                 part,
-            } if minute_of_day == file.wall_minute % 1_440
-                && run == file.run
-                && part == file.part =>
+            } if minute_of_day == tables.wall_minute % 1_440
+                && run == tables.run
+                && part == tables.part =>
             {
                 Ok(())
             }

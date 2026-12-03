@@ -88,24 +88,24 @@ impl AppGrouping {
         }
     }
 
-    /// Groups the processes of `file`.
-    pub fn group(&mut self, file: &OpenTables) {
-        let text = &file.program_text;
+    /// Groups the processes of `tables`.
+    pub fn group(&mut self, tables: &OpenTables) {
+        let text = &tables.program_text;
         self.order.clear();
         self.order
-            .extend((0..file.programs.len()).map(u32_from_usize));
+            .extend((0..tables.programs.len()).map(u32_from_usize));
         self.order.sort_unstable_by(|left, right| {
             app_order(
                 text,
-                &file.programs[usize_from_u32(*left)],
-                &file.programs[usize_from_u32(*right)],
+                &tables.programs[usize_from_u32(*left)],
+                &tables.programs[usize_from_u32(*right)],
             )
         });
         self.apps.clear();
         self.program_app.clear();
-        self.program_app.resize(file.programs.len(), 0);
+        self.program_app.resize(tables.programs.len(), 0);
         for &program in &self.order {
-            let entry = app_entry(text, &file.programs[usize_from_u32(program)]);
+            let entry = app_entry(text, &tables.programs[usize_from_u32(program)]);
             let same = self.apps.last().is_some_and(|last| {
                 last.kind == entry.kind && slice(text, &last.key) == slice(text, &entry.key)
             });
@@ -115,7 +115,7 @@ impl AppGrouping {
             self.program_app[usize_from_u32(program)] =
                 u32_from_usize(self.apps.len().strict_sub(1));
         }
-        let ungrouped = file
+        let ungrouped = tables
             .processes
             .iter()
             .any(|process| process.program.is_none());
@@ -125,18 +125,18 @@ impl AppGrouping {
                 key: UNGROUPED,
             });
         }
-        self.group_groups(file);
-        self.group_processes(file);
+        self.group_groups(tables);
+        self.group_processes(tables);
     }
 
     /// Sorts the programs by App and executable name and numbers the process groups.
-    fn group_groups(&mut self, file: &OpenTables) {
-        let text = &file.program_text;
+    fn group_groups(&mut self, tables: &OpenTables) {
+        let text = &tables.program_text;
         let program_app = &self.program_app;
         self.order.sort_unstable_by(|left, right| {
             let (left_program, right_program) = (
-                &file.programs[usize_from_u32(*left)],
-                &file.programs[usize_from_u32(*right)],
+                &tables.programs[usize_from_u32(*left)],
+                &tables.programs[usize_from_u32(*right)],
             );
             program_app[usize_from_u32(*left)]
                 .cmp(&program_app[usize_from_u32(*right)])
@@ -147,10 +147,10 @@ impl AppGrouping {
         });
         self.groups.clear();
         self.program_group.clear();
-        self.program_group.resize(file.programs.len(), 0);
+        self.program_group.resize(tables.programs.len(), 0);
         for &program in &self.order {
             let app = self.program_app[usize_from_u32(program)];
-            let name = file.programs[usize_from_u32(program)]
+            let name = tables.programs[usize_from_u32(program)]
                 .executable_name
                 .clone();
             let same = self.groups.last().is_some_and(|last| {
@@ -174,12 +174,12 @@ impl AppGrouping {
         }
     }
 
-    fn group_processes(&mut self, file: &OpenTables) {
+    fn group_processes(&mut self, tables: &OpenTables) {
         let ungrouped_app = u32_from_usize(self.apps.len().saturating_sub(1));
         let ungrouped_group = u32_from_usize(self.groups.len().saturating_sub(1));
         self.process_app.clear();
         self.process_group.clear();
-        for process in &file.processes {
+        for process in &tables.processes {
             if let Some(program) = process.program {
                 self.process_app
                     .push(self.program_app[usize_from_u32(program)]);
