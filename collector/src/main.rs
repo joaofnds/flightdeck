@@ -185,7 +185,7 @@ fn run(options: &Options) -> io::Result<()> {
     let _stop = stop::Stop::install()?;
 
     let timebase = Timebase::read()?;
-    let first_marker_pid = run_report::marker_child();
+    let first_marker_pid = run_report::marker_child().map(|marker| marker.pid);
     let mut out = diagnostics::stdout_group();
     let place = Place::named(&options.ring_name, options.ring_directory.as_deref())?;
     let recording = options
@@ -378,7 +378,7 @@ fn run_finish(
     let markers = first_marker_pid.and_then(|first| {
         Ok(Markers {
             first,
-            last: run_report::marker_child()?,
+            last: run_report::marker_child()?.pid,
         })
     });
     run.finish(tick, &markers, out)

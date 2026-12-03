@@ -122,20 +122,30 @@ fn a_recording_path_past_the_builder_s_bound_says_so() {
 }
 
 #[test]
-fn the_children_s_cpu_over_a_span_is_what_it_grew_by() {
+fn the_children_s_cpu_over_a_span_is_what_it_grew_by_less_the_marker_s() {
     // Goal: the report gives the builders' CPU over the span it covers as what the children's
-    // CPU time grew by.
-    // Method: give the span a start and an end of the children's CPU time.
-    let spent = super::report_children_spent(3_000, 200_003_000).unwrap();
+    // CPU time grew by, less the last marker child's, which is the run's child too.
+    // Method: give the span a start and an end of the children's CPU time, and a marker's.
+    let spent = super::report_children_spent(3_000, 200_003_000, 1_000_000).unwrap();
 
-    assert_eq!(std::time::Duration::from_millis(200), spent);
+    assert_eq!(std::time::Duration::from_millis(199), spent);
 }
 
 #[test]
 fn a_children_s_cpu_time_that_went_back_is_an_error() {
     // Goal: a children's CPU time lower than before is an error, never a subtraction that traps.
     // Method: end the span a nanosecond before it began.
-    let spent = super::report_children_spent(3_000, 2_999);
+    let spent = super::report_children_spent(3_000, 2_999, 0);
+
+    assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
+}
+
+#[test]
+fn a_marker_that_spent_more_than_the_children_grew_by_is_an_error() {
+    // Goal: a marker child's CPU time past what all children spent over the span is an error,
+    // never a subtraction that traps.
+    // Method: give the marker a nanosecond more than the span grew by.
+    let spent = super::report_children_spent(3_000, 4_000, 1_001);
 
     assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
 }

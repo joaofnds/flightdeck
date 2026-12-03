@@ -20,7 +20,7 @@ use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
 use collector::processes;
 use collector::publication::Publication;
 use collector::ring::{ObservationTimes, ProgramReference};
-use collector::run_report::{self, Mark, Markers, Span};
+use collector::run_report::{self, Mark, MarkerChild, Markers, Span};
 use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
@@ -62,7 +62,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         // The message is allocated as the run ends, which the memory rule allows.
         Err(refusal) => return Err(io::Error::other(refusal.to_string())),
     };
-    let first_marker = run_report::marker_child();
+    let first_marker = run_report::marker_child().map(|marker| marker.pid);
     let mut collector = Collector::new(timebase, Duration::ZERO)?;
     let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
     let mut meter = Meter::default();
@@ -91,6 +91,10 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = run_seal_thread(sealer, timebase, &stopping, &sealing)?;
     let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
+    // The tracker follows no process once the ticks end, so the processes the report counts end
+    // here, before the stop seals the run's last file, as those of the ring's run end at its
+    // last tick.
+    let last_marker = run_report::marker_child();
     appender.close();
     stopping.store(true, Ordering::Release);
     let (passes, sealing_meter) = seal_thread
@@ -99,20 +103,23 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     // A seal thread that ended ends the acquisition too, so its reason comes first.
     passes.and(recorded)?;
     acquisition.meter.absorb(&sealing_meter)?;
-    let first_scan = FirstScan {
-        marker: first_marker,
-        live: &live_at_first_scan,
+    let marks = Marks {
+        first: first_marker,
+        last: last_marker,
+        live_at_first_scan: &live_at_first_scan,
     };
-    acquisition.report(&mut *out, &collector, timebase, first_scan)?;
+    acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     Ok(())
 }
 
-/// The marker child the run spawned before its first scan, and the pids that scan found live,
-/// which bound the processes the report counts as started over the run.
-struct FirstScan<'live> {
-    marker: io::Result<i32>,
-    live: &'live [i32],
+/// The marker children the run started before its first scan and after its last tick, and the
+/// pids that scan found live, which bound the processes the report counts as started over the
+/// run.
+struct Marks<'live> {
+    first: io::Result<i32>,
+    last: io::Result<MarkerChild>,
+    live_at_first_scan: &'live [i32],
 }
 
 /// Starts the thread that passes `sealer` once a minute until `stopping`, which clears
@@ -367,30 +374,30 @@ impl Acquisition {
     }
 
     /// Writes what the run cost and counted over the ticks after its first, and the processes
-    /// it missed, which started after the marker child of `first_scan` and before a last one it
-    /// starts now, less those live at the first scan, with what `collector` counted.
+    /// it missed, which started between the two marker children of `marks`, less those live at
+    /// the first scan, with what `collector` counted.
     fn report(
         &self,
         out: &mut impl io::Write,
         collector: &Collector,
         timebase: Timebase,
-        first_scan: FirstScan<'_>,
+        marks: Marks<'_>,
     ) -> io::Result<()> {
         let whole = match &self.whole {
             Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
         };
 
-        // The end, the children's CPU time included, is taken before the last marker child,
-        // whose CPU time would otherwise count as a builder's.
         let end = Mark::take(&self.meter, timebase, collector)?;
         let children_end_ns = processes::read_own_children_cpu_ns()?;
-        let markers = first_scan.marker.and_then(|first| {
-            Ok(Markers {
-                first,
-                last: run_report::marker_child()?,
-            })
-        });
+        let (last, last_cpu_ns) = match marks.last {
+            Ok(marker) => (Ok(marker.pid), marker.cpu_ns),
+            // A marker child that failed to start spent nothing.
+            Err(error) => (Err(error), 0),
+        };
+        let markers = marks
+            .first
+            .and_then(|first| Ok(Markers { first, last: last? }));
         whole.report(
             out,
             "whole run, ticks",
@@ -401,12 +408,12 @@ impl Acquisition {
         run_report::report_missed(
             out,
             &markers,
-            first_scan.live,
+            marks.live_at_first_scan,
             self.warm_up_starts + whole.starts(),
             &end,
         )?;
         let cost = whole.cost_until(&end)?;
-        let children = report_children_spent(self.children_start_ns, children_end_ns)?;
+        let children = report_children_spent(self.children_start_ns, children_end_ns, last_cpu_ns)?;
         writeln!(
             out,
             "  builder processes {:.2} ms of CPU a second",
@@ -420,14 +427,21 @@ impl Acquisition {
     }
 }
 
-/// The CPU time the children spent from `start_ns` to `end_ns`, or an error where it went back,
-/// which only a fault in macOS's accounting gives.
-fn report_children_spent(start_ns: u64, end_ns: u64) -> io::Result<Duration> {
-    match end_ns.checked_sub(start_ns) {
+/// The CPU time the builders spent from `start_ns` to `end_ns` of the children's, less the
+/// `marker_ns` the last marker child spent, or an error where the children's went back or grew
+/// by less than the marker's, which only a fault in macOS's accounting gives.
+fn report_children_spent(start_ns: u64, end_ns: u64, marker_ns: u64) -> io::Result<Duration> {
+    match end_ns
+        .checked_sub(start_ns)
+        .and_then(|spent_ns| spent_ns.checked_sub(marker_ns))
+    {
         Some(spent_ns) => Ok(Duration::from_nanos(spent_ns)),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("the children's CPU time went back from {start_ns} to {end_ns} ns"),
+            format!(
+                "the children's CPU time went from {start_ns} to {end_ns} ns, which leaves \
+                 less than the last marker child's {marker_ns} ns"
+            ),
         )),
     }
 }

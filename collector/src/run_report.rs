@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::clock::Timebase;
 use crate::collector::Collector;
 use crate::cost::{Cost, Meter, Snapshot, Source};
-use crate::kernel::EINTR;
 use crate::processes::{self, Unreadable, Usage};
 use crate::tracker::{Counts, Event, Noticed};
 use crate::u64_from_usize;
@@ -17,8 +16,6 @@ mod tests;
 
 /// The share of a core the recording may take, which a report weighs its cost against.
 const BUDGET_SHARE_OF_A_CORE: f64 = 0.05;
-/// The signals a marker child's wait outlasts before the wait gives up.
-const MARKER_WAIT_INTERRUPTS_MAX: usize = 8;
 
 // <spawn.h> and <sys/wait.h> of the macOS 27.2 SDK.
 unsafe extern "C" {
@@ -30,7 +27,6 @@ unsafe extern "C" {
         arguments: *const *const c_char,
         environment: *const *const c_char,
     ) -> c_int;
-    fn waitpid(pid: i32, status: *mut c_int, options: c_int) -> i32;
 }
 
 /// Writes what starting the run cost.
@@ -361,10 +357,18 @@ fn report_counts(out: &mut impl Write, tally: &Tally, counts: &Counts) -> io::Re
     )
 }
 
-/// Starts a child that exits at once and reaps it, giving its pid, which marks where the pids
-/// stood, so the pids between two marks count the processes started between them. It
-/// allocates nothing, since a run starts its last marker after startup.
-pub fn marker_child() -> io::Result<i32> {
+/// A child a run starts and reaps at once, whose pid marks where the pids stood, so the pids
+/// between two marks count the processes started between them.
+#[derive(Debug, Clone, Copy)]
+pub struct MarkerChild {
+    pub pid: i32,
+    /// The CPU time the child spent, which counts among the run's children's.
+    pub cpu_ns: u64,
+}
+
+/// Starts a marker child and reaps it. It allocates nothing, since a run starts its last marker
+/// after startup.
+pub fn marker_child() -> io::Result<MarkerChild> {
     let program = c"/usr/bin/true";
     let arguments = [program.as_ptr(), std::ptr::null()];
     let environment = [std::ptr::null()];
@@ -383,8 +387,8 @@ pub fn marker_child() -> io::Result<i32> {
     };
     let pid = marker_child_spawned(spawned, pid)?;
 
-    marker_child_reap(pid)?;
-    Ok(pid)
+    let cpu_ns = marker_child_reap(pid)?;
+    Ok(MarkerChild { pid, cpu_ns })
 }
 
 /// The pid of the marker child `posix_spawn` gave `spawned` and `pid` for, or its error, or an
@@ -400,24 +404,9 @@ fn marker_child_spawned(spawned: c_int, pid: i32) -> io::Result<i32> {
     }
 }
 
-/// Reaps the marker child `pid`, waiting for it again where a signal interrupts the wait.
-fn marker_child_reap(pid: i32) -> io::Result<()> {
-    for _interruption in 0..MARKER_WAIT_INTERRUPTS_MAX {
-        let mut status = 0;
-        // SAFETY: `waitpid` writes only the status it is given.
-        let reaped = unsafe { waitpid(pid, &raw mut status, 0) };
-        if reaped == pid {
-            return Ok(());
-        }
-        if reaped != -1 {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(EINTR) {
-            return Err(error);
-        }
-    }
-    Err(io::ErrorKind::Interrupted.into())
+/// Reaps the marker child `pid`, giving the CPU time it spent.
+fn marker_child_reap(pid: i32) -> io::Result<u64> {
+    Ok(crate::recording::child::reap(pid)?.cpu_ns)
 }
 
 /// The pids of `listing`, the first scan's, in increasing order, each once, where a listing

@@ -233,6 +233,17 @@ fn starts_and_reaps_a_marker_child_with_nothing_allocated() {
 }
 
 #[test]
+fn a_marker_child_gives_the_cpu_time_it_spent() {
+    // Goal: a run can leave a marker child's CPU time out of what its builders spent, since the
+    // marker is the run's own child too.
+    // Method: start and reap a marker child, and read the CPU time it gives.
+    let marker = marker_child().unwrap();
+
+    assert!(marker.pid > 0);
+    assert!(marker.cpu_ns > 0, "{} ns", marker.cpu_ns);
+}
+
+#[test]
 fn a_spawn_that_gives_no_pid_is_an_error() {
     // Goal: what posix_spawn gives back is handled as an operating error, never asserted, so a
     // change in macOS ends the report rather than the process (coding-style.md, Assertions).
