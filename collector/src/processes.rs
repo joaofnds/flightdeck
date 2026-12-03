@@ -99,8 +99,8 @@ impl Sweep {
     }
 }
 
-/// The highest pid macOS gives a process, `PID_MAX` in XNU's `bsd/sys/proc_internal.h`, which
-/// the SDK does not declare. Pids count up to it and then wrap to low pids again.
+/// `PID_MAX` in XNU's `bsd/sys/proc_internal.h`, which the SDK does not declare, and above every
+/// pid macOS gives a process: pids count up to one below it and then wrap to 100.
 pub const PID_MAX: i32 = 99_999;
 
 #[repr(C)]
