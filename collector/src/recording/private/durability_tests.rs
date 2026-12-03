@@ -162,7 +162,7 @@ struct SyncFixture {
 
 impl SyncFixture {
     fn new(boundary: SyncBoundary) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-private-sync-{}-{}",
             boundary.test_name().rsplit("::").next().unwrap(),
             std::process::id()

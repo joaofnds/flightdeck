@@ -399,7 +399,7 @@ struct CPUHistoryHarness {
 
 impl CPUHistoryHarness {
     fn setup(cx: &mut TestAppContext) -> Self {
-        let worker = Worker::start(std::env::temp_dir().join(format!(
+        let worker = Worker::start(scratch::directory().join(format!(
             "flightdeck-cpu-input-contract-{}",
             std::process::id()
         )))

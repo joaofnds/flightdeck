@@ -12,7 +12,7 @@ fn a_legacy_root_refuses_its_reader_and_a_new_writer_without_changing_it() {
     // Method: keep only legacy identity and an announcement, then compare the root on refusal.
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
     let root =
-        std::env::temp_dir().join(format!("fd-legacy-refusal-{}-{serial}", std::process::id()));
+        scratch::directory().join(format!("fd-legacy-refusal-{}-{serial}", std::process::id()));
     collector::recording::private::create_private_dir(&root).unwrap();
     let identity = b"00000000000000010000000000000002\n";
     collector::recording::private::atomic_write(&root, "identity", identity).unwrap();
@@ -41,7 +41,7 @@ fn a_previous_writers_identity_refuses_a_store_without_changing_the_root() {
     // Goal: a recording of the format before this one stays as its writer left it.
     // Method: lay out a root of the previous identity format, open a store, and compare the root.
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "fd-previous-writer-{}-{serial}",
         std::process::id()
     ));
@@ -64,7 +64,7 @@ fn startup_reuses_private_children_and_refuses_permission_repair() {
     // Goal: Store startup consumes create-or-validate and preserves foreign permissions.
     // Method: reopen a fresh Store, then loosen data and inspect it after refusal.
     let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "fd-startup-private-{}-{serial}",
         std::process::id()
     ));

@@ -142,7 +142,7 @@ fn assert_fixture(result: &Aggregate) {
 impl Fixture {
     fn new() -> Box<Self> {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-app-totals-{}-{serial}",
             std::process::id(),
         ));

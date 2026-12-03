@@ -11,6 +11,8 @@ recording_files = { path = "../recording_files" }
 [dev-dependencies]
 # The files mode's tests fill a disk as the recording's own tests do.
 recording_files = { path = "../recording_files", features = ["fixtures"] }
+# Each test process makes its files in one directory that nothing it does leaves behind.
+scratch = { path = "../scratch" }
 
 [lints]
 workspace = true

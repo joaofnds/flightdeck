@@ -546,7 +546,7 @@ mod tests {
 
     /// The page `route` showing the worker's readings, following the newest second.
     fn page(route: &str) -> LiveDashboard {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-missing-resume-metrics-{}",
             std::process::id()
         ));

@@ -394,7 +394,7 @@ impl AppHoverHarness {
 
     fn setup_history(cx: &mut TestAppContext, historical: AppEpoch) -> Self {
         let root =
-            std::env::temp_dir().join(format!("flightdeck-app-hover-input-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-app-hover-input-{}", std::process::id()));
         let worker = Worker::start(root).unwrap();
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |_, cx| {

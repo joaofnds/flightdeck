@@ -225,7 +225,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "fd-build-fingerprint-{}-{serial}",
                 std::process::id()
             ));

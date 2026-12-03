@@ -245,7 +245,7 @@ pub(super) struct Fixture {
 impl Fixture {
     pub(super) fn new() -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-query-source-{}-{serial}",
             std::process::id()
         ));

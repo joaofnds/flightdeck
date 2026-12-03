@@ -30,13 +30,13 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// Attaches a new image named for `label` under the temporary directory. An image that
+    /// Attaches a new image named for `label` in the test process's directory. An image that
     /// cannot be made or attached leaves no directory behind.
     pub fn attached(label: &str, size_mebibytes: u32) -> io::Result<Self> {
         let since = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
-        let directory = std::env::temp_dir().join(format!(
+        let directory = scratch::directory().join(format!(
             "fd-full-disk-{label}-{}-{}",
             std::process::id(),
             since.as_nanos()

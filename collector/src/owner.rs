@@ -84,7 +84,7 @@ mod tests {
             Err(error) => panic!("invalid ownership test role: {error}"),
         }
         let root =
-            Root(std::env::temp_dir().join(format!("flightdeck-owner-{}", std::process::id())));
+            Root(scratch::directory().join(format!("flightdeck-owner-{}", std::process::id())));
         collector::recording::private::create_private_dir(&root.0).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])

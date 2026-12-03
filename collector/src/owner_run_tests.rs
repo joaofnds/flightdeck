@@ -167,7 +167,8 @@ impl Fixture {
     fn start(output: &mut Option<Box<Self>>, test: &str, bound: bool) {
         let suffix = if bound { "bound" } else { "unbound" };
         let ring = format!("fdownerrun{}{suffix}", std::process::id());
-        let root = std::env::temp_dir().join(format!("flightdeck-owner-run-{ring}"));
+        // Short, since the control socket's path in it may hold no more than 104 bytes.
+        let root = scratch::directory().join(suffix);
         collector::recording::private::create_private_dir(&root).unwrap();
         let place = Place::in_directory(&root.join("ring"), &ring).unwrap();
         *output = Some(Box::new(Self {

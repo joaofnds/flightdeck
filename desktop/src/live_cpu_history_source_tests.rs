@@ -120,7 +120,7 @@ impl SealedRecording {
         let token =
             collector::recording::identity_text(collector::recording::random_identity().unwrap());
         let recording = Self {
-            root: std::env::temp_dir().join(format!("flightdeck-cpu-history-{token}")),
+            root: scratch::directory().join(format!("flightdeck-cpu-history-{token}")),
         };
         let store = persistence::Store::open(&recording.root).unwrap();
         let identity = persistence::WindowIdentity {

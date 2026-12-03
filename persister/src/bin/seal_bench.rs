@@ -1234,13 +1234,13 @@ mod tests {
         );
     }
 
-    /// A path in the temporary directory that no other test names, removed when the test ends
+    /// A path in the test process's directory that no other test names, removed when the test ends
     /// where the test made something there.
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            Self(std::env::temp_dir().join(format!("seal_bench-{}-{name}", std::process::id())))
+            Self(scratch::directory().join(format!("seal_bench-{}-{name}", std::process::id())))
         }
     }
 

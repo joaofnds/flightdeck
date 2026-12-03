@@ -156,7 +156,7 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
     // refuses, start its ticks from a source this test holds, send one tick, and read the status
     // before and after.
     let root =
-        std::env::temp_dir().join(format!("flightdeck-recording-ticks-{}", std::process::id()));
+        scratch::directory().join(format!("flightdeck-recording-ticks-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let session =
         super::super::lifecycle::CollectorSession::new(super::super::lifecycle::Configuration {

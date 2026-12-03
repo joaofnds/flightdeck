@@ -64,7 +64,7 @@ impl Fixture {
     /// A run whose ring keeps each process's identity where `identity` says so.
     fn registered_of(identity: bool, process_capacity: u64) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-live-registered-{}-{serial}",
             std::process::id()
         ));

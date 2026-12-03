@@ -809,7 +809,7 @@ mod tests {
     impl Directory {
         fn new() -> Self {
             let nonce = collector::recording::random_identity().unwrap();
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "fd-worker-{}-{}",
                 std::process::id(),
                 collector::recording::identity_text(nonce)

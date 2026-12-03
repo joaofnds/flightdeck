@@ -3353,7 +3353,7 @@ fn opening() -> LiveDashboard {
 
 /// The page `route` newly opened, which the worker has not answered yet.
 fn opening_on(route: &str) -> LiveDashboard {
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "flightdeck-missing-store-view-{}",
         std::process::id()
     ));

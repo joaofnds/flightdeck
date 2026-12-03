@@ -30,7 +30,7 @@ pub(crate) fn unfinished_root() -> PathBuf {
 }
 
 fn fixture_root(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "flightdeck-root-{name}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)

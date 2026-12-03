@@ -1070,7 +1070,7 @@ mod tests {
         // Goal: a lock file holding a name of the longest length macOS gives is read whole,
         // and one a byte longer is refused rather than cut.
         // Method: write names of 31 and 32 bytes into a lock file of this test's own and read.
-        let path = std::env::temp_dir().join(format!("flightdeck-name-{}", std::process::id()));
+        let path = scratch::directory().join(format!("flightdeck-name-{}", std::process::id()));
         let longest = "a".repeat(PSHMNAMLEN);
         let longer = "a".repeat(PSHMNAMLEN + 1);
 
@@ -1107,7 +1107,7 @@ mod tests {
         // Method: ask for a directory of this test's own that does not exist, and read its
         // mode.
         let directory =
-            std::env::temp_dir().join(format!("flightdeck-made-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-made-{}", std::process::id()));
 
         let placed = place_for_user_directory(&directory);
 
@@ -1122,7 +1122,7 @@ mod tests {
     /// directory was left at.
     fn place_directory_of_mode(label: &str, mode: u32) -> (io::Result<()>, u32) {
         let directory =
-            std::env::temp_dir().join(format!("flightdeck-{label}-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-{label}-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         // Set apart from the create, which the process's umask would narrow.
         std::fs::set_permissions(&directory, Permissions::from_mode(mode)).unwrap();

@@ -38,7 +38,7 @@ impl ResidentFixture {
     pub fn with_capacity(population: u64, dictionary: DictionaryCapacity) -> Self {
         assert!(population <= 24_000);
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-resident-{}-{serial}",
             std::process::id()
         ));

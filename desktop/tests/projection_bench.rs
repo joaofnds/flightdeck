@@ -17,7 +17,7 @@ mod tests {
         fn new(selection: &Value) -> Self {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             assert!(sequence < 1000);
-            let directory = std::env::temp_dir().join(format!(
+            let directory = scratch::directory().join(format!(
                 "flightdeck-projection-cli-{}-{sequence}",
                 std::process::id()
             ));

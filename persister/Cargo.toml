@@ -19,6 +19,8 @@ persistence = { path = "../persistence" }
 # The tests build a sealed window's manifest through what other crates' tests use.
 persistence = { path = "../persistence", features = ["fixtures"] }
 polars = { workspace = true }
+# Each test process makes its files in one directory that nothing it does leaves behind.
+scratch = { path = "../scratch" }
 
 [lints]
 workspace = true

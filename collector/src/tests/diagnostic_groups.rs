@@ -31,7 +31,7 @@ fn minute_case(overdue: bool) {
     };
     let test = if overdue { OVERSHOOT_TEST } else { TEST };
     let ring = TestRing::new(name);
-    let root = std::env::temp_dir().join(format!("flightdeck-{name}-{}", std::process::id()));
+    let root = scratch::directory().join(format!("flightdeck-{name}-{}", std::process::id()));
     recording::private::create_private_dir(&root).unwrap();
     eprintln!(
         "minute group fixture retained on failure: {}",

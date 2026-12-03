@@ -677,7 +677,7 @@ mod tests {
     impl ParquetFiles {
         fn new() -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let directory = std::env::temp_dir().join(format!(
+            let directory = scratch::directory().join(format!(
                 "flightdeck-identity-{}-{serial}",
                 std::process::id()
             ));

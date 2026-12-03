@@ -23,7 +23,7 @@ impl Harness {
     fn with_entries(entries: u64) -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let lock_path =
-            std::env::temp_dir().join(format!("fd-start-{}-{number}.lock", std::process::id()));
+            scratch::directory().join(format!("fd-start-{}-{number}.lock", std::process::id()));
         let place = Place {
             lock_path: lock_path.clone(),
             name_prefix: format!("/fdst{}.{number}.", std::process::id()),

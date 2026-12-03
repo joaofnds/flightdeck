@@ -524,7 +524,7 @@ impl Pending {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let directory =
-            std::env::temp_dir().join(format!("sealed-apps-{}-{number}", std::process::id()));
+            scratch::directory().join(format!("sealed-apps-{}-{number}", std::process::id()));
         collector::recording::private::create_private_dir(&directory).unwrap();
         let root = collector::recording::private::PrivateDirectory::open(&directory).unwrap();
         let lock = collector::recording::private::FileLock::try_lock_in(&root, "registration.lock")

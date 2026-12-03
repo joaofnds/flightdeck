@@ -515,7 +515,7 @@ struct Directory {
 
 impl Directory {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-preferences-{name}-{}",
             std::process::id()
         ));

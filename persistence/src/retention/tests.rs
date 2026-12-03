@@ -29,7 +29,7 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-retention-{}",
             collector::recording::identity_text(collector::recording::random_identity().unwrap())
         ));

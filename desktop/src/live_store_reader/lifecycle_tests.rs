@@ -132,7 +132,7 @@ fn a_recording_that_never_appears_says_so() {
     // Goal: a page never waits for ever on a Store that has no recording to read.
     // Method: start the Store on a root nothing makes, and step the reader.
     let directory =
-        std::env::temp_dir().join(format!("flightdeck-no-recording-{}", std::process::id()));
+        scratch::directory().join(format!("flightdeck-no-recording-{}", std::process::id()));
     let store = viewer::store::Store::start_with_budget(
         &directory,
         Arc::new(viewer::store::ByteBudget::new(256 * 1024 * 1024)),

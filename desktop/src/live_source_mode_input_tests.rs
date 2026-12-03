@@ -528,5 +528,5 @@ impl Drop for LiveRecording {
 
 fn unique_root(kind: &str) -> PathBuf {
     let token = identity_text(random_identity().unwrap());
-    std::env::temp_dir().join(format!("flightdeck-source-{kind}-{token}"))
+    scratch::directory().join(format!("flightdeck-source-{kind}-{token}"))
 }

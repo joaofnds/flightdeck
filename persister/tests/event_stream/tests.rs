@@ -266,7 +266,7 @@ impl Candidate {
         assert!(rows <= ROWS_MAX);
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let root =
-            std::env::temp_dir().join(format!("fd-event-stream-{}-{serial}", std::process::id()));
+            scratch::directory().join(format!("fd-event-stream-{}-{serial}", std::process::id()));
         assert!(!root.exists());
         drop(persistence::Store::open(&root).unwrap());
         let place = ring::Place {

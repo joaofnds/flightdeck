@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// A new directory under the temporary directory, named for the test that made it, its process
+/// A new directory in the test process's directory, named for the test that made it, its process
 /// and the moment it was made, and removed when dropped, whether the test passed or not.
 pub struct Scratch(PathBuf);
 
@@ -11,7 +11,7 @@ impl Scratch {
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "recording-files-{label}-{}-{}",
             std::process::id(),
             since.as_nanos()

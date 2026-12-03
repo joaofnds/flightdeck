@@ -20,7 +20,7 @@ struct Target {
 impl Target {
     fn new() -> Self {
         let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("fd-sweep-{}-{serial}", std::process::id()));
+        let root = scratch::directory().join(format!("fd-sweep-{}-{serial}", std::process::id()));
         let profile = profile(&root.join("debug"));
 
         Self { root, profile }

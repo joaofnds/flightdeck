@@ -59,7 +59,7 @@ impl Ring {
     fn new(collector: &Collector) -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let lock_path = std::env::temp_dir().join(format!("fd-files-diff-{pid}-{number}.lock"));
+        let lock_path = scratch::directory().join(format!("fd-files-diff-{pid}-{number}.lock"));
         let place = Place {
             lock_path: lock_path.clone(),
             name_prefix: format!("/fdfd{pid}.{number}."),

@@ -263,7 +263,7 @@ mod tests {
     fn refuses_writer_limits_before_accepting_any_part_of_the_chunk() {
         // Goal: capture refuses each output bound without appending a false completion.
         // Method: seed otherwise valid near-limit state instead of writing eight GiB.
-        let root = std::env::temp_dir().join(format!("flightdeck-writer-{}", std::process::id()));
+        let root = scratch::directory().join(format!("flightdeck-writer-{}", std::process::id()));
         private::create_private_dir(&root).unwrap();
         let identity = RunIdentity {
             recording: collector::ring::Identity([1, 2]),

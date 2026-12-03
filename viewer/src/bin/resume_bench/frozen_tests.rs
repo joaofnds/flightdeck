@@ -484,7 +484,7 @@ fn assert_checkpoint(frozen: &FrozenRecording, source: &Fixture, run: &Registere
 impl Fixture {
     fn new() -> Self {
         let nonce = collector::recording::random_identity().unwrap().0[0];
-        let root = std::env::temp_dir().join(format!("flightdeck-frozen-{nonce:016x}"));
+        let root = scratch::directory().join(format!("flightdeck-frozen-{nonce:016x}"));
         private::create_private_dir(&root).unwrap();
         drop(persistence::Store::open(&root).unwrap());
         let target = root.join("captured");

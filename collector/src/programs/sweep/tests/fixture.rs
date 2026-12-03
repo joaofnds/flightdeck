@@ -29,7 +29,7 @@ impl Harness {
 
     pub fn with_capacity(capacity: DictionaryCapacity) -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let lock_path = std::env::temp_dir().join(format!(
+        let lock_path = scratch::directory().join(format!(
             "flightdeck-sweep-{}-{number}.lock",
             std::process::id()
         ));

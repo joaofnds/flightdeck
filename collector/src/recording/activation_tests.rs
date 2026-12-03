@@ -21,7 +21,7 @@ impl Harness {
 
     fn with_empty_root() -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "fd-identity-registration-{}-{number}",
             std::process::id()
         ));

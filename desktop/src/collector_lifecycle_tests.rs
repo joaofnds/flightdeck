@@ -377,7 +377,7 @@ fn a_retry_on_a_recording_older_than_this_version_starts_nothing_and_says_how_to
     // Goal: a recording that could not go at launch, which only a new launch can delete, never
     // leaves the user retrying a recorder that refuses it.
     // Method: discover an older root that nothing holds, as a retry finds it once its holder quit.
-    let parent = std::env::temp_dir().join(format!(
+    let parent = scratch::directory().join(format!(
         "flightdeck-lifecycle-{}",
         identity_text(random_identity().unwrap())
     ));
@@ -411,7 +411,7 @@ fn a_retry_on_a_recording_older_than_this_version_starts_nothing_and_says_how_to
 fn a_launch_over_a_root_with_no_identity_starts_a_recorder() {
     // Goal: a recorder that died before it wrote the root's identity cannot block every launch.
     // Method: discover an empty private directory.
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "flightdeck-lifecycle-{}",
         identity_text(random_identity().unwrap())
     ));
@@ -1040,7 +1040,7 @@ fn a_collector_that_cannot_start_is_named_in_the_failure() {
     // Method: start a session whose binary does not exist on a recording not yet made, and
     // read its failure.
     let token = identity_text(random_identity().unwrap());
-    let root = std::env::temp_dir().join(format!("flightdeck-lifecycle-{token}"));
+    let root = scratch::directory().join(format!("flightdeck-lifecycle-{token}"));
     let binary = root.join("collector");
     let mut session = CollectorSession::new(Configuration {
         root,
@@ -1082,7 +1082,7 @@ impl Recording {
 
     fn with_ring_control(ring: &str, managed: bool) -> Self {
         let token = identity_text(random_identity().unwrap());
-        let root = std::env::temp_dir().join(format!("flightdeck-lifecycle-{token}"));
+        let root = scratch::directory().join(format!("flightdeck-lifecycle-{token}"));
         if managed {
             collector::recording::private::create_private_dir(&root).unwrap();
             Control::create(&root).unwrap();

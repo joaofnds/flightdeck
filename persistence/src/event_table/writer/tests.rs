@@ -26,7 +26,7 @@ struct Ring {
 impl Ring {
     fn new() -> Self {
         let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("fd-writer-{}-{serial}", std::process::id()));
+        let base = scratch::directory().join(format!("fd-writer-{}-{serial}", std::process::id()));
         private::create_private_dir(&base).unwrap();
         let place = Place {
             lock_path: base.join("ring.lock"),

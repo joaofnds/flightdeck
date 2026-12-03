@@ -61,7 +61,7 @@ impl Fixture {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let index = NEXT.fetch_add(1, Ordering::Relaxed);
         let place = Place {
-            lock_path: std::env::temp_dir().join(format!(
+            lock_path: scratch::directory().join(format!(
                 "flightdeck-disk-ring-test-{}-{index}",
                 std::process::id()
             )),

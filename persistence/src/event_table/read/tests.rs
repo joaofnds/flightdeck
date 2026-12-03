@@ -232,7 +232,7 @@ impl Fixture {
     fn with_frame(mut frame: DataFrame, row_group: Option<usize>) -> Self {
         let rows = frame.height();
         let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "fd-legacy-decode-{}-{sequence}-{rows}",
             std::process::id()
         ));

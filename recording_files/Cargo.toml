@@ -8,16 +8,21 @@ publish = false
 model = { path = "../model" }
 zstd-sys = { version = "=2.1.2", default-features = false, features = ["experimental"] }
 
+# The fixtures other crates' tests use make their files in the test process's directory.
+scratch = { path = "../scratch", optional = true }
+
 [features]
 # Builds at the format's bounds, which take minutes in a debug build and so run optimized,
 # in CI's capacity job.
 capacity = []
 # The full disk the tests of other crates write to, as the tests here do.
-fixtures = []
+fixtures = ["dep:scratch"]
 
 [dev-dependencies]
 # The integration tests fill a disk through what other crates' tests use.
 recording_files = { path = ".", features = ["fixtures"] }
+# Each test process makes its files in one directory that nothing it does leaves behind.
+scratch = { path = "../scratch" }
 
 [lints]
 workspace = true

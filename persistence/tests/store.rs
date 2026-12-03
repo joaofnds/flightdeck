@@ -586,7 +586,7 @@ mod tests {
     fn parquet_privacy_child(parent: &std::path::Path, other_user: bool) {
         parquet_privacy_inherited_parent(parent, other_user);
         let root = parent.join("recording");
-        let lock = std::env::temp_dir().join(format!("fd-privacy-{}.lock", std::process::id()));
+        let lock = scratch::directory().join(format!("fd-privacy-{}.lock", std::process::id()));
 
         saved_minute(&root, &lock);
 

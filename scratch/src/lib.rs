@@ -16,7 +16,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// left. The directory is then renamed so that no sweep takes it, and its new name printed.
 pub const RETAIN: &str = "FLIGHTDECK_DIAGNOSTIC_RETAIN";
 
-/// The start of each directory's name, `flightdeck-test-<pid>-<nanoseconds>`.
+/// The start of each directory's name, `flightdeck-test-<pid>-<seconds>`, the seconds since the
+/// epoch in hexadecimal, which no other process with that pid can share, since pids do not come
+/// round again within a second. The name is kept short, since a test's Unix socket path in it
+/// may hold no more than 104 bytes.
 const PREFIX: &str = "flightdeck-test-";
 /// What a directory is named while it is made, before it holds its lock, so no sweep meets it
 /// unlocked.
@@ -69,7 +72,7 @@ fn directory_made(parent: &Path) -> io::Result<Held> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
-    let name = format!("{PREFIX}{}-{}", std::process::id(), since.as_nanos());
+    let name = format!("{PREFIX}{}-{:x}", std::process::id(), since.as_secs());
     let making = parent.join(format!("{name}{MAKING_SUFFIX}"));
     fs::DirBuilder::new().mode(0o700).create(&making)?;
     let lock = File::create(making.join(LOCK))?;
@@ -134,7 +137,7 @@ fn sweep(parent: &Path) {
     }
 }
 
-/// Whether `path` is named as a test directory with its lock, `<PREFIX><pid>-<nanoseconds>`.
+/// Whether `path` is named as a test directory with its lock, `<PREFIX><pid>-<seconds>`.
 fn sweep_named(path: &Path) -> bool {
     let Some(rest) = path
         .file_name()
@@ -145,8 +148,10 @@ fn sweep_named(path: &Path) -> bool {
     let Some((pid, since)) = rest.split_once('-') else {
         return false;
     };
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    digits(pid) && digits(since)
+    let digits = |text: &str, radix: u32| {
+        !text.is_empty() && text.chars().all(|character| character.is_digit(radix))
+    };
+    digits(pid, 10) && digits(since, 16)
 }
 
 /// Whether the lock of the directory at `path` can be taken, so no process holds it.

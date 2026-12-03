@@ -47,7 +47,7 @@ mod tests {
 
         fn new_with_shape(shape: Shape) -> Self {
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            let directory = std::env::temp_dir()
+            let directory = scratch::directory()
                 .join(format!("identity-encoder-{}-{number}", std::process::id()));
             collector::recording::private::create_private_dir(&directory).unwrap();
             let place = Place {

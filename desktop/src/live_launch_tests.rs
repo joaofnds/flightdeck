@@ -131,7 +131,7 @@ fn older_recording_outlives(arguments: &[&str]) -> bool {
 /// its identity written back.
 fn older_recording_parent() -> std::path::PathBuf {
     let token = identity_text(random_identity().unwrap());
-    let parent = std::env::temp_dir().join(format!("flightdeck-launch-{token}"));
+    let parent = scratch::directory().join(format!("flightdeck-launch-{token}"));
     create_private_dir(&parent).unwrap();
     let root = parent.join("flightdeck.recording");
     create_private_dir(&root).unwrap();

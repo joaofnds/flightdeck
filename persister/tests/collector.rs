@@ -52,10 +52,10 @@ mod tests {
         fn new(test: &str) -> Self {
             let name = format!("fdc{}{test}", std::process::id());
             let recording =
-                std::env::temp_dir().join(format!("fdc-recording-{}{test}", std::process::id()));
+                scratch::directory().join(format!("fdc-recording-{}{test}", std::process::id()));
             assert!(!recording.exists());
             let directory =
-                std::env::temp_dir().join(format!("fdc-test-{}{test}", std::process::id()));
+                scratch::directory().join(format!("fdc-test-{}{test}", std::process::id()));
 
             fs::DirBuilder::new()
                 .mode(0o700)

@@ -729,7 +729,7 @@ fn held_apps(second: &MachineSecond) -> AppsSecond {
 /// the newest of `seconds`, drawn from their `held_view` over the worker's readings of the first
 /// two.
 fn reading_following(panel_id: &str, seconds: &[MachineSecond]) -> (Option<u64>, String) {
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "flightdeck-store-view-hover-{}",
         std::process::id()
     ));

@@ -757,7 +757,7 @@ fn a_store_started_where_no_recording_exists_rests_between_its_attempts() {
     // rather than spinning a core. Method: start a Store on a root that does not exist, let a
     // second pass, then the turns its startup took against the one a wait allows over the time
     // that passed, with room for twice as many, since a loaded machine only stretches the waits.
-    let root = std::env::temp_dir().join(format!("flightdeck-no-recording-{}", std::process::id()));
+    let root = scratch::directory().join(format!("flightdeck-no-recording-{}", std::process::id()));
     assert!(!root.exists());
     let started = Instant::now();
     let store = Store::start_with_budget(

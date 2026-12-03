@@ -458,7 +458,7 @@ fn signal(pid: u32, signal: libc::c_int) {
     assert_eq!(sent, 0);
 }
 
-/// A new directory under the temporary directory, removed when dropped.
+/// A new directory in the test process's directory, removed when dropped.
 struct Scratch {
     path: PathBuf,
 }
@@ -468,7 +468,7 @@ impl Scratch {
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-recording-process-{label}-{}-{}",
             std::process::id(),
             since.as_nanos()

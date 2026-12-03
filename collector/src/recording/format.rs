@@ -140,7 +140,7 @@ mod tests {
 
     impl Root {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "fd-root-format-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

@@ -55,7 +55,7 @@ impl Fixture {
 
     pub fn initialize_with_shape(output: &mut Option<Box<Self>>, identity: bool, shape: &Shape) {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-live-app-frame-{}-{serial}",
             std::process::id(),
         ));

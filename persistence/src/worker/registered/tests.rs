@@ -183,7 +183,7 @@ impl Recording {
     }
 
     fn create(captured: bool, shape: Shape) -> Self {
-        Self::create_in(&std::env::temp_dir(), captured, shape)
+        Self::create_in(scratch::directory(), captured, shape)
     }
 
     fn create_in(directory: &Path, captured: bool, shape: Shape) -> Self {

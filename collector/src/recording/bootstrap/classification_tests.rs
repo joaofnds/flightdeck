@@ -122,7 +122,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(format!(
+        let base = scratch::directory().join(format!(
             "fd-classification-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

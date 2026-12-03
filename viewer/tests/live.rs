@@ -41,7 +41,7 @@ mod tests {
 
         fn with_process_capacity(process_capacity: u64) -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir()
+            let root = scratch::directory()
                 .join(format!("flightdeck-live-{}-{serial}", std::process::id()));
             drop(persistence::Store::open(&root).unwrap());
             let place = Place {

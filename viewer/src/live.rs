@@ -826,7 +826,7 @@ mod tests {
 
         fn new_with_shape(shape: &Shape) -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir()
+            let root = scratch::directory()
                 .join(format!("flightdeck-retry-{}-{serial}", std::process::id()));
             Self::new_at(root, shape)
         }
@@ -860,7 +860,7 @@ mod tests {
         /// recording `start` begins with the records the test reads.
         fn started_with(name: &str, shape: &Shape, start: RingStart) -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "flightdeck-live-{name}-{}-{serial}",
                 std::process::id()
             ));

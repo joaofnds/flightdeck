@@ -180,7 +180,7 @@ struct Home(PathBuf);
 impl Home {
     fn new(name: &str) -> Self {
         let path =
-            std::env::temp_dir().join(format!("flightdeck-agent-{name}-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-agent-{name}-{}", std::process::id()));
         if path.exists() {
             std::fs::remove_dir_all(&path).unwrap();
         }

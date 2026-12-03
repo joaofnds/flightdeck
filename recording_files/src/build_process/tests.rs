@@ -11,12 +11,12 @@ use crate::test_files::{MinuteSecond, minute_sealed};
 const HOUR: u64 = 483_000;
 const STAMP: u64 = HOUR * 3_600;
 
-/// A new directory of its own under the temporary directory, removed when dropped.
+/// A new directory of its own in the test process's directory, removed when dropped.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "recording-build-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

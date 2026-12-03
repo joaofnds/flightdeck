@@ -1169,7 +1169,7 @@ impl InputHarness {
     /// Opens the window on `route` with the page's first reading still to come.
     fn open_route(cx: &mut TestAppContext, route: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("flightdeck-input-contract-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-input-contract-{}", std::process::id()));
         Self::open_route_through(cx, route, Worker::start(root).unwrap())
     }
 
@@ -1177,7 +1177,7 @@ impl InputHarness {
     /// come.
     fn open_recorded_route(cx: &mut TestAppContext, route: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("flightdeck-input-contract-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-input-contract-{}", std::process::id()));
         Self::open_route_through(cx, route, Worker::start_recorded(root).unwrap())
     }
 

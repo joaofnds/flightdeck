@@ -4,5 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[dev-dependencies]
+# Each test process makes its files in one directory that nothing it does leaves behind.
+scratch = { path = "../scratch" }
+
 [lints]
 workspace = true

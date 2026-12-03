@@ -47,7 +47,7 @@ pub struct Observed {
 
 impl Harness {
     pub fn new(test: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("flightdeck-{test}-{}", std::process::id()));
+        let root = scratch::directory().join(format!("flightdeck-{test}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let instance = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("fdout{}n{instance}", std::process::id());
@@ -268,7 +268,7 @@ impl Harness {
 
     pub fn remove_successful_fixture(&self) {
         assert!(self.cleaned);
-        if std::env::var_os("FLIGHTDECK_DIAGNOSTIC_RETAIN").is_some() {
+        if std::env::var_os(scratch::RETAIN).is_some() {
             eprintln!("retained requested fixture {}", self.root.display());
             return;
         }
@@ -301,7 +301,11 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         if let Err(error) = self.cleanup() {
-            eprintln!("retained failed fixture {}: {error}", self.root.display());
+            eprintln!(
+                "failed fixture {}, removed as the process exits unless {} is set: {error}",
+                self.root.display(),
+                scratch::RETAIN
+            );
         }
     }
 }

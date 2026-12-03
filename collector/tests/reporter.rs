@@ -402,7 +402,7 @@ mod tests {
 
     fn root(name: &str) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("flightdeck-reporter-{name}-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-reporter-{name}-{}", std::process::id()));
         collector::recording::private::create_private_dir(&root).unwrap();
         eprintln!("reporter controller root={}", root.display());
 
@@ -429,7 +429,7 @@ mod tests {
     }
 
     fn remove_successful_fixture(root: &Path) {
-        if std::env::var_os("FLIGHTDECK_DIAGNOSTIC_RETAIN").is_none() {
+        if std::env::var_os(scratch::RETAIN).is_none() {
             for entry in fs::read_dir(root).unwrap().take(4) {
                 let name = entry.unwrap().file_name();
                 assert!(

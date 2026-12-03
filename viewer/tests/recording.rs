@@ -123,7 +123,7 @@ mod tests {
         fn new() -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
             Self(
-                std::env::temp_dir()
+                scratch::directory()
                     .join(format!("flightdeck-viewer-{}-{serial}", std::process::id())),
             )
         }

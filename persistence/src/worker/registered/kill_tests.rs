@@ -84,7 +84,7 @@ struct Interposer {
 
 impl Interposer {
     fn build() -> Self {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = scratch::directory().join(format!(
             "fd-kill-{}-{}",
             std::process::id(),
             super::NEXT.fetch_add(1, Ordering::Relaxed)

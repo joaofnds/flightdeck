@@ -182,7 +182,7 @@ mod open_checked {
     use super::*;
 
     fn directory() -> std::path::PathBuf {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = scratch::directory().join(format!(
             "recording-files-open-{}-{:?}",
             std::process::id(),
             std::thread::current().id()

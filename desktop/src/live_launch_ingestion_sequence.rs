@@ -23,7 +23,7 @@ fn parts_released(
 impl Sequence {
     fn setup(output: &mut Option<Self>) {
         assert!(output.is_none());
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-ingestion-sequence-{}",
             identity_text(random_identity().unwrap())
         ));

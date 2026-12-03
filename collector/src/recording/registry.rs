@@ -414,7 +414,7 @@ mod tests {
         // Goal: receipts plateau however many runs a recording sees, and the oldest run's
         // receipt still reads when its eviction asks whether it was saved.
         // Method: register and retire five runs in turn, beside a refused write of an old receipt.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-registry-receipts-{}",
             std::process::id()
         ));
@@ -454,7 +454,7 @@ mod tests {
         // Goal: durable retirement changes bounded metadata and preserves its source ring.
         // Method: refuse its receipt replacement, retry, then capture the same source.
         let root =
-            std::env::temp_dir().join(format!("flightdeck-registry-retire-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-registry-retire-{}", std::process::id()));
         private::create_private_dir(&root).unwrap();
         let registration = private::FileLock::wait_short(&root.join("registration.lock")).unwrap();
         crate::recording::recording_identity(&root, &registration).unwrap();
@@ -521,7 +521,7 @@ mod tests {
         // Goal: startup and polling validate precisely the same registry language.
         // Method: feed a negative process identifier to both public read boundaries.
         let root =
-            std::env::temp_dir().join(format!("flightdeck-registry-parser-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-registry-parser-{}", std::process::id()));
         private::create_private_dir(&root).unwrap();
         let path = root.join("runs");
         let mut file = private::open_private_file(&path, true).unwrap();
@@ -557,7 +557,7 @@ mod tests {
     fn a_retired_source_without_header_identity_is_not_assigned_another_run() {
         // Goal: retirement also converges for layout-two and anonymous sources.
         // Method: assign an anonymous source once, retire it, then capture the same name.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-retired-anonymous-{}",
             std::process::id()
         ));
@@ -607,7 +607,7 @@ mod tests {
         // Goal: polling the current runs does not allocate in collector library code.
         // Method: read a private registry and inspect its borrowed run under counting.
         let path =
-            std::env::temp_dir().join(format!("flightdeck-registry-buffer-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-registry-buffer-{}", std::process::id()));
         let mut file = private::open_private_file(&path, true).unwrap();
         file.write_all(
             concat!(
@@ -641,7 +641,7 @@ mod tests {
         // Goal: rejected registry data does not allocate in the polling path either.
         // Method: count a read whose first identity is not hexadecimal.
         let path =
-            std::env::temp_dir().join(format!("flightdeck-registry-refuse-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-registry-refuse-{}", std::process::id()));
         let mut file = private::open_private_file(&path, true).unwrap();
         file.write_all(
             concat!(
@@ -673,7 +673,7 @@ mod tests {
     fn refuses_an_oversized_registry_without_allocating() {
         // Goal: an oversized registry is refused before parsing or growing its storage.
         // Method: read one byte beyond the registry limit into the fixed overflow byte.
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-registry-oversize-{}",
             std::process::id()
         ));

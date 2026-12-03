@@ -279,7 +279,7 @@ impl Fixture {
         let serial = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-buffer-trace-{}-{serial}.parquet",
             std::process::id()
         ));

@@ -2016,7 +2016,7 @@ mod selection_tests {
     }
 
     fn dashboard() -> LiveDashboard {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-missing-selection-{}",
             std::process::id()
         ));

@@ -23,7 +23,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let lock_path = std::env::temp_dir().join(format!(
+        let lock_path = scratch::directory().join(format!(
             "fd-publication-{}-{number}.lock",
             std::process::id()
         ));
@@ -85,7 +85,7 @@ impl Harness {
         event_capacity: u64,
     ) -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let lock_path = std::env::temp_dir().join(format!(
+        let lock_path = scratch::directory().join(format!(
             "fd-battery-publication-{}-{number}.lock",
             std::process::id()
         ));

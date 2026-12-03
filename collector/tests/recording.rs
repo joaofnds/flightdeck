@@ -468,7 +468,7 @@ mod tests {
     impl RetainedRing {
         fn new() -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            let base = std::env::temp_dir().join(format!(
+            let base = scratch::directory().join(format!(
                 "flightdeck-registration-owner-{}-{serial}",
                 std::process::id()
             ));

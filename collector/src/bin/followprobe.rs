@@ -452,10 +452,10 @@ mod tests {
         words.iter().map(|&word| word.to_owned()).collect()
     }
 
-    /// Writes `contents` to a file of its own under the temporary directory, named for
+    /// Writes `contents` to a file of its own in the test process's directory, named for
     /// `test`, and returns its path.
     fn pid_file(test: &str, contents: &str) -> PathBuf {
-        let file = std::env::temp_dir().join(format!("{test}-{}.pids", std::process::id()));
+        let file = scratch::directory().join(format!("{test}-{}.pids", std::process::id()));
         std::fs::write(&file, contents).unwrap();
         file
     }

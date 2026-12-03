@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-/// A new directory under the temporary directory, named for the test that made it and removed
+/// A new directory in the test process's directory, named for the test that made it and removed
 /// when dropped.
 pub struct Scratch {
     pub path: PathBuf,
@@ -11,7 +11,7 @@ impl Scratch {
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap();
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "collector-{label}-{}-{}",
             std::process::id(),
             since.as_nanos()

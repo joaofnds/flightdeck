@@ -296,7 +296,7 @@ impl Source {
     pub(super) fn new(version: u64) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let place = Place {
-            lock_path: std::env::temp_dir().join(format!(
+            lock_path: scratch::directory().join(format!(
                 "fd-timing-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

@@ -11,6 +11,9 @@ persistence = { path = "../persistence" }
 polars = { workspace = true }
 serde_json = "=1.0.154"
 
+# The fixtures other crates' tests use make their files in the test process's directory.
+scratch = { path = "../scratch", optional = true }
+
 [features]
 # Tests at the full size of a long recording, which take minutes of links and so stay out of the
 # checks: `cargo test --locked -p viewer --lib --features long-recording -- registered_tests`.
@@ -19,12 +22,14 @@ long-recording = []
 # and so stays out of the checks: `just read-benchmark <a recording>`.
 read-benchmark = []
 # What another crate's tests build a View by hand through.
-fixtures = []
+fixtures = ["dep:scratch"]
 
 [dev-dependencies]
 persistence = { path = "../persistence", features = ["fixtures"] }
 # The `store_payload` tool's tests build a View of packed blocks through these fixtures.
 viewer = { path = ".", features = ["fixtures"] }
+# Each test process makes its files in one directory that nothing it does leaves behind.
+scratch = { path = "../scratch" }
 
 [lints]
 workspace = true

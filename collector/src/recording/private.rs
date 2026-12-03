@@ -542,7 +542,7 @@ mod tests {
     fn a_short_lock_can_wait_for_its_owner_without_allocating() {
         // Goal: bounded registry contention stays allocation-free in shared library code.
         // Method: release a held native lock after 100 ms while counting the waiting caller.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-short-lock-fixed-{}",
             std::process::id()
         ));
@@ -568,7 +568,7 @@ mod tests {
         // Goal: a process starting on another thread never keeps a released lock held, though
         // it holds a copy of every descriptor until its exec closes them.
         // Method: keep such a copy open across the release and take the lock again.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-released-lock-copy-{}",
             std::process::id()
         ));
@@ -589,7 +589,7 @@ mod tests {
     fn structural_and_privacy_refusals_keep_their_kinds_without_allocating() {
         // Goal: malformed artifact kinds and denied private access stay distinguishable.
         // Method: count refusals of a directory as a file and of a world-readable file.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-private-refusal-kinds-{}",
             std::process::id()
         ));
@@ -623,7 +623,7 @@ mod tests {
         // Goal: post-startup retirement updates use only bounded caller and syscall storage.
         // Method: atomically write two versions while counting allocator calls.
         let root =
-            std::env::temp_dir().join(format!("flightdeck-atomic-fixed-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-atomic-fixed-{}", std::process::id()));
         create_private_dir(&root).unwrap();
 
         let calls = allocator_calls_in(|| {
@@ -641,7 +641,7 @@ mod tests {
         // Goal: privacy verification and ACL removal require no allocated ACL object.
         // Method: install a real ACL, inspect and clear it using fixed syscall storage.
         let path =
-            std::env::temp_dir().join(format!("flightdeck-fixed-acl-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-fixed-acl-{}", std::process::id()));
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -749,7 +749,7 @@ mod tests {
 
     impl PrivacyDirectory {
         fn new(case: &str) -> Self {
-            let path = std::env::temp_dir()
+            let path = scratch::directory()
                 .join(format!("flightdeck-privacy-{case}-{}", std::process::id()));
             create_private_dir(&path).unwrap();
             Self(path)
@@ -780,7 +780,7 @@ mod tests {
         // Goal: a user's long home path does not add hidden CString allocations per poll.
         // Method: open an 800-byte path while counting Rust allocator calls.
         let root =
-            std::env::temp_dir().join(format!("flightdeck-long-private-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-long-private-{}", std::process::id()));
         let mut directory = root.clone();
         for _ in 0..7 {
             directory.push("x".repeat(100));
@@ -801,7 +801,7 @@ mod tests {
     fn syncs_a_new_private_child_through_a_parent_alias_but_refuses_a_final_alias() {
         // Goal: /tmp-style parent aliases work without accepting a symlink as the artifact.
         // Method: create through a parent alias, then reject an alias of that final child.
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-private-parent-alias-{}",
             std::process::id()
         ));

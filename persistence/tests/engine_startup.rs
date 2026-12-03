@@ -314,7 +314,7 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-engine-startup-{}-{name}",
             std::process::id()
         ));

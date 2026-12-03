@@ -1742,7 +1742,7 @@ impl SealedRecording {
     fn empty() -> Self {
         let token =
             collector::recording::identity_text(collector::recording::random_identity().unwrap());
-        let root = std::env::temp_dir().join(format!("flightdeck-sealed-{token}"));
+        let root = scratch::directory().join(format!("flightdeck-sealed-{token}"));
         let recording = Self { root };
         let store = persistence::Store::open(&recording.root).unwrap();
         drop(store);

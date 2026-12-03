@@ -25,7 +25,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(format!(
+        let base = scratch::directory().join(format!(
             "fd-frontier-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -475,7 +475,7 @@ macro_rules! a_root_no_writer_finished_setting_up_holds_no_recording {
         fn $name() {
             // Goal: a reader can tell a recording still to come from one it must refuse.
             // Method: leave a root at one stage of its setup, then open its catalog.
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "fd-unfinished-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -514,7 +514,7 @@ a_root_no_writer_finished_setting_up_holds_no_recording! {
 fn a_recording_of_an_older_format_is_refused_as_unsupported() {
     // Goal: no reader of this version takes a recording it cannot read for an empty one.
     // Method: lay out a root as the previous format left it, then open its catalog.
-    let root = std::env::temp_dir().join(format!(
+    let root = scratch::directory().join(format!(
         "fd-older-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -674,7 +674,7 @@ fn sealed_batch_read(
     identities: bool,
     associated: bool,
 ) -> crate::Result<polars::prelude::DataFrame> {
-    let path = std::env::temp_dir().join(format!("sealed-batch-{name}-{}", std::process::id()));
+    let path = scratch::directory().join(format!("sealed-batch-{name}-{}", std::process::id()));
     crate::encoder::encode_write(frame, fs::File::create_new(&path).unwrap()).unwrap();
     let crc = crate::engine::FileCRC::recorded(crate::engine::crc32c(&fs::read(&path).unwrap()));
 

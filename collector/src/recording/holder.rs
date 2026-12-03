@@ -375,7 +375,7 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir()
+            let root = scratch::directory()
                 .join(format!("flightdeck-holder-{name}-{}", std::process::id()));
             match std::fs::remove_dir_all(&root) {
                 Ok(()) => {}

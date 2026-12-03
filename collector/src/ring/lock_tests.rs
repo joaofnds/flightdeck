@@ -157,7 +157,7 @@ fn a_writers_lock_is_free_once_dropped_though_a_paused_child_holds_a_copy() {
     // of the lock's descriptor.
     // Method: fork a child that waits holding the copy, drop the writer's lock, then take the lock
     // through a fresh open while the child still waits.
-    let path = std::env::temp_dir().join(format!("flightdeck-writer-lock-{}", std::process::id()));
+    let path = scratch::directory().join(format!("flightdeck-writer-lock-{}", std::process::id()));
     let lock = WriterLock(create_lock(&path).unwrap());
     let child = PausedChild::start(&lock.0, false).unwrap();
 
@@ -217,7 +217,7 @@ fn run_isolated_probe() {
 }
 
 fn run_native_probe() {
-    let path = std::env::temp_dir().join(format!("flightdeck-native-lock-{}", std::process::id()));
+    let path = scratch::directory().join(format!("flightdeck-native-lock-{}", std::process::id()));
     let mut completed = 0;
     for iteration in 0..3 {
         for close_copy in [false, true] {

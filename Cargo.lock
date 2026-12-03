@@ -374,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "model",
  "recording_files",
+ "scratch",
 ]
 
 [[package]]
@@ -1535,6 +1536,7 @@ dependencies = [
  "polars-buffer",
  "polars-parquet",
  "polars-parquet-format",
+ "scratch",
 ]
 
 [[package]]
@@ -1544,6 +1546,7 @@ dependencies = [
  "collector",
  "persistence",
  "polars",
+ "scratch",
 ]
 
 [[package]]
@@ -2427,6 +2430,7 @@ version = "0.1.0"
 dependencies = [
  "model",
  "recording_files",
+ "scratch",
  "zstd-sys",
 ]
 
@@ -2998,6 +3002,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sweep"
 version = "0.1.0"
+dependencies = [
+ "scratch",
+]
 
 [[package]]
 name = "syn"
@@ -3349,6 +3356,7 @@ dependencies = [
  "model",
  "persistence",
  "polars",
+ "scratch",
  "serde_json",
  "viewer",
 ]

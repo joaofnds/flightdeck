@@ -52,7 +52,7 @@ fn keeps_usable_stream_summaries_on_the_affected_stream() {
     // Goal: delivery on stderr cannot hide a required stdout discontinuity record.
     // Method: offer stderr first, then stdout, then disable stdout and observe fallback.
     let reporter = Reporter::new();
-    let root = std::env::temp_dir().join(format!("fd-report-summary-{}", std::process::id()));
+    let root = scratch::directory().join(format!("fd-report-summary-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let mut streams = [
         Some(File::create(root.join("stdout")).unwrap()),

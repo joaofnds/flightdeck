@@ -514,7 +514,7 @@ impl Fixture {
 
     fn with_frame(mut frame: DataFrame) -> Self {
         let next = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-arrow-metadata-{}-{next}",
             std::process::id()
         ));

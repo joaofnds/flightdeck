@@ -35,7 +35,7 @@ const _: () = {
 /// the default recording where `own_default_recording` says so.
 pub(crate) fn session(own_default_recording: bool) -> (CollectorSession, PathBuf, u32) {
     let token = identity_text(random_identity().unwrap());
-    let root = std::env::temp_dir().join(format!("flightdeck-quit-helper-{token}"));
+    let root = scratch::directory().join(format!("flightdeck-quit-helper-{token}"));
     std::fs::create_dir(&root).unwrap();
     let ready = root.join("ready");
     let child = Command::new(std::env::current_exe().unwrap())
@@ -90,7 +90,7 @@ pub(crate) struct Controlled {
 impl Controlled {
     pub fn new() -> Self {
         let token = identity_text(random_identity().unwrap());
-        let root = std::env::temp_dir().join(format!("flightdeck-controlled-{token}"));
+        let root = scratch::directory().join(format!("flightdeck-controlled-{token}"));
         collector::recording::private::create_private_dir(&root).unwrap();
         drop(Control::create(&root).unwrap());
         Self { root }

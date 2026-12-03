@@ -25,7 +25,7 @@ struct Volume {
 impl Volume {
     fn new(name: &str) -> Self {
         let directory =
-            std::env::temp_dir().join(format!("fd-volume-{}-{name}", std::process::id()));
+            scratch::directory().join(format!("fd-volume-{}-{name}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let image = directory.join("volume.dmg");
         let mount = directory.join("mount");

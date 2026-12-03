@@ -56,7 +56,7 @@ impl RecordingHarness {
     pub fn start() -> Self {
         let ordinal = NEXT.fetch_add(1, Ordering::Relaxed);
         let root =
-            std::env::temp_dir().join(format!("fd-recovery-{}-{ordinal}", std::process::id()));
+            scratch::directory().join(format!("fd-recovery-{}-{ordinal}", std::process::id()));
         assert!(!root.exists(), "{} already exists", root.display());
         drop(persistence::Store::open(&root).unwrap());
         // The harness's clocks count from this Mac's boot, which can lie past a shorter period.

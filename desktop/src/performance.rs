@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(options.source.files, Some(real.join("files")));
     }
 
-    /// A new directory under the temporary directory, removed when dropped.
+    /// A new directory in the test process's directory, removed when dropped.
     #[cfg(debug_assertions)]
     struct Scratch {
         path: std::path::PathBuf,
@@ -850,7 +850,7 @@ mod tests {
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap();
-            let path = std::env::temp_dir().join(format!(
+            let path = scratch::directory().join(format!(
                 "flightdeck-options-{label}-{}-{}",
                 std::process::id(),
                 since.as_nanos()

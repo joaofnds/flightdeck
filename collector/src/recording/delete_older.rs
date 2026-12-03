@@ -111,7 +111,7 @@ mod tests {
     impl Fixture {
         fn empty() -> Self {
             let token = identity_text(random_identity().unwrap());
-            let parent = std::env::temp_dir().join(format!("flightdeck-delete-older-{token}"));
+            let parent = scratch::directory().join(format!("flightdeck-delete-older-{token}"));
             private::create_private_dir(&parent).unwrap();
             let root = parent.join("flightdeck.recording");
             Self { parent, root }

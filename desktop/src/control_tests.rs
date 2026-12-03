@@ -97,7 +97,7 @@ impl ControlHarness {
     /// Opens a window on Overview that takes its commands from the driver, as a window
     /// launched with a control socket takes them from the socket.
     fn setup(cx: &mut TestAppContext) -> Self {
-        let root = std::env::temp_dir().join(format!("flightdeck-control-{}", std::process::id()));
+        let root = scratch::directory().join(format!("flightdeck-control-{}", std::process::id()));
         let worker = Worker::start(root).unwrap();
         let (commands, receiver) = mpsc::channel();
         let window = cx.update(|cx| {

@@ -75,7 +75,7 @@ fn a_file_longer_than_one_piece_gives_the_crc_of_its_bytes() {
     let bytes: Vec<u8> = (0..PIECE_BYTES * 5 / 2)
         .map(|index| u8::try_from(index % 251).unwrap())
         .collect();
-    let path = std::env::temp_dir().join(format!("file-crc-pieces-{}", std::process::id()));
+    let path = scratch::directory().join(format!("file-crc-pieces-{}", std::process::id()));
     std::fs::write(&path, &bytes).unwrap();
     let budget = std::sync::Arc::new(crate::resources::ByteBudget::new(1 << 20));
 

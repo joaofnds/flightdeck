@@ -676,7 +676,7 @@ mod tests {
 
     impl Directory {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let path = scratch::directory().join(format!(
                 "fd-control-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

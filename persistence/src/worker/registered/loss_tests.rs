@@ -39,7 +39,7 @@ struct LostRun {
 impl LostRun {
     fn new() -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("fd-lost-{}-{serial}", std::process::id()));
+        let root = scratch::directory().join(format!("fd-lost-{}-{serial}", std::process::id()));
         let store = Store::open(&root).unwrap();
         let run = collector::recording::new_run_identity(store.recording()).unwrap();
         drop(store);

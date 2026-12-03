@@ -304,7 +304,7 @@ struct Ring {
 impl Ring {
     fn new(identity: bool) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-ring-tick-{}-{serial}",
             std::process::id(),
         ));

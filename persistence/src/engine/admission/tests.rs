@@ -37,7 +37,7 @@ static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 impl Directory {
     fn new() -> Self {
         let next = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-parquet-admission-{}-{next}",
             std::process::id()
         ));

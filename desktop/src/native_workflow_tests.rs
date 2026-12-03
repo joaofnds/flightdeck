@@ -497,7 +497,7 @@ fn candidate_reading(dashboard: &LiveDashboard) -> Box<Snapshot> {
 }
 
 fn missing_recording() -> PathBuf {
-    std::env::temp_dir().join(format!("flightdeck-missing-native-{}", std::process::id()))
+    scratch::directory().join(format!("flightdeck-missing-native-{}", std::process::id()))
 }
 
 fn dashboard(route: &str) -> LiveDashboard {

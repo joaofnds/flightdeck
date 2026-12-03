@@ -245,7 +245,7 @@ mod tests {
         /// A control file whose controller publication stands between its two sequence stores.
         fn new() -> Self {
             let token = identity_text(random_identity().unwrap());
-            let root = std::env::temp_dir().join(format!("flightdeck-refused-control-{token}"));
+            let root = scratch::directory().join(format!("flightdeck-refused-control-{token}"));
             create_private_dir(&root).unwrap();
             drop(Control::create(&root).unwrap());
             let file = std::fs::OpenOptions::new()

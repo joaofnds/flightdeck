@@ -538,7 +538,7 @@ struct DirectoryFixture(std::path::PathBuf);
 
 impl DirectoryFixture {
     fn new(case: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-p02-increment1a-{case}-{}",
             std::process::id()
         ));

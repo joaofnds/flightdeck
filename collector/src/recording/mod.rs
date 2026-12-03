@@ -602,7 +602,7 @@ mod tests {
         // Goal: every shared disk identity reader uses the same fixed boundary.
         // Method: count reads of the valid 33-byte form and an extra line ending.
         let root =
-            std::env::temp_dir().join(format!("flightdeck-identity-fixed-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-identity-fixed-{}", std::process::id()));
         create_private_dir(&root).unwrap();
         private::atomic_write(&root, "identity", b"00000000000000010000000000000002\n").unwrap();
 
@@ -642,7 +642,7 @@ mod tests {
         // writer already named keeps that name. Method: name one fresh root, then ask to name a
         // root that a writer set up at random, and read both identities back.
         let base =
-            std::env::temp_dir().join(format!("flightdeck-identity-named-{}", std::process::id()));
+            scratch::directory().join(format!("flightdeck-identity-named-{}", std::process::id()));
         let fresh = base.join("fresh");
         let named = base.join("named");
         create_private_dir(&base).unwrap();

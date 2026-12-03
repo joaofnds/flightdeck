@@ -258,7 +258,7 @@ impl Collector {
     /// Creates a recording and publishes `seconds` of the steady reading, the newest at this
     /// second.
     fn start(seconds: u64) -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = scratch::directory().join(format!(
             "flightdeck-burst-{}",
             recording::identity_text(recording::random_identity().unwrap())
         ));

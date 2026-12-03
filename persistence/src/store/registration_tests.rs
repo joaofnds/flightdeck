@@ -49,7 +49,7 @@ impl Fixture {
     }
     fn new_source(long: bool, captured: bool, origin: u64, initial_publication: bool) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!("fd-attempt-{}-{serial}", std::process::id()));
+        let base = scratch::directory().join(format!("fd-attempt-{}-{serial}", std::process::id()));
         private::create_private_dir(&base).unwrap();
         let root = fixture_root(&base, long);
         let directory = PrivateDirectory::open(&root).unwrap();

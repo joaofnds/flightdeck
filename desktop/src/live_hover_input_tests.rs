@@ -400,7 +400,7 @@ struct HoverHarness {
 
 impl HoverHarness {
     fn setup(cx: &mut TestAppContext, route: Route, mode: Mode) -> Self {
-        let worker = Worker::start(std::env::temp_dir().join(format!(
+        let worker = Worker::start(scratch::directory().join(format!(
             "flightdeck-page-hover-contract-{}",
             std::process::id()
         )))

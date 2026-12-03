@@ -703,7 +703,7 @@ mod tests {
 
     impl TestRecording {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
+            let root = scratch::directory().join(format!(
                 "flightdeck-main-recording-{}-{name}",
                 std::process::id()
             ));
@@ -726,7 +726,7 @@ mod tests {
     impl TestRing {
         fn new(test: &str) -> Self {
             let name = format!("fdm{}{test}", std::process::id());
-            let directory = std::env::temp_dir().join(format!("{name}.ring"));
+            let directory = scratch::directory().join(format!("{name}.ring"));
             assert!(!directory.exists());
             Self {
                 place: Place::in_directory(&directory, &name).unwrap(),

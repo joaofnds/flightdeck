@@ -35,7 +35,7 @@ mod tests {
     impl Directory {
         fn new() -> Self {
             let unique = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
-            let directory = std::env::temp_dir()
+            let directory = scratch::directory()
                 .join(format!("task19-encoder-{}-{unique}", std::process::id()));
             std::fs::DirBuilder::new()
                 .mode(0o700)

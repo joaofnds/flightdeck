@@ -1104,7 +1104,7 @@ mod tests {
         // Goal: long home paths do not allocate a temporary CString during ring reopen.
         // Method: open a lock under seven long path components with allocator counting.
         let mut place = TestPlace::new("longlock");
-        let root = std::env::temp_dir().join(format!("ring-long-lock-{}", std::process::id()));
+        let root = scratch::directory().join(format!("ring-long-lock-{}", std::process::id()));
         let mut directory = root.clone();
         for _ in 0..7 {
             directory.push("x".repeat(100));
@@ -1183,7 +1183,7 @@ mod tests {
             assert!(!shared, "two tests share place {test}");
 
             let pid = std::process::id();
-            let lock_path = std::env::temp_dir().join(format!("flightdeck-ring-{pid}-{test}.lock"));
+            let lock_path = scratch::directory().join(format!("flightdeck-ring-{pid}-{test}.lock"));
             Self {
                 place: Place {
                     lock_path,
@@ -2479,12 +2479,12 @@ mod tests {
         // Method: ask for the place of names with a slash, a parent step, a dot and nothing.
         let names = ["../x", "a/b", ".x", ""];
 
-        let directory = std::env::temp_dir();
+        let directory = scratch::directory();
 
         for name in names {
-            assert!(Place::in_directory(&directory, name).is_err(), "{name:?}");
+            assert!(Place::in_directory(directory, name).is_err(), "{name:?}");
         }
-        assert!(Place::in_directory(&directory, "flight-deck_2").is_ok());
+        assert!(Place::in_directory(directory, "flight-deck_2").is_ok());
     }
 
     #[test]
@@ -2493,7 +2493,7 @@ mod tests {
         // on a ring of its own, a test's or a scratch recording's, leaves nothing there.
         // Method: ask for the place of another ring without a directory, of that ring in a
         // directory of this test's own, and of the user's own ring without a directory.
-        let directory = std::env::temp_dir().join(format!("fdnamed{}", std::process::id()));
+        let directory = scratch::directory().join(format!("fdnamed{}", std::process::id()));
 
         let refused = Place::named("fdnamed", None);
         let placed = Place::named("fdnamed", Some(&directory)).unwrap();

@@ -22,7 +22,7 @@ struct RetentionRoot {
 
 impl RetentionRoot {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "flightdeck-settings-retention-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

@@ -1082,7 +1082,7 @@ mod tests {
 
         fn new(name: &str, seconds: u64) -> Self {
             let root =
-                std::env::temp_dir().join(format!("fd-recorder-{}-{name}", std::process::id()));
+                scratch::directory().join(format!("fd-recorder-{}-{name}", std::process::id()));
             assert!(!root.exists());
             fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
             let ring = format!("fd-recorder-{}-{name}", std::process::id());

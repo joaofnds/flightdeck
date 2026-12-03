@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use super::{Directory, Listed, Listing, entry_decode};
 use crate::names::{Name, date_name};
 
-/// A new directory under the temporary directory, removed when dropped.
+/// A new directory in the test process's directory, removed when dropped.
 pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new(label: &str) -> Self {
         let mut random = [0_u8; 8];
         getentropy_fill(&mut random);
-        let path = std::env::temp_dir().join(format!(
+        let path = scratch::directory().join(format!(
             "recording-files-{label}-{}-{}",
             std::process::id(),
             u64::from_le_bytes(random)
