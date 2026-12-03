@@ -48,9 +48,20 @@ const F_GETLK: c_int = 7;
 const F_UNLCK: i16 = 2;
 const F_WRLCK: i16 = 3;
 const SEEK_SET: i16 = 0;
-const SHORT_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+// A short lock's holder spends its hold on full syncs, so a busy disk lengthens it: the recorder
+// that creates a recording makes 100 under the registration lock, which took 0.2 to 0.4 s at
+// rest on this Mac, while a full sync behind sustained writes took 75 ms on average and up to
+// 260 ms, 26 s for 100. The wait outlasts that, so only a holder that stopped making progress,
+// such as a stopped process, fails it.
+const SHORT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const SHORT_LOCK_RETRY: Duration = Duration::from_millis(20);
-const SHORT_LOCK_ATTEMPTS_MAX: usize = 101;
+const SHORT_LOCK_ATTEMPTS_MAX: u32 = 1_501;
+const _: () = assert!(
+    SHORT_LOCK_RETRY
+        .saturating_mul(SHORT_LOCK_ATTEMPTS_MAX - 1)
+        .as_millis()
+        == SHORT_LOCK_TIMEOUT.as_millis()
+);
 
 pub fn join_path<'buffer>(
     root: &Path,
@@ -561,6 +572,31 @@ mod tests {
         release.join().unwrap();
         fs::remove_dir_all(root).unwrap();
         assert_eq!(0, calls);
+    }
+
+    #[test]
+    fn a_short_lock_waits_out_a_registration_a_busy_disk_lengthens() {
+        // Goal: a waiter gets the registration lock after a holder whose full syncs a busy disk
+        // slowed, rather than failing a transaction that would have succeeded.
+        // Method: hold the lock for 2.5 s, as the 100 full syncs that create a recording take at
+        // 25 ms each, a third of the mean measured behind sustained writes, then wait for it.
+        let root = scratch::directory().join(format!(
+            "flightdeck-short-lock-busy-disk-{}",
+            std::process::id()
+        ));
+        create_private_dir(&root).unwrap();
+        let path = root.join("registration.lock");
+        let lock = FileLock::try_lock(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2_500));
+            drop(lock);
+        });
+
+        let waited = FileLock::wait_short(&path);
+
+        release.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(waited.is_ok(), "{:?}", waited.err());
     }
 
     #[test]

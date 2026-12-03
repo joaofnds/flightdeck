@@ -231,15 +231,17 @@ mod tests {
     #[test]
     fn failed_registration_keeps_recording_ownership_until_its_writer_drops() {
         // Goal: a registration refusal cannot release ownership while sampling continues.
-        // Method: refuse the short lock, release it, and try two more collector starts.
+        // Method: refuse a registration with a run list it cannot read, repair the list, and try
+        // two more collector starts.
         let ring = RetainedRing::new();
-        let short = private::FileLock::try_lock(&ring.root.join("registration.lock")).unwrap();
+        recording_identity(&ring.root).unwrap();
+        private::atomic_write(&ring.root, "runs", b"unreadable").unwrap();
         let first =
             Registration::start(&ring.root, &place(&ring.root, "refused"), shape(), 0).unwrap();
         let (first, status) = first.into_parts();
         let first = OwnedWriter(first);
-        assert_eq!(ErrorKind::WouldBlock, status.unwrap_err().kind());
-        drop(short);
+        assert_eq!(ErrorKind::InvalidData, status.unwrap_err().kind());
+        Registry::default().write(&ring.root).unwrap();
 
         let second =
             Registration::start(&ring.root, &place(&ring.root, "blocked"), shape(), 0).unwrap();

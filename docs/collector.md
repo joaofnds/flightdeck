@@ -359,7 +359,13 @@ minute's first tick takes them from the last tick of the minute before, and a ru
 derive in order. A minute derived without the one before it has no App rates at its first tick.
 
 The recording continues across restarts. Each collector run makes a new ring and registers it
-with the recording, and the registry keeps the active ring and one earlier one. The persister
+with the recording, and the registry keeps the active ring and one earlier one. Creating the
+recording, changing its registry and asking it to stop each hold its registration lock, and a
+process waits up to 30 seconds for it. Creating the recording makes 100 full syncs under the
+lock, which take 0.2 to 0.4 seconds at rest on this Mac. Behind sustained writes a full sync
+there took 75 ms on average and up to 260 ms, so the 100 could take 26 seconds. A busy disk
+delays such a change rather than failing it, and only a holder that stopped making progress,
+such as a stopped process, makes the wait fail. The persister
 seals what an earlier ring still holds before it moves on to the new one, so a collector that
 crashed loses only what its ring had already overwritten. A kernel panic or a power loss may
 lose the minute not yet sealed, which is an accepted cost. The README covers what happens when
