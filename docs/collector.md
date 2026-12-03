@@ -362,7 +362,8 @@ The recording continues across restarts. Each collector run makes a new ring and
 with the recording, and the registry keeps the active ring and one earlier one. Creating the
 recording, renewing its control file and changing its registry each hold its registration lock,
 and a process waits up to 30 seconds for it. A stop request takes no lock, so the app's quit
-never waits on another process's disk work. Creating the recording makes 100 full syncs under the
+never waits on another process's disk work, and the launch's deletion of an older recording
+leaves one whose registration lock is held, so the launch never waits on it either. Creating the recording makes 100 full syncs under the
 lock, which take 0.2 to 0.4 seconds at rest on this Mac. Behind sustained writes a full sync
 there took 75 ms on average and up to 260 ms, so the 100 could take 26 seconds. A busy disk
 delays such a change rather than failing it, and only a holder that stopped making progress,

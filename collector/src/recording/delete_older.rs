@@ -8,10 +8,12 @@ use crate::ring::unlink_generation;
 
 /// Deletes a recording an older version wrote, which no writer of this version may append to, so
 /// that the next recorder starts a new one at `root`, and returns whether it did. A recording a
-/// process still uses stays, since that process goes on using its path. The recording takes a name
-/// beside `root` in one step before any file goes, so an interruption leaves the whole recording
-/// or a directory whose deletion the next call finishes, and never a part of one at `root`, which
-/// a recorder would refuse as corrupt.
+/// process still uses stays, since that process goes on using its path, and so does one a process
+/// is registering in or another launch is deleting, which this call does not wait for, since the
+/// app's launch makes it before any window opens. The recording takes a name beside `root` in one
+/// step before any file goes, so an interruption leaves the whole recording or a directory whose
+/// deletion the next call finishes, and never a part of one at `root`, which a recorder would
+/// refuse as corrupt.
 pub fn delete_older(root: &Path) -> io::Result<bool> {
     let deletion = root.with_extension("deleting");
     delete_older_finish(&deletion)?;
@@ -20,8 +22,12 @@ pub fn delete_older(root: &Path) -> io::Result<bool> {
     }
 
     {
-        let _registration = private::FileLock::wait_short(&root.join("registration.lock"))?;
-        // Another launch may have deleted it and started a new recording here during the wait.
+        let _registration = match private::FileLock::try_lock(&root.join("registration.lock")) {
+            Ok(registration) => registration,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        // Another launch may have deleted it and started a new recording here since the check.
         if lifetime_lock_held(root)? || !is_older(root)? {
             return Ok(false);
         }
@@ -414,18 +420,14 @@ mod tests {
     #[test]
     fn keeps_an_older_recording_a_process_is_registering_in() {
         // Goal: a process inside a registration change never has its recording deleted under it.
-        // Method: hold the registration lock while asking for the root to be deleted, and expect
-        // the wait for it to end in a refusal.
+        // Method: hold the registration lock while asking for the root to be deleted.
         let fixture = Fixture::with_identity(OLDER_IDENTITY);
         let _registration =
             private::FileLock::try_lock(&fixture.root.join("registration.lock")).unwrap();
 
-        let refusal = delete_older(&fixture.root);
+        let deleted = delete_older(&fixture.root).unwrap();
 
-        assert_eq!(
-            refusal.map_err(|error| error.kind()),
-            Err(io::ErrorKind::WouldBlock)
-        );
+        assert!(!deleted);
         assert!(fixture.root.join("identity").exists());
     }
 
