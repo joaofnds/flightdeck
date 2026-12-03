@@ -8,10 +8,10 @@ const SOURCES: &str = "  ms of CPU a second: processes 5.76, coalitions 1.85, ev
     4.75, smc 0.09, machine 0.03, interfaces 0.11, ring 0.13, battery 0.00, disks 0.26, \
     unattributed 0.01";
 const COVERAGE: &str = "  last tick read 755 processes (360 refused, 2 gone), 716 coalitions, \
-    18 CPUs, 39 interfaces; over these ticks 8 forks, 18 rescans (8 leading, 0 trailing, 10 \
-    listing), 8 starts (0 watches refused), 4 execs, exits seen 10 (4 read, 4 refused, 2 \
-    gone), found already exited 0 (0 read, 0 refused, 0 gone); 1 starts, 2 execs and 3 \
-    exits dropped from a full event list";
+    18 CPUs, 39 interfaces; over these ticks 8 forks, 8 walks (8 leading, 0 trailing), 10 \
+    rescans (2 after a short walk, 8 listing), 8 starts (0 watches refused), 4 execs, exits \
+    seen 10 (4 read, 4 refused, 2 gone), found already exited 0 (0 read, 0 refused, 0 gone); \
+    1 starts, 2 execs and 3 exits dropped from a full event list";
 
 fn read(reports: &mut SelfReports, lines: &[&str], second: u64) {
     for line in lines {
