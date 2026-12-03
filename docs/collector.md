@@ -140,12 +140,15 @@ Most processes that start and exit on a Mac live for milliseconds. In one measur
 The collector places a kqueue watch (`EVFILT_PROC` with `NOTE_FORK`, `NOTE_EXEC` and
 `NOTE_EXIT`) on every process. macOS allows that without root, on other users' processes
 too. The kernel no longer names the child of a fork (`NOTE_TRACK` is unsupported), so a fork
-only says that some parent forked. The collector answers it by listing the pids again,
-comparing the list with the one it knows, and watching each new pid. An exec or an exit
-starts no rescan. The README describes `--rescan-ms`, which limits how often a burst of forks
-rescans.
+only says that some parent forked. The collector answers it by walking the pids past the
+newest it knows, asking each whether a process holds it, and watching each new one; where the
+walk accounts for fewer pids than the forks since it last looked, it lists every pid, compares
+the list with the one it knows and watches each new pid
+([recording-research.md](recording-research.md#how-the-collector-finds-new-processes)). An exec
+or an exit starts no look. The README describes `--rescan-ms`, which limits how often a burst of
+forks looks.
 
-Each rescan reuses the PID buffer allocated at startup. The native call fills its spare
+Each listing reuses the PID buffer allocated at startup. The native call fills its spare
 capacity, and the collector exposes only the returned, count-checked and PID-validated
 prefix. It does not clear the unused suffix before another scan. This removes redundant
 memory writes without changing the default rescan cadence or the set of listed processes.
@@ -647,7 +650,7 @@ machine's memory, swap, memory pressure and the most processes it must make room
 it wants to hear about. `kevent` adds them, sleeps until one fires, and returns what fired. The
 collector adds a watch on each pid for fork, exec and exit (`EVFILT_PROC`) and a timer for the
 next tick's deadline (`EVFILT_TIMER`), and with `--rescan-ms` a second timer for the delayed
-rescan, so one call waits on all of them. Following processes between ticks says how a fork is
+look, so one call waits on all of them. Following processes between ticks says how a fork is
 answered.
 
 **Reaping.** A process that exits stays in the process table, as a zombie, until its parent

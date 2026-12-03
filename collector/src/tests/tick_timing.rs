@@ -318,7 +318,7 @@ impl Fixture {
         let run = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut output,

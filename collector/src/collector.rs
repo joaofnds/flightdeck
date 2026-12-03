@@ -61,7 +61,7 @@ pub struct Capacities {
 }
 
 impl Collector {
-    pub fn new(timebase: Timebase, rescan_interval: Duration) -> io::Result<Self> {
+    pub fn new(timebase: Timebase, look_interval: Duration) -> io::Result<Self> {
         let limits = Limits {
             process_limit: processes::process_limit()?,
             events_per_tick_max: EVENTS_PER_TICK_MAX,
@@ -75,7 +75,7 @@ impl Collector {
         let mut collector = Self {
             timebase,
             listing: processes::pid_list(limits.process_limit),
-            tracker: Tracker::new(timebase, rescan_interval, limits)?,
+            tracker: Tracker::new(timebase, look_interval, limits)?,
             machine: Machine::new(cpu_limit)?,
             interfaces: Interfaces::default(),
             ioreport: new_source("IOReport", IOReport::open(timebase, cpu_limit)),

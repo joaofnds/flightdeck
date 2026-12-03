@@ -34,7 +34,7 @@ const QOS_CLASS_DEFAULT: u32 = 0x15;
 const TICK_PERIOD_NS: u64 = 1_000_000_000;
 const TICKS_PER_WINDOW: u64 = 10;
 const TICKS_PER_MINUTE: u64 = 60;
-const DEFAULT_RESCAN_INTERVAL: Duration = Duration::ZERO;
+const DEFAULT_LOOK_INTERVAL: Duration = Duration::ZERO;
 /// The ticks the ring holds, two minutes of them, so a reader that stops for less loses none.
 const RING_SLOTS: u64 = 120;
 /// The most events 121 ticks in a row held across the user's recording, measured on 2026-10-30
@@ -135,7 +135,7 @@ fn exit_status(error: &io::Error) -> i32 {
 #[derive(Debug, PartialEq)]
 struct Options {
     seconds: Option<NonZeroU64>,
-    rescan_interval: Duration,
+    look_interval: Duration,
     ring_name: String,
     /// The directory of the ring's lock file, which a ring other than the user's own names.
     ring_directory: Option<PathBuf>,
@@ -152,7 +152,7 @@ fn options_from(arguments: &[String]) -> Result<Options, String> {
     };
     let mut options = Options {
         seconds: None,
-        rescan_interval: DEFAULT_RESCAN_INTERVAL,
+        look_interval: DEFAULT_LOOK_INTERVAL,
         ring_name: DEFAULT_RING.to_owned(),
         ring_directory: None,
         recording: None,
@@ -166,7 +166,7 @@ fn options_from(arguments: &[String]) -> Result<Options, String> {
                 options.seconds = Some(seconds.parse().map_err(|_| usage())?);
             }
             [flag, milliseconds] if flag == "--rescan-ms" => {
-                options.rescan_interval =
+                options.look_interval =
                     Duration::from_millis(milliseconds.parse().map_err(|_| usage())?);
             }
             [flag, ring] if flag == "--ring" => options.ring_name.clone_from(ring),
@@ -207,7 +207,7 @@ fn run(options: &Options) -> io::Result<()> {
     let started = Run::start(
         timebase,
         TICK_PERIOD_NS,
-        options.rescan_interval,
+        options.look_interval,
         &place,
         &recording,
         &mut *out,
@@ -488,7 +488,7 @@ impl Run {
     fn start(
         timebase: Timebase,
         tick_period_ns: u64,
-        rescan_interval: Duration,
+        look_interval: Duration,
         place: &Place,
         recording: &Path,
         out: &mut impl Write,
@@ -496,7 +496,7 @@ impl Run {
         assert!(tick_period_ns > 0);
 
         let mut meter = Meter::default();
-        let mut collector = Collector::new(timebase, rescan_interval)?;
+        let mut collector = Collector::new(timebase, look_interval)?;
         // A second collector stops here, before its first tick, so the first runs on.
         let mut ring = start_recording_ring(
             place,
@@ -846,7 +846,7 @@ mod tests {
         let mut run = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut sink,
@@ -894,7 +894,7 @@ mod tests {
         let control = Control::create(&recording.root).unwrap();
         let options = Options {
             seconds: NonZeroU64::new(TICKS_PER_MINUTE),
-            rescan_interval: DEFAULT_RESCAN_INTERVAL,
+            look_interval: DEFAULT_LOOK_INTERVAL,
             ring_name: "managedalloc".into(),
             ring_directory: Some(recording.ring.directory.clone()),
             recording: Some(recording.root.clone()),
@@ -905,7 +905,7 @@ mod tests {
         let mut run = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut *out,
@@ -1166,7 +1166,7 @@ mod tests {
         let refused = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut output,
@@ -1187,7 +1187,7 @@ mod tests {
         let mut run = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut output,
@@ -1224,7 +1224,7 @@ mod tests {
         let mut run = Run::start(
             timebase,
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &recording.ring.place,
             &recording.root,
             &mut sink,
@@ -1402,25 +1402,25 @@ mod tests {
     }
 
     #[test]
-    fn takes_no_rescan_interval_without_arguments() {
+    fn takes_no_look_interval_without_arguments() {
         // Goal: a run given no arguments looks for new processes after every wake that carries a
         // fork.
         // Method: parse an empty argument list.
         assert_eq!(
             Duration::ZERO,
-            options_from(&arguments(&[])).unwrap().rescan_interval
+            options_from(&arguments(&[])).unwrap().look_interval
         );
     }
 
     #[test]
-    fn rescans_at_the_interval_given_in_milliseconds() {
-        // Goal: --rescan-ms sets the rescan interval in milliseconds.
+    fn looks_at_most_once_an_interval_given_in_milliseconds() {
+        // Goal: --rescan-ms sets the look interval in milliseconds.
         // Method: parse --rescan-ms 20.
         assert_eq!(
             Duration::from_millis(20),
             options_from(&arguments(&["--rescan-ms", "20"]))
                 .unwrap()
-                .rescan_interval
+                .look_interval
         );
     }
 
@@ -1431,7 +1431,7 @@ mod tests {
         assert_eq!(
             Ok(Options {
                 seconds: NonZeroU64::new(5),
-                rescan_interval: Duration::from_millis(20),
+                look_interval: Duration::from_millis(20),
                 ring_name: DEFAULT_RING.to_owned(),
                 ring_directory: None,
                 recording: None,

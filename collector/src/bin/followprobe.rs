@@ -46,10 +46,10 @@ fn main() -> ExitCode {
 }
 
 /// A probe of `generators` forkrate processes forking `per_second` children a second between
-/// them for `seconds`, each child sleeping `child_ms`, followed with `rescan_interval`.
+/// them for `seconds`, each child sleeping `child_ms`, followed with `look_interval`.
 #[derive(Debug, PartialEq)]
 struct Probe {
-    rescan_interval: Duration,
+    look_interval: Duration,
     per_second: u64,
     seconds: u32,
     child_ms: u32,
@@ -57,11 +57,11 @@ struct Probe {
 }
 
 fn probe_from(arguments: &[String]) -> Result<Probe, String> {
-    let usage = || "usage: followprobe RESCAN_MS PER_SECOND SECONDS CHILD_MS GENERATORS".to_owned();
-    let [rescan_ms, per_second, seconds, child_ms, generators] = arguments else {
+    let usage = || "usage: followprobe LOOK_MS PER_SECOND SECONDS CHILD_MS GENERATORS".to_owned();
+    let [look_ms, per_second, seconds, child_ms, generators] = arguments else {
         return Err(usage());
     };
-    let rescan_ms: u64 = rescan_ms.parse().map_err(|_| usage())?;
+    let look_ms: u64 = look_ms.parse().map_err(|_| usage())?;
     let per_second: u64 = per_second.parse().map_err(|_| usage())?;
     let seconds: u32 = seconds.parse().map_err(|_| usage())?;
     let child_ms: u32 = child_ms.parse().map_err(|_| usage())?;
@@ -83,7 +83,7 @@ fn probe_from(arguments: &[String]) -> Result<Probe, String> {
     }
 
     Ok(Probe {
-        rescan_interval: Duration::from_millis(rescan_ms),
+        look_interval: Duration::from_millis(look_ms),
         per_second,
         seconds,
         child_ms,
@@ -102,7 +102,7 @@ fn run(probe: &Probe) -> io::Result<()> {
         process_limit,
         events_per_tick_max: EVENTS_PER_TICK_MAX,
     };
-    let mut tracker = Tracker::new(timebase, probe.rescan_interval, limits)?;
+    let mut tracker = Tracker::new(timebase, probe.look_interval, limits)?;
     let mut meter = Meter::default();
     let start = Snapshot::take(&meter, timebase)?;
 
@@ -148,9 +148,9 @@ fn run_report(probe: &Probe, followed: &Followed, cost: &Cost, counts: &Counts) 
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "rescan interval {} ms: children {}, found {}, missed {}, \
+        "look interval {} ms: children {}, found {}, missed {}, \
          final usage read for {} ({:.1}% of children)",
-        probe.rescan_interval.as_millis(),
+        probe.look_interval.as_millis(),
         children.forked,
         children.found,
         children.forked - children.found,
@@ -467,7 +467,7 @@ mod tests {
         // 3 generators.
         assert_eq!(
             Ok(Probe {
-                rescan_interval: Duration::from_millis(20),
+                look_interval: Duration::from_millis(20),
                 per_second: 300,
                 seconds: 15,
                 child_ms: 6,

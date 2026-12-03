@@ -132,7 +132,7 @@ fn collect(root: &Path, bound: bool) {
     let mut peer = UnixStream::connect(root.join("control")).unwrap();
     let options = super::Options {
         seconds: std::num::NonZeroU64::new(u64::from(RUN_SECONDS)),
-        rescan_interval: super::DEFAULT_RESCAN_INTERVAL,
+        look_interval: super::DEFAULT_LOOK_INTERVAL,
         ring_name: std::env::var(RING).unwrap(),
         ring_directory: Some(root.join("ring")),
         recording: Some(root.join("recording")),

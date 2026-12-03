@@ -48,7 +48,7 @@ fn main() -> ExitCode {
 
 #[derive(Debug, PartialEq)]
 struct Options {
-    rescan_ms: u64,
+    look_ms: u64,
     per_second: u64,
     collector: CollectorCommand,
 }
@@ -72,14 +72,14 @@ fn options_from(words: &[String]) -> Result<Options, String> {
         return Err(USAGE.to_owned());
     }
 
-    let mut rescan_ms = None;
+    let mut look_ms = None;
     let mut per_second = None;
     for pair in words[..separator].chunks(2) {
         let [flag, number] = pair else {
             return Err(USAGE.to_owned());
         };
         let target = match flag.as_str() {
-            "--rescan-ms" => &mut rescan_ms,
+            "--rescan-ms" => &mut look_ms,
             "--per-second" => &mut per_second,
             _ => return Err(USAGE.to_owned()),
         };
@@ -92,7 +92,7 @@ fn options_from(words: &[String]) -> Result<Options, String> {
         }
     }
 
-    let Some(rescan_ms) = rescan_ms else {
+    let Some(look_ms) = look_ms else {
         return Err(USAGE.to_owned());
     };
     let Some(per_second) = per_second else {
@@ -100,7 +100,7 @@ fn options_from(words: &[String]) -> Result<Options, String> {
     };
 
     Ok(Options {
-        rescan_ms,
+        look_ms,
         per_second,
         collector: CollectorCommand {
             program: program.clone(),
@@ -184,11 +184,11 @@ fn run_minute_collector_arguments(collector: &CollectorCommand) -> Vec<String> {
     arguments
 }
 
-/// Lists followprobe's arguments in the order it reads them, `RESCAN_MS PER_SECOND SECONDS
+/// Lists followprobe's arguments in the order it reads them, `LOOK_MS PER_SECOND SECONDS
 /// CHILD_MS GENERATORS`.
 fn run_burst_arguments(options: &Options) -> [String; 5] {
     [
-        options.rescan_ms,
+        options.look_ms,
         options.per_second,
         BURST_SECONDS,
         BURST_CHILD_MS,
@@ -420,7 +420,7 @@ mod tests {
 
     fn options(collector: CollectorCommand) -> Options {
         Options {
-            rescan_ms: 5,
+            look_ms: 5,
             per_second: 1000,
             collector,
         }
@@ -470,10 +470,10 @@ mod tests {
     fn refuses_a_missing_flag() {
         // Goal: the probe's rate has no default, as the script it replaces had none.
         // Method: each flag left out in turn.
-        let without_rescan = arguments(&["--per-second", "1000", "--", "./collector"]);
+        let without_look = arguments(&["--per-second", "1000", "--", "./collector"]);
         let without_rate = arguments(&["--rescan-ms", "5", "--", "./collector"]);
 
-        assert_eq!(options_from(&without_rescan), Err(USAGE.to_owned()));
+        assert_eq!(options_from(&without_look), Err(USAGE.to_owned()));
         assert_eq!(options_from(&without_rate), Err(USAGE.to_owned()));
     }
 
@@ -548,7 +548,7 @@ mod tests {
 
     #[test]
     fn gives_followprobe_its_arguments_in_the_order_it_reads_them() {
-        // Goal: followprobe reads RESCAN_MS PER_SECOND SECONDS CHILD_MS GENERATORS by
+        // Goal: followprobe reads LOOK_MS PER_SECOND SECONDS CHILD_MS GENERATORS by
         // position, so the burst's settings land in those places.
         // Method: the options from the flags, and the burst's constants.
         let options = options(CollectorCommand {

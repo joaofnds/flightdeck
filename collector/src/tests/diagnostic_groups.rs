@@ -91,7 +91,7 @@ fn minute_child(root: &Path, overdue: bool) -> ! {
     let name = lock.file_stem().unwrap().to_str().unwrap();
     let options = Options {
         seconds: NonZeroU64::new(TICKS_PER_MINUTE),
-        rescan_interval: DEFAULT_RESCAN_INTERVAL,
+        look_interval: DEFAULT_LOOK_INTERVAL,
         ring_name: name.to_owned(),
         ring_directory: Some(lock.parent().unwrap().to_owned()),
         recording: Some(root.join("recording")),
@@ -105,7 +105,7 @@ fn minute_child(root: &Path, overdue: bool) -> ! {
         let mut run = Run::start(
             Timebase::read().unwrap(),
             TEST_TICK_PERIOD_NS,
-            DEFAULT_RESCAN_INTERVAL,
+            DEFAULT_LOOK_INTERVAL,
             &place,
             options.recording.as_ref().unwrap(),
             &mut *out,

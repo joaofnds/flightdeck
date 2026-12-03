@@ -26,7 +26,7 @@ fn publishes_scheduled_identity_in_warm_up_and_following_live_ticks() {
     let mut run = Run::start(
         timebase,
         TEST_TICK_PERIOD_NS,
-        DEFAULT_RESCAN_INTERVAL,
+        DEFAULT_LOOK_INTERVAL,
         &recording.ring.place,
         &recording.root,
         &mut output,
@@ -89,7 +89,7 @@ fn reports_each_identity_sample_in_one_warm_up_minute_or_tail_interval() {
     let run = Run::start(
         timebase,
         TEST_TICK_PERIOD_NS,
-        DEFAULT_RESCAN_INTERVAL,
+        DEFAULT_LOOK_INTERVAL,
         &recording.ring.place,
         &recording.root,
         &mut io::sink(),

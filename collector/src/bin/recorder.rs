@@ -92,7 +92,7 @@ struct Options {
     /// The directory of the ring's lock file, which a ring other than the user's own names.
     ring_directory: Option<PathBuf>,
     seconds: Option<u64>,
-    rescan: u64,
+    look_ms: u64,
     memory: u64,
     stop: bool,
     parent: Option<i32>,
@@ -738,7 +738,7 @@ impl Worker {
                 .arg("--ring")
                 .arg(&options.ring)
                 .arg("--rescan-ms")
-                .arg(options.rescan.to_string());
+                .arg(options.look_ms.to_string());
             if let Some(directory) = &options.ring_directory {
                 command.arg("--ring-directory").arg(directory);
             }
@@ -806,7 +806,7 @@ fn options() -> io::Result<Options> {
     let mut ring_directory = None;
     let mut root = None;
     let mut seconds = None;
-    let mut rescan = 0;
+    let mut look_ms = 0;
     let mut memory = recording::child::PERSISTER_MEMORY_BYTES;
     let mut stop = false;
     let mut parent = None;
@@ -826,7 +826,7 @@ fn options() -> io::Result<Options> {
                 );
             }
             [flag, value] if flag == "--rescan-ms" => {
-                rescan = value.parse().map_err(io::Error::other)?;
+                look_ms = value.parse().map_err(io::Error::other)?;
             }
             [flag, value] if flag == "--memory-bytes" => {
                 memory = value.parse().map_err(io::Error::other)?;
@@ -857,7 +857,7 @@ fn options() -> io::Result<Options> {
         ring,
         ring_directory,
         seconds,
-        rescan,
+        look_ms,
         memory,
         stop,
         parent,

@@ -827,7 +827,7 @@ impl DrainRoot {
                 ring: "unused".to_owned(),
                 ring_directory: None,
                 seconds: None,
-                rescan: 0,
+                look_ms: 0,
                 memory: 256 * 1024 * 1024,
                 stop: false,
                 parent: None,

@@ -418,14 +418,14 @@ unsafe extern "C" {
 }
 
 impl Tracker {
-    pub fn new(timebase: Timebase, rescan_interval: Duration, limits: Limits) -> io::Result<Self> {
+    pub fn new(timebase: Timebase, look_interval: Duration, limits: Limits) -> io::Result<Self> {
         assert!(limits.process_limit > 0);
         assert!(limits.events_per_tick_max > 0);
 
-        let Ok(interval_ns) = u64::try_from(rescan_interval.as_nanos()) else {
+        let Ok(interval_ns) = u64::try_from(look_interval.as_nanos()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("a rescan interval of {rescan_interval:?} passes u64 nanoseconds"),
+                format!("a look interval of {look_interval:?} passes u64 nanoseconds"),
             ));
         };
 
@@ -1364,8 +1364,8 @@ mod tests {
         }
     }
 
-    fn tracker(rescan_interval: Duration) -> Tracker {
-        Tracker::new(Timebase::read().unwrap(), rescan_interval, limits()).unwrap()
+    fn tracker(look_interval: Duration) -> Tracker {
+        Tracker::new(Timebase::read().unwrap(), look_interval, limits()).unwrap()
     }
 
     fn tracker_with_event_capacity(events_per_tick_max: usize) -> Tracker {
@@ -1624,7 +1624,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_rescan_interval_whose_nanoseconds_pass_u64() {
+    fn refuses_a_look_interval_whose_nanoseconds_pass_u64() {
         // Goal: a rescan interval longer than u64 holds in nanoseconds is an error, rather than
         // an interval cut short to fit.
         // Method: start a tracker with the longest interval a Duration holds.
