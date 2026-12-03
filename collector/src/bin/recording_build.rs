@@ -1,23 +1,51 @@
 //! Builds one hour or day file and exits (docs/recording-format.md, What the recording process
 //! allocates), so the recording process never holds a builder's room.
 //!
-//! `recording_build --period hour|day --start N --stamp N --inputs-past-bound N --output PATH
-//! --input PATH...`
+//! `recording_build --period hour|day --start N --stamp N --build HEX --inputs-past-bound N
+//! --output PATH --input PATH...`
 //!
+//! `--build` names the build of the recording process that started it, which must be its own,
+//! since a builder of another build may read and write the files otherwise; a program beside
+//! the process replaced while it runs, as when Flightdeck is replaced, is one. It refuses
+//! another, saying so on its standard error, and exits with `OTHER_BUILD_EXIT_STATUS`.
 //! `--inputs-past-bound` counts the inputs the recording process listed past the build's bound
 //! and left out. It prints what it left out on one line, as `left out: inputs N columns N apps N
 //! groups N`, which the recording process reads, and exits 0, or prints why it failed to its
 //! standard error and exits 1.
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
+use collector::recording::{BUILD, child::OTHER_BUILD_EXIT_STATUS};
 use recording_files::build_process::build_file;
 use recording_files::period::{Period, PeriodName};
 
-fn main() -> io::Result<()> {
+fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let build = parsed(&arguments)?;
+    // The build is read before any other argument, since another build may lay them out
+    // otherwise, and a caller that names none is of a build before this check.
+    let of = main_of(&arguments);
+    if of != Some(BUILD) {
+        eprintln!(
+            "recording_build: the recording process is of build {}, not this builder's build \
+             {BUILD:016x}",
+            of.map_or_else(|| "unnamed".to_owned(), |of| format!("{of:016x}"))
+        );
+        return ExitCode::from(OTHER_BUILD_EXIT_STATUS);
+    }
+    let build = match parsed(&arguments) {
+        Ok(build) => build,
+        Err(error) => return failed(&error),
+    };
 
+    match main_build(&build) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => failed(&error),
+    }
+}
+
+/// Builds the file `build` names and prints what it left out.
+fn main_build(build: &Build) -> io::Result<()> {
     let left_out = build_file(
         build.period,
         &build.inputs,
@@ -34,6 +62,20 @@ fn main() -> io::Result<()> {
         left_out.apps,
         left_out.groups
     )
+}
+
+/// The build the first `--build` of `arguments` names in hexadecimal, or `None` where there is
+/// none or it names no number.
+fn main_of(arguments: &[String]) -> Option<u64> {
+    let (pairs, _) = arguments.as_chunks::<2>();
+    let [_, value] = pairs.iter().find(|[flag, _]| flag == "--build")?;
+    u64::from_str_radix(value, 16).ok()
+}
+
+/// Says why the build failed and gives the status of a failure.
+fn failed(error: &io::Error) -> ExitCode {
+    eprintln!("recording_build: {error}");
+    ExitCode::FAILURE
 }
 
 /// The build the arguments name.
@@ -63,6 +105,7 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
         "--period",
         "--start",
         "--stamp",
+        "--build",
         "--inputs-past-bound",
         "--output",
         "--input",
@@ -98,7 +141,7 @@ fn parsed(arguments: &[String]) -> io::Result<Build> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: recording_build --period hour|day --start N --stamp N --inputs-past-bound N \
-         --output PATH --input PATH...",
+        "usage: recording_build --period hour|day --start N --stamp N --build HEX \
+         --inputs-past-bound N --output PATH --input PATH...",
     )
 }

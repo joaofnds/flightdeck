@@ -6,7 +6,7 @@
 //! allocates nothing.
 use std::ffi::{c_char, c_int, c_void};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -72,9 +72,34 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: c_int) -> c_int;
 }
 
+/// A builder program of another build than the recording process, which refused the build: the
+/// program beside the process was replaced while the process ran, as when Flightdeck is
+/// replaced, so no build of this run can succeed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuilderOfAnotherBuild;
+
+impl std::fmt::Display for BuilderOfAnotherBuild {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "the hour and day builder beside this recording process is of another build, as \
+             when Flightdeck is replaced while it runs",
+        )
+    }
+}
+
+impl std::error::Error for BuilderOfAnotherBuild {}
+
+/// Whether `error` is a build's refusal by a builder of another build.
+pub(crate) fn of_another_build(error: &io::Error) -> bool {
+    matches!(error.get_ref(), Some(source) if source.is::<BuilderOfAnotherBuild>())
+}
+
 /// Starts the builder program for each build and waits for it.
 pub struct ChildBuild {
     program: Vec<u8>,
+    /// The build the recording process is of, in hexadecimal, which the builder compares with
+    /// its own.
+    build: [u8; 16],
     deadline: Duration,
     /// Whether the run has stopped, which ends a build under way and starts none, so a stop
     /// waits for no build. A function rather than a flag, since a signal handler sets the stop.
@@ -102,17 +127,25 @@ unsafe impl Send for ChildBuild {}
 
 impl ChildBuild {
     /// A builder that runs the program at `program`, `recording_build` beside the collector,
-    /// and kills a build that takes longer than `deadline`, or that is under way when `stopped`
-    /// says the run has stopped.
-    pub fn new(program: &Path, deadline: Duration, stopped: fn() -> bool) -> io::Result<Self> {
+    /// telling it the recording process is of `build`, and kills a build that takes longer than
+    /// `deadline`, or that is under way when `stopped` says the run has stopped.
+    pub fn new(
+        program: &Path,
+        build: u64,
+        deadline: Duration,
+        stopped: fn() -> bool,
+    ) -> io::Result<Self> {
         let mut path = program.as_os_str().as_bytes().to_vec();
         if path.len() > PATH_BYTES_MAX || path.contains(&0) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         path.push(0);
-        // The program, five flags with their values, and each input with its flag.
+        // The program, six flags with their values, and each input with its flag.
         let inputs_max = Period::Hour.inputs_max().max(Period::Day.inputs_max());
-        let arguments_max = inputs_max.strict_mul(2).strict_add(11);
+        let arguments_max = inputs_max.strict_mul(2).strict_add(13);
+        // Sixteen lowercase hexadecimal digits, as the builder reads them.
+        let mut build_text = [0_u8; 16];
+        write!(&mut build_text[..], "{build:016x}")?;
         let bytes_capacity = arguments_max.strict_mul(PATH_BYTES_MAX.strict_add(1));
         let (report_reader, report_writer) = report_pipe()?;
         let mut file_actions = std::ptr::null_mut();
@@ -134,6 +167,7 @@ impl ChildBuild {
         }
         Ok(Self {
             program: path,
+            build: build_text,
             deadline,
             stopped,
             arguments_max,
@@ -189,6 +223,9 @@ impl ChildBuild {
         self.argument(&[Name::decimal(request.name.start).as_str().as_bytes()])?;
         self.argument(&[b"--stamp"])?;
         self.argument(&[Name::decimal(request.name.stamp).as_str().as_bytes()])?;
+        self.argument(&[b"--build"])?;
+        let build = self.build;
+        self.argument(&[&build])?;
         self.argument(&[b"--inputs-past-bound"])?;
         self.argument(&[Name::decimal(request.inputs_past_bound).as_str().as_bytes()])?;
         self.argument(&[b"--output"])?;
@@ -322,6 +359,10 @@ impl Build for ChildBuild {
         // WIFEXITED and WEXITSTATUS of <sys/wait.h>.
         let exited = wait_status.trailing_zeros() >= 7;
         let code = (wait_status >> 8) & 0xff;
+        if exited && code == c_int::from(OTHER_BUILD_EXIT_STATUS) {
+            // The refusal ends the run, so its error may allocate.
+            return Err(io::Error::other(BuilderOfAnotherBuild));
+        }
         if !(exited && code == 0) {
             return Err(io::ErrorKind::Other.into());
         }

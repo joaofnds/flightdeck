@@ -25,7 +25,8 @@ use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
-    Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Failure, Notice, Outcome,
+    Appender, AppenderStart, BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, Failure, Notice,
+    Outcome,
     PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
     no_steps,
 };
@@ -172,7 +173,12 @@ fn run_builder(path: &Path) -> io::Result<ChildBuild> {
         ));
         return Err(io::Error::other("the builder program is missing"));
     }
-    ChildBuild::new(&program, BUILD_DEADLINE, stop::Stop::requested)
+    ChildBuild::new(
+        &program,
+        collector::recording::BUILD,
+        BUILD_DEADLINE,
+        stop::Stop::requested,
+    )
 }
 
 /// Reads the standard input, which the app that started the process holds open and never
@@ -595,6 +601,9 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
 
 /// Passes once a minute, each a minute after the last began, until `stopping`, then once more,
 /// the stop's pass, which seals the run's last file, charging each pass to sealing in `meter`.
+/// A builder of another build than this process, which a bundle replaced while the process runs
+/// holds, ends the loop, and with it the run, since none of its builds can succeed; the app
+/// then starts the process again from the bundle as it is.
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
@@ -604,6 +613,10 @@ fn seal_loop(
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
     let mut began = std::time::Instant::now();
     for _pass in 0..u64::MAX {
+        if sealer.builder_of_another_build() {
+            // The error ends the run, so its message may allocate.
+            return Err(io::Error::other(BuilderOfAnotherBuild));
+        }
         for _look in 0..looks {
             if stopping.load(Ordering::Acquire) || began.elapsed() >= PASS_PERIOD {
                 break;

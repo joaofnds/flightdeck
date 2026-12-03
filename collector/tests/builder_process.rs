@@ -24,6 +24,8 @@ mod tests {
         Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Tick, Usage,
     };
 
+    use collector::recording::BUILD;
+
     const SECOND_NS: u64 = 1_000_000_000;
     /// A deadline no build of these tests' few files comes near.
     const DEADLINE: Duration = Duration::from_secs(60);
@@ -38,6 +40,7 @@ mod tests {
         let scratch = Scratch::new("builder");
         let builder = ChildBuild::new(
             Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            BUILD,
             DEADLINE,
             never,
         )
@@ -61,11 +64,33 @@ mod tests {
     }
 
     #[test]
+    fn a_builder_of_another_build_builds_nothing_and_its_refusal_ends_the_run() {
+        // Goal: a builder program of another build than the recording process, as a bundle
+        // replaced while the process runs holds, builds nothing and fails no build, and the
+        // sealer gives its refusal, which ends the run rather than spend the hour's tries.
+        // Method: record as above with `recording_build` given another build than its own.
+        let scratch = Scratch::new("other-build-builder");
+        let builder = ChildBuild::new(
+            Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            BUILD ^ 1,
+            DEADLINE,
+            never,
+        )
+        .unwrap();
+
+        let (hour_files, notices, sealer) = record_and_pass_sealer(&scratch.path, builder);
+
+        assert!(hour_files.is_empty());
+        assert!(notices.is_empty(), "{notices:?}");
+        assert!(sealer.builder_of_another_build());
+    }
+
+    #[test]
     fn a_builder_that_fails_leaves_no_file_and_is_reported() {
         // Goal: a failed build leaves the hour to its minute files and says so.
         // Method: record as above with a builder program that exits 1.
         let scratch = Scratch::new("failing-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
+        let builder = ChildBuild::new(Path::new("/usr/bin/false"), BUILD, DEADLINE, never).unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch.path, builder);
 
@@ -92,7 +117,8 @@ mod tests {
         // deadline of half a second.
         let scratch = Scratch::new("hanging-builder");
         let builder =
-            ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500), never).unwrap();
+            ChildBuild::new(Path::new("/usr/bin/yes"), BUILD, Duration::from_millis(500), never)
+                .unwrap();
         let started = Instant::now();
 
         let (hour_files, notices) = record_and_pass(&scratch.path, builder);
@@ -116,7 +142,7 @@ mod tests {
         // Method: record as above with a builder that writes without end, `yes`, and a deadline
         // of a minute, and stop the run half a second into the pass.
         let scratch = Scratch::new("abandoned-builder");
-        let builder = ChildBuild::new(Path::new("/usr/bin/yes"), DEADLINE, stopped).unwrap();
+        let builder = ChildBuild::new(Path::new("/usr/bin/yes"), BUILD, DEADLINE, stopped).unwrap();
         let started = Instant::now();
         let stopping = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(500));
@@ -167,6 +193,7 @@ mod tests {
         };
         let builder = ChildBuild::new(
             Path::new(env!("CARGO_BIN_EXE_recording_build")),
+            BUILD,
             DEADLINE,
             never,
         )
@@ -207,6 +234,15 @@ mod tests {
     /// Records from 10:58 to 11:01 into a recording in `scratch` and passes once with `builder`,
     /// giving the hour files in its day directory and the pass's notices.
     fn record_and_pass(scratch: &Path, builder: ChildBuild) -> (Vec<PathBuf>, Vec<Notice>) {
+        let (hours, notices, _) = record_and_pass_sealer(scratch, builder);
+        (hours, notices)
+    }
+
+    /// As `record_and_pass`, giving the sealer too.
+    fn record_and_pass_sealer(
+        scratch: &Path,
+        builder: ChildBuild,
+    ) -> (Vec<PathBuf>, Vec<Notice>, Sealer<ChildBuild>) {
         let path = scratch.join("recording");
         let recording = Recording::open(&path).unwrap();
         let mut now = ClockReading {
@@ -237,7 +273,7 @@ mod tests {
                     .is_some_and(|extension| extension == "hour")
             })
             .collect();
-        (hours, notices)
+        (hours, notices, sealer)
     }
 
     /// Run 7, in the boot of `now`.

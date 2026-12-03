@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::{
     Build, BuildRequest, Crash, DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, DELETIONS_PER_PASS_MAX,
     OPEN_ENTRIES_MAX, PENDING_DAYS_MAX, PENDING_HOURS_MAX, Recording, Run, SEALS_PER_PASS_MAX,
-    Shared, Step, Steps, TRIES_MAX,
+    Shared, Step, Steps, TRIES_MAX, child,
 };
 use crate::convert::usize_from_u64;
 use crate::directory::{Directory, ENOTEMPTY, Listed, Listing, Synced, file_sync};
@@ -170,6 +170,9 @@ pub struct Sealer<Builder: Build> {
     hour_last: u64,
     /// The names the process does not write that its listings met, which a start reports.
     foreign: usize,
+    /// Whether a builder of another build refused a build, after which no build is tried, since
+    /// none of this run can succeed.
+    builder_of_another_build: bool,
 }
 
 impl<Builder: Build> Sealer<Builder> {
@@ -224,6 +227,7 @@ impl<Builder: Build> Sealer<Builder> {
             notices: Vec::with_capacity(NOTICES_MAX),
             hour_last: wall_hour(now),
             foreign: 0,
+            builder_of_another_build: false,
             root,
         };
         let newest_stamp = sealer.newest_stamp();
@@ -244,6 +248,14 @@ impl<Builder: Build> Sealer<Builder> {
     #[must_use]
     pub fn clock(&self) -> Clock {
         self.clock
+    }
+
+    /// Whether a builder of another build than the recording process refused a build, as when
+    /// Flightdeck is replaced while the process runs. Its hour or day stays pending, with none of
+    /// its tries spent, for the next start, so the run ends rather than go on with no builds.
+    #[must_use]
+    pub fn builder_of_another_build(&self) -> bool {
+        self.builder_of_another_build
     }
 
     /// Hands `report` each notice since the last call.
@@ -643,6 +655,9 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Writes the file of the first pending hour that has ended.
     fn build_pending_hour(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        if self.builder_of_another_build {
+            return Ok(());
+        }
         let now_hour = wall_hour(now);
         let Some(index) = (0..self.pending_hours.len())
             .find(|&index| self.hour_ended(self.pending_hours[index].start, now_hour))
@@ -657,6 +672,9 @@ impl<Builder: Build> Sealer<Builder> {
                 self.left_out_noted(Period::Hour, hour, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
+            Err(Failure::Io(error)) if child::of_another_build(&error) => {
+                self.builder_of_another_build = true;
+            }
             Err(Failure::Io(error)) => {
                 let dropped = pending_failed(&mut self.pending_hours, index);
                 self.notice(Notice::BuildFailed {
@@ -678,6 +696,9 @@ impl<Builder: Build> Sealer<Builder> {
 
     /// Writes the file of the first pending day that has ended and has no pending hour.
     fn build_pending_day(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        if self.builder_of_another_build {
+            return Ok(());
+        }
         let now_day = wall_hour(now) / HOURS_PER_DAY;
         let Some(index) = (0..self.pending_days.len())
             .find(|&index| self.day_ended(self.pending_days[index].start, now_day))
@@ -691,6 +712,9 @@ impl<Builder: Build> Sealer<Builder> {
                 self.left_out_noted(Period::Day, day, left_out);
             }
             Err(Failure::Crash) => return Err(Crash),
+            Err(Failure::Io(error)) if child::of_another_build(&error) => {
+                self.builder_of_another_build = true;
+            }
             Err(Failure::Io(error)) => {
                 let dropped = pending_failed(&mut self.pending_days, index);
                 self.notice(Notice::BuildFailed {

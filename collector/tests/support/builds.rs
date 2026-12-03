@@ -31,7 +31,12 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
         boot: past.boot,
         shared: Shared::new(),
     };
-    let builder = ChildBuild::new(Path::new("/usr/bin/false"), BUILD_DEADLINE, never).unwrap();
+    let builder = ChildBuild::new(
+        Path::new("/usr/bin/false"),
+        collector::recording::BUILD,
+        BUILD_DEADLINE,
+        never,
+    ).unwrap();
     let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
