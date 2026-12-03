@@ -5,8 +5,10 @@
 //! hour and day files of ended hours and days, and deletes what the retention period no longer
 //! keeps, through a `Sealer`. Both take every clock reading as an argument, so a test drives
 //! them through any order of clock steps, reboots and crashes.
+use std::ffi::CString;
 use std::fs::File;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,6 +92,9 @@ pub struct Recording {
     root: Directory,
     open: Directory,
     path: PathBuf,
+    /// `path`, NUL-ended, made at the start so that asking whether the recording was removed
+    /// allocates nothing.
+    path_name: CString,
     _lock: File,
 }
 
@@ -138,10 +143,12 @@ impl Recording {
         if !days_private(&root)? {
             return Err(StartRefusal::DirectoryRefused);
         }
+        let path_name = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
         Ok(Self {
             root,
             open,
             path: path.to_path_buf(),
+            path_name,
             _lock: lock,
         })
     }
@@ -149,6 +156,13 @@ impl Recording {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Whether the recording's path no longer names the directory this process records into,
+    /// as when it was deleted, moved to the Trash or made again, so that nothing this process
+    /// writes reaches the app that reads that path. Allocates nothing.
+    pub fn removed(&self) -> io::Result<bool> {
+        Ok(!self.root.is_at(&self.path_name)?)
     }
 
     pub(crate) fn root(&self) -> &Directory {

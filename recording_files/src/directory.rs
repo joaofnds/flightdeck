@@ -6,6 +6,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::names::Name;
@@ -24,7 +25,12 @@ const O_NOFOLLOW: c_int = 0x0100;
 const O_DIRECTORY: c_int = 0x0010_0000;
 const O_CLOEXEC: c_int = 0x0100_0000;
 const AT_REMOVEDIR: c_int = 0x0080;
+/// `AT_FDCWD`: a path an `openat` reads from the working directory, or as it is where absolute.
+const AT_FDCWD: c_int = -2;
+const ENOENT: i32 = 2;
+const ENOTDIR: i32 = 20;
 const ENOTTY: i32 = 25;
+const ELOOP: i32 = 62;
 /// `ENOTEMPTY`: a directory to delete still holds a name.
 pub const ENOTEMPTY: i32 = 66;
 const LOCK_EX: c_int = 2;
@@ -85,6 +91,32 @@ impl Directory {
     #[must_use]
     pub fn file(&self) -> &File {
         &self.file
+    }
+
+    /// Whether `path` still names this directory, which a delete, a move, or another directory
+    /// or a link put in its place ends. Allocates nothing.
+    pub fn is_at(&self, path: &CStr) -> io::Result<bool> {
+        // SAFETY: the path is NUL-ended and outlives the call, and no mode is read without
+        // `O_CREAT`.
+        let descriptor = unsafe {
+            openat(
+                AT_FDCWD,
+                path.as_ptr(),
+                O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(ENOENT | ENOTDIR | ELOOP) => Ok(false),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: the descriptor is new and ours alone.
+        let there = unsafe { File::from_raw_fd(descriptor) }.metadata()?;
+        let held = self.file.metadata()?;
+
+        Ok(there.dev() == held.dev() && there.ino() == held.ino())
     }
 
     /// Opens the directory `name` within this one, refusing a link.

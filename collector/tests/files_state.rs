@@ -116,6 +116,28 @@ mod tests {
     }
 
     #[test]
+    fn a_process_whose_recording_is_moved_away_stops_with_that_reason() {
+        // Goal: a recording deleted or moved to the Trash while it records ends its process,
+        // which says why, rather than recording for ever where the app no longer looks.
+        // Method: move the recording directory away once the process records, and read its
+        // last line and its exit.
+        let scratch = Scratch::new("files-state-moved");
+        let recording = scratch.path.join("recording");
+        let mut running = Running::start(&recording);
+        assert_eq!(running.line_past_greeting(), Some("recording".to_owned()));
+
+        std::fs::rename(&recording, scratch.path.join("moved")).unwrap();
+        let stopped = running.line(Duration::from_secs(10));
+        let status = running.exit_within(Duration::from_secs(10));
+
+        assert_eq!(
+            stopped.as_deref(),
+            Some("stopped: the recording was removed or moved while it recorded")
+        );
+        assert!(status.is_some_and(|status| !status.success()), "{status:?}");
+    }
+
+    #[test]
     fn a_recording_others_may_open_stops_the_process_with_the_refusal() {
         // Goal: a process refused its recording directory says why, so the app can show it.
         // Method: start a process on a recording directory of mode 755.

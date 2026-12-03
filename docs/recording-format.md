@@ -69,6 +69,11 @@ process replace all of them.
   anything else. A refusal stops it with the reason "another recording process holds the lock".
   The kernel drops the lock when the process exits, by a crash too, so the file is never deleted
   and never read.
+- **A recording removed while it records.** After each tick the process checks that the
+  recording's path still names the directory it opened, without allocating. A delete, a move to
+  the Trash, or another directory or a link put in its place stops it with the reason "the
+  recording was removed or moved while it recorded", since nothing it wrote would reach the app,
+  which reads that path, and the process the app starts next makes a new recording there.
 - **The period** is the retention period in seconds, as decimal text, as today's
   `retention/period` holds it (`persistence/src/retention.rs`), between 60 seconds and ten years.
   The app writes it and the process reads it at each seal.
@@ -991,7 +996,8 @@ profile and runs the window.
     try in a start's recovery, so a minute the run recorded is left unsealed until the next start;
   - `stopped: <reason>`, as its last line before it exits, where the reason is "another recording
     process holds the lock", "the data directory is refused", "the disk is full" (`ENOSPC` or
-    `EDQUOT`, at start too), or the error's own words, cut to fit the line.
+    `EDQUOT`, at start too), "the recording was removed or moved while it recorded", or the
+    error's own words, cut to fit the line.
 
   The process writes each pause and resume to its diagnostics as well. Past the first line, a line
   of any other form changes nothing the app shows.

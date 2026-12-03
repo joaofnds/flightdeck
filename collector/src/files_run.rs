@@ -89,7 +89,14 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     let mut acquisition = Acquisition::new(&collector, meter);
     let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
-    let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
+    let recorded = acquisition.record(
+        &mut collector,
+        &mut appender,
+        &recording,
+        timebase,
+        seconds,
+        &sealing,
+    );
     // The tracker follows no process once the ticks end, so the processes the report counts end
     // here, before the stop seals the run's last file, as those of the ring's run end at its
     // last tick.
@@ -253,12 +260,14 @@ impl Acquisition {
         }
     }
 
-    /// Reads and appends a second each tick until `seconds` ticks, a stop, or the end of the
-    /// seal thread, which `sealing` says.
+    /// Reads and appends a second each tick until `seconds` ticks, a stop, the end of the seal
+    /// thread, which `sealing` says, or the removal of `recording`, which ends the run, since
+    /// nothing it records would reach the app that reads the recording's path.
     fn record(
         &mut self,
         collector: &mut Collector,
         appender: &mut Appender,
+        recording: &Recording,
         timebase: Timebase,
         seconds: Option<u64>,
         sealing: &AtomicBool,
@@ -279,6 +288,11 @@ impl Acquisition {
             self.record_count(collector, timebase, tick, late, following)?;
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
+            }
+            if recording.removed()? {
+                return Err(io::Error::other(
+                    "the recording was removed or moved while it recorded",
+                ));
             }
             if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
                 return Ok(());

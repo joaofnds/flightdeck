@@ -177,3 +177,56 @@ pub(crate) fn umask_permissive() {
     // SAFETY: `umask` sets the process's mask and gives back the old one.
     unsafe { umask(0o022) };
 }
+
+#[test]
+fn a_directory_is_at_the_path_it_was_opened_at() {
+    let scratch = Scratch::new("is-at");
+    let directory = Directory::open(&scratch.0).unwrap();
+
+    let at = directory.is_at(&path_name(&scratch.0)).unwrap();
+
+    assert!(at);
+}
+
+#[test]
+fn a_directory_moved_away_is_no_longer_at_its_path() {
+    let scratch = Scratch::new("is-at-moved");
+    let path = scratch.0.join("recording");
+    std::fs::create_dir(&path).unwrap();
+    let directory = Directory::open(&path).unwrap();
+
+    std::fs::rename(&path, scratch.0.join("moved")).unwrap();
+
+    assert!(!directory.is_at(&path_name(&path)).unwrap());
+}
+
+#[test]
+fn a_directory_whose_path_names_another_directory_is_no_longer_at_it() {
+    let scratch = Scratch::new("is-at-another");
+    let path = scratch.0.join("recording");
+    std::fs::create_dir(&path).unwrap();
+    let directory = Directory::open(&path).unwrap();
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    assert!(!directory.is_at(&path_name(&path)).unwrap());
+}
+
+#[test]
+fn a_directory_whose_path_names_a_link_to_it_is_no_longer_at_it() {
+    let scratch = Scratch::new("is-at-link");
+    let path = scratch.0.join("recording");
+    std::fs::create_dir(&path).unwrap();
+    let directory = Directory::open(&path).unwrap();
+
+    std::fs::rename(&path, scratch.0.join("moved")).unwrap();
+    std::os::unix::fs::symlink(scratch.0.join("moved"), &path).unwrap();
+
+    assert!(!directory.is_at(&path_name(&path)).unwrap());
+}
+
+fn path_name(path: &std::path::Path) -> std::ffi::CString {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap()
+}
