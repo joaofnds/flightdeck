@@ -12,7 +12,7 @@ mod scratch;
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::path::Path;
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::mpsc::Receiver;
@@ -47,19 +47,13 @@ mod tests {
     fn a_process_that_cannot_seal_a_minute_says_it_is_unsaved() {
         // Goal: the app learns that a minute is left unsealed until the next start, so the
         // window does not say all is well while that minute is out of the recording's reach.
-        // Method: leave an open file and a copy of it under another part's name, which no seal
-        // takes, record two seconds, and read what the process wrote on its standard output.
+        // Method: leave an open file the process cannot read, record two seconds, and read what
+        // the process wrote on its standard output.
         let scratch = Scratch::new("files-state-unsaved");
         let recording = scratch.path.join("recording");
         open_file_of_an_ended_hour(&recording);
-        let open = std::fs::read_dir(recording.join("open"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let copy = open.to_str().unwrap().replace("-0.open", "-7.open");
-        std::fs::copy(&open, copy).unwrap();
+        let open = only_open_file(&recording);
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o000)).unwrap();
 
         let output = timed(&recording, 2).output().unwrap();
 
@@ -68,6 +62,38 @@ mod tests {
             String::from_utf8(output.stdout).unwrap(),
             format!("{PROTOCOL}\nunsaved\nrecording\n")
         );
+    }
+
+    #[test]
+    fn a_process_says_nothing_of_a_copy_of_an_open_file() {
+        // Goal: a copy of an open file under another part's name holds no minute a run failed
+        // to save, so the app is not told one is unsaved, nor that the next start tries again,
+        // which it would at every start without end.
+        // Method: leave an open file and a copy of it under another part's name, which no seal
+        // takes, record two seconds, and read what the process wrote on its standard output.
+        let scratch = Scratch::new("files-state-copy");
+        let recording = scratch.path.join("recording");
+        open_file_of_an_ended_hour(&recording);
+        let open = only_open_file(&recording);
+        let copy = open.to_str().unwrap().replace("-0.open", "-7.open");
+        std::fs::copy(&open, &copy).unwrap();
+
+        let output = timed(&recording, 2).output().unwrap();
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{PROTOCOL}\nrecording\n")
+        );
+        assert!(Path::new(&copy).exists());
+    }
+
+    /// The one open file of `recording`.
+    fn only_open_file(recording: &Path) -> std::path::PathBuf {
+        let mut entries = std::fs::read_dir(recording.join("open")).unwrap();
+        let open = entries.next().unwrap().unwrap().path();
+        assert!(entries.next().is_none());
+        open
     }
 
     #[test]
@@ -98,11 +124,7 @@ mod tests {
             .mode(0o755)
             .create(&recording)
             .unwrap();
-        std::fs::set_permissions(
-            &recording,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(&recording, PermissionsExt::from_mode(0o755)).unwrap();
 
         let output = timed(&recording, 1).output().unwrap();
 

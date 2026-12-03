@@ -25,9 +25,9 @@ use collector::schedule::Schedule;
 use collector::tracker::EVENTS_PER_TICK_MAX;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::lifecycle::{
-    Appender, AppenderStart, BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, Failure, Notice,
-    Outcome, PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared,
-    StartRefusal, no_steps,
+    Appender, AppenderStart, BUILD_DEADLINE, BuilderOfAnotherBuild, ChildBuild, Failure, Outcome,
+    PASS_PERIOD_SECONDS, RECORDING_PATH_BYTES_MAX, Recording, Run, Sealer, Shared, StartRefusal,
+    no_steps,
 };
 use recording_files::retention::ClockReading;
 use recording_files::second::Second;
@@ -80,7 +80,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         Ok(sealer) => sealer,
         Err(failure) => return Err(start_error(failure)),
     };
-    sealer.notices(run_notice);
+    let dropped_told = sealer_reported(&mut sealer, 0);
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
         facts: &facts[..facts_length],
@@ -88,7 +88,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     let mut appender = Appender::new(&recording, run, &start)?;
     let mut acquisition = Acquisition::new(&collector, meter);
     let sealing = Arc::new(AtomicBool::new(true));
-    let seal_thread = run_seal_thread(sealer, timebase, &sealing)?;
+    let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
     let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
     // The tracker follows no process once the ticks end, so the processes the report counts end
     // here, before the stop seals the run's last file, as those of the ring's run end at its
@@ -120,11 +120,13 @@ struct Marks<'live> {
     live_at_first_scan: &'live [i32],
 }
 
-/// Starts the thread that passes `sealer` once a minute until its run ends, which clears
-/// `sealing` when it ends and gives how its passes ended and the meter they were charged to.
+/// Starts the thread that passes `sealer` once a minute until its run ends, whose start told
+/// the app of `dropped_told` dropped seals, which clears `sealing` when it ends and gives how
+/// its passes ended and the meter they were charged to.
 fn run_seal_thread(
     mut sealer: Sealer<ChildBuild>,
     timebase: Timebase,
+    dropped_told: u64,
     sealing: &Arc<AtomicBool>,
 ) -> io::Result<std::thread::JoinHandle<(io::Result<()>, Meter)>> {
     let sealing = Arc::clone(sealing);
@@ -133,7 +135,7 @@ fn run_seal_thread(
         .spawn(move || {
             let _sealing = Sealing(&sealing);
             let mut meter = Meter::default();
-            let passes = seal_loop(&mut sealer, timebase, &mut meter);
+            let passes = seal_loop(&mut sealer, timebase, dropped_told, &mut meter);
             (passes, meter)
         })
 }
@@ -603,6 +605,7 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
+    mut dropped_told: u64,
     meter: &mut Meter,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
@@ -628,7 +631,7 @@ fn seal_loop(
                 sealer.pass(&now, &mut no_steps)
             };
             assert!(passed.is_ok(), "only a test's steps crash a pass");
-            sealer.notices(run_notice);
+            dropped_told = sealer_reported(sealer, dropped_told);
             Ok(())
         })?;
         if last {
@@ -638,13 +641,19 @@ fn seal_loop(
     unreachable!("the seal thread ran past its pass bound");
 }
 
-/// Reports `notice` to the diagnostics, and tells the app of a seal it dropped, which leaves a
-/// minute unsealed until the next start.
-fn run_notice(notice: Notice) {
-    diagnostics::error(format_args!("collector: recording files: {notice:?}"));
-    if let Notice::SealDropped { .. } = notice {
+/// Reports the notices of `sealer` to the diagnostics, and tells the app where it has dropped
+/// more seals than the `dropped_told` the app has heard of, each leaving a minute unsealed until
+/// the next start, giving the dropped seals the app has now heard of. The sealer counts them
+/// apart from its notices, whose list has a bound, so the app hears of every one.
+fn sealer_reported(sealer: &mut Sealer<ChildBuild>, dropped_told: u64) -> u64 {
+    sealer.notices(|notice| {
+        diagnostics::error(format_args!("collector: recording files: {notice:?}"));
+    });
+    let dropped = sealer.seals_dropped();
+    if dropped > dropped_told {
         tell(&[told::UNSAVED]);
     }
+    dropped
 }
 
 /// The clocks now, and the boot as the 128 bits of its session UUID, which today's retention

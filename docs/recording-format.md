@@ -787,13 +787,20 @@ the seal from step 5, so no hour or day file outlives a crash without a minute i
 rename keeps the open file, deletes the temporary file and reports the failure. A temporary file
 that does not delete is reported apart, as a failed deletion, and the next start deletes it, so the
 failure reported is always the step's own. A build that fails leaves its temporary file to the
-seal, which deletes it the same way. An open file whose
-header names another file than its name does, such as a copy under another part's name, is never
-sealed, and fails as a seal does, so it is tried no more than three times. The open file is
-deleted only after the minute file and its directory are synced. The seal is tried again at the
-next two seals, then the open file is reported, to the app too, and left until the next start,
-which tries it once more as a recovery. A recovery that fails leaves it until the start after, and
-is reported the same way.
+seal, which deletes it the same way. The open file is deleted only after the minute file and its
+directory are synced. The seal is tried again at the next two seals, then the open file is
+reported, to the app too, and left until the next start, which tries it once more as a recovery.
+A recovery that fails leaves it until the start after, and is reported the same way. The app
+hears of every seal dropped so, since the process counts them apart from the reports it keeps
+until they are written, whose list has a bound.
+
+**An open file no run wrote under its name** is never sealed: one whose header names another file
+than its name does, such as a copy under another part's name, which would take its seconds
+twice, or one whose newest second's place passes the clock's range (Retention). It holds no
+minute a run failed to save, so it is left alone, as a name the process does not write is: it is
+reported to the diagnostics and not to the app, which would otherwise hear at every start that a
+minute is unsaved and that the next start tries again, and a run reads it once rather than at
+each pass.
 
 **Which thread seals.** A seal thread, apart from the acquisition thread, so a seal never delays a
 tick. Its passes start a minute apart, or as soon as the last ends where one takes longer. A pass
@@ -810,7 +817,14 @@ for each to exit, then runs retention. The acquisition thread only appends.
 - **The stop's pass** seals the run's last file, the one the acquisition thread closed as the run
   ended, and no other, then builds and runs retention as a pass does. A full part takes about
   0.1 s to seal at 1,000 forks a second, so 61 pending full parts would take about 6 s, past the
-  5 s the app's quit waits; the next start's recovery seals the rest.
+  5 s the app's quit waits; the next start's recovery seals the rest. A pass under way when the
+  run ends seals no more after the seal it is in, so a stop waits for one seal and not a pass's
+  backlog. The acquisition thread marks the run ended once it has closed its last file, and the
+  stop's pass comes only after that mark, so the file it seals is always the one closed last.
+  Passes start a minute after the run's start, not on the wall's minutes, so a stop that comes
+  after a wall minute ended and before the next pass also leaves that minute's file open, in
+  about half of all stops, since the passes' phase and the wall's are unrelated: readers read it
+  from its open file, and the next start seals it.
 
 **How a seal transposes.** A seal never holds the minute's process and coalition readings whole.
 It reads the open file's header, tables and ticks whole, then reads its seconds again in passes,
@@ -871,6 +885,16 @@ A start, after it takes the lock:
    search visits, the one with the larger stamp. Two such files are left only by a crash between
    a build's rename and its delete, readers take the one with the larger stamp, and retention
    deletes the older, so the start lists no further day to find them.
+
+The recovery runs before the first tick, on the thread that ticks, so a start records its first
+second only once it has sealed every open file left and built an ended hour and day: about 0.1 s
+for each full part at 1,000 forks a second, of which a stop most often leaves none or the
+previous minute's, and one behind a backlog up to 60, and about 1.5 s and 3.1 s for an hour and a
+day build. Those seconds are not recorded. The seal thread could take the recovery as
+its first pass while the first seconds are appended, but a recovery in another boot raises the
+clock to the newest second an open file holds before the new run's retention offset is taken from
+it (Retention), so the run would first read the tables of every open file to learn that second,
+and the seal thread would have to tell this run's files from those it recovers.
 
 A start does not build when `recording_build` is not beside the collector, or when the
 recording's path passes the 1,024 bytes a builder is given: it stops with the reason, rather than

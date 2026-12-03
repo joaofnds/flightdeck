@@ -120,6 +120,17 @@ struct Pending {
     tries: u8,
 }
 
+/// How a seal of an open file ended where nothing failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SealEnd {
+    /// The minute file is in its day's directory and the open file is gone, or the open file
+    /// held no whole second and is gone.
+    Done,
+    /// The open file is not one a run of the process wrote under its name, so it holds no
+    /// minute a run failed to save, and is left alone, as a name the process does not write is.
+    LeftAlone,
+}
+
 /// A step that did not finish: a failure of the system, or a test's crash, which ends the pass.
 #[derive(Debug)]
 pub enum Failure {
@@ -173,6 +184,9 @@ pub struct Sealer<Builder: Build> {
     /// Whether a builder of another build refused a build, after which no build is tried, since
     /// none of this run can succeed.
     builder_of_another_build: bool,
+    /// The seals dropped since the start, each leaving a minute unsealed until the next start,
+    /// counted apart from the notices, whose list has a bound, so the app always hears of one.
+    seals_dropped: u64,
 }
 
 impl<Builder: Build> Sealer<Builder> {
@@ -228,6 +242,7 @@ impl<Builder: Build> Sealer<Builder> {
             hour_last: wall_hour(now),
             foreign: 0,
             builder_of_another_build: false,
+            seals_dropped: 0,
             root,
         };
         let newest_stamp = sealer.newest_stamp();
@@ -256,6 +271,12 @@ impl<Builder: Build> Sealer<Builder> {
     #[must_use]
     pub fn builder_of_another_build(&self) -> bool {
         self.builder_of_another_build
+    }
+
+    /// The seals dropped since the start, each leaving a minute unsealed until the next start.
+    #[must_use]
+    pub fn seals_dropped(&self) -> u64 {
+        self.seals_dropped
     }
 
     /// Hands `report` each notice since the last call.
@@ -341,7 +362,7 @@ impl<Builder: Build> Sealer<Builder> {
         for index in 0..opens_count {
             let listed = self.opens[index];
             match self.seal(&listed.name, steps) {
-                Ok(()) => {}
+                Ok(SealEnd::Done | SealEnd::LeftAlone) => {}
                 Err(Failure::Crash) => return Err(Failure::Crash),
                 Err(Failure::Io(error)) => {
                     // A recovery is the open file's one try in this run.
@@ -349,7 +370,7 @@ impl<Builder: Build> Sealer<Builder> {
                         part: listed.part,
                         error: error.kind(),
                     });
-                    self.notice(Notice::SealDropped { part: listed.part });
+                    self.seal_dropped(listed.part);
                 }
             }
         }
@@ -440,7 +461,8 @@ impl<Builder: Build> Sealer<Builder> {
     /// Seals the open file `listed`, and counts a try that failed.
     fn seal_listed(&mut self, listed: OpenListed, steps: Steps<'_>) -> Result<(), Crash> {
         match self.seal(&listed.name, steps) {
-            Ok(()) => self.seal_tries.retain(|&(part, _)| part != listed.part),
+            Ok(SealEnd::Done) => self.seal_tries.retain(|&(part, _)| part != listed.part),
+            Ok(SealEnd::LeftAlone) => self.tries_end(listed.part),
             Err(Failure::Crash) => return Err(Crash),
             Err(Failure::Io(error)) => self.seal_failed(listed.part, &error),
         }
@@ -451,6 +473,15 @@ impl<Builder: Build> Sealer<Builder> {
         self.seal_tries
             .iter()
             .any(|&(tried, tries)| tried == part && tries >= TRIES_MAX)
+    }
+
+    /// Spends every try of `part` in this run, so the passes read its open file no more.
+    fn tries_end(&mut self, part: u32) {
+        if let Some((_, tries)) = self.seal_tries.iter_mut().find(|(tried, _)| *tried == part) {
+            *tries = TRIES_MAX;
+        } else if self.seal_tries.len() < self.seal_tries.capacity() {
+            self.seal_tries.push((part, TRIES_MAX));
+        }
     }
 
     fn seal_failed(&mut self, part: u32, error: &io::Error) {
@@ -470,35 +501,34 @@ impl<Builder: Build> Sealer<Builder> {
             1
         };
         if tries >= TRIES_MAX {
-            self.notice(Notice::SealDropped { part });
+            self.seal_dropped(part);
         }
     }
 
+    fn seal_dropped(&mut self, part: u32) {
+        self.seals_dropped = self.seals_dropped.strict_add(1);
+        self.notice(Notice::SealDropped { part });
+    }
+
     /// The stamp of the minute the open file whose tables were read last seals into, whose
-    /// newest second was read at `continuous_ns`: its place in the same boot, and the clock now
-    /// in another.
-    fn seal_stamp(&mut self, continuous_ns: u64) -> Result<u64, Failure> {
-        let place = stamp_of(self.tables.retention_offset_ns, continuous_ns);
-        if place > STAMP_MAX {
-            // No run of this clock places a second past its range, so the header is not one
-            // the process wrote, and a stamp from it would name no file of the recording.
-            self.notice(Notice::OpenFileMisnamed);
-            return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
-        }
+    /// newest second's place is `place`: that place in the same boot, and the clock now in
+    /// another.
+    fn seal_stamp(&mut self, place: u64) -> u64 {
+        assert!(place <= STAMP_MAX);
         if self.tables.boot == self.boot {
-            return Ok(place);
+            return place;
         }
         // A recovery in another boot can only count the newest second as taken now. A wall
         // clock set back before the reboot leaves the clock where the last pass saved it,
         // behind the seconds the run placed after that pass, so the clock is first raised to
         // the newest one's place, and no file is stamped older than a second it holds.
         self.clock = self.clock.raised_to(place);
-        Ok(self.clock.stamp())
+        self.clock.stamp()
     }
 
     /// Seals the open file `name` of `open/` into a minute file, or deletes it where its minute
     /// file is already in its day's directory or it holds no whole second.
-    fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<(), Failure> {
+    fn seal(&mut self, name: &Name, steps: Steps<'_>) -> Result<SealEnd, Failure> {
         let file = self.open.open_file(name)?;
         let recovered = self.reader.read_tables(&file, &mut self.tables);
         if let Some(kind) = recovered.unreadable {
@@ -507,19 +537,21 @@ impl<Builder: Build> Sealer<Builder> {
         let Some(&newest) = self.tables.ticks.last() else {
             // An open file with no whole second, or no whole header, holds nothing to save.
             self.open.remove(name)?;
-            return Ok(());
+            return Ok(SealEnd::Done);
         };
         let named = name_parse("open", name.as_str()).and_then(|parsed| {
             parsed.open_check(&self.tables)?;
             Ok(parsed)
         });
-        if named.is_err() {
-            // A copy under another name is never sealed, and fails as a seal does, so it is
-            // tried no more than three times.
+        let place = stamp_of(self.tables.retention_offset_ns, newest.continuous_ns);
+        // A copy under another name is never sealed, so no second is taken twice, and no run of
+        // this clock places a second past its range, so such a header is not one the process
+        // wrote, and a stamp from it would name no file of the recording.
+        if named.is_err() || place > STAMP_MAX {
             self.notice(Notice::OpenFileMisnamed);
-            return Err(Failure::Io(io::ErrorKind::InvalidData.into()));
+            return Ok(SealEnd::LeftAlone);
         }
-        let stamp = self.seal_stamp(newest.continuous_ns)?;
+        let stamp = self.seal_stamp(place);
         let (wall_minute, run, part) = (self.tables.wall_minute, self.tables.run, self.tables.part);
         let day = self.day_directory(wall_minute / MINUTES_PER_DAY)?;
         if self.minute_present(&day, wall_minute, run, part)? {
@@ -527,7 +559,7 @@ impl<Builder: Build> Sealer<Builder> {
             self.minute_sealed(&day, wall_minute / 60)?;
             self.open.remove(name)?;
             sync_noted(&self.open, &mut self.notices)?;
-            return Ok(());
+            return Ok(SealEnd::Done);
         }
         let temporary = minute_temp_name(wall_minute, run, part, stamp);
         self.remove_quietly(&temporary)?;
@@ -557,7 +589,7 @@ impl<Builder: Build> Sealer<Builder> {
         self.open.remove(name)?;
         sync_noted(&self.open, &mut self.notices)?;
         steps(Step::OpenDeleted)?;
-        Ok(())
+        Ok(SealEnd::Done)
     }
 
     /// Writes the minute file of the open file `source`, whose tables were read last, under
