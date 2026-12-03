@@ -30,9 +30,10 @@ ending with the processes it missed, counted against the pid sequence. It gives 
 when the pids may have wrapped, when it found more processes than the pids say started,
 or when a marker child it starts for the count fails. By default, after every wake that
 carries a fork, it asks each pid past the newest it knows whether a process holds it, and
-lists every pid when that finds fewer than the forks. `--rescan-ms N` looks at most once
-every N ms instead, which costs less in bursts of forks and misses more of the processes
-that start and exit between two looks.
+lists every pid when the pids it asked up to the last new process it found, less those of
+processes it already knew, are fewer than the forks since it last looked. `--rescan-ms N`
+looks at most once every N ms instead, which costs less in bursts of forks and misses more
+of the processes that start and exit between two looks.
 
 Reports use a bounded diagnostic queue and a separate writer thread. A slow or broken
 stdout/stderr destination can lose reports, with explicit loss accounting, while collection

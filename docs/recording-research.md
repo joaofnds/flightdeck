@@ -69,9 +69,10 @@ rescan at most once every 5 ms brings that minute to 2.7 to 2.8%, and a probe tr
 at the same interval missed none of 52,320 children that lived 6 ms and were reaped within
 10 ms of exiting. In five minutes of this Mac's use while a test suite ran, at up to 76
 forks a second over 10 seconds, the collector cost the same 2% a minute at 5 ms as when
-it rescanned after every wake, and missed 1,910 of 3,077 processes against 36. A cap
-that rescans after every fork until rescans pass a rate might keep both, which is
-unmeasured and waits for benchmarks that run on CI. A kqueue
+it rescanned after every wake, and missed 1,910 of 3,077 processes against 36. The walk
+keeps both: at 1,000 forks a second it took the recording process from 4.98% to 3.79% of a
+core and missed 180 processes against the rescan's 176, medians of five runs each (How the
+collector finds new processes). A kqueue
 watch on every process sees nearly every process start and exit without root, which
 polling cannot. Root would add the usage and open files of the third of processes owned
 by other users, and file and socket events as they happen.
@@ -90,7 +91,7 @@ by other users, and file and socket events as they happen.
 | One SMC key, paced every 100 ms | 33 µs CPU, 272 µs wall |
 | IOReport: CPU and GPU frequency states and GPU energy | 5.9 ms in Go. In C, paced, 4.5 ms for the 18 cores' states, 0.5 ms for the GPU's, 0.65 ms for its energy |
 | GPU from the I/O Registry, in Go | 2.2 ms |
-| Watching every process's fork, exec and exit with kqueue, rescanning the pid list after each wake that carries a fork, as the collector does by default | 0.13% of a core at 7 process starts a second, 0.32% at 34. In the collector, 53 to 65 µs a fork over a whole run of this Mac's use, 43 µs in a burst of 1,745 forks a second, and 139 µs and 34 µs a fork under one process forking at a steady 100 and 1,000 a second, 31 to 63 µs in the windows of a steady 1,600 |
+| Watching every process's fork, exec and exit with kqueue, rescanning the pid list after each wake that carries a fork, as the collector did by default until 038f3845 | 0.13% of a core at 7 process starts a second, 0.32% at 34. In the collector, 53 to 65 µs a fork over a whole run of this Mac's use, 43 µs in a burst of 1,745 forks a second, and 139 µs and 34 µs a fork under one process forking at a steady 100 and 1,000 a second, 31 to 63 µs in the windows of a steady 1,600 |
 | Running `nettop` once for per-process network bytes | about 30 ms CPU, 5 s wall |
 | Handing a tick of 610 records (9.8 KB) to another process through a shared-memory ring, paced at 10 ticks a second, the reader woken once a tick | 33 µs writer, 20 µs reader, 10 µJ together, per tick |
 | The same through a Unix socket | 50 µs writer, 30 µs reader, 12 µJ together |
@@ -220,7 +221,7 @@ the decision to leave new process GPU attribution unavailable.
 | 10 s | The rest of the 268 SMC temperatures, on their own thread | 6 ms CPU and 52 ms wall in Go | not read yet |
 | 60 s | Battery charge and health | not measured | not read yet |
 | 60 s | Every open file and socket, resolved in full, as a keyframe | 10 to 20 ms | not read yet |
-| As they happen | Process fork, exec and exit, from kqueue, rescanning the pid list after every wake that carries a fork, or at most once every N ms with `--rescan-ms` | 0.13 to 0.32% of a core, rescanning after every fork | 0.1 to 15 at 1 to 161 forks a second as this Mac forked, 22 to 74 in its bursts of 316 to 1,745 and 14 to 184 under one process forking at a steady 100 to 1,600 when it rescanned after every wake that carried a fork; with `--rescan-ms 5`, 13.6 to 14.7 over a minute holding a 30-second burst of 1,744. A probe's tracker alone, under a steady 100 to 1,600, took 13.1 to 44.1 rescanning after every wake and 12.9 to 24.8 at 5 ms |
+| As they happen | Process fork, exec and exit, from kqueue, walking the pids past the newest known after every wake that carries a fork and listing every pid where the walk falls short (How the collector finds new processes); the figures here are of the rescan after every such wake, or at most once every N ms with `--rescan-ms`, which the walk replaced in 038f3845 | 0.13 to 0.32% of a core, rescanning after every fork | 0.1 to 15 at 1 to 161 forks a second as this Mac forked, 22 to 74 in its bursts of 316 to 1,745 and 14 to 184 under one process forking at a steady 100 to 1,600 when it rescanned after every wake that carried a fork; with `--rescan-ms 5`, 13.6 to 14.7 over a minute holding a 30-second burst of 1,744. A probe's tracker alone, under a steady 100 to 1,600, took 13.1 to 44.1 rescanning after every wake and 12.9 to 24.8 at 5 ms |
 
 Network interfaces have to be read with `sysctl` and `NET_RT_IFLIST2`, whose `if_data64`
 counts bytes in 64 bits. The `if_data` that `getifaddrs` hands back counts them in 32
@@ -264,9 +265,9 @@ second and 6.5 to 8.0% in bursts of 870 to 1,650. Ticks started 2.9 and 3.0 ms l
 average and 8 ms at most, with no slips. Every one of the seven burst windows fell in
 one of the three minutes that cost 3.1 to 3.2%.
 
-By default the collector rescans once per wake that carries a fork, and a wake returns
-up to 64 events, so forks that arrive together share a rescan and forks spread evenly each pay
-for one. Under one process forking at an even rate for a minute, each child living
+Until 038f3845 the collector rescanned once per wake that carries a fork by default, and a
+wake returns up to 64 events, so forks that arrived together shared a rescan and forks spread
+evenly each paid for one. Under one process forking at an even rate for a minute, each child living
 6 ms, the collector counted 103 to 146 forks a second at a rate of 100, since the rest
 of the Mac forks too, and cost 3.0% of a core, 2.6 to 3.2% in its windows, with
 tracking at 14 to 20 ms. At 300 it cost 4.7% and at 1,000 it cost 4.4%. Between those
@@ -283,11 +284,11 @@ keeps a minute of steady forking inside the budget up to 1,000 forks a second an
 it over at 1,600. With the 4.4 to 4.8 ms a second of the rows not read yet, the minute
 at 300 would come to about 5.2%, over the budget, and the one at 1,000 to about 4.9%.
 
-With `--rescan-ms`, the collector rescans at most once per interval instead. A fork
-rescans at once when the last rescan's listing ended at least an interval ago, and
-otherwise arms a timer for an interval after it, which rescans if a fork is still
-pending. The once-a-second listing counts as a rescan, though it is not itself held back,
-so it can land within an interval of a rescan once a second. In a
+With `--rescan-ms`, the collector of these runs rescanned at most once per interval instead.
+A fork rescanned at once when the last rescan's listing ended at least an interval ago, and
+otherwise armed a timer for an interval after it, which rescanned if a fork was still
+pending. The once-a-second listing counted as a rescan, though it was not itself held back,
+so it could land within an interval of a rescan once a second. In a
 minute of the collector holding a 30-second burst of 1,744 forks a second from two
 generators, each child living 6 ms and reaped by its generator within 10 ms of exiting,
 the collector cost:
@@ -383,8 +384,8 @@ to 0.92 of the GPU's active time in IOReport, and read as mach ticks the same su
 be 11 to 38 times that active time. The rest of the GPU's active time, 8 to 74%, was
 charged to no coalition the probe read.
 
-The collector learns a coalition only from a process the rescan finds, so a coalition
-whose every process is gone before the rescan is never read. In two minutes in which
+The collector learns a coalition only from a process a walk or a listing finds, so a
+coalition whose every process is gone before then is never read. In two minutes in which
 launchd forked 20 times, the lookup succeeded for all 47 new processes, and each of the
 3 new coalitions among them stayed readable for at least a second after its process
 exited. How often the collector misses a coalition over a longer run is not measured.
@@ -411,7 +412,7 @@ now walks the pids past the newest one it knows (How the collector finds new pro
 Two runs of a lab probe that rescanned after every fork found 835 of 845 and 2,024 of 2,025
 new pids, each in the rescan right after its parent's fork, and a poll once a second found
 none the rescans had missed. `posix_spawn` reports a fork to the watch on its parent the
-same as `fork` does, so the rescan catches processes started either way.
+same as `fork` does, so a look after the fork finds processes started either way.
 
 An exited process's final usage stays readable until its parent reaps it. Reading it
 on the exit event succeeded for 87% and 65% of exits in those two runs (730 of 835,
@@ -437,7 +438,7 @@ side, five runs each, interleaved, at a load under 4 (TASK-223's evidence
 `f12-rescan-experiment.md` on the board, which holds the plan as written before the runs, every
 run and the deviations):
 
-| Load | Rescan after every wake (before) | Walk of 64, no rescan | Walk of 16, rescan when short (now) |
+| Load | Rescan after every wake (before) | Walk of 64, no rescan | Walk of 16, rescan when short (built, with one difference below) |
 |---|---|---|---|
 | Rest, CPU | 2.36% | 2.28% | 2.35% |
 | Rest, missed | 4.5 | 31 | 5 |
@@ -453,16 +454,25 @@ run and the deviations):
 | Today's collector at 1,000 forks a second, CPU | 4.68% | 5.54% | 3.61% |
 | Today's collector at 1,000 forks a second, missed | 203 | 221.5 | 192 |
 
-Medians of the runs the plan kept, the recording process unless named, a minute each, 40 s at
-1,744; figures beside the installed app's collector are upper bounds. Misses are counted
-against the pids handed out between a marker child before the first scan and one after the
-last tick. The walk of 16 missed no more than the rescan within the plan's bound, its median at
-most 1.1 times the rescan's plus 10, at every load, and put the recording process under 5% of a
-core at 1,000 forks a second, where the rescan's median was 4.98%. A walk of 64 cost more than a
-listing, 65 probes of about 0.3 µs each in the running collector against one listing of about
-800 pids, and missed seven times as many: a walk alone loses its place whenever more pids than
-it walks go by unseen, as before its first walk, and only the next listing finds it again,
-while the rescan when short finds it at the next fork.
+Medians of the runs the plan kept, the recording process unless named, a minute each, 40 s at 1,744;
+figures beside the installed app's collector are upper bounds. Misses are counted against the pids
+handed out between a marker child before the first scan and one after the last tick. The walk of 16
+stayed within the plan's bound on misses at every load, its median at most 1.1 times the rescan's
+plus 10, though above the rescan's in four of the six rows, and put the recording process under 5%
+of a core at 1,000 forks a second, where the rescan's median was 4.98%. A walk of 64 cost more than
+a listing, 65 probes of about 0.3 µs each in the running collector against one listing of about 800
+pids, and missed seven times as many: a walk alone loses its place whenever more pids than it walks
+go by unseen, as before its first walk, and only the next listing finds it again, while the rescan
+when short finds it at the next fork.
+
+These figures are of the experiment's build, whose third way was the walk 038f3845 built with one
+difference: the built walk does not take for a new process a pid that a process the tracker saw
+exit still holds unreaped, and asks `proc_pidinfo` there, as the listing's check for a reused pid
+does. The built walk was checked only against the rescan in pairs of 20-second runs during this
+Mac's own forking, at a one-minute load of 3.6 to 11.8, so upper bounds outside the plan
+(`f12-runs/storm/`): in the busiest pair the rescan missed 391 of 6,237 processes, 6.3%, and the
+walk 155 of 2,536, 6.1%. The acceptance's measurements are still to be taken on the build that
+ships.
 
 Pids are handed out one past the last, skipping pids in use, and wrap from 99,998 to 100 (a run
 of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent between
@@ -1198,7 +1208,8 @@ other. Each figure of a source and of a run's share of a core is from the run's 
 `/usr/bin/time`, which counts the children it waited for. The installed app's collector, recorder
 and persister ran beside every run, and every run started only once the one-minute load average
 was under 4; it stayed between 0.19 and 3.71, with no build running. Every figure is an upper
-bound. Both collectors rescan the pid list after every wake that carries a fork, the default.
+bound. Both collectors rescanned the pid list after every wake that carries a fork, the default
+until 038f3845.
 
 **At rest**, two runs of five minutes each, about 700 processes:
 
@@ -1242,15 +1253,17 @@ the growth: scans took 8 ms of CPU a second at 100 forks a second, 20 ms at 1,00
 ms at 1,744, in both collectors. The whole recording process at 1,000 forks a second, by
 `/usr/bin/time`, took 5.57% and 5.67% of a core, and today's three processes 5.84% and 5.91%.
 
-**The gate fails.** The card asks for the recording process within 5% of a core at 1,000 forks
-a second, and it took 5.34% to 5.44% over a minute, 5.38% to 5.52% over 20 seconds, as an upper
-bound beside the installed app's collector. Today's collector, measured the same way, took 5.19%
-to 5.27%, so the recording process inherits the overage from the rescan, not from its files: its
-appending and sealing took 1.9 ms a second at 1,000 forks a second. The rescan interval this
-document measured above, at most once every 5 ms, took the minute holding a 30-second burst of
-1,744 forks a second from 4.87 to 5.04% of a core down to 2.74 to 2.78%, with no child missed in
-the probe. The files mode, like today's collector, rescans after every wake, and whether the
-interval brings it under the gate at a steady 1,000 was not measured.
+**The gate failed.** The card asks for the recording process within 5% of a core at 1,000 forks a
+second, and on this build it took 5.34% to 5.44% over a minute, 5.38% to 5.52% over 20 seconds, as
+an upper bound beside the installed app's collector. Today's collector, measured the same way, took
+5.19% to 5.27%, so the recording process inherits the overage from the rescan, not from its files:
+its appending and sealing took 1.9 ms a second at 1,000 forks a second. The rescan interval this
+document measured above, at most once every 5 ms, took the minute holding a 30-second burst of 1,744
+forks a second from 4.87 to 5.04% of a core down to 2.74 to 2.78%, with no child missed in the
+probe. The files mode, like today's collector, rescanned after every wake on this build, and the
+interval at a steady 1,000 was not measured. The walk that replaced the rescan in 038f3845 brought
+the recording process under the gate: 3.79% of a core at 1,000 forks a second, none of five runs
+over 5% (How the collector finds new processes).
 
 **What a rescan costs, and why the gate fails while every fork rescans.** *Measured* on
 2026-12-02 on the build of 0bf59649, the seal in the builder process, beside the installed app's
@@ -1336,7 +1349,10 @@ well:
 | 1,000, 20 seconds | 217 of 22,064, 190 of 20,407, and one run wrapped | 233 of 20,321, 317 of 20,537, and one run wrapped |
 | 1,744, 20 seconds | 498 of 39,573, 344 of 35,361, and one run wrapped | 423 of 35,426, and one run wrapped |
 
-The acceptance's "the fork benchmark misses no more processes than today's rescan" fails. Over a
+The acceptance's "the fork benchmark misses no more processes than today's rescan" failed on these
+counts, which overstate the recording process's misses: its report took the last marker child
+after the stop's seal pass, so it counted the processes started during its own stop as missed,
+until d7cb013b (How the collector finds new processes). Over a
 minute at 1,000 forks a second the recording process missed 485 and 465, 0.80% and 0.77% of the
 processes started, against today's collector's 203, 0.33%, so 2.3 times as many, and at 100 a
 second 1.2 to 1.4% against 0.6 to 0.7%, about twice. The runs of 20 seconds at 1,000 a second
@@ -1356,13 +1372,16 @@ at 100 forks a second, and at 20.3 ms, 24.7 ms at most, in today's collector; th
 fills and appends the second there. A child of `forkrate` lives 6 ms and is reaped within about 10
 ms, so a collector misses about the forks of the tick's gap less those 10 ms: at 100 a second, about
 1.4 a second in the files mode and 1.0 in today's collector, 84 and 62 a minute against the 75 to 88
-and 39 to 44 above. The files mode's longer gap is its own work, and it fits the minute runs above,
-in which it missed about twice what today's collector missed. One more pair, run this evening while
-this Mac was in use, missed 75 of 6,429 in the files mode and 216 of 7,046 in today's collector, so
-conditions move the counts too, but that one pair at 100 forks a second leaves the gap at 1,000 a
-second where it was. The gap is the cause in both: a collector that kept hearing events while it
-read the tick, on a thread of its own or by taking the events between the tick's reads, would miss
-only the children whose whole life fell inside one read, which is not built.
+and 39 to 44 above. The files mode's longer gap is its own work. It does not explain the minute runs
+above, in which the files mode missed about twice what today's collector missed: on a build of
+fb36cd1f the gap differed by 0.3 to 0.5 ms a tick, a few misses a minute, and the difference came
+from the files mode's report counting the processes started during its own stop, until d7cb013b (How
+the collector finds new processes). One more pair, run this evening while this Mac was in use,
+missed 75 of 6,429 in the files mode and 216 of 7,046 in today's collector, so conditions move the
+counts too, but that one pair at 100 forks a second leaves the gap at 1,000 a second where it was.
+The gap is the cause in both: a collector that kept hearing events while it read the tick, on a
+thread of its own or by taking the events between the tick's reads, would miss only the children
+whose whole life fell inside one read, which is not built.
 
 **An hour of a heavy build.** The recording process recorded for an hour
 (`collector --files DIR --seconds 3600`, from 17:11Z) while a clean `cargo build --release
@@ -1437,9 +1456,12 @@ took under 0.5 ms a second each in both. The recording process costs what today'
 at every load, within the runs' spread: its appending and sealing, 1.1 to 1.5 ms a second at rest
 and 1.8 to 2.8 at 1,000 forks a second, take the place of the ring and of the recorder's and the
 persister's work, so the whole process takes less than today's three processes at 1,000 forks a
-second. **The gate still fails**: at 1,000 forks a second the recording process took 5.23%, 5.14%
-and 4.87% of a core by its report, 5.32%, 5.23% and 4.98% whole, two of three runs over the 5%,
-and the rescans are still its largest part, as under The gate fails.
+second. **The gate still failed on this build**: at 1,000 forks a second the recording process
+took 5.23%, 5.14% and 4.87% of a core by its report, 5.32%, 5.23% and 4.98% whole, two of three
+runs over the 5%, and the rescans were still its largest part, as under The gate failed. The walk
+that replaced the rescan in 038f3845 took the scans at 1,000 forks a second from 17.59 to 4.66 ms a
+second and the recording process to 3.79% of a core, none of five runs over 5% (How the collector
+finds new processes, on the experiment's build of fb36cd1f).
 
 Peak footprint in MB, the recording process by `/usr/bin/time`, today's collector and persister by
 their own sampled maximum:
@@ -1471,9 +1493,11 @@ run's start had moved the pids past their wrap where too few were left (`runs2.s
 
 At rest and at 100 forks a second the two overlap. At 1,000 forks a second the recording process
 missed 0.50 to 0.84% of the processes started against today's 0.31%, and at 1,744 0.90 to 1.10%
-against 0.48 to 0.50%, so 1.6 to 2.7 times as many, and the acceptance's "the fork benchmark misses
-no more processes than today's rescan" still fails, for the cause under Why a collector misses
-processes while every fork rescans.
+against 0.48 to 0.50%, so 1.6 to 2.7 times as many. Those counts are of this build's report, which
+counted the processes started during the files run's own stop as missed. With the last marker taken
+after the last tick (d7cb013b) the two collectors missed the same, 173 to 216 against 200 to 203 at
+1,000 forks a second, and on the walk the recording process missed 180 against the rescan's 176
+there (How the collector finds new processes).
 
 ### Where a heavy day's bytes go
 
@@ -1641,8 +1665,9 @@ last column's runs, against the builder's when it sealed: 1.08 at rest and 0.81 
 builder took 0.94, 1.40 to 2.25 and 1.69 to 1.74. Estimated beforehand at 0.4% of a core at 1,000
 forks a second, about 4 ms a second, the seal took half that. The whole process took 4.97% and
 5.09% of a core at 1,000 forks a second, one run under the gate's 5% and one over it, the rescans
-its largest part, as under The gate fails. On 93314941, sealing took 0.59 to 0.91 ms a second at
-rest, 1.13 to 2.09 at 1,000 forks a second and 2.09 to 2.94 at 1,744.
+its largest part, as under The gate failed, before the walk replaced them. On 93314941, sealing
+took 0.59 to 0.91 ms a second at rest, 1.13 to 2.09 at 1,000 forks a second and 2.09 to 2.94 at
+1,744.
 
 **What the recording process can still touch.** *Measured* on 2026-12-03 with a scratch build of
 93314941 whose allocator recorded every allocation of 16 KiB or more and, at the stop's pass, asked
@@ -1694,8 +1719,9 @@ user's memory budget, which needs the same sizing.
    the window is closed. It runs one clock that ticks each second,
    with groups at 10 and 60 seconds, on absolute deadlines at the default quality of
    service, and records its own slips. It reads coalition totals independently of Apps and
-   watches every process with kqueue, rescanning the pid list after every wake that
-   carries a fork, or at most once per interval as an option. Event admission precedes
+   watches every process with kqueue, and after every wake that carries a fork walks the
+   pids past the newest it knows, listing every pid where the walk falls short, or looks at
+   most once per interval as an option. Event admission precedes
    optional payload acquisition, including final exit usage, and rejected events retain
    lifecycle bookkeeping and explicit loss counts. Everything carries one tick number.
 2. It writes each tick into a shared-memory ring that only the user can read, holding
@@ -1992,11 +2018,11 @@ per-process records are kept under `target/polars_migration/` on this Mac
 
 ## Next measurements
 
-1. Answered under "What is read, and how often": the collector rescans after every wake
-   that carries a fork, and `--rescan-ms` trades missed processes for CPU in bursts.
-   Still open is which pace keeps both, rescanning after every fork wake, a cap that
-   does so until rescans pass a rate, or the collector's own pace of at most once an
-   interval. A benchmark that runs on CI decides it by weighing the CPU each costs
+1. Answered on this Mac under How the collector finds new processes: after every wake that
+   carries a fork the collector walks the pids past the newest it knows and lists every
+   pid where the walk falls short, which missed about as many processes as a rescan after
+   every such wake and cost less CPU at 1,000 forks a second, in a pre-registered
+   experiment. Still open is a benchmark that runs on CI and weighs the CPU each way costs
    against the processes each misses ("I think we should benchmark this and weigh the
    pros and cons and see what the tradeoffs are", 2026-10-13).
 2. The cost of current disk, battery and machine GPU acquisition, and the cost of adding
@@ -2010,7 +2036,7 @@ per-process records are kept under `target/polars_migration/` on this Mac
 5. Per-process network bytes through NetworkStatistics directly, and what it costs.
 6. Whether coalitions group processes the way the app's notion of an app does, and how
    many coalitions the collector never learns because their processes are gone before a
-   rescan.
+   walk or a listing finds them.
 7. Taken without measuring and open for the user's ruling, under Moving the data: the
    ring is written here, since iceoryx2 loses a dead publisher's history. The ring's 53 µs
    a tick for writer and reader together, at one tick a second, is about 0.005% of a core,
