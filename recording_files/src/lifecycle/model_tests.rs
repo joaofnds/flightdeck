@@ -692,3 +692,36 @@ fn minutes_of_one_second_parts_never_grow_the_backlog_of_closed_files() {
 
     assert_eq!(closed_after, [0, 0, 0]);
 }
+
+#[test]
+fn a_backlog_of_closed_files_drains_by_one_a_pass() {
+    // Goal: a pass seals one more part than a minute can close, so a backlog, such as one a
+    // full disk left, shrinks by one each pass rather than stay (docs/recording-format.md,
+    // Which thread seals, Why 61).
+    // Method: append two minutes of one-second parts with no pass between them, then three more
+    // minutes with a pass after each, and count the run's closed open files after each pass.
+    let scratch = Scratch::new("backlog-drains");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(START);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let mut second = Second::new();
+    let mut closed_after = Vec::new();
+    let mut one_second_parts = |process: &mut Process, mac: &mut Mac, minute: u64| {
+        for offset in 0..60 {
+            second_at(&mut second, mac, minute * 60 + offset, 2);
+            process.append(&second);
+            mac.wait(1);
+            mac.step_wall(-2);
+        }
+    };
+    one_second_parts(&mut process, &mut mac, 0);
+    one_second_parts(&mut process, &mut mac, 1);
+
+    for minute in 2..5_u64 {
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        closed_after.push(closed_count(&process));
+        one_second_parts(&mut process, &mut mac, minute);
+    }
+
+    assert_eq!(closed_after, [58, 57, 56]);
+}
