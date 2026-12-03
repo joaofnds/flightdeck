@@ -22,10 +22,7 @@ struct Fixture {
 impl Fixture {
     fn new(parts: usize, rows: usize) -> Self {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = PathBuf::from(format!(
-            "/private/tmp/flightdeck-event-query-{}-{serial}",
-            std::process::id()
-        ));
+        let root = scratch::directory().join(format!("event-query-{serial}"));
         let store = Store::open(&root).unwrap();
         let identity = WindowIdentity {
             run: RunIdentity {

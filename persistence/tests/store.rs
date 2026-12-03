@@ -59,10 +59,7 @@ mod tests {
         fn taking(turn: Turn) -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
             Self {
-                path: PathBuf::from(format!(
-                    "/private/tmp/flightdeck-store-{}-{serial}",
-                    std::process::id()
-                )),
+                path: scratch::directory().join(format!("store-{serial}")),
                 _turn: turn,
             }
         }

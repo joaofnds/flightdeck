@@ -1,7 +1,8 @@
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use collector::ring::ProcessCreation;
@@ -22,6 +23,8 @@ pub const MODE: &str = "FLIGHTDECK_ASSOC_MODE";
 pub const EXECUTIONS: u32 = 8;
 pub const HELPER: &str = "Contents/Frameworks/Nested.app/Contents/MacOS/identity_probe";
 const SAMPLES_MAX: usize = 128;
+/// `sockaddr_un`'s room for a path, its terminating zero included.
+const SOCKET_PATH_SIZE: usize = 104;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -97,12 +100,16 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn start(output: &mut Option<Box<Self>>, test: &str, mode: Mode) {
-        let token =
-            collector::recording::identity_text(collector::recording::random_identity().unwrap())
-                .to_string();
-        let root = Path::new("/tmp").join(format!("fdassoc-{token}"));
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // Short, since the control socket's path in it may hold no more than 104 bytes.
+        let root = scratch::directory().join(format!("a{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         collector::recording::private::create_private_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
+        assert!(
+            root.join("control").as_os_str().len() < SOCKET_PATH_SIZE,
+            "the control socket's path {} is too long",
+            root.join("control").display()
+        );
         let app_a = root.join("A.app");
         let app_b = root.join("B.app");
         let image_a = app_a.join(HELPER);

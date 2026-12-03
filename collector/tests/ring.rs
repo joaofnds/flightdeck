@@ -2868,10 +2868,9 @@ mod tests {
         let place = TestPlace::new("other");
         let _writer = Writer::create(&place.place, SHAPE).unwrap();
         let name = std::fs::read_to_string(place.lock_path()).unwrap();
-        let directory = PathBuf::from(format!("/tmp/flightdeck-other-{}", std::process::id()));
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let ring_open = directory.join("ring_open");
+        // In /tmp rather than the test process's directory, which no other user may enter.
+        let directory = Shared::made(&format!("/tmp/flightdeck-other-{}", std::process::id()));
+        let ring_open = directory.0.join("ring_open");
         std::fs::copy(env!("CARGO_BIN_EXE_ring_open"), &ring_open).unwrap();
         std::fs::set_permissions(&ring_open, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -2888,9 +2887,34 @@ mod tests {
             .unwrap();
         drop(spawns);
 
-        std::fs::remove_dir_all(&directory).unwrap();
+        drop(directory);
         assert_eq!("opened\n", stdout(&own));
         assert_eq!(format!("refused with errno {EACCES}\n"), stdout(&other));
+    }
+
+    /// A directory every user may enter, removed when dropped, whether the test passed or not.
+    struct Shared(PathBuf);
+
+    impl Shared {
+        fn made(path: &str) -> Self {
+            let directory = Self(PathBuf::from(path));
+            std::fs::create_dir(&directory.0).unwrap();
+            std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+            directory
+        }
+    }
+
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            let removed = std::fs::remove_dir_all(&self.0);
+            if std::thread::panicking() {
+                if let Err(error) = removed {
+                    eprintln!("{} stayed: {error}", self.0.display());
+                }
+                return;
+            }
+            removed.unwrap();
+        }
     }
 
     #[test]

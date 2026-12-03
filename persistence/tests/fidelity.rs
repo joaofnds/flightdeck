@@ -921,10 +921,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-            Self(PathBuf::from(format!(
-                "/private/tmp/flightdeck-fidelity-{}-{serial}",
-                std::process::id()
-            )))
+            Self(scratch::directory().join(format!("fidelity-{serial}")))
         }
     }
 
