@@ -711,7 +711,7 @@ fn accepts_an_exec_between_watch_installation_and_identity_verification() {
     programs::read_creation(pid, false, &mut before);
     tracker.compare(&[pid]).unwrap();
     tracker.counts.listing_rescans += 1;
-    tracker.throttle.rescanned(clock::now());
+    tracker.throttle.looked(clock::now());
     tracker.read_starts(&mut meter, None).unwrap();
     tracker.submit_watches_prepare().unwrap();
     let receipts = tracker.submit_watches_register().unwrap();

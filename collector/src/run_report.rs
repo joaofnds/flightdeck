@@ -332,7 +332,7 @@ fn report_counts(out: &mut impl Write, tally: &Tally, counts: &Counts) -> io::Re
         out,
         "  last tick read {} processes ({} refused, {} gone), {} coalitions, {} CPUs, \
          {} interfaces; over these ticks {} forks, \
-         {} rescans ({} leading, {} trailing, {} listing), \
+         {} walks ({} leading, {} trailing), {} rescans ({} after a short walk, {} listing), \
          {} starts ({} watches refused), {} execs, exits seen {}, found already exited {}; \
          {} starts, {} execs and {} exits dropped from a full event list",
         tally.processes_read,
@@ -342,9 +342,11 @@ fn report_counts(out: &mut impl Write, tally: &Tally, counts: &Counts) -> io::Re
         tally.cpus,
         tally.interfaces,
         counts.forks,
+        counts.walks(),
+        counts.leading_walks,
+        counts.trailing_walks,
         counts.rescans(),
-        counts.leading_rescans,
-        counts.trailing_rescans,
+        counts.short_walk_rescans,
         counts.listing_rescans,
         tally.starts,
         counts.refused_watches,

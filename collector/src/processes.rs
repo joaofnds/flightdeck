@@ -237,6 +237,7 @@ unsafe extern "C" {
         buffer_size: c_int,
     ) -> c_int;
     fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
 }
 
 /// Returns how many entries a list takes to hold one for every process macOS runs at once,
@@ -504,6 +505,36 @@ fn read_usage_returned(returned: c_int, error: io::Error) -> io::Result<Result<(
                 format!("proc_pid_rusage returned {returned}, neither 0 nor -1"),
             ))
         }
+    }
+}
+
+/// Returns whether a process holds `pid`, one running or one that exited and that its parent
+/// has not reaped yet, which `is_alive` reports as gone. Asking with signal 0 sends no signal.
+pub fn pid_held(pid: i32) -> io::Result<bool> {
+    assert!(pid > 0);
+    assert!(pid <= PID_MAX);
+
+    // SAFETY: signal 0 only checks that the pid names a process the call could signal.
+    let returned = unsafe { kill(pid, 0) };
+    pid_held_of(returned, io::Error::last_os_error())
+}
+
+/// Reads what `kill` with signal 0 `returned`, and the `error` it set where it failed: a pid
+/// another user's process holds refuses the signal and is held, and one no process holds is
+/// gone.
+fn pid_held_of(returned: c_int, error: io::Error) -> io::Result<bool> {
+    if returned == 0 {
+        return Ok(true);
+    }
+    if returned != -1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "kill returned neither 0 nor -1",
+        ));
+    }
+    match unreadable_of(error)? {
+        Unreadable::Refused => Ok(true),
+        Unreadable::Gone => Ok(false),
     }
 }
 

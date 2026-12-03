@@ -1,0 +1,194 @@
+//! How the tracker finds the processes a fork started: macOS no longer names the child on a fork,
+//! and hands pids out one past the last, so the new processes hold the pids past the newest one
+//! the tracker knows. A walk asks each of those pids whether a process holds it, and stops after
+//! a run of pids no process holds. A walk that accounts for fewer pids than the forks since the
+//! last look has lost its place, as when more pids than that run went by unseen, and the tracker
+//! lists every pid instead (docs/recording-research.md, How the collector finds new processes).
+
+use std::io;
+
+use super::{
+    Kevent, Known, Meter, ProgramCapture, Source, Tracker, known_index, push_without_growing, watch,
+};
+use crate::clock::{self, Timebase};
+use crate::processes::{self, Unreadable};
+
+/// The last pid macOS hands out before it wraps to `PID_FIRST_AFTER_WRAP`: XNU's `forkproc`
+/// moves to 100 once the next pid reaches `PID_MAX`, and a run of children here went 99,997,
+/// 99,998, 100, 101.
+const PID_LAST_BEFORE_WRAP: i32 = processes::PID_MAX - 1;
+const PID_FIRST_AFTER_WRAP: i32 = 100;
+
+/// The pids in a row no process holds after which a walk stops. Sixteen kept the misses of
+/// today's rescan at every load measured, for a quarter of the probes of sixty-four, which cost
+/// more than a listing (evidence/TASK-223/f12-rescan-experiment.md on the board).
+pub(super) const WALK_EMPTY_PIDS_MAX: u64 = 16;
+
+/// Half the pids macOS hands out in a lap: a pid less than this far past another was handed
+/// out after it, and one further was handed out before it, a lap ago.
+const PIDS_AHEAD_MAX: i32 = (PID_LAST_BEFORE_WRAP - PID_FIRST_AFTER_WRAP + 1) / 2;
+
+const _: () = assert!(PID_FIRST_AFTER_WRAP < PID_LAST_BEFORE_WRAP);
+const _: () = assert!(PIDS_AHEAD_MAX > 0);
+
+/// The pid macOS hands out after `pid`.
+pub(super) fn pid_after(pid: i32) -> i32 {
+    assert!(pid > 0);
+    assert!(pid <= PID_LAST_BEFORE_WRAP);
+
+    if pid == PID_LAST_BEFORE_WRAP {
+        PID_FIRST_AFTER_WRAP
+    } else {
+        pid + 1
+    }
+}
+
+/// How many pids macOS hands out from `from` to `to`, counting across a wrap.
+fn pids_ahead(from: i32, to: i32) -> i32 {
+    let lap = PID_LAST_BEFORE_WRAP - PID_FIRST_AFTER_WRAP + 1;
+    (to - from).rem_euclid(lap)
+}
+
+/// The newest pid known once `pids`, new processes, are known too: the one furthest past
+/// `newest` of those handed out after it, or `newest` where none was.
+pub(super) fn newest_after(newest: i32, pids: &[i32]) -> i32 {
+    let mut furthest = newest;
+    for &pid in pids {
+        let ahead = pids_ahead(newest, pid);
+        if ahead < PIDS_AHEAD_MAX && ahead > pids_ahead(newest, furthest) {
+            furthest = pid;
+        }
+    }
+    furthest
+}
+
+/// The newest pid a first `listing` knows: that of the process that started last among those
+/// whose start it can read, or this process's own, which macOS handed out as it started.
+pub(super) fn newest_listed(timebase: Timebase, listing: &[i32]) -> io::Result<i32> {
+    let mut newest = processes::own_pid()?;
+    let mut newest_start_ns = 0;
+    for &pid in listing {
+        match processes::read_usage(timebase, pid)? {
+            Ok(usage) if usage.awake_ns_at_start > newest_start_ns && pid > 0 => {
+                newest = pid;
+                newest_start_ns = usage.awake_ns_at_start;
+            }
+            Ok(_) | Err(Unreadable::Refused | Unreadable::Gone) => {}
+        }
+    }
+    Ok(newest)
+}
+
+impl Tracker {
+    /// Looks for the processes the forks since the last look started: walks the pids past the
+    /// newest one known, and lists every pid where the walk accounted for fewer pids than those
+    /// forks.
+    pub(super) fn look(
+        &mut self,
+        meter: &mut Meter,
+        mut capture: Option<&mut ProgramCapture<'_>>,
+    ) -> io::Result<()> {
+        assert!(self.forks_looked <= self.counts.forks);
+
+        let forks = self.counts.forks - self.forks_looked;
+        let accounted = meter.measure(Source::Scans, || self.walk())?;
+        self.forks_looked = self.counts.forks;
+        self.throttle.looked(clock::now());
+        self.read_starts(meter, capture.as_deref_mut())?;
+        self.submit_watches(meter)?;
+
+        if accounted < forks {
+            self.counts.short_walk_rescans += 1;
+            self.rescan(meter, capture)?;
+        }
+        Ok(())
+    }
+
+    /// Walks the pids past the newest one known, queuing each new process as a start and a
+    /// watch, moves the newest pid known to the last it found, and gives how many pids the walk
+    /// accounted for up to it.
+    fn walk(&mut self) -> io::Result<u64> {
+        assert!(self.starts.is_empty());
+        assert!(self.exits.is_empty());
+        self.changes.clear();
+
+        let walked = walk_pids(
+            Pids {
+                known: &mut self.known,
+                scans: self.scans,
+                changes: &mut self.changes,
+                starts: &mut self.starts,
+            },
+            self.newest,
+        )?;
+        self.newest = walked.newest;
+        Ok(walked.accounted_to_last_found)
+    }
+}
+
+/// What a walk reads and fills: the known pids, as the listing of scan `scans` left them, and
+/// the watches and starts it queues.
+struct Pids<'a> {
+    known: &'a mut [Known],
+    scans: u64,
+    changes: &'a mut Vec<Kevent>,
+    starts: &'a mut Vec<i32>,
+}
+
+/// Where a walk ended: the newest pid it found, or the one it started past, and the pids it
+/// accounted for up to that one.
+struct Walked {
+    newest: i32,
+    accounted_to_last_found: u64,
+}
+
+/// Walks the pids past `newest` until `WALK_EMPTY_PIDS_MAX` in a row hold no process, queuing
+/// each new process as a start and a watch. A pid a known process holds is one macOS skipped as
+/// it handed pids out, so it accounts for none.
+fn walk_pids(pids: Pids<'_>, mut newest: i32) -> io::Result<Walked> {
+    let Pids {
+        known,
+        scans,
+        changes,
+        starts,
+    } = pids;
+    let mut pid = newest;
+    let mut empty_in_a_row = 0;
+    let mut accounted = 0;
+    let mut accounted_to_last_found = 0;
+    // A walk finds at most a process for each entry a listing holds, which bounds it.
+    for _step in 0..changes.capacity() {
+        if empty_in_a_row == WALK_EMPTY_PIDS_MAX {
+            break;
+        }
+        pid = pid_after(pid);
+        let index = known_index(pid, known.len())?;
+        let listed = known[index].listed_in == scans;
+        if listed && !known[index].exited {
+            continue;
+        }
+        if !processes::pid_held(pid)? {
+            empty_in_a_row += 1;
+            accounted += 1;
+            continue;
+        }
+        if listed && !processes::is_alive(pid)? {
+            // The process the tracker saw exit holds the pid until its parent reaps it.
+            continue;
+        }
+
+        empty_in_a_row = 0;
+        accounted += 1;
+        accounted_to_last_found = accounted;
+        newest = pid;
+        known[index].listed_in = scans;
+        known[index].exited = false;
+        push_without_growing(changes, watch(index));
+        push_without_growing(starts, pid);
+    }
+
+    Ok(Walked {
+        newest,
+        accounted_to_last_found,
+    })
+}

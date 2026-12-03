@@ -165,8 +165,12 @@ fn run_report(probe: &Probe, followed: &Followed, cost: &Cost, counts: &Counts) 
     )?;
     writeln!(
         out,
-        "  {} forks, rescans {} leading, {} trailing, {} listing",
-        counts.forks, counts.leading_rescans, counts.trailing_rescans, counts.listing_rescans,
+        "  {} forks, walks {} leading, {} trailing, rescans {} after a short walk, {} listing",
+        counts.forks,
+        counts.leading_walks,
+        counts.trailing_walks,
+        counts.short_walk_rescans,
+        counts.listing_rescans,
     )?;
     writeln!(
         out,

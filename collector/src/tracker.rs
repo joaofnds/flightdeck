@@ -14,6 +14,7 @@ use crate::programs::{ExitAcquisition, acquire_exit};
 use crate::push_without_growing;
 use crate::ring::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
 
+mod walk;
 mod watches;
 
 #[derive(Debug, PartialEq)]
@@ -142,8 +143,12 @@ pub enum Noticed {
 pub struct Counts {
     pub forks: u64,
     pub refused_watches: u64,
-    pub leading_rescans: u64,
-    pub trailing_rescans: u64,
+    /// The walks a fork brought at once, and those it brought an interval after the last look.
+    pub leading_walks: u64,
+    pub trailing_walks: u64,
+    /// The rescans after a walk that accounted for fewer pids than the forks since the last look.
+    pub short_walk_rescans: u64,
+    /// The listings each tick takes, which the tracker compares as a rescan.
     pub listing_rescans: u64,
     pub dropped_starts: u64,
     pub dropped_execs: u64,
@@ -154,15 +159,22 @@ impl Counts {
     /// The rescans counted, whatever their cause.
     #[must_use]
     pub fn rescans(&self) -> u64 {
-        self.leading_rescans + self.trailing_rescans + self.listing_rescans
+        self.short_walk_rescans + self.listing_rescans
+    }
+
+    /// The walks counted, whatever their cause.
+    #[must_use]
+    pub fn walks(&self) -> u64 {
+        self.leading_walks + self.trailing_walks
     }
 
     #[must_use]
     pub fn since(&self, earlier: &Counts) -> Counts {
         assert!(earlier.forks <= self.forks);
         assert!(earlier.refused_watches <= self.refused_watches);
-        assert!(earlier.leading_rescans <= self.leading_rescans);
-        assert!(earlier.trailing_rescans <= self.trailing_rescans);
+        assert!(earlier.leading_walks <= self.leading_walks);
+        assert!(earlier.trailing_walks <= self.trailing_walks);
+        assert!(earlier.short_walk_rescans <= self.short_walk_rescans);
         assert!(earlier.listing_rescans <= self.listing_rescans);
         assert!(earlier.dropped_starts <= self.dropped_starts);
         assert!(earlier.dropped_execs <= self.dropped_execs);
@@ -171,8 +183,9 @@ impl Counts {
         Counts {
             forks: self.forks - earlier.forks,
             refused_watches: self.refused_watches - earlier.refused_watches,
-            leading_rescans: self.leading_rescans - earlier.leading_rescans,
-            trailing_rescans: self.trailing_rescans - earlier.trailing_rescans,
+            leading_walks: self.leading_walks - earlier.leading_walks,
+            trailing_walks: self.trailing_walks - earlier.trailing_walks,
+            short_walk_rescans: self.short_walk_rescans - earlier.short_walk_rescans,
             listing_rescans: self.listing_rescans - earlier.listing_rescans,
             dropped_starts: self.dropped_starts - earlier.dropped_starts,
             dropped_execs: self.dropped_execs - earlier.dropped_execs,
@@ -220,6 +233,10 @@ pub struct Tracker {
     event_scratch: EventObservation,
     exit_diagnostics: ExitDiagnostics,
     counts: Counts,
+    /// The newest pid the tracker knows macOS handed out, which a walk starts past.
+    newest: i32,
+    /// The forks counted when the tracker last looked for new processes, by a walk or a listing.
+    forks_looked: u64,
     /// Set for the length of every call that can fail and cleared as it succeeds, or as a signal
     /// ends its wait, so it holds after a call that returned any other error. That call left the
     /// lists and the kqueue part-way through a change, so no call follows it.
@@ -241,13 +258,13 @@ struct Known {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Wake {
     due: bool,
-    rescan_timer_fired: bool,
+    look_timer_fired: bool,
     forked: bool,
 }
 
 struct Throttle {
     interval_ticks: u64,
-    rescan_ticks_last: u64,
+    looked_ticks_last: u64,
     pending: bool,
     deferred: bool,
     armed: bool,
@@ -255,7 +272,7 @@ struct Throttle {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
-    Rescan(Cause),
+    Look(Cause),
     ArmAt(u64),
     Wait,
 }
@@ -270,7 +287,7 @@ impl Throttle {
     fn new(interval_ticks: u64) -> Self {
         Self {
             interval_ticks,
-            rescan_ticks_last: 0,
+            looked_ticks_last: 0,
             pending: false,
             deferred: false,
             armed: false,
@@ -278,12 +295,12 @@ impl Throttle {
     }
 
     fn woke(&mut self, wake: Wake) {
-        // A rescan is deferred only while one is pending.
+        // A look is deferred only while one is pending.
         if self.deferred {
             assert!(self.pending);
         }
 
-        if wake.rescan_timer_fired {
+        if wake.look_timer_fired {
             self.armed = false;
         }
         if wake.forked {
@@ -291,13 +308,13 @@ impl Throttle {
         }
     }
 
-    fn rescanned(&mut self, now_ticks: u64) {
-        // A rescan is deferred only while one is pending.
+    fn looked(&mut self, now_ticks: u64) {
+        // A look is deferred only while one is pending.
         if self.deferred {
             assert!(self.pending);
         }
 
-        self.rescan_ticks_last = now_ticks;
+        self.looked_ticks_last = now_ticks;
         self.pending = false;
         self.deferred = false;
     }
@@ -311,8 +328,8 @@ impl Throttle {
             return Step::Wait;
         }
 
-        if now_ticks.saturating_sub(self.rescan_ticks_last) >= self.interval_ticks {
-            return Step::Rescan(if self.deferred {
+        if now_ticks.saturating_sub(self.looked_ticks_last) >= self.interval_ticks {
+            return Step::Look(if self.deferred {
                 Cause::Trailing
             } else {
                 Cause::Leading
@@ -324,7 +341,7 @@ impl Throttle {
             Step::Wait
         } else {
             self.armed = true;
-            let at_ticks = self.rescan_ticks_last.saturating_add(self.interval_ticks);
+            let at_ticks = self.looked_ticks_last.saturating_add(self.interval_ticks);
             assert!(now_ticks <= at_ticks);
             Step::ArmAt(at_ticks)
         }
@@ -332,12 +349,12 @@ impl Throttle {
 }
 
 const DEADLINE_TIMER: usize = 1;
-const RESCAN_TIMER: usize = 2;
-/// The timers a wait arms at most, the deadline and the rescan, each once.
+const LOOK_TIMER: usize = 2;
+/// The timers a wait arms at most, the deadline and the deferred look, each once.
 const TIMER_COUNT_MAX: usize = 2;
 const EVENTS_PER_WAIT_MAX: usize = 64;
 
-const _: () = assert!(DEADLINE_TIMER != RESCAN_TIMER);
+const _: () = assert!(DEADLINE_TIMER != LOOK_TIMER);
 const _: () = assert!(EVENTS_PER_WAIT_MAX > 0);
 
 /// One change to a kqueue, or one event it reports, as `struct kevent` declares it.
@@ -443,9 +460,12 @@ impl Tracker {
             event_scratch: EventObservation::EMPTY,
             exit_diagnostics: ExitDiagnostics::default(),
             counts: Counts::default(),
+            newest: 0,
+            forks_looked: 0,
             failed: false,
         };
         tracker.rescan(&mut Meter::default(), None)?;
+        tracker.newest = walk::newest_listed(timebase, &tracker.listing)?;
 
         assert_eq!(1, tracker.scans);
         assert!(tracker.timers.is_empty());
@@ -511,17 +531,17 @@ impl Tracker {
             self.throttle.woke(woke);
 
             match self.throttle.step(clock::now()) {
-                Step::Rescan(cause) => {
-                    self.rescan(meter, capture.as_deref_mut())?;
+                Step::Look(cause) => {
                     match cause {
-                        Cause::Leading => self.counts.leading_rescans += 1,
-                        Cause::Trailing => self.counts.trailing_rescans += 1,
+                        Cause::Leading => self.counts.leading_walks += 1,
+                        Cause::Trailing => self.counts.trailing_walks += 1,
                     }
+                    self.look(meter, capture.as_deref_mut())?;
                 }
                 Step::ArmAt(at_ticks) => {
                     push_without_growing(
                         &mut self.timers,
-                        follow_until_timer(RESCAN_TIMER, at_ticks)?,
+                        follow_until_timer(LOOK_TIMER, at_ticks)?,
                     );
                 }
                 Step::Wait => {}
@@ -530,7 +550,7 @@ impl Tracker {
             if woke.due {
                 assert!(self.starts.is_empty());
                 assert!(self.exits.is_empty());
-                // The tracker scans once as it starts, and counts each rescan since by its cause.
+                // The tracker scans once as it starts, and counts each rescan since.
                 assert_eq!(self.scans, 1 + self.counts.rescans());
                 self.failed = false;
                 return Ok(());
@@ -555,14 +575,14 @@ impl Tracker {
             self.compare(listing)?;
             self.observe_reused_pids()
         })?;
-        self.throttle.rescanned(clock::now());
+        self.throttle.looked(clock::now());
         self.counts.listing_rescans += 1;
         self.read_starts(meter, capture)?;
         self.submit_watches(meter)?;
 
         assert!(self.starts.is_empty());
         assert!(self.exits.is_empty());
-        // The tracker scans once as it starts, and counts each rescan since by its cause.
+        // The tracker scans once as it starts, and counts each rescan since.
         assert_eq!(self.scans, 1 + self.counts.rescans());
         self.failed = false;
         Ok(())
@@ -652,7 +672,7 @@ impl Tracker {
         assert_eq!(capacity, self.listing.capacity());
         scanned?;
         assert_eq!(scans + 1, self.scans);
-        self.throttle.rescanned(clock::now());
+        self.throttle.looked(clock::now());
 
         self.read_starts(meter, capture)?;
         self.submit_watches(meter)
@@ -700,6 +720,8 @@ impl Tracker {
 
         // A pid adds a watch or becomes a candidate, never both, so the candidates' watches fit.
         assert!(self.changes.len() + self.reuse_candidates.len() <= listing.len());
+        self.newest = walk::newest_after(self.newest, &self.starts);
+        self.forks_looked = self.counts.forks;
         Ok(())
     }
 
@@ -1028,7 +1050,7 @@ fn follow_until_handle(
             if event.ident == DEADLINE_TIMER {
                 wake.due = true;
             } else {
-                wake.rescan_timer_fired = true;
+                wake.look_timer_fired = true;
             }
         } else {
             if event.filter != EVFILT_PROC {
@@ -1300,7 +1322,7 @@ fn watch(index: usize) -> Kevent {
 
 fn follow_until_timer(ident: usize, deadline_ticks: u64) -> io::Result<Kevent> {
     if ident != DEADLINE_TIMER {
-        assert_eq!(RESCAN_TIMER, ident);
+        assert_eq!(LOOK_TIMER, ident);
     }
 
     let Ok(data) = isize::try_from(deadline_ticks) else {
@@ -1323,6 +1345,7 @@ fn follow_until_timer(ident: usize, deadline_ticks: u64) -> io::Result<Kevent> {
 mod tests {
     mod admission_tests;
     pub(super) mod start_tests;
+    mod walk_tests;
     use super::*;
     use crate::clock;
     use crate::cost::Snapshot;
@@ -1386,8 +1409,8 @@ mod tests {
             .expect("a pid the listing does not hold")
     }
 
-    fn rescans_from_forks(counts: &Counts) -> u64 {
-        counts.leading_rescans + counts.trailing_rescans
+    fn walks_from_forks(counts: &Counts) -> u64 {
+        counts.walks()
     }
 
     fn spawn_sleeper() -> std::process::Child {
@@ -1837,13 +1860,13 @@ mod tests {
     }
 
     #[test]
-    fn wakes_for_the_rescan_timer_when_it_fires() {
-        // Goal: the rescan timer firing is carried to the throttle, and nothing else.
-        // Method: handle the rescan timer's event.
-        let handled = handle(&[timer_event(RESCAN_TIMER)]);
+    fn wakes_for_the_look_timer_when_it_fires() {
+        // Goal: the look timer firing is carried to the throttle, and nothing else.
+        // Method: handle the look timer's event.
+        let handled = handle(&[timer_event(LOOK_TIMER)]);
 
         let fired = Wake {
-            rescan_timer_fired: true,
+            look_timer_fired: true,
             ..Wake::default()
         };
         assert_eq!(fired, handled.wake.unwrap());
@@ -2395,30 +2418,30 @@ mod tests {
     }
 
     #[test]
-    fn rescans_an_interval_after_forks_that_came_too_soon() {
-        // Goal: forks within an interval of the last rescan are rescanned for once the interval
-        // passes, as a trailing rescan.
+    fn walks_an_interval_after_forks_that_came_too_soon() {
+        // Goal: forks within an interval of the last look are walked for once the interval
+        // passes, as a trailing walk.
         // Method: follow with a 1 s interval while a thread forks every 2 ms, until a trailing
-        // rescan is counted. The test keeps one window: it fails with no defect only if every
-        // wake for its whole bound comes a second or more after the rescan before it.
+        // walk is counted. The test keeps one window: it fails with no defect only if every
+        // wake for its whole bound comes a second or more after the look before it.
         let mut tracker = tracker(Duration::from_secs(1));
 
         while_forking_every_2_ms(|| {
-            follow_to_count(&mut tracker, "trailing rescan", |counts| {
-                counts.trailing_rescans > 0
+            follow_to_count(&mut tracker, "trailing walk", |counts| {
+                counts.trailing_walks > 0
             });
         });
     }
 
     #[test]
-    fn waits_an_interval_after_a_listing_before_rescanning_on_a_fork() {
-        // Goal: a listing the tracker observes counts as a rescan, so a fork within an interval of
-        // it waits for the interval rather than rescanning at once.
-        // Method: with the last rescan put long past and a 10 s interval, observe a listing, start
+    fn waits_an_interval_after_a_listing_before_walking_on_a_fork() {
+        // Goal: a listing the tracker observes counts as a look, so a fork within an interval of
+        // it waits for the interval rather than walking at once.
+        // Method: with the last look put long past and a 10 s interval, observe a listing, start
         // a child, and follow for 100 ms. Without the listing the child's fork would bring a
-        // rescan at once, and with it only a 10 s stall before the fork's wake could.
+        // walk at once, and with it only a 10 s stall before the fork's wake could.
         let mut tracker = tracker(Duration::from_secs(10));
-        tracker.throttle.rescan_ticks_last = 0;
+        tracker.throttle.looked_ticks_last = 0;
         let listing = current_listing();
         tracker.observe(&listing, &mut Meter::default()).unwrap();
         let before = tracker.counts;
@@ -2429,14 +2452,14 @@ mod tests {
 
         let since = tracker.counts.since(&before);
         assert!(since.forks > 0, "{since:?}");
-        assert_eq!(0, since.leading_rescans, "{since:?}");
+        assert_eq!(0, since.leading_walks, "{since:?}");
         assert_eq!(1, tracker.counts.listing_rescans);
     }
 
     #[test]
-    fn rescans_at_once_on_a_fork_an_interval_after_the_last_rescan() {
-        // Goal: a fork an interval or more after the last rescan is rescanned for at once, as a
-        // leading rescan.
+    fn walks_at_once_on_a_fork_an_interval_after_the_last_look() {
+        // Goal: a fork an interval or more after the last look is walked for at once, as a
+        // leading walk.
         // Method: 250 ms after the tracker's first scan, start a child and follow for 100 ms with
         // a 200 ms interval.
         let mut tracker = tracker(Duration::from_millis(200));
@@ -2446,15 +2469,15 @@ mod tests {
         follow_for(&mut tracker, &mut Meter::default(), 100);
         child.wait().unwrap();
 
-        assert!(tracker.counts.leading_rescans >= 1, "{:?}", tracker.counts);
+        assert!(tracker.counts.leading_walks >= 1, "{:?}", tracker.counts);
     }
 
     #[test]
-    fn rescans_at_most_once_an_interval_however_often_processes_fork() {
-        // Goal: forks however frequent cause at most one rescan an interval.
+    fn walks_at_most_once_an_interval_however_often_processes_fork() {
+        // Goal: forks however frequent cause at most one walk an interval.
         // Method: follow for 300 ms with a 50 ms interval while a thread forks every 2 ms, and hold
-        // the rescans from forks to one more than the intervals the follow took, however long
-        // that was. The first rescan from a fork begins during the follow, and each one after it
+        // the walks from forks to one more than the intervals the follow took, however long
+        // that was. The first walk from a fork begins during the follow, and each one after it
         // begins an interval or more after the one before.
         let mut tracker = tracker(INTERVAL);
         let start_ticks = clock::now();
@@ -2467,15 +2490,15 @@ mod tests {
         // The division floors.
         let cap = (clock::now() - start_ticks) / interval_ticks + 1;
         assert!(
-            rescans_from_forks(&tracker.counts) <= cap,
+            walks_from_forks(&tracker.counts) <= cap,
             "{:?} over {cap}",
             tracker.counts
         );
     }
 
     #[test]
-    fn returns_no_sooner_than_the_deadline_while_rescans_wait_on_their_timer() {
-        // Goal: following returns no sooner than its deadline while forks keep the rescan timer
+    fn returns_no_sooner_than_the_deadline_while_walks_wait_on_their_timer() {
+        // Goal: following returns no sooner than its deadline while forks keep the look timer
         // armed.
         // Method: follow for 100 ms with a 5 ms interval while a thread forks every 2 ms.
         let timebase = Timebase::read().unwrap();
@@ -2495,50 +2518,50 @@ mod tests {
         use super::super::{Cause, Step, Throttle, Wake};
 
         const INTERVAL_TICKS: u64 = 50;
-        const RESCAN_TICKS_LAST: u64 = 1_000;
+        const LOOKED_TICKS_LAST: u64 = 1_000;
         const FORK: Wake = Wake {
             due: false,
-            rescan_timer_fired: false,
+            look_timer_fired: false,
             forked: true,
         };
         const TIMER: Wake = Wake {
             due: false,
-            rescan_timer_fired: true,
+            look_timer_fired: true,
             forked: false,
         };
 
         fn throttle() -> Throttle {
             let mut throttle = Throttle::new(INTERVAL_TICKS);
-            throttle.rescanned(RESCAN_TICKS_LAST);
+            throttle.looked(LOOKED_TICKS_LAST);
             throttle
         }
 
         #[test]
-        fn rescans_on_a_fork_an_interval_after_the_last_rescan() {
-            // Goal: a fork an interval after the last rescan is rescanned for at once, as leading.
-            // Method: step an interval after the last rescan with a fork pending.
+        fn looks_on_a_fork_an_interval_after_the_last_look() {
+            // Goal: a fork an interval after the last look is looked for at once, as leading.
+            // Method: step an interval after the last look with a fork pending.
             let mut throttle = throttle();
 
             throttle.woke(FORK);
 
             assert_eq!(
-                Step::Rescan(Cause::Leading),
-                throttle.step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                Step::Look(Cause::Leading),
+                throttle.step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
 
         #[test]
-        fn arms_the_timer_for_an_interval_after_the_last_rescan_on_an_early_fork() {
-            // Goal: a fork within an interval of the last rescan arms the timer for an interval
-            // after that rescan.
-            // Method: step just after the last rescan with a fork pending.
+        fn arms_the_timer_for_an_interval_after_the_last_look_on_an_early_fork() {
+            // Goal: a fork within an interval of the last look arms the timer for an interval
+            // after that look.
+            // Method: step just after the last look with a fork pending.
             let mut throttle = throttle();
 
             throttle.woke(FORK);
 
             assert_eq!(
-                Step::ArmAt(RESCAN_TICKS_LAST + INTERVAL_TICKS),
-                throttle.step(RESCAN_TICKS_LAST + 1)
+                Step::ArmAt(LOOKED_TICKS_LAST + INTERVAL_TICKS),
+                throttle.step(LOOKED_TICKS_LAST + 1)
             );
         }
 
@@ -2548,80 +2571,80 @@ mod tests {
             // Method: step after one early fork, which arms the timer, and again after a second.
             let mut throttle = throttle();
             throttle.woke(FORK);
-            throttle.step(RESCAN_TICKS_LAST + 1);
+            throttle.step(LOOKED_TICKS_LAST + 1);
 
             throttle.woke(FORK);
 
-            assert_eq!(Step::Wait, throttle.step(RESCAN_TICKS_LAST + 2));
+            assert_eq!(Step::Wait, throttle.step(LOOKED_TICKS_LAST + 2));
         }
 
         #[test]
-        fn rescans_when_the_timer_fires_with_a_fork_pending() {
-            // Goal: the timer firing with an early fork still pending rescans, as trailing.
+        fn looks_when_the_timer_fires_with_a_fork_pending() {
+            // Goal: the timer firing with an early fork still pending looks, as trailing.
             // Method: arm the timer on an early fork, fire it, and step an interval after the last
-            // rescan.
+            // look.
             let mut throttle = throttle();
             throttle.woke(FORK);
-            throttle.step(RESCAN_TICKS_LAST + 1);
+            throttle.step(LOOKED_TICKS_LAST + 1);
 
             throttle.woke(TIMER);
 
             assert_eq!(
-                Step::Rescan(Cause::Trailing),
-                throttle.step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                Step::Look(Cause::Trailing),
+                throttle.step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
 
         #[test]
         fn waits_when_the_timer_fires_with_nothing_pending() {
-            // Goal: the timer firing after a rescan has covered the early fork rescans nothing.
-            // Method: arm the timer on an early fork, rescan, fire the timer, and step at its
+            // Goal: the timer firing after a look has covered the early fork looks nothing.
+            // Method: arm the timer on an early fork, look, fire the timer, and step at its
             // deadline.
             let mut throttle = throttle();
             throttle.woke(FORK);
-            throttle.step(RESCAN_TICKS_LAST + 1);
-            throttle.rescanned(RESCAN_TICKS_LAST + 2);
+            throttle.step(LOOKED_TICKS_LAST + 1);
+            throttle.looked(LOOKED_TICKS_LAST + 2);
 
             throttle.woke(TIMER);
 
             assert_eq!(
                 Step::Wait,
-                throttle.step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                throttle.step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
 
         #[test]
         fn rearms_when_the_timer_fires_early_with_a_fork_pending() {
-            // Goal: the timer firing less than an interval after the last rescan, with a fork
-            // pending, arms it again for an interval after that rescan.
-            // Method: arm the timer on an early fork, rescan just after, fork, fire the timer, and
+            // Goal: the timer firing less than an interval after the last look, with a fork
+            // pending, arms it again for an interval after that look.
+            // Method: arm the timer on an early fork, look just after, fork, fire the timer, and
             // step at the deadline it was armed for.
             let mut throttle = throttle();
             throttle.woke(FORK);
-            throttle.step(RESCAN_TICKS_LAST + 1);
-            throttle.rescanned(RESCAN_TICKS_LAST + 2);
+            throttle.step(LOOKED_TICKS_LAST + 1);
+            throttle.looked(LOOKED_TICKS_LAST + 2);
             throttle.woke(FORK);
 
             throttle.woke(TIMER);
 
             assert_eq!(
-                Step::ArmAt(RESCAN_TICKS_LAST + 2 + INTERVAL_TICKS),
-                throttle.step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                Step::ArmAt(LOOKED_TICKS_LAST + 2 + INTERVAL_TICKS),
+                throttle.step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
 
         #[test]
-        fn rescans_as_trailing_when_an_early_fork_comes_due_before_its_timer_fires() {
-            // Goal: an early fork that comes due before its timer fires is rescanned for as
+        fn looks_as_trailing_when_an_early_fork_comes_due_before_its_timer_fires() {
+            // Goal: an early fork that comes due before its timer fires is looked for as
             // trailing.
             // Method: arm the timer on an early fork, and step at its deadline without firing it.
             let mut throttle = throttle();
             throttle.woke(FORK);
-            throttle.step(RESCAN_TICKS_LAST + 1);
+            throttle.step(LOOKED_TICKS_LAST + 1);
 
             assert_eq!(
-                Step::Rescan(Cause::Trailing),
-                throttle.step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                Step::Look(Cause::Trailing),
+                throttle.step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
 
@@ -2629,39 +2652,36 @@ mod tests {
         fn arms_the_timer_for_the_last_tick_when_the_interval_runs_past_it() {
             // Goal: an interval that runs past the last tick a u64 holds arms the timer for that
             // tick rather than wrapping.
-            // Method: step just after the last rescan with the longest interval and a fork pending.
+            // Method: step just after the last look with the longest interval and a fork pending.
             let mut throttle = Throttle::new(u64::MAX);
-            throttle.rescanned(RESCAN_TICKS_LAST);
+            throttle.looked(LOOKED_TICKS_LAST);
 
             throttle.woke(FORK);
 
-            assert_eq!(Step::ArmAt(u64::MAX), throttle.step(RESCAN_TICKS_LAST + 1));
+            assert_eq!(Step::ArmAt(u64::MAX), throttle.step(LOOKED_TICKS_LAST + 1));
         }
 
         #[test]
-        fn rescans_on_a_fork_at_the_instant_of_the_last_rescan_with_no_interval() {
-            // Goal: with no interval, a fork is rescanned for at once, even at the instant of the
-            // last rescan.
-            // Method: step at the instant of the last rescan with an interval of 0 and a fork
+        fn looks_on_a_fork_at_the_instant_of_the_last_look_with_no_interval() {
+            // Goal: with no interval, a fork is looked for at once, even at the instant of the
+            // last look.
+            // Method: step at the instant of the last look with an interval of 0 and a fork
             // pending.
             let mut throttle = Throttle::new(0);
-            throttle.rescanned(RESCAN_TICKS_LAST);
+            throttle.looked(LOOKED_TICKS_LAST);
 
             throttle.woke(FORK);
 
-            assert_eq!(
-                Step::Rescan(Cause::Leading),
-                throttle.step(RESCAN_TICKS_LAST)
-            );
+            assert_eq!(Step::Look(Cause::Leading), throttle.step(LOOKED_TICKS_LAST));
         }
 
         #[test]
         fn waits_with_nothing_pending() {
-            // Goal: a step with no fork pending rescans nothing and arms no timer.
-            // Method: step an interval after the last rescan with no fork.
+            // Goal: a step with no fork pending looks nothing and arms no timer.
+            // Method: step an interval after the last look with no fork.
             assert_eq!(
                 Step::Wait,
-                throttle().step(RESCAN_TICKS_LAST + INTERVAL_TICKS)
+                throttle().step(LOOKED_TICKS_LAST + INTERVAL_TICKS)
             );
         }
     }
