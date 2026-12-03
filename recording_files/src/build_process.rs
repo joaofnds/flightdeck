@@ -26,8 +26,9 @@ mod tests;
 
 /// Builds the file of `period` starting at `start`, stamped `stamp`, from the files at `inputs`,
 /// into a new file at `output`, synced to the disk. An input that cannot be opened or read fails
-/// the build, and `output` is then removed; one that fails its checks is left out and counted,
-/// with the `inputs_past_bound` the listing left out.
+/// the build, and leaves `output` for the seal that asked for it to delete, which reports a
+/// deletion that fails apart from the build's failure; one that fails its checks is left out and
+/// counted, with the `inputs_past_bound` the listing left out.
 pub fn build_file(
     period: Period,
     inputs: &[PathBuf],
@@ -49,16 +50,7 @@ pub fn build_file(
         .custom_flags(O_NOFOLLOW)
         .open(output)?;
 
-    let built = build_file_written(period, &sources, name, inputs_past_bound, &mut out);
-
-    match built {
-        Ok(left_out) => Ok(left_out),
-        Err(error) => {
-            drop(out);
-            std::fs::remove_file(output)?;
-            Err(error)
-        }
-    }
+    build_file_written(period, &sources, name, inputs_past_bound, &mut out)
 }
 
 /// Builds the file into `out` and syncs it to the disk.

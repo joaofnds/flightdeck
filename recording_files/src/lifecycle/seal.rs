@@ -473,7 +473,7 @@ impl<Builder: Build> Sealer<Builder> {
         drop(file);
         if let Err(failure) = written {
             if let Failure::Io(_) = failure {
-                self.remove_quietly(&temporary)?;
+                self.temporary_delete(&temporary);
             }
             return Err(failure);
         }
@@ -483,7 +483,7 @@ impl<Builder: Build> Sealer<Builder> {
             &minute_name(wall_minute, run, part, stamp),
         );
         if let Err(error) = renamed {
-            self.remove_quietly(&temporary)?;
+            self.temporary_delete(&temporary);
             return Err(Failure::Io(error));
         }
         steps(Step::MinuteRenamed)?;
@@ -742,7 +742,7 @@ impl<Builder: Build> Sealer<Builder> {
         let left_out = match self.builder.build(&self.path, &request) {
             Ok(left_out) => left_out,
             Err(error) => {
-                self.remove_quietly(&temporary)?;
+                self.temporary_delete(&temporary);
                 return Err(Failure::Io(error));
             }
         };
@@ -1097,6 +1097,13 @@ impl<Builder: Build> Sealer<Builder> {
             Err(error) => return Err(error),
         }
         self.root.open_directory(&date)
+    }
+
+    /// Deletes the temporary file `name` of a seal or a build that failed, and reports a
+    /// deletion that fails, which the next start's deletes again, so the failure the seal or
+    /// build reports is its own.
+    fn temporary_delete(&mut self, name: &Name) {
+        remove_noted(&self.root, &self.open, name, &mut self.notices);
     }
 
     /// Deletes `name` from `open/` where it is there.

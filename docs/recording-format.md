@@ -784,7 +784,10 @@ A crash after the rename leaves the open file beside its minute file, and the ne
 the seal from step 5, so no hour or day file outlives a crash without a minute it should hold.
 
 **When a seal step fails:** a failed write of the temporary file, a failed `F_FULLFSYNC` or a failed
-rename keeps the open file, deletes the temporary file and reports the failure. An open file whose
+rename keeps the open file, deletes the temporary file and reports the failure. A temporary file
+that does not delete is reported apart, as a failed deletion, and the next start deletes it, so the
+failure reported is always the step's own. A build that fails leaves its temporary file to the
+seal, which deletes it the same way. An open file whose
 header names another file than its name does, such as a copy under another part's name, is never
 sealed, and fails as a seal does, so it is tried no more than three times. The open file is
 deleted only after the minute file and its directory are synced. The seal is tried again at the

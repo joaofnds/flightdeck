@@ -538,7 +538,7 @@ struct Census<'pass, Events: Segments> {
 
 impl<Events: Segments> Visit for Census<'_, Events> {
     fn second(&mut self, _tick: Tick) -> Result<(), Refusal> {
-        self.second = Some(self.second.map_or(0, |second| second.strict_add(1)));
+        self.second = Some(second_next(self.second));
         Ok(())
     }
 
@@ -574,6 +574,11 @@ impl<Events: Segments> Visit for Census<'_, Events> {
         }
         Ok(())
     }
+}
+
+/// The second a pass is in once the next opens, from `second`, the one it was in, or none.
+fn second_next(second: Option<usize>) -> usize {
+    second.map_or(0, |second| second.strict_add(1))
 }
 
 /// The second a pass is in, which a row comes only after.
@@ -656,7 +661,7 @@ impl Stage<'_> {
 
 impl Visit for Stage<'_> {
     fn second(&mut self, tick: Tick) -> Result<(), Refusal> {
-        self.second = Some(self.second.map_or(0, |second| second.strict_add(1)));
+        self.second = Some(second_next(self.second));
         self.tick = Some(tick);
         self.app_seconds.fill(AppSecond::default());
         Ok(())
@@ -1170,11 +1175,19 @@ impl MinuteEncoder {
         let measured = self.events;
         self.writer
             .column(out, ids::EVENTS, FORM_SIGNED, measured, |segments| {
-                rows.pass(&mut EventsWrite {
+                let mut write = EventsWrite {
                     second: None,
                     before: EventBefore::default(),
                     segments,
-                })
+                    failed: None,
+                };
+                let passed = rows.pass(&mut write);
+                // A write that failed refused the pass, which the reader reports as a file
+                // that no longer reads, so the write's own error goes up in its place.
+                match write.failed {
+                    Some(error) => Err(error),
+                    None => passed,
+                }
             })
     }
 }
@@ -1238,22 +1251,27 @@ fn attributions_segments(
     Ok(())
 }
 
-/// The last pass's visitor, which writes each event as it comes.
+/// The last pass's visitor, which writes each event as it comes, and keeps the error of a write
+/// that failed.
 struct EventsWrite<'pass, Events: Segments> {
     second: Option<usize>,
     before: EventBefore,
     segments: &'pass mut Events,
+    failed: Option<io::Error>,
 }
 
 impl<Events: Segments> Visit for EventsWrite<'_, Events> {
     fn second(&mut self, _tick: Tick) -> Result<(), Refusal> {
-        self.second = Some(self.second.map_or(0, |second| second.strict_add(1)));
+        self.second = Some(second_next(self.second));
         Ok(())
     }
 
     fn event(&mut self, event: &DecodedEvent) -> Result<(), Refusal> {
         let second = second_of(self.second);
-        event_segment(second, event, &mut self.before, self.segments).map_err(|_| Refusal)
+        event_segment(second, event, &mut self.before, self.segments).map_err(|error| {
+            self.failed = Some(error);
+            Refusal
+        })
     }
 }
 

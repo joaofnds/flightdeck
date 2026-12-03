@@ -973,3 +973,135 @@ fn a_build_that_fails_three_times_is_dropped_and_its_day_built_without_it() {
     assert_eq!(hour_places(&path), None);
     assert_eq!(day_places(&path), Some(1 << 11));
 }
+
+#[test]
+fn a_seal_whose_write_fails_deletes_its_temporary_file() {
+    // Goal: a failed write of the minute file leaves nothing in `open/` but the open file it
+    // tries again, so a full disk keeps no partial minute holding the room the recording needs
+    // (docs/recording-format.md, When a seal step fails).
+    // Method: append a second whose resident bytes no minute's sums hold, which fails the seal
+    // as it writes, then three more 20 s apart, close the minute's part, and pass.
+    let scratch = Scratch::new("write-failed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let mut second = Second::new();
+    second_at(&mut second, &mac, 0, 3);
+    second.processes[0].usage.values[15] = 1 << 60;
+    process.append(&second);
+    mac.wait(20);
+    seconds(&mut process, &mut mac, 1, 3, 20);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let left = names(&path.join("open"));
+    assert!(
+        notices_of(&mut process).contains(&super::Notice::SealFailed {
+            part: 0,
+            error: std::io::ErrorKind::InvalidData,
+        })
+    );
+    assert!(
+        left.iter().all(|name| extension(name) == "open"),
+        "{left:?}"
+    );
+}
+
+#[test]
+fn a_seal_whose_temporary_file_does_not_delete_reports_its_own_failure() {
+    // Goal: a seal that fails reports why it failed, and a temporary file it then cannot delete
+    // is reported apart, never in the seal's place (docs/recording-format.md, When a seal step
+    // fails).
+    // Method: once the minute file is written, delete the day's empty directory, so the rename
+    // finds no directory, and put a directory with a file in it in the temporary file's place,
+    // which no unlink deletes, then pass.
+    let scratch = Scratch::new("cleanup-failed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    seconds(&mut process, &mut mac, 0, 4, 20);
+    let open = path.join("open");
+    let day = path.join("2026-12-01");
+    let mut undeletable = |step| {
+        if step == Step::MinuteWritten {
+            let temporary = names(&open)
+                .into_iter()
+                .find(|name| extension(name) == "tmp")
+                .unwrap();
+            std::fs::remove_dir(&day).unwrap();
+            std::fs::remove_file(open.join(&temporary)).unwrap();
+            std::fs::create_dir(open.join(&temporary)).unwrap();
+            std::fs::write(open.join(&temporary).join("kept"), b"").unwrap();
+        }
+        Ok(())
+    };
+
+    process
+        .sealer
+        .pass(&mac.reading(), &mut undeletable)
+        .unwrap();
+
+    let notices = notices_of(&mut process);
+    assert!(
+        notices.contains(&super::Notice::SealFailed {
+            part: 0,
+            error: std::io::ErrorKind::NotFound,
+        }),
+        "{notices:?}"
+    );
+    assert!(
+        notices.contains(&super::Notice::Failed {
+            step: super::PassStep::Delete,
+            error: std::io::ErrorKind::PermissionDenied,
+        }),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn an_open_file_whose_seconds_lie_past_the_clock_s_range_is_left_and_reported() {
+    // Goal: an open file whose header places its seconds past the stamps a name holds is never
+    // sealed under a name no reader or retention pass takes, and never stops the process
+    // (docs/recording-format.md, When a seal step fails).
+    // Method: append two seconds under a retention offset of the most an i64 holds, close the
+    // file, and pass.
+    let scratch = Scratch::new("stamp-past");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let start = super::AppenderStart {
+        retention_offset_ns: i64::MAX,
+        facts: b"Mac17,8",
+    };
+    let run_far = super::Run {
+        identity: run(2),
+        boot: mac.boot,
+        shared: super::Shared::new(),
+    };
+    let mut far = super::Appender::new(&process.recording, run_far, &start).unwrap();
+    let mut second = Second::new();
+    for tick in 0..2 {
+        second_at(&mut second, &mac, tick, 3);
+        far.append(&second, super::harness::programs);
+        mac.wait(1);
+    }
+    far.close();
+    drop(far);
+    drop(process);
+
+    let started = Process::start(&path, &mac, run(3), &mut no_steps);
+
+    let mut started = started.unwrap();
+    let notices = notices_of(&mut started);
+    assert!(
+        notices.contains(&super::Notice::OpenFileMisnamed),
+        "{notices:?}"
+    );
+    assert_eq!(
+        names(&path.join("open"))
+            .iter()
+            .filter(|name| name.contains(&"02".repeat(16)))
+            .count(),
+        1
+    );
+}

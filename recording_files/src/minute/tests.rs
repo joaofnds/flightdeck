@@ -948,3 +948,60 @@ changed_between_passes_cases! {
     a_pass_of_a_second_of_another_tick_fails:
         open_minute(4, 3), open_minute_changed(|file| file.tables.ticks[1].tick = 99), 1;
 }
+
+/// A file that takes each write that ends within `limit` bytes and refuses any that passes it, as
+/// a disk that fills there does.
+struct FullAt {
+    bytes: Vec<u8>,
+    limit: u64,
+}
+
+impl crate::column::WriteAt for FullAt {
+    fn write_all_at(&mut self, bytes: &[u8], offset: u64) -> std::io::Result<()> {
+        let end = offset + u64::try_from(bytes.len()).unwrap();
+        if end > self.limit {
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        let end = usize::try_from(end).unwrap();
+        if self.bytes.len() < end {
+            self.bytes.resize(end, 0);
+        }
+        self.bytes[usize::try_from(offset).unwrap()..end].copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_seal_whose_events_meet_a_full_disk_fails_with_the_full_disk() {
+    // Goal: a seal that fails as it writes the events, which the last pass writes as it reads
+    // them, says the disk was full, as a seal that fails at any other column does, so the seal
+    // is reported with its cause (coding-style.md, Errors and state).
+    // Method: seal a minute of 60,000 events numbered at random, which compress to more than a
+    // chunk, once to find where its events column starts, then to a file that refuses every
+    // write past that offset.
+    let open = open_minute_with(60, 3, |offset, second| {
+        let identity = second.processes[0].identity;
+        for event in 0..1_000 {
+            second.events.push(SecondEvent {
+                number: (offset * 1_000 + event).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                kind: EventKind::Exec,
+                identity,
+                program: 0,
+            });
+        }
+    });
+    let whole = sealed(&open);
+    let mut directory = crate::column::ColumnFile::new();
+    directory
+        .read(whole.as_slice(), super::MINUTE_MAGIC)
+        .unwrap();
+    let events_at = directory.entry(super::ids::EVENTS).unwrap().offset;
+    let mut full = FullAt {
+        bytes: Vec::new(),
+        limit: u64::from(events_at),
+    };
+
+    let written = MinuteEncoder::new().encode(&open, 1_234, &mut full);
+
+    assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+}
