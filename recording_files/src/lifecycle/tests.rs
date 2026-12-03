@@ -1001,10 +1001,21 @@ fn a_seal_whose_write_fails_deletes_its_temporary_file() {
             error: std::io::ErrorKind::InvalidData,
         })
     );
-    assert!(
-        left.iter().all(|name| extension(name) == "open"),
-        "{left:?}"
-    );
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert_eq!(open_parts(&left), [0, 1], "{left:?}");
+}
+
+/// The parts of the open files among `names`, in order.
+fn open_parts(names: &[String]) -> Vec<u32> {
+    let mut parts: Vec<u32> = names
+        .iter()
+        .filter_map(|name| match name_parse("open", name) {
+            Ok(FileName::Open { part, .. }) => Some(part),
+            _ => None,
+        })
+        .collect();
+    parts.sort_unstable();
+    parts
 }
 
 #[test]
