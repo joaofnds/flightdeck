@@ -10,7 +10,7 @@ use std::io;
 use super::{
     Kevent, Known, Meter, ProgramCapture, Source, Tracker, known_index, push_without_growing, watch,
 };
-use crate::clock::{self, Timebase};
+use crate::clock::Timebase;
 use crate::processes::{self, Unreadable};
 
 /// The last pid macOS hands out before it wraps to `PID_FIRST_AFTER_WRAP`: XNU's `forkproc`
@@ -92,9 +92,7 @@ impl Tracker {
         let forks = self.counts.forks - self.forks_looked;
         let accounted = meter.measure(Source::Scans, || self.walk())?;
         self.forks_looked = self.counts.forks;
-        self.throttle.looked(clock::now());
-        self.read_starts(meter, capture.as_deref_mut())?;
-        self.submit_watches(meter)?;
+        self.look_end(meter, capture.as_deref_mut())?;
 
         if accounted < forks {
             self.counts.short_walk_rescans += 1;

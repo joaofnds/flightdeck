@@ -143,8 +143,9 @@ pub enum Noticed {
 pub struct Counts {
     pub forks: u64,
     pub refused_watches: u64,
-    /// The walks a fork brought at once, and those it brought an interval after the last look.
+    /// The walks a fork brought at once.
     pub leading_walks: u64,
+    /// The walks a fork brought an interval after the last look.
     pub trailing_walks: u64,
     /// The rescans after a walk that accounted for fewer pids than the forks since the last look.
     pub short_walk_rescans: u64,
@@ -577,10 +578,8 @@ impl Tracker {
             self.compare(listing)?;
             self.observe_reused_pids()
         })?;
-        self.throttle.looked(clock::now());
         self.counts.listing_rescans += 1;
-        self.read_starts(meter, capture)?;
-        self.submit_watches(meter)?;
+        self.look_end(meter, capture)?;
 
         assert!(self.starts.is_empty());
         assert!(self.exits.is_empty());
@@ -674,8 +673,17 @@ impl Tracker {
         assert_eq!(capacity, self.listing.capacity());
         scanned?;
         assert_eq!(scans + 1, self.scans);
-        self.throttle.looked(clock::now());
+        self.look_end(meter, capture)
+    }
 
+    /// Ends a look, a walk or a listing compared: starts the interval to the next, reads the
+    /// starts it queued and submits the watches it queued.
+    fn look_end(
+        &mut self,
+        meter: &mut Meter,
+        capture: Option<&mut ProgramCapture<'_>>,
+    ) -> io::Result<()> {
+        self.throttle.looked(clock::now());
         self.read_starts(meter, capture)?;
         self.submit_watches(meter)
     }
