@@ -1064,16 +1064,14 @@ mod tests {
             .unwrap();
         // The build word is the control file's seventh.
         control
-            .write_all_at(&(collector::recording::BUILD ^ 1).to_ne_bytes(), 6 * 8)
+            .write_all_at(&(recording::BUILD ^ 1).to_ne_bytes(), 6 * 8)
             .unwrap();
 
-        let error = super::run_control(&recording.root, Some(authority))
-            .err()
-            .unwrap();
+        let error = run_control(&recording.root, Some(authority)).err().unwrap();
 
         assert_eq!(
-            super::exit_status(&error),
-            i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS)
+            exit_status(&error),
+            i32::from(recording::child::OTHER_BUILD_EXIT_STATUS)
         );
     }
 
@@ -1083,7 +1081,7 @@ mod tests {
         // Method: map a refused authority, the error a collector of another recorder meets.
         let error = io::Error::from(io::ErrorKind::PermissionDenied);
 
-        let status = super::exit_status(&error);
+        let status = exit_status(&error);
 
         assert_eq!(status, 1);
     }
