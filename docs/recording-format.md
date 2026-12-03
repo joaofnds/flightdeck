@@ -1150,8 +1150,8 @@ At 18,500 processes the hour names more groups than a file keeps, and the cut le
 counts and 3,623 group counts. A day build at that load spends a minute of a core once a day, most
 of it reading each hour file's header again for each column. The builder's touched pages at the
 format's own bounds, columns of 32 MiB in each of its five column buffers, are not measured, and
-would pass the cap. Whether the cap binds the builder as well as the recording process, beside
-which it runs, is not settled: the owner was asked on 2026-12-03.
+would pass the cap. The cap binds each process alone, the recording process and the builder apart,
+so while a build runs the two together may pass 64 MiB (the owner's ruling of 2026-12-03).
 
 **Pages a spike touched.** A buffer reused every tick or seal stays touched as far as the largest
 second or file it has held, so the footprint climbs to the sum of each buffer's largest use so far.
@@ -1182,6 +1182,11 @@ cap is not shown: the buffers that grow with the processes, their rows and their
 the format's bounds and by every pid, and their reservations alone come to 115.8 MiB, so the
 footprint there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and
 the App summaries (*computed*, recording-research.md, What the recording process can still touch).
+The cap holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and a
+heavy-build hour, and is made to hold at any load together with the user's memory budget, which
+needs the same sizing (the owner's ruling of 2026-12-03). Forks, not the processes alive, fill the
+largest of those buffers, the open file's tables by a file's rows: a process that lived a moment
+takes a row as a long-lived one does.
 The run's program dictionary does not grow with the run: when a new open file begins, after its
 first second, it frees each program no read named since the one before and that second does not
 name, as the open file's program table starts empty, so it holds what about a minute names. A

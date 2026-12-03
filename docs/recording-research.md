@@ -1533,8 +1533,8 @@ The builder's seal of the busiest part of a minute at 1,744 forks a second, an o
 2.1 MB, took 0.07 s and peaked at 34.5 MB in the builder process, whose pages go back to macOS
 when it exits. The seal's 4 s deadline is about 57 times that. The builder runs while the
 recording process records, so during a seal the two together can reach about 76 MB, the sum of
-the highest each reached here, 42.0 and 34.5 MB, past 64 MiB. Whether the cap covers the builder
-too is the owner's to decide.
+the highest each reached here, 42.0 and 34.5 MB, past 64 MiB. The owner ruled on 2026-12-03
+that the cap binds each process alone.
 
 **The seal back in the recording process, a chunk at a time.** Moving the seal out moved its
 memory rather than removing it, and made two programs replaced apart agree on a protocol, so
@@ -1613,7 +1613,9 @@ sized by the format's bounds and by every pid, not by what `kern.maxproc` proces
 cap. A bound by construction at the format's bounds was given up on 2026-12-03 (TASK-223's notes):
 the closest table, 65.8 MiB, needed files of a quarter the rows, which put a heavy day past
 1.5 GB. Of the sizings recording-format.md names, only the fill's, by the processes alive
-(2109e57d), is built; the tracker still keeps a table of every pid.
+(2109e57d), is built; the tracker still keeps a table of every pid. The owner ruled on 2026-12-03
+that the cap holds at the loads measured here, and that it is made to hold at any load with the
+user's memory budget, which needs the same sizing.
 
 ## Recommended pipeline
 
