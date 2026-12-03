@@ -231,3 +231,20 @@ fn starts_and_reaps_a_marker_child_with_nothing_allocated() {
 
     assert_eq!(0, calls);
 }
+
+#[test]
+fn a_spawn_that_gives_no_pid_is_an_error() {
+    // Goal: what posix_spawn gives back is handled as an operating error, never asserted, so a
+    // change in macOS ends the report rather than the process (coding-style.md, Assertions).
+    // Method: take a spawn that succeeded with pid 0, one that failed, and one with a pid.
+    let no_pid = marker_child_spawned(0, 0);
+    let failed = marker_child_spawned(EAGAIN, 0);
+    let spawned = marker_child_spawned(0, 42);
+
+    assert_eq!(io::ErrorKind::InvalidData, no_pid.unwrap_err().kind());
+    assert_eq!(Some(EAGAIN), failed.unwrap_err().raw_os_error());
+    assert_eq!(42, spawned.unwrap());
+}
+
+/// The error `posix_spawn` gives where the process table is full.
+const EAGAIN: i32 = 35;

@@ -381,13 +381,23 @@ pub fn marker_child() -> io::Result<i32> {
             environment.as_ptr(),
         )
     };
-    if spawned != 0 {
-        return Err(io::Error::from_raw_os_error(spawned));
-    }
-    assert!(pid > 0);
+    let pid = marker_child_spawned(spawned, pid)?;
 
     marker_child_reap(pid)?;
     Ok(pid)
+}
+
+/// The pid of the marker child `posix_spawn` gave `spawned` and `pid` for, or its error, or an
+/// error where it gave no pid.
+fn marker_child_spawned(spawned: c_int, pid: i32) -> io::Result<i32> {
+    if spawned != 0 {
+        return Err(io::Error::from_raw_os_error(spawned));
+    }
+    if pid > 0 {
+        Ok(pid)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
 }
 
 /// Reaps the marker child `pid`, waiting for it again where a signal interrupts the wait.
