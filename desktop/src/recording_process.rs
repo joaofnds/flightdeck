@@ -139,11 +139,21 @@ impl RecordingProcess {
     }
 
     /// Ends the running process as `running_end` does, so the quit leaves no process behind. The
-    /// app is ending, so the quit waits for the process, as no tick does.
+    /// app is ending, so the quit waits for the process, as no tick does. A process that did not
+    /// exit with code 0 by itself, one that crashed or that the quit had to kill, fails the quit,
+    /// so no caller takes such an end for a clean one.
     pub fn quit(&mut self) -> io::Result<()> {
-        match self.running.take() {
-            Some(running) => running_end(running).map(|_how| ()),
-            None => Ok(()),
+        let Some(running) = self.running.take() else {
+            return Ok(());
+        };
+        let status = running_end(running)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "the recording process {}",
+                exit_described(status)
+            )))
         }
     }
 
@@ -374,14 +384,14 @@ fn tick_heard_one(heard: Heard, policy: &mut Policy) -> Action {
 /// builder it started included, while the process is not yet reaped, so the group's id names no
 /// other process, and reaps it, giving how it exited. Every path kills and reaps, an error on
 /// the way included, so no failure leaves the process running.
-fn running_end(mut running: Running) -> io::Result<String> {
+fn running_end(mut running: Running) -> io::Result<ExitStatus> {
     let pid = running.child.id();
     let asked = running_ask(pid).and_then(|()| running_end_wait(pid));
     let killed = running_kill(&mut running);
     let reaped = running.child.wait();
     asked?;
     killed?;
-    Ok(exit_described(reaped?))
+    reaped
 }
 
 /// Asks the process `pid` alone to stop, with SIGTERM. A process that has already exited, and
