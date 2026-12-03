@@ -812,9 +812,12 @@ for each to exit, then runs retention. The acquisition thread only appends.
   0.1 s to seal at 1,000 forks a second, so 61 pending full parts would take about 6 s, past the
   5 s the app's quit waits; the next start's recovery seals the rest.
 
-**How a seal transposes.** A seal never holds the minute. It reads the open file's header, tables
-and ticks whole, then reads its seconds again in passes, through a 1 MiB buffer that decompresses
-one piece at a time (`recording_files/src/minute/encode.rs`):
+**How a seal transposes.** A seal never holds the minute's process and coalition readings whole.
+It reads the open file's header, tables and ticks whole, then reads its seconds again in passes,
+through a 1 MiB buffer that decompresses one piece at a time
+(`recording_files/src/minute/encode.rs`). What it keeps across passes is bounded by the file
+rather than by a chunk: every whole-Mac value, and each row's presence, absences and attribution,
+at most 131,072 rows of each kind.
 1. a census counts each process's and coalition's seconds, lists the whole-Mac series and measures
    the events column;
 2. a staging pass gathers each App and process group summary column that fits room for 16,385
@@ -844,11 +847,11 @@ for each megabyte of uncompressed seconds a pass.
   rows: seven passes a part, about 210 ms, and compressing about 30 ms, about 0.4% of a core,
   against about 0.2% for a seal that decoded the whole minute in three passes, which held about
   30 MiB to do it.
-- Those were estimated with 8 MiB staged. *Measured* on 2026-12-03 with 4 MiB staged, which takes
-  two more passes of a busy part (recording-research.md, Where the recording process's memory
-  goes): 0.88 to 1.08 ms of CPU a second at rest and beside heavy builds, about 0.1% of a core,
-  1.97 and 2.02 ms at 1,000 forks a second, about 0.2%, half the estimate, and 3.06 and 4.27 ms at
-  1,744.
+- Those were estimated with 8 MiB staged. *Measured* on 2026-12-03 on the build of 93314941, with
+  4 MiB staged, which takes two more passes of a busy part, three runs a load
+  (recording-research.md, After the seal came back): 0.59 to 0.91 ms of CPU a second at rest and
+  0.84 beside heavy builds, under 0.1% of a core, 1.13 to 2.09 ms at 1,000 forks a second, about
+  0.2%, half the estimate, and 2.09 to 2.94 ms at 1,744.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1001,16 +1004,18 @@ profile and runs the window.
 - **Unsaved.** Once the process says a minute is unsaved, the window shows "Recording, but a minute
   could not be saved. The next start of the recording tries again." while it records, until the
   process exits, since only a start tries that minute again. A pause's notice comes first.
-- **Quit.** The app's quit sends `SIGTERM` to the process alone, which then ends any build under
-  way and starts none, so it seals its last file, waits up to 5 s for it, then sends the group
-  `SIGKILL`, so no process of it, a builder included, outlives the app. The app is ending, so only
-  its quit waits on the process. After an exit, the app kills the group and takes the lines the
-  process wrote last for up to 1 s, at its ticks, before it reaps it. Every path out of the quit
-  kills and reaps, an error on the way included. A seal cut short is finished by the next start's
-  recovery, and a build cut short is built again then. The app finds an exit without reaping the
-  process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the group's id names
-  no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose only member has
-  exited and waits to be reaped, so the app reads both as no process left to signal.
+- **Quit.** The app's quit sends `SIGTERM` to the process alone. The process ends any build under
+  way and starts none, seals the run's last file in the stop's pass (Which thread seals), writes its
+  report and exits. The app waits up to 5 s for that exit, then sends the group `SIGKILL`, so no
+  process of it, a builder included, outlives the app. The quit fails where the process did not exit
+  0 by itself, a kill at 5 s included, and the app writes why to its standard error as it quits. The
+  app is ending, so only its quit waits on the process. After an exit, the app kills the group and
+  takes the lines the process wrote last for up to 1 s, at its ticks, before it reaps it. Every path
+  out of the quit kills and reaps, an error on the way included. A seal cut short is finished by the
+  next start's recovery, and a build cut short is built again then. The app finds an exit without
+  reaping the process (`waitid` with `WNOWAIT`) and signals the group before it reaps, so the
+  group's id names no other process. macOS answers `EPERM` rather than `ESRCH` for a group whose
+  only member has exited and waits to be reaped, so the app reads both as no process left to signal.
 
 ## Sizes
 
@@ -1111,13 +1116,15 @@ build alone, which the seal tries again (Which hours get a file).
 Memory). Every buffer is sized there, and is reused, never freed and allocated again. The tables
 sized for a file's bounds, the open file's process, coalition, series and label indexes and each
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
-so a file of a thousand processes touches the pages of a thousand. The seal's buffers are sized by
-a chunk of a minute, not by the minute (How a seal transposes): 4 MiB of staged readings, the
-summaries of at most 16,385 Apps or groups, a 128 KiB chunk of a column and a streaming context of
-zstd's window; the tables it reads whole, the minute's programs, processes, coalitions and labels,
-are touched as far as the largest file it has sealed. The second's fill keeps each process's state
-in entries by the processes alive, twice `kern.maxproc` and two ticks' events, never one for each
-pid, so forking across the pid space touches no more of it than the processes alive at once.
+so a file of a thousand processes touches the pages of a thousand. The seal holds a chunk of a
+minute's readings, not the minute (How a seal transposes): 4 MiB of staged readings, the summaries
+of at most 16,385 Apps or groups, a 128 KiB chunk of a column and a streaming context of zstd's
+window. What it keeps across passes is sized by the file: the tables it reads whole, the minute's
+programs, processes, coalitions and labels, each row's presence, absences and attribution, and every
+whole-Mac value. All are touched only as far as the largest file it has sealed. The second's fill
+keeps each process's state in entries by the processes alive, twice `kern.maxproc` and two ticks'
+events, never one for each pid, so forking across the pid space touches no more of it than the
+processes alive at once.
 
 *Measured* on 2026-12-01 on generated minutes (recording-research.md, The recording's files
 measured), the peak footprint of `recording_bench seal`, which writes and seals three minutes
@@ -1143,39 +1150,45 @@ At 18,500 processes the hour names more groups than a file keeps, and the cut le
 counts and 3,623 group counts. A day build at that load spends a minute of a core once a day, most
 of it reading each hour file's header again for each column. The builder's touched pages at the
 format's own bounds, columns of 32 MiB in each of its five column buffers, are not measured, and
-would pass the cap, which binds the recording process and not the builder.
+would pass the cap. Whether the cap binds the builder as well as the recording process, beside
+which it runs, is not settled: the owner was asked on 2026-12-03.
 
-**Pages a spike touched.** A buffer reused every tick stays touched as far as the largest second or
-file it has held. The writer of slice 2 marks the seal's buffers `madvise(MADV_FREE_REUSABLE)` after
-each seal and `MADV_FREE_REUSE` before the next, so a spike's pages leave the memory footprint
-instead of staying as its high-water mark. That is not built yet, and the marks need a release on
-each of the seal's buffer owners (the reader, the decoded file, the encoder's column writer and row
-tables). They would not bring the process under the cap alone: it passes the cap at the moment a
-busy minute is sealed (recording-research.md, Where the recording process's memory goes).
+**Pages a spike touched.** A buffer reused every tick or seal stays touched as far as the largest
+second or file it has held, so the footprint climbs to the sum of each buffer's largest use so far.
+Marking a buffer's pages `madvise(MADV_FREE_REUSABLE)` after a use and `MADV_FREE_REUSE` before the
+next would let a spike's pages leave the footprint instead of staying as its high-water mark. It is
+not built. It would not bound the footprint either, since a load that fills every buffer at once
+touches them all at once, as at `kern.maxproc` processes (The 64 MiB cap).
 
 **The 64 MiB cap.** The collector's files mode, acquisition included, every source on and with no
 ring, peaked at 36.5 MB beside 1,033 processes, and at 46.0 MB in a run whose load passed 4
 (*measured* on 2026-12-02, recording-research.md, The recording process's footprint), against the
-cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the
-most a tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the
-readers and the program dictionary of the run, whose arena is 16 MiB (`collector/src/files.rs`)
-though few of its pages are touched. *Measured*
-on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46 MB of it untagged, which by
-inference is mostly the shared-memory ring's pages that this format removes. So the cap holds at
-the most a tick reads only if the acquisition, without the ring, stays under about 18 MiB. It does
-not: *measured* on 2026-12-02 beside clean builds of this repository, the acquisition and the
-appender held about 47 MB and the seal of a busy minute about 33 MiB more (recording-research.md,
-Where the recording process's memory goes), so the process as then built passed the cap. With the
-seal taking a chunk of a minute and the fill's entries by the processes alive it peaked at 40.3 to
-41.7 MB at 1,000 forks a second, 51.7 and 55.2 MB at 1,744 and 44.7 MB over 15 minutes beside
-clean builds (*measured* on 2026-12-03, the same section), 11.9 MB under the cap at the highest. The run's
-program dictionary does not grow with the run: when a new open file begins, after its first
-second, it frees each program no read named since the one before and
-that second does not name, as the open file's program table starts empty, so it holds what about
-a minute names. A process the run reads names its program every tick, so none it still runs
-loses it, and a long run that names many paths, such as test binaries with hashed names, never
-runs out. A minute that names more than its 16 MiB or 65,536 programs leaves the rest's programs
-unread for want of room, which their rows keep as their reason.
+cap's 67.1 MB. The format's share is 18.8 MB at this Mac's load and 48.1 MB, 45.9 MiB, at the most a
+tick reads. The acquisition's own buffers come on top: the pid listing, the tracker, the readers and
+the program dictionary of the run, whose arena is 16 MiB (`collector/src/files.rs`) though few of
+its pages are touched. *Measured* on 2026-12-01 with `footprint`, today's collector takes 60 MB, 46
+MB of it untagged, which by inference is mostly the shared-memory ring's pages that this format
+removes. So the cap holds at the most a tick reads only if the acquisition, without the ring, stays
+under about 18 MiB. It does not: *measured* on 2026-12-02 beside clean builds of this repository,
+the acquisition and the appender held about 47 MB and the seal of a busy minute about 33 MiB more
+(recording-research.md, Where the recording process's memory goes), so the process as then built
+passed the cap. With the seal taking a chunk of a minute and the fill's entries by the processes
+alive, the build of 93314941 peaked at 28.0 to 32.7 MB at rest, 39.7 to 44.9 MB at 1,000 forks a
+second, 41.8 to 44.8 MB at 1,744 and 52.4 MB over 15 minutes beside clean builds, and at 57.4 MB at
+rest in a run that another program's 60,000 forks joined, 9.7 MB under the cap at the highest
+(*measured* on 2026-12-03, recording-research.md, After the seal came back). Those runs listed about
+550 processes a tick. At `kern.maxproc` processes, 12,000, which no run as this user can hold, the
+cap is not shown: the buffers that grow with the processes, their rows and their events are sized by
+the format's bounds and by every pid, and their reservations alone come to 115.8 MiB, so the
+footprint there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and
+the App summaries (*computed*, recording-research.md, What the recording process can still touch).
+The run's program dictionary does not grow with the run: when a new open file begins, after its
+first second, it frees each program no read named since the one before and that second does not
+name, as the open file's program table starts empty, so it holds what about a minute names. A
+process the run reads names its program every tick, so none it still runs loses it, and a long run
+that names many paths, such as test binaries with hashed names, never runs out. A minute that names
+more than its 16 MiB or 65,536 programs leaves the rest's programs unread for want of room, which
+their rows keep as their reason.
 
 **zstd's contexts are static.** A context zstd makes itself frees and allocates its working space
 again when an input needs more, and after 128 calls with three times what they need (zstd 1.5.7,

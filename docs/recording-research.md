@@ -1214,12 +1214,13 @@ is large enough to make up the difference: the meter's two clock reads around ea
 cost 115 to 137 ns each, 1.4 to 1.6 µs a fork, and the watch reads a process's creation once more
 after its start read has read it, about 1 µs.
 
-**CPU by source with the seal in the builder.** *Measured* on 2026-12-02 with a build of
-22291786, optimized with assertions on, in runs of 130 seconds under `/usr/bin/time -l`, beside
-the installed app's collector, so every figure is an upper bound. Since this build the process's
-report leaves the seal out, since the builder process does it, and the decision's budget is of
-recording and collection together, so the gate's figure is the process's share and the
-builder's. Each source is in ms of CPU a second, from each run's report:
+**CPU by source with the seal in the builder.** This build is history: fd19cb90 reverted it, and the
+build with the seal back in the recording process is measured under After the seal came back, below.
+*Measured* on 2026-12-02 with a build of 22291786, optimized with assertions on, in runs of 130
+seconds under `/usr/bin/time -l`, beside the installed app's collector, so every figure is an upper
+bound. Since this build the process's report leaves the seal out, since the builder process does it,
+and the decision's budget is of recording and collection together, so the gate's figure is the
+process's share and the builder's. Each source is in ms of CPU a second, from each run's report:
 
 | | At rest | 1,000 forks a second | 1,000, joined by another program | 1,744 from two generators | 1,744 again |
 |---|---|---|---|---|---|
@@ -1323,6 +1324,86 @@ tick, 737 at its last.
   as a refused column. No data was lost: the neighbour's battery readings were merged. Since
   c7281434 a reading a file holds no column of reads as none, and the three minutes build with
   nothing left out.
+
+**After the seal came back.** *Measured* on 2026-12-03 on this Mac (MacBook Pro Mac17,8, M5 Pro,
+macOS 27.2.1, on AC power) with one build of 93314941, optimized with assertions on, the files mode
+and today's collector run one after the other as above, under `/usr/bin/time -l`, beside the
+installed app's collector, recorder and persister, so every figure is an upper bound
+(`evidence/TASK-223/f10-runs/`, the commands in `runs.sh.txt`, `runs2.sh.txt` and
+`runs3.sh.txt`). Each run started once the one-minute and five-minute load averages were under 4
+and no compiler ran, and listed 546 to 579 processes a tick. Runs of 130 s, three a load for the
+files mode and three or four for today's collector; a fourth pair replaced each files run that
+another program's forking joined, whose figures are below the tables. A share is the collector's
+own, from its report; whole is every process of the run by `/usr/bin/time`, today's recorder,
+collector and persister, or the recording process with any builder it waited for.
+
+| | At rest | 100 forks a second | 1,000 | 1,744, two generators |
+|---|---|---|---|---|
+| Today's collector, share of a core | 1.78 to 2.40% | 3.24 to 3.62% | 4.97 to 5.61% | 6.72 to 7.62% |
+| Recording process, share | 2.09 to 2.35% | 3.03 to 3.89% | 4.87 to 5.23% | 6.98 to 8.65% |
+| Today's three processes, whole | 2.35 to 3.03% | 3.84 to 4.24% | 5.64 to 6.35% | 7.58 to 8.37% |
+| Recording process, whole | 2.19 to 2.45% | 3.16 to 4.01% | 4.98 to 5.32% | 7.09 to 8.74% |
+
+Each source in ms of CPU a second, today's collector first and the recording process second:
+
+| Source | At rest | 100 forks a second | 1,000 | 1,744 |
+|---|---|---|---|---|
+| scans | 0.45 to 1.24; 0.53 to 1.15 | 7.65 to 10.39; 7.65 to 8.98 | 18.49 to 23.05; 17.04 to 19.32 | 26.57 to 32.32; 26.96 to 38.33 |
+| events | 0.14 to 0.26; 0.16 to 0.27 | 1.70 to 1.79; 1.64 to 1.81 | 8.02 to 8.72; 7.85 to 8.69 | 11.45 to 12.25; 11.11 to 12.48 |
+| start reads | 0.06 to 0.10; 0.07 to 0.11 | 1.66 to 2.11; 1.50 to 2.04 | 4.77 to 5.52; 4.65 to 4.81 | 7.96 to 8.95; 7.88 to 9.22 |
+| watches | 0.04 to 0.10; 0.05 to 0.12 | 0.82 to 1.01; 0.72 to 1.00 | 2.95 to 3.05; 2.53 to 2.98 | 4.71 to 5.14; 4.73 to 5.39 |
+| exit reads | 0.09 to 0.44; 0.07 to 0.38 | 0.76 to 1.09; 0.91 to 0.98 | 1.92 to 2.35; 1.79 to 2.26 | 2.96 to 3.55; 2.95 to 3.75 |
+| processes | 6.68 to 9.17; 7.11 to 8.64 | 7.42 to 8.82; 6.15 to 9.20 | 4.69 to 4.78; 4.44 to 4.71 | 4.68 to 5.12; 4.56 to 4.83 |
+| coalitions | 2.10 to 2.93; 2.43 to 2.71 | 2.46 to 2.77; 2.05 to 2.93 | 1.47 to 1.53; 1.41 to 1.52 | 1.46 to 1.66; 1.45 to 1.64 |
+| ioreport | 5.92 to 7.85; 6.50 to 7.55 | 6.50 to 7.78; 5.87 to 7.87 | 4.84 to 4.92; 4.82 to 4.97 | 4.74 to 4.89; 4.77 to 4.84 |
+| disks | 0.52 to 0.98; 0.62 to 0.88 | 0.61 to 0.90; 0.51 to 0.96 | 0.29 to 0.30; 0.28 to 0.31 | 0.28 to 0.30; 0.29 to 0.30 |
+| ring | 0.12 to 0.15; none | 0.14 to 0.15; none | 0.15 to 0.16; none | 0.20 to 0.21; none |
+| appending | none; 0.50 to 0.59 | none; 0.46 to 0.68 | none; 0.66 to 0.69 | none; 0.87 to 0.94 |
+| sealing | none; 0.59 to 0.91 | none; 0.89 to 1.16 | none; 1.13 to 2.09 | none; 2.09 to 2.94 |
+| unattributed | 0.06 to 0.09; 0.12 to 0.17 | 0.36 to 0.41; 0.35 to 0.47 | 1.13 to 1.24; 1.12 to 1.16 | 1.73 to 1.79; 1.72 to 1.84 |
+
+Interfaces, the SMC, the system's and the whole Mac's readings, the battery and the GPU's clients
+took under 0.5 ms a second each in both. The recording process costs what today's collector costs
+at every load, within the runs' spread: its appending and sealing, 1.1 to 1.5 ms a second at rest
+and 1.8 to 2.8 at 1,000 forks a second, take the place of the ring and of the recorder's and the
+persister's work, so the whole process takes less than today's three processes at 1,000 forks a
+second. **The gate still fails**: at 1,000 forks a second the recording process took 5.23%, 5.14%
+and 4.87% of a core by its report, 5.32%, 5.23% and 4.98% whole, two of three runs over the 5%,
+and the rescans are still its largest part, as under The gate fails.
+
+Peak footprint in MB, the recording process by `/usr/bin/time`, today's collector and persister by
+their own sampled maximum:
+
+| | At rest | 100 forks a second | 1,000 | 1,744 |
+|---|---|---|---|---|
+| Recording process | 32.7, 32.7, 28.0 | 33.6, 32.4, 33.0 | 44.9, 44.7, 39.7 | 42.4, 44.8, 41.8 |
+| Today's collector | 54.4 to 63.9 | 60.3 to 63.5 | 104.0 to 114.0 | 136.9 to 143.2 |
+| Today's persister | 71.7 to 83.4 | 84.1 to 87.3 | 127.5 to 156.0 | 152.5 to 172.1 |
+
+The three files runs another program joined: at rest, about 60,000 of its forks in the run, 663
+starts dropped from a full event list and the load average reaching 13.4, the process took 3.86%
+and peaked at 57.4 MB, the highest of every run; at 1,000 forks a second, about 45,000 more forks
+and a load of 17.1, 9.62% and 53.8 MB; at 1,744, about 26,000 more and a load of 12.3, 12.31% and
+50.0 MB. Fifteen minutes beside nine clean release builds of this repository run back to back,
+`nice -n 10`, the load average from 3.1 to 34.8 and 141 forks a second: 2.18% of a core by the
+report, 2.20% whole, a peak of 52.4 MB, appending 0.40 and sealing 0.84 ms a second. No hour ended
+in any run, so no builder ran.
+
+**Processes missed** on the same build, from runs short enough that the pids do not wrap, once a
+run's start had moved the pids past their wrap where too few were left (`runs2.sh.txt`, `pid_room`):
+
+| | Today's collector | Recording process |
+|---|---|---|
+| At rest, 130 s | 28 of 7,218, 28 of 5,901, 7 of 1,393, 10 of 1,942 | 18 of 5,580, 52 of 5,474, 22 of 1,626 |
+| 100 forks a second, 130 s | 284 of 15,585, 54 of 18,210, 80 of 15,566 | 134 of 16,024, 184 of 20,433, 70 of 17,530 |
+| 1,000 forks a second, 60 s | 186 of 60,378, 189 of 60,374, 190 of 61,104 | 316 of 63,181, 517 of 61,779, 310 of 60,443 |
+| 1,744 forks a second, 40 s | 339 of 70,214, 338 of 70,203, 349 of 70,234 | 632 of 70,512, 790 of 71,615, 655 of 70,530 |
+
+At rest and at 100 forks a second the two overlap. At 1,000 forks a second the recording process
+missed 0.50 to 0.84% of the processes started against today's 0.31%, and at 1,744 0.90 to 1.10%
+against 0.48 to 0.50%, so 1.6 to 2.7 times as many, and the acceptance's "the fork benchmark misses
+no more processes than today's rescan" still fails, for the cause under Why a collector misses
+processes while every fork rescans.
 
 ### Where a heavy day's bytes go
 
@@ -1461,7 +1542,10 @@ fd19cb90 reverted it. Since faa097e5 the recording process seals each minute its
 open file's tables whole and its seconds in passes, through buffers taken at startup and sized by
 a chunk (recording-format.md, How a seal transposes). *Measured* on 2026-12-03 on this Mac,
 optimized with assertions on, under `/usr/bin/time -l`, beside the installed app's collector, so
-every figure is an upper bound (`evidence/TASK-223/f7-runs/`, with the commands in `runs.sh.txt`):
+every figure is an upper bound (`evidence/TASK-223/f7-runs/`, with the commands in `runs.sh.txt`).
+The evidence names no commit: by the runs' times, the last column's build was made after 61cb3c91
+and before ca806777, which changed only the run function's layout. The build of 93314941 is
+measured, three runs a load, under After the seal came back:
 
 | Run, 130 s unless named | The chunked seal, 8 MiB staged, per-pid tables | The fill's entries by the processes alive | And 4 MiB staged |
 |---|---|---|---|
@@ -1476,47 +1560,59 @@ which was touched once the pids wrapped; 2109e57d keeps it in entries a pid's sl
 for twice `kern.maxproc` and two ticks' events, freeing each tick the entries of pids the tracker
 no longer lists, which took about 14 MB off at 1,000 forks a second. The seal's staged readings
 filled their 8 MiB at every minute of more than about 58,000 rows, so 61cb3c91 halved them, which
-leaves the highest peak measured, 55.2 MB, 11.9 MB under the cap's 67.1 MB. The first two columns'
+leaves that build's highest peak, 55.2 MB, 11.9 MB under the cap's 67.1 MB. The first two columns'
 runs were gated on a one-minute load under 4 only; the last column's on a one-minute and a
 five-minute load under 4 and no compiler of another session running, though other programs still
 forked during two of its runs.
 
-Sealing, in milliseconds of CPU a second, the share of the process the seal thread took, against
-the builder's when it sealed: 0.88 to 1.08 at rest and in the heavy hour, 1.97 and 2.02 at 1,000
-forks a second, 3.06 and 4.27 at 1,744, where the builder took 0.94, 1.40 to 2.25 and 1.69 to
-1.74. Estimated beforehand at 0.4% of a core at 1,000 forks a second, about 4 ms a second, the
-seal took half that. The whole process took 4.97% and 5.09% of a core at 1,000 forks a second,
-one run under the gate's 5% and one over it, the rescans its largest part, as under The gate
-fails.
+Sealing, in milliseconds of CPU a second, the share of the process the seal thread took in the
+last column's runs, against the builder's when it sealed: 1.08 at rest and 0.81 over the
+15 minutes beside builds, 1.97 and 2.02 at 1,000 forks a second, 3.06 and 4.27 at 1,744, where the
+builder took 0.94, 1.40 to 2.25 and 1.69 to 1.74. Estimated beforehand at 0.4% of a core at 1,000
+forks a second, about 4 ms a second, the seal took half that. The whole process took 4.97% and
+5.09% of a core at 1,000 forks a second, one run under the gate's 5% and one over it, the rescans
+its largest part, as under The gate fails. On 93314941, sealing took 0.59 to 0.91 ms a second at
+rest, 1.13 to 2.09 at 1,000 forks a second and 2.09 to 2.94 at 1,744.
 
-**What the recording process can still touch.** The bytes each part allocates at startup, which
-bound what its pages can reach, from a scratch test with a byte-counting allocator at
-`kern.maxproc` 12,000:
+**What the recording process can still touch.** *Measured* on 2026-12-03 with a scratch build of
+93314941 whose allocator recorded every allocation of 16 KiB or more and, at the stop's pass, asked
+`mincore` for the pages of each that were resident (`evidence/TASK-223/f10-runs/probe.patch.txt`,
+each buffer in `probe-buffers.txt`), at `kern.maxproc` 12,000, in two runs of 130 s beside the
+installed app's collector, at rest and at 1,744 forks a second from two generators, about 550
+processes a tick. The bytes each part allocates at startup bound what its pages can reach:
 
-| Part | Reserved | Sized by |
-|---|---|---|
-| The second's fill | 24.4 MiB | every pid, 100,000 entries of each table |
-| The collector, the tracker's 8.5 MiB of it | 17.9 MiB | every pid for the tracker, the live processes and a tick's events for the rest |
-| The program dictionary | 17.8 MiB | a 16 MiB arena of names |
-| The appender | 14.0 MiB | the open file's indexes, 131,072 processes a file |
-| The second | 10.3 MiB | one tick at the most a tick reads, 28,384 rows |
-| The publication, the sealer, the builder's arguments | 3.7 MiB | |
-| In all | 88.1 MiB | |
+| Part | Reserved | Touched at rest | Touched at 1,744 forks a second | Sized by |
+|---|---|---|---|---|
+| The seal: the open file's reader and tables, the minute encoder, the listings | 51.1 MiB | 11.2 MiB | 19.6 MiB | a file's 131,072 rows, 16,385 Apps or groups, a minute's 491,520 whole-Mac values |
+| The second's fill | 18.2 MiB | 1.3 MiB | 1.7 MiB | twice `kern.maxproc` and two ticks' events, 56,768 entries |
+| The collector, 12.1 MiB of it the tracker's | 17.9 MiB | 4.8 MiB | 7.1 MiB | every pid for the tracker's known processes, a tick's 16,384 events, `kern.maxproc` for the listing |
+| The program dictionary | 17.8 MiB | 0.6 MiB | 0.6 MiB | a 16 MiB arena of names, 65,536 programs |
+| The appender | 14.0 MiB | 3.2 MiB | 6.5 MiB | the open file's indexes, 131,072 processes a file |
+| The second | 10.3 MiB | 0.2 MiB | 1.0 MiB | one tick at the most a tick reads, 28,384 rows |
+| Identities, facts, the builder's arguments | 1.9 MiB | 0.0 MiB | 0.0 MiB | |
+| In all | 131.2 MiB | 21.3 MiB | 36.5 MiB | |
 
-So the process's footprint has no bound under the cap by construction: at the format's bounds its
-own buffers could touch 88 MiB, past the 64 MiB cap before the runtime's and the system calls'
-pages, about 12 MiB above. The sizings recording-format.md names, the fill's and the tracker's
-tables by the live processes rather than every pid and the dictionary's arena by what a minute
-names, would take about 23 to 31 MiB off, leaving about 57 to 65 MiB of buffers. The fill's
-tables keep each pid's counters from one tick to the next, so a table by the live processes needs
-room for a tick's processes and the tick before's, up to twice 28,384, which is why it saves less
-than its size suggests. What remains is sized by the format's own bounds, the appender's indexes
-by the processes a file holds and the second by the rows a tick reads, so a bound under the cap
-by construction also needs those bounds lowered or the state the fill, the second and the
-appender each keep of a process held once. A bound by construction at the format's bounds was
-given up on 2026-12-03 (TASK-223's notes): the closest table, 65.8 MiB, needed files of a quarter
-the rows, which put a heavy day past 1.5 GB. The cap is the footprint measured at the heaviest
-loads the acceptance names, as above, and of these sizings only the fill's, by the processes alive
+The probe runs peaked at 25.9 and 40.9 MiB, so what lies outside these buffers, the runtime,
+stacks, libraries and allocations under 16 KiB, took about 4.5 MiB in both. Before the seal came
+back into the process, its parts reserved 88.1 MiB, 24.4 MiB of it the fill's tables of every pid.
+
+**At `kern.maxproc` processes the cap is not shown.** No run can hold 12,000 live processes as this
+user, whose `kern.maxprocperuid` is 8,000, and one that tried would starve the Mac, so the footprint
+there is computed. A buffer's touched pages never pass its reservation, so the footprint at any
+load is at most the part outside buffers, about 4.5 MiB, plus the buffers whose use does not grow
+with load as far as these runs touched them, 4.3 MiB, plus the reservations of the buffers whose
+use grows with the processes, their rows or their events, 115.8 MiB, each classed by the bound it
+is sized by in `probe-buffers.txt`: about 124.5 MiB. At 12,000 processes an open file reaches its
+131,072 rows in 11 seconds, so the seal's, the reader's and the appender's tables by a file's rows
+are touched whole, and a tick of 12,000 processes and 16,384 events touches the second, the fill's
+entries and the tracker's event lists whole. The dictionary and the App summaries, 24.9 MiB, grow
+with the programs and Apps a minute names rather than with the processes, and leaving them out
+still leaves about 99.6 MiB. So the 64 MiB cap holds in every run measured, at 57.4 MB at the
+highest, but not by computation at `kern.maxproc` processes: the buffers that grow with load are
+sized by the format's bounds and by every pid, not by what `kern.maxproc` processes need within the
+cap. A bound by construction at the format's bounds was given up on 2026-12-03 (TASK-223's notes):
+the closest table, 65.8 MiB, needed files of a quarter the rows, which put a heavy day past
+1.5 GB. Of the sizings recording-format.md names, only the fill's, by the processes alive
 (2109e57d), is built; the tracker still keeps a table of every pid.
 
 ## Recommended pipeline
