@@ -187,6 +187,27 @@ fn quitting_leaves_no_process_of_the_recording() {
 }
 
 #[test]
+fn a_quit_of_a_process_that_did_not_exit_cleanly_fails() {
+    // Goal: a quit says when the recording process ended other than by exiting with code 0, so
+    // no caller takes a crash for a clean end.
+    // Method: start a session whose process is a program that runs until a signal ends it,
+    // `yes`, and quit it.
+    let scratch = Scratch::new("quit-unclean");
+    let mut session = RecordingProcess::new(Configuration {
+        binary: PathBuf::from("/usr/bin/yes"),
+        recording: scratch.path.join("recording"),
+    });
+    session.tick();
+
+    let quit = session.quit();
+
+    assert_eq!(
+        quit.unwrap_err().to_string(),
+        "the recording process ended on signal 15"
+    );
+}
+
+#[test]
 fn a_collector_that_cannot_start_stops_the_recording_with_the_reason() {
     // Goal: a build whose collector is missing says so, rather than show a start that never
     // comes.
