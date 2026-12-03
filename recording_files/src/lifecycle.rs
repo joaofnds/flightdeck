@@ -262,9 +262,11 @@ pub trait Build {
     fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut>;
 }
 
-/// The build in this process, for tests and tools.
-pub struct InProcessBuild;
+/// The build in this process, so a test runs a pass without the builder program.
+#[cfg(test)]
+pub(crate) struct InProcessBuild;
 
+#[cfg(test)]
 impl Build for InProcessBuild {
     fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
         let directory = recording.join(request.date.as_str());
