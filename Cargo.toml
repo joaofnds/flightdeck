@@ -5,6 +5,7 @@ members = [
     "persistence",
     "persister",
     "recording_files",
+    "scratch",
     "sweep",
     "tidy",
     "viewer",
