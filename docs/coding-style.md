@@ -18,10 +18,16 @@ has fixed yet.
   invariant positively, as `index < count`, since a negation is easier to get wrong.
 - Run the `collector` and `persister` binaries at their own pace, and never act directly
   on an external event. Take in what happened since the last step in one batch with a
-  bound, so each step's work stays bounded. Rescan the collector's pid list after every
-  wake that carries a fork, although that acts on an external event, because it misses
-  the fewest processes, as [recording-research.md](recording-research.md) measures. Other
-  binaries may act on events as they arrive, since GPUI or the command line drives them.
+  bound, so each step's work stays bounded. After every wake that carries a fork, ask
+  each pid past the newest one the collector knows whether a process holds it, since most
+  new processes exit long before the next tick. When the pids the asking passed up to the
+  last new process it found, leaving out those known processes hold, are fewer than the
+  fork events since the collector last asked or listed, list every pid, since the new
+  processes then lie past where the asking stopped. Asking misses about as many processes
+  as a listing after every such wake and costs less CPU when processes fork often, as
+  [recording-research.md](recording-research.md#how-the-collector-finds-new-processes)
+  measures. Other binaries may act on events as they arrive, since GPUI or the command
+  line drives them.
 - Write no `async` outside the `flightdeck` binary, so a function runs to completion and
   its preconditions hold throughout. In that binary, write `async` only in the futures
   GPUI runs, a task it spawns or a callback that returns a future, and in the `async fn`
