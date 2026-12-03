@@ -1,9 +1,14 @@
 //! The builder process the sealer starts for each hour file, run as the recording process runs
 //! it: `recording_build` beside the test, or a program that fails.
 
+#[cfg(test)]
+#[path = "support/scratch.rs"]
+mod scratch;
+
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
+    use super::scratch::Scratch;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -30,7 +35,7 @@ mod tests {
         // Goal: an ended hour gets its file, mode 600, from a builder process the sealer starts
         // and waits for.
         // Method: record from 10:58 to 11:01 with `recording_build` as the builder, and pass.
-        let scratch = scratch("builder");
+        let scratch = Scratch::new("builder");
         let builder = ChildBuild::new(
             Path::new(env!("CARGO_BIN_EXE_recording_build")),
             DEADLINE,
@@ -59,7 +64,7 @@ mod tests {
     fn a_builder_that_fails_leaves_no_file_and_is_reported() {
         // Goal: a failed build leaves the hour to its minute files and says so.
         // Method: record as above with a builder program that exits 1.
-        let scratch = scratch("failing-builder");
+        let scratch = Scratch::new("failing-builder");
         let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
 
         let (hour_files, notices) = record_and_pass(&scratch, builder);
@@ -85,7 +90,7 @@ mod tests {
         // (docs/recording-format.md, Building one).
         // Method: record as above with a builder program that writes without end, `yes`, and a
         // deadline of half a second.
-        let scratch = scratch("hanging-builder");
+        let scratch = Scratch::new("hanging-builder");
         let builder =
             ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500), never).unwrap();
         let started = Instant::now();
@@ -110,7 +115,7 @@ mod tests {
         // build, so the process seals its last file within the app's wait and leaves no builder.
         // Method: record as above with a builder that writes without end, `yes`, and a deadline
         // of a minute, and stop the run half a second into the pass.
-        let scratch = scratch("abandoned-builder");
+        let scratch = Scratch::new("abandoned-builder");
         let builder = ChildBuild::new(Path::new("/usr/bin/yes"), DEADLINE, stopped).unwrap();
         let started = Instant::now();
         let stopping = std::thread::spawn(|| {
@@ -152,7 +157,7 @@ mod tests {
         // Method: from 10:30, set the wall clock back a second at each of 122 ticks, so each
         // opens a minute file of its own, two past the build's bound, and pass until the hour
         // has its file.
-        let scratch = scratch("builder-left-out");
+        let scratch = Scratch::new("builder-left-out");
         let path = scratch.join("recording");
         let recording = Recording::open(&path).unwrap();
         let mut now = ClockReading {
@@ -286,35 +291,5 @@ mod tests {
             usage: Usage::read(values),
             attribution: Attribution::App,
         });
-    }
-
-    /// A new directory under the temporary directory, named for this test, removed when
-    /// dropped, whether the test passed or not.
-    struct Scratch(PathBuf);
-
-    impl std::ops::Deref for Scratch {
-        type Target = Path;
-
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            // A directory a failed test left half written is still removed; a failure to remove
-            // it while that test unwinds is not asserted, so its own failure shows.
-            let removed = std::fs::remove_dir_all(&self.0);
-            if !std::thread::panicking() {
-                removed.unwrap();
-            }
-        }
-    }
-
-    fn scratch(label: &str) -> Scratch {
-        let path =
-            std::env::temp_dir().join(format!("recording-files-{label}-{}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        Scratch(path)
     }
 }

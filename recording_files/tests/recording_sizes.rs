@@ -1,9 +1,14 @@
 //! The byte-breakdown tool, `recording_sizes`, run as a person runs it on files it cannot read.
 
+#[cfg(test)]
+#[path = "support/scratch.rs"]
+mod scratch;
+
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use super::scratch::Scratch;
+    use std::path::Path;
     use std::process::Command;
 
     #[test]
@@ -41,33 +46,5 @@ mod tests {
             .unwrap();
         assert!(!output.status.success(), "{output:?}");
         String::from_utf8(output.stderr).unwrap()
-    }
-
-    /// A directory of the test's own, removed when the test ends.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(label: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("recording-sizes-{label}-{}", std::process::id()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl std::ops::Deref for Scratch {
-        type Target = Path;
-
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            if let Err(error) = std::fs::remove_dir_all(&self.0) {
-                eprintln!("could not remove {}: {error}", self.0.display());
-            }
-        }
     }
 }
