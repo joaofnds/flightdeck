@@ -162,7 +162,7 @@ fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAp
         super::super::lifecycle::CollectorSession::new(super::super::lifecycle::Configuration {
             root: root.clone(),
             binary: root.join("absent"),
-            isolated_ring_directory: Some(root.clone()),
+            ring_in_recording: true,
             mode: super::super::lifecycle::Mode::Explicit,
             own_default_recording: false,
         });

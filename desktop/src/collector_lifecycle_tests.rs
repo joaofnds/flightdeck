@@ -426,7 +426,7 @@ fn a_retry_on_a_recording_older_than_this_version_starts_nothing_and_says_how_to
         mode: Mode::Auto,
         own_default_recording: false,
         binary: std::env::current_exe().unwrap(),
-        isolated_ring_directory: None,
+        ring_in_recording: false,
     });
 
     session.tick();
@@ -941,7 +941,7 @@ fn a_saved_ring_goes_with_its_lock_file() {
     // Goal: a ring whose readings the recording saved leaves nothing in Application Support,
     // where each ring would hold about 800 MB of address space until someone removed it.
     // Method: retire a registered ring as the persister does, then remove it as the app does
-    // once its isolated collector exits.
+    // once the collector of a session on a recording of its own exits.
     let mut fixture = Recording::new();
     let ring = fixture.retire();
 
@@ -970,12 +970,12 @@ fn an_unsaved_ring_stays_with_its_lock_file() {
 }
 
 #[test]
-fn an_isolated_session_removes_its_saved_ring_once_its_collector_exits() {
+fn a_session_on_a_recording_of_its_own_removes_its_saved_ring_once_its_collector_exits() {
     // Goal: every run of the app on a recording of its own cleans up after its collector, as
     // runs on scratch recordings once left hundreds of rings behind.
-    // Method: retire a ring under the name the app gives its isolated collector, then let the
+    // Method: retire a ring under the name the app gives the recording's own ring, then let the
     // session see a child process exit.
-    let mut fixture = Recording::with_ring(&isolated_ring());
+    let mut fixture = Recording::with_ring(RECORDING_RING);
     fixture.retire();
     let mut session = fixture.session(Mode::Explicit);
     let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
@@ -991,7 +991,7 @@ fn an_isolated_session_removes_its_saved_ring_once_its_collector_exits() {
     }
 
     assert!(session.0.child.is_none());
-    assert!(!fixture.place().lock_path.exists());
+    assert!(!recording_ring_directory(&fixture.root).exists());
 }
 
 #[test]
@@ -1002,7 +1002,7 @@ fn the_collector_starts_with_the_library_thread_defaults() {
     let configuration = Configuration {
         root: PathBuf::from("/recording"),
         binary: PathBuf::from("/collector"),
-        isolated_ring_directory: Some(PathBuf::from("/rings")),
+        ring_in_recording: true,
         mode: Mode::Explicit,
         own_default_recording: false,
     };
@@ -1029,38 +1029,38 @@ fn the_collector_starts_with_the_library_thread_defaults() {
 }
 
 #[test]
-fn an_isolated_session_names_its_rings_directory() {
-    // Goal: the collector of a session on a recording of its own starts, since a ring other
-    // than the user's own must name the directory of its lock file, and the user's own ring
-    // keeps its place.
-    // Method: build the collector's command for an isolated session and for the user's own
+fn a_session_on_a_recording_of_its_own_keeps_its_rings_lock_beside_the_recording() {
+    // Goal: the collector of a session on a recording of its own keeps its ring's lock file in
+    // a directory of that recording's own, which every later session on it takes up, and the
+    // user's own ring keeps its place.
+    // Method: build the collector's command for such a session and for the user's own
     // recording, and read the ring directory each names.
-    let isolated = Configuration {
+    let in_recording = Configuration {
         root: PathBuf::from("/recording"),
         binary: PathBuf::from("/collector"),
-        isolated_ring_directory: Some(PathBuf::from("/rings")),
+        ring_in_recording: true,
         mode: Mode::Explicit,
         own_default_recording: false,
     };
     let own = Configuration {
         root: PathBuf::from("/recording"),
         binary: PathBuf::from("/collector"),
-        isolated_ring_directory: None,
+        ring_in_recording: false,
         mode: Mode::Auto,
         own_default_recording: true,
     };
 
-    let isolated_command = spawn_command(&isolated, "ring");
+    let in_recording_command = spawn_command(&in_recording, RECORDING_RING);
     let own_command = spawn_command(&own, "flightdeck");
 
-    let isolated_arguments: Vec<_> = isolated_command.get_args().collect();
+    let in_recording_arguments: Vec<_> = in_recording_command.get_args().collect();
     let own_arguments: Vec<_> = own_command.get_args().collect();
 
-    let directory = isolated_arguments
+    let directory = in_recording_arguments
         .iter()
         .position(|argument| *argument == "--ring-directory")
-        .map(|index| isolated_arguments[index + 1]);
-    assert_eq!(Some(std::ffi::OsStr::new("/rings")), directory);
+        .map(|index| in_recording_arguments[index + 1]);
+    assert_eq!(Some(std::ffi::OsStr::new("/recording.ring")), directory);
     assert!(!own_arguments.contains(&std::ffi::OsStr::new("--ring-directory")));
 }
 
@@ -1076,7 +1076,7 @@ fn a_collector_that_cannot_start_is_named_in_the_failure() {
     let mut session = CollectorSession::new(Configuration {
         root,
         binary: binary.clone(),
-        isolated_ring_directory: Some(PathBuf::from("/rings")),
+        ring_in_recording: true,
         mode: Mode::Explicit,
         own_default_recording: false,
     });
@@ -1087,8 +1087,8 @@ fn a_collector_that_cannot_start_is_named_in_the_failure() {
     assert!(failure.contains(binary.to_str().unwrap()));
 }
 
-/// A recording of the test's own, whose rings' lock files are in a directory beside it, as an
-/// isolated session names one, so the test leaves nothing in Application Support.
+/// A recording of the test's own, whose rings' lock files are beside it, as a session on a
+/// recording of its own keeps them, so the test leaves nothing in Application Support.
 struct Recording {
     root: PathBuf,
     ring: String,
@@ -1118,7 +1118,7 @@ impl Recording {
             collector::recording::private::create_private_dir(&root).unwrap();
             Control::create(&root).unwrap();
         }
-        let place = Place::in_directory(&Self::ring_directory_of(&root), ring).unwrap();
+        let place = Place::in_directory(&recording_ring_directory(&root), ring).unwrap();
         let (writer, registered) = Registration::start(&root, &place, Self::shape(), 1)
             .unwrap()
             .into_parts();
@@ -1201,19 +1201,14 @@ impl Recording {
         CollectorSession::new(Configuration {
             root: self.root.clone(),
             binary: std::env::current_exe().unwrap(),
-            isolated_ring_directory: Some(Self::ring_directory_of(&self.root)),
+            ring_in_recording: true,
             mode,
             own_default_recording: false,
         })
     }
 
     fn place(&self) -> Place {
-        Place::in_directory(&Self::ring_directory_of(&self.root), &self.ring).unwrap()
-    }
-
-    /// The directory of the rings' lock files, beside the recording `root`.
-    fn ring_directory_of(root: &std::path::Path) -> PathBuf {
-        root.with_extension("ring")
+        Place::in_directory(&recording_ring_directory(&self.root), &self.ring).unwrap()
     }
 
     /// Ends the ring's run and returns the ring's name, as its collector does at exit.
@@ -1295,6 +1290,11 @@ impl Drop for Recording {
             }
         }
         std::fs::remove_dir_all(&self.root).unwrap();
-        std::fs::remove_dir_all(Self::ring_directory_of(&self.root)).unwrap();
+        // A test whose session removed the ring's directory already leaves none.
+        match std::fs::remove_dir_all(recording_ring_directory(&self.root)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("Fixture ring directory cleanup failed: {error}"),
+        }
     }
 }

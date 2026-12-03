@@ -34,9 +34,9 @@ pub(super) const STARTUP_LIMIT: Duration = policy::STARTUP_LIMIT;
 pub(super) struct Configuration {
     pub root: PathBuf,
     pub binary: PathBuf,
-    /// The directory of the lock file of this session's own ring, where it records on a
-    /// recording of its own, or `None` where it records the user's own ring.
-    pub isolated_ring_directory: Option<PathBuf>,
+    /// Whether this session records on a recording of its own, into that recording's ring,
+    /// whose lock file is beside it, or else into the user's own ring.
+    pub ring_in_recording: bool,
     pub mode: Mode,
     /// Whether the window is the user's own on the default recording, whose launch replaces
     /// another build's helpers and whose quit stops the recording.
@@ -311,14 +311,14 @@ impl CollectorSession {
             self.failed(OLDER_RECORDING_FAILURE);
             return Ok(());
         }
-        let ring = if self.0.configuration.isolated_ring_directory.is_some() {
-            isolated_ring()
+        let ring = if self.0.configuration.ring_in_recording {
+            RECORDING_RING
         } else {
-            collector::ring::DEFAULT_RING.into()
+            collector::ring::DEFAULT_RING
         };
         let standard = Output::new()?;
         let diagnostic = Output::new()?;
-        let child = spawn_command(&self.0.configuration, &ring)
+        let child = spawn_command(&self.0.configuration, ring)
             .stdin(Stdio::null())
             .stdout(Stdio::from(standard.writer()?))
             .stderr(Stdio::from(diagnostic.writer()?))
@@ -374,8 +374,8 @@ impl CollectorSession {
             self.0
                 .policy
                 .exited(&exit_text(status, &diagnostic, &standard), status.success());
-            if let Some(directory) = &self.0.configuration.isolated_ring_directory {
-                self.remove_isolated_ring(directory);
+            if self.0.configuration.ring_in_recording {
+                self.remove_recording_ring();
             }
             return drained.and(final_drained);
         }
@@ -384,11 +384,22 @@ impl CollectorSession {
     }
 
     /// Reports a failed removal and goes on, since the run it follows has ended either way.
-    fn remove_isolated_ring(&self, directory: &Path) {
-        let removed = Place::in_directory(directory, &isolated_ring())
-            .and_then(|place| remove_finished_ring(&self.0.configuration.root, &place));
+    fn remove_recording_ring(&self) {
+        let root = &self.0.configuration.root;
+        let directory = recording_ring_directory(root);
+        let removed = Place::in_directory(&directory, RECORDING_RING).and_then(|place| {
+            remove_finished_ring(root, &place)?;
+            match std::fs::symlink_metadata(&place.lock_path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    std::fs::remove_dir(&directory)
+                }
+                Err(error) => Err(error),
+                // A ring the recording may still need keeps its lock file, and so the directory.
+                Ok(_) => Ok(()),
+            }
+        });
         if let Err(error) = removed {
-            eprintln!("Flightdeck isolated ring cleanup: {error}");
+            eprintln!("Flightdeck recording ring cleanup: {error}");
         }
     }
 
@@ -451,8 +462,10 @@ fn exit_text(status: std::process::ExitStatus, diagnostic: &str, standard: &str)
 fn spawn_command(configuration: &Configuration, ring: &str) -> Command {
     let mut command = Command::new(&configuration.binary);
     command.arg("--ring").arg(ring);
-    if let Some(directory) = &configuration.isolated_ring_directory {
-        command.arg("--ring-directory").arg(directory);
+    if configuration.ring_in_recording {
+        command
+            .arg("--ring-directory")
+            .arg(recording_ring_directory(&configuration.root));
     }
     command
         .arg("--recording")
@@ -461,10 +474,19 @@ fn spawn_command(configuration: &Configuration, ring: &str) -> Command {
     command
 }
 
-/// The ring of a collector this app starts on a recording of its own, named for this app's
-/// process so that no two such apps contend for one lock file.
-fn isolated_ring() -> String {
-    format!("flightdeck-{}", std::process::id())
+/// The ring of a collector this app starts on a recording of its own. Its lock file is in a
+/// directory of the recording's own beside it, which the app removes once the collector exits
+/// with every ring saved, and which every later session on the recording takes up where the app
+/// ended first, so a recording leaves at most one such file, never one a session. One collector
+/// at a time holds a recording, so no two sessions contend for it.
+pub(super) const RECORDING_RING: &str = "ring";
+
+/// The directory of the lock file of the ring of the recording at `root`, beside it, since the
+/// recording itself holds only the files its format names.
+pub(super) fn recording_ring_directory(root: &Path) -> PathBuf {
+    let mut directory = root.as_os_str().to_owned();
+    directory.push(".ring");
+    PathBuf::from(directory)
 }
 
 /// Removes each ring of `place` whose readings the recording at `root` has saved, and the lock
