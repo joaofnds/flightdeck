@@ -574,12 +574,12 @@ impl Run {
 
         let following = self.schedule.first_ahead_of(now()).max(observed + 1);
         let slips = following - requested - 1;
-        self.whole.tally.add(late, slips, &self.collector);
-        self.minute.tally.add(late, slips, &self.collector);
-        self.window.tally.add(late, slips, &self.collector);
+        self.whole.add(late, slips, &self.collector);
+        self.minute.add(late, slips, &self.collector);
+        self.window.add(late, slips, &self.collector);
         // A span closes on its last tick, so it never runs more ticks than it spans.
-        assert!(self.window.tally.ticks <= TICKS_PER_WINDOW);
-        assert!(self.minute.tally.ticks <= TICKS_PER_MINUTE);
+        assert!(self.window.ticks() <= TICKS_PER_WINDOW);
+        assert!(self.minute.ticks() <= TICKS_PER_MINUTE);
         assert_eq!(following, self.whole.following());
         assert_eq!(following, self.minute.following());
         assert_eq!(following, self.window.following());
@@ -615,7 +615,7 @@ impl Run {
     ) -> io::Result<()> {
         assert!(last_tick >= self.first_tick);
         // The run finishes only after its first tick.
-        assert!(self.whole.tally.ticks > 0);
+        assert!(self.whole.ticks() > 0);
 
         let end = Mark::take(&self.meter, self.timebase, &self.collector)?;
         self.whole
@@ -624,7 +624,7 @@ impl Run {
             out,
             markers,
             &self.live_at_first_scan,
-            self.warm_up_starts + self.whole.tally.starts,
+            self.warm_up_starts + self.whole.starts(),
             &end,
         )?;
         self.finish_recording(out)
@@ -857,7 +857,7 @@ mod tests {
             })
         });
 
-        assert!(run.whole.tally.starts > 0);
+        assert!(run.whole.starts() > 0);
         assert_eq!(0, calls);
     }
 

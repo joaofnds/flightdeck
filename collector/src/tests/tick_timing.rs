@@ -39,8 +39,8 @@ fn places_gap_before_resumed_observation() {
         Some(&successor),
     );
     assert_eq!(fixture.reader.read().unwrap(), Found::Nothing);
-    assert_eq!(fixture.run.whole.tally.ticks, 3);
-    assert_eq!(fixture.run.whole.tally.slips, 9);
+    assert_eq!(fixture.run.whole.ticks(), 3);
+    assert_eq!(fixture.run.whole.slips(), 9);
 }
 
 macro_rules! timing_cases {
@@ -67,10 +67,10 @@ macro_rules! timing_cases {
                 &Found::Publication { publication: 2, tick: requested + $observed }, Some(&times),
             );
             assert_eq!(fixture.reader.read().unwrap(), Found::Nothing);
-            assert_eq!(fixture.run.whole.tally.ticks, 1);
-            assert_eq!(fixture.run.whole.tally.slips, $following - 1);
+            assert_eq!(fixture.run.whole.ticks(), 1);
+            assert_eq!(fixture.run.whole.slips(), $following - 1);
             assert_eq!(fixture.run.whole.following(), requested + $following);
-            assert_eq!(fixture.run.whole.tally.late_total, Duration::from_nanos(
+            assert_eq!(fixture.run.whole.late_total(), Duration::from_nanos(
                 fixture.run.timebase.nanoseconds(clocks.started_at - deadline).unwrap(),
             ));
         }
@@ -95,16 +95,16 @@ fn reports_a_boundary_crossed_before_acquisition() {
     let before = fixture.deadline(boundary - 2);
     let times = fixture.observation(10_000_000_000);
     let step = fixture.tick(fixture.run.first_tick, &Clocks::at(before), Some(times));
-    let window_first_tick = fixture.run.window.first_tick;
+    let window_first_tick = fixture.run.window.first_tick();
     fixture.output.set_position(0);
     let resumed = fixture.deadline(boundary + 1);
 
     let step = fixture.tick(step.following, &Clocks::at(resumed), Some(times));
 
     assert_eq!(step.observed, boundary + 1);
-    assert_eq!(fixture.run.window.first_tick, boundary + 2);
-    assert_eq!(fixture.run.minute.first_tick, boundary + 2);
-    assert_eq!(fixture.run.minute.tally.ticks, 0);
+    assert_eq!(fixture.run.window.first_tick(), boundary + 2);
+    assert_eq!(fixture.run.minute.first_tick(), boundary + 2);
+    assert_eq!(fixture.run.minute.ticks(), 0);
     let report = fixture.report();
     assert_eq!(
         report
@@ -152,8 +152,8 @@ fn reports_many_crossed_minutes_once_without_allocating() {
         Some(&times),
     );
     assert_eq!(fixture.reader.read().unwrap(), Found::Nothing);
-    assert_eq!(fixture.run.whole.tally.ticks, 1);
-    assert_eq!(fixture.run.whole.tally.slips, 3 * TICKS_PER_MINUTE);
+    assert_eq!(fixture.run.whole.ticks(), 1);
+    assert_eq!(fixture.run.whole.slips(), 3 * TICKS_PER_MINUTE);
     let report = fixture.report();
     assert_eq!(
         report
@@ -192,7 +192,7 @@ fn preserves_the_gap_without_observation_clocks_or_allocations() {
         None,
     );
     assert!(!fixture.reader.tick().processes.is_empty());
-    assert_eq!(fixture.run.whole.tally.slips, 9);
+    assert_eq!(fixture.run.whole.slips(), 9);
     assert_eq!(calls, 0);
     assert!(
         fixture
@@ -206,8 +206,8 @@ fn preserves_warm_up_and_gaps_before_the_first_regular_observation() {
     // Goal: tick zero remains warm-up while the first regular delayed observation leaves a gap.
     // Method: the fixture decodes warm-up, then reads a delayed first tick and its successor.
     let mut fixture = Fixture::new("firstdelayed");
-    assert_eq!(fixture.run.whole.tally.ticks, 0);
-    assert_eq!(fixture.run.whole.tally.slips, 0);
+    assert_eq!(fixture.run.whole.ticks(), 0);
+    assert_eq!(fixture.run.whole.slips(), 0);
     let requested = fixture.run.first_tick;
     let observed = requested + 9;
     let times = fixture.observation(20_200_000_000);
@@ -236,8 +236,8 @@ fn preserves_warm_up_and_gaps_before_the_first_regular_observation() {
         Some(&recovered),
     );
     assert_eq!(fixture.reader.read().unwrap(), Found::Nothing);
-    assert_eq!(fixture.run.whole.tally.ticks, 2);
-    assert_eq!(fixture.run.whole.tally.slips, 9);
+    assert_eq!(fixture.run.whole.ticks(), 2);
+    assert_eq!(fixture.run.whole.slips(), 9);
 }
 
 #[test]

@@ -17,6 +17,7 @@ use collector::collector::Collector;
 use collector::cost::{Meter, Source};
 use collector::diagnostics;
 use collector::files::{FilesDictionary, SecondFill, facts_encode_of, told};
+use collector::processes;
 use collector::publication::Publication;
 use collector::ring::{ObservationTimes, ProgramReference};
 use collector::run_report::{self, Mark, Markers, Span};
@@ -228,6 +229,9 @@ struct Acquisition {
     whole: Option<Span>,
     /// The starts the first tick found, which no span counts.
     warm_up_starts: u64,
+    /// The CPU time of the children the process had waited for as the report's span began,
+    /// which only this mode reads, since only it starts builders.
+    children_start_ns: u64,
     /// The last tick that ran.
     last_tick: u64,
 }
@@ -243,6 +247,7 @@ impl Acquisition {
             meter,
             whole: None,
             warm_up_starts: 0,
+            children_start_ns: 0,
             last_tick: 0,
         }
     }
@@ -328,10 +333,11 @@ impl Acquisition {
 
         self.last_tick = tick;
         if let Some(whole) = &mut self.whole {
-            whole.tally.add(late, following - tick - 1, collector);
+            whole.add(late, following - tick - 1, collector);
             assert_eq!(following, whole.following());
         } else {
             self.warm_up_starts = run_report::warm_up_starts(collector.events());
+            self.children_start_ns = processes::read_own_children_cpu_ns()?;
             let start = Mark::take(&self.meter, timebase, collector)?;
             self.whole = Some(Span::begin(start, following));
         }
@@ -381,7 +387,7 @@ impl Acquisition {
         live_at_first_scan: &[i32],
     ) -> io::Result<()> {
         let whole = match &self.whole {
-            Some(whole) if whole.tally.ticks > 0 => whole,
+            Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
         };
 
@@ -405,20 +411,36 @@ impl Acquisition {
             out,
             &markers,
             live_at_first_scan,
-            self.warm_up_starts + whole.tally.starts,
+            self.warm_up_starts + whole.starts(),
             &end,
         )?;
-        let cost = end.snapshot.cost_since(&whole.start.snapshot)?;
+        let cost = whole.cost_until(&end)?;
+        let children = children_spent(
+            self.children_start_ns,
+            processes::read_own_children_cpu_ns()?,
+        )?;
         writeln!(
             out,
             "  builder processes {:.2} ms of CPU a second",
-            cost.children_ms_per_second()
+            cost.ms_per_second_of(children)
         )?;
         writeln!(
             out,
             "  disk written by this process {} bytes",
             cost.disk_written_bytes()
         )
+    }
+}
+
+/// The CPU time the children spent from `start_ns` to `end_ns`, or an error where it went back,
+/// which only a fault in macOS's accounting gives.
+fn children_spent(start_ns: u64, end_ns: u64) -> io::Result<Duration> {
+    match end_ns.checked_sub(start_ns) {
+        Some(spent_ns) => Ok(Duration::from_nanos(spent_ns)),
+        None => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the children's CPU time went back from {start_ns} to {end_ns} ns"),
+        )),
     }
 }
 

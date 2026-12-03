@@ -45,9 +45,9 @@ pub fn report_start(out: &mut impl Write, meter: &Meter, timebase: Timebase) -> 
 
 /// The ticks from `first_tick` on that a report covers, and what they counted.
 pub struct Span {
-    pub start: Mark,
-    pub first_tick: u64,
-    pub tally: Tally,
+    start: Mark,
+    first_tick: u64,
+    tally: Tally,
 }
 
 impl Span {
@@ -66,6 +66,47 @@ impl Span {
     #[must_use]
     pub fn following(&self) -> u64 {
         self.first_tick + self.tally.ticks + self.tally.slips
+    }
+
+    /// Counts a tick that ran `late` and was followed by `slips` ticks that never ran, with what
+    /// `collector` read in it.
+    pub fn add(&mut self, late: Duration, slips: u64, collector: &Collector) {
+        self.tally.add(late, slips, collector);
+    }
+
+    /// The ticks the span ran.
+    #[must_use]
+    pub fn ticks(&self) -> u64 {
+        self.tally.ticks
+    }
+
+    /// The span's first tick.
+    #[must_use]
+    pub fn first_tick(&self) -> u64 {
+        self.first_tick
+    }
+
+    /// The ticks of the span that slipped and never ran.
+    #[must_use]
+    pub fn slips(&self) -> u64 {
+        self.tally.slips
+    }
+
+    /// How late past their deadlines the span's ticks began, in all.
+    #[must_use]
+    pub fn late_total(&self) -> Duration {
+        self.tally.late_total
+    }
+
+    /// The processes the span's ticks saw start.
+    #[must_use]
+    pub fn starts(&self) -> u64 {
+        self.tally.starts
+    }
+
+    /// What the run spent from the span's start to `end`.
+    pub fn cost_until(&self, end: &Mark) -> io::Result<Cost> {
+        end.snapshot.cost_since(&self.start.snapshot)
     }
 
     /// Writes what the span's ticks, `first_tick` to `last_tick`, cost and counted, with
@@ -97,8 +138,8 @@ impl Span {
 /// What the run had spent and counted at one moment.
 #[derive(Clone, Copy)]
 pub struct Mark {
-    pub snapshot: Snapshot,
-    pub counts: Counts,
+    snapshot: Snapshot,
+    counts: Counts,
 }
 
 impl Mark {
@@ -112,27 +153,27 @@ impl Mark {
 
 /// What a span's ticks counted.
 #[derive(Default)]
-pub struct Tally {
-    pub ticks: u64,
-    pub slips: u64,
-    pub late_total: Duration,
-    pub late_max: Duration,
-    pub starts: u64,
-    pub execs: u64,
-    pub seen_exiting: Exits,
-    pub found_exited: Exits,
-    pub processes_read: u64,
-    pub processes_refused: u32,
-    pub processes_gone: u32,
-    pub coalitions: u64,
-    pub interfaces: u64,
-    pub cpus: u64,
+struct Tally {
+    ticks: u64,
+    slips: u64,
+    late_total: Duration,
+    late_max: Duration,
+    starts: u64,
+    execs: u64,
+    seen_exiting: Exits,
+    found_exited: Exits,
+    processes_read: u64,
+    processes_refused: u32,
+    processes_gone: u32,
+    coalitions: u64,
+    interfaces: u64,
+    cpus: u64,
 }
 
 impl Tally {
     /// Counts a tick that ran `late` and was followed by `slips` ticks that never ran, with what
     /// `collector` read in it.
-    pub fn add(&mut self, late: Duration, slips: u64, collector: &Collector) {
+    fn add(&mut self, late: Duration, slips: u64, collector: &Collector) {
         self.ticks += 1;
         self.slips += slips;
         self.late_total += late;
@@ -203,7 +244,7 @@ impl Tally {
 
 /// The exits a span counted, by whether their last usage was read.
 #[derive(Default)]
-pub struct Exits {
+struct Exits {
     read: u64,
     refused: u64,
     gone: u64,
