@@ -16,6 +16,11 @@ use super::{Build, BuildRequest};
 use crate::names::{Name, WRITTEN_NAME_BYTES_MAX};
 use crate::period::{LeftOut, Period};
 
+/// The status a Flightdeck program exits with when the program that started it, or the
+/// recording it was started on, is of another build, as when Flightdeck is replaced while it
+/// runs. Starting it again cannot help, so whoever started it ends rather than retry. It is
+/// sysexits.h's `EX_CONFIG`, which no other exit of these programs uses.
+pub const OTHER_BUILD_EXIT_STATUS: u8 = 78;
 /// The most bytes of the recording's path the builder is given.
 pub const RECORDING_PATH_BYTES_MAX: usize = 1_024;
 /// The most bytes of a path the builder is given: the recording's path, a directory and a name.

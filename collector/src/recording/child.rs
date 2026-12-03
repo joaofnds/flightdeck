@@ -10,6 +10,7 @@ use crate::kernel::ESRCH;
 use native::kill;
 
 pub const OWNERSHIP_EXIT_STATUS: u8 = 73;
+pub use recording_files::lifecycle::OTHER_BUILD_EXIT_STATUS;
 /// What the recorder lets its persister hold unless it is given another limit.
 pub const PERSISTER_MEMORY_BYTES: u64 = 256 * 1024 * 1024;
 const SIGKILL: i32 = 9;

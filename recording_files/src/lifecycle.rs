@@ -32,7 +32,7 @@ mod seal;
 mod tests;
 
 pub use append::{Appender, AppenderStart, Outcome};
-pub use child::{BUILD_DEADLINE, ChildBuild, RECORDING_PATH_BYTES_MAX};
+pub use child::{BUILD_DEADLINE, ChildBuild, OTHER_BUILD_EXIT_STATUS, RECORDING_PATH_BYTES_MAX};
 pub use seal::{Failure, Notice, PassStep, Sealer};
 
 /// The most day directories a recording holds, entries a day directory holds, and entries

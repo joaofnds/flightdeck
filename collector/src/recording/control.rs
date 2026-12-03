@@ -35,6 +35,43 @@ pub struct Control {
     writable: bool,
 }
 
+/// A control file that a recorder of another build wrote, which this build refuses, since it
+/// knows only its own build's layout of the file. A helper that meets one was started from a
+/// program that no longer matches its recorder, as when Flightdeck is replaced while it runs, so
+/// starting it again cannot help.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtherBuild {
+    /// The build the control file names.
+    pub written: u64,
+}
+
+impl std::fmt::Display for OtherBuild {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "recorder.control is of build {:016x}, not this program's build {:016x}",
+            self.written,
+            super::BUILD
+        )
+    }
+}
+
+impl std::error::Error for OtherBuild {}
+
+/// The error of a program that ends because it met `OtherBuild`. Its message is allocated, which
+/// the memory rule allows only for an error that ends the run.
+impl From<OtherBuild> for io::Error {
+    fn from(other: OtherBuild) -> Self {
+        Self::new(io::ErrorKind::InvalidData, other)
+    }
+}
+
+/// Whether `error` is a program's end on a control file of another build.
+#[must_use]
+pub fn is_other_build(error: &io::Error) -> bool {
+    matches!(error.get_ref(), Some(source) if source.is::<OtherBuild>())
+}
+
 /// What a control file says of its recording to a build that may not be the one that wrote it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Written {
@@ -174,24 +211,43 @@ impl Control {
         }
         private::atomic_write(root, "recorder.control", &bytes)?;
         let control = Self::map(&private::open_private_file_writable(&path)?, true)?;
-        control.validate(identity)?;
+        control.validate(identity)?.map_err(refused)?;
         Ok(control)
     }
 
+    /// Opens the recording's control file to read. A file of another build is refused as
+    /// `InvalidData`, which allocates nothing, since a reader that polls goes on from it.
     pub fn open(root: &Path) -> io::Result<Self> {
         let file = private::open_private_file(&root.join("recorder.control"), false)?;
         let control = Self::map(&file, false)?;
-        control.validate(read_identity(root)?)?;
+        control.validate(read_identity(root)?)?.map_err(refused)?;
         Ok(control)
     }
 
+    /// Opens the recording's control file to write, refusing a file of another build as `open`
+    /// does.
     pub fn open_writable(root: &Path) -> io::Result<Self> {
+        Self::open_writable_checked(root)?.map_err(refused)
+    }
+
+    /// Opens the recording's control file as a worker the recorder of `authority` started, or
+    /// gives the build of a file another build wrote, which the worker ends on.
+    pub fn open_worker(root: &Path, authority: Identity) -> io::Result<Result<Self, OtherBuild>> {
+        let opened = Self::open_writable_checked(root)?;
+        if let Ok(control) = &opened {
+            if control.authority() != authority {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+        }
+        Ok(opened)
+    }
+
+    fn open_writable_checked(root: &Path) -> io::Result<Result<Self, OtherBuild>> {
         let control = Self::map(
             &private::open_private_file_writable(&root.join("recorder.control"))?,
             true,
         )?;
-        control.validate(read_identity(root)?)?;
-        Ok(control)
+        Ok(control.validate(read_identity(root)?)?.map(|()| control))
     }
 
     /// Reads which build wrote the recording's control file and whether a stop was asked there,
@@ -242,12 +298,16 @@ impl Control {
         Ok(Self { words, writable })
     }
 
-    fn validate(&self, identity: Identity) -> io::Result<()> {
+    /// Checks that the file keeps this layout, belongs to the recording `identity` names and
+    /// was written by this build, giving the build of a file another build wrote.
+    fn validate(&self, identity: Identity) -> io::Result<Result<(), OtherBuild>> {
         self.validate_recording(identity)?;
-        if self.word(BUILD_WORD).load(Ordering::SeqCst) != super::BUILD {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        let written = self.word(BUILD_WORD).load(Ordering::SeqCst);
+        if written == super::BUILD {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(OtherBuild { written }))
         }
-        Ok(())
     }
 
     /// Checks that the file keeps this layout and belongs to the recording `identity` names.
@@ -555,6 +615,11 @@ impl Reporter {
         self.control.publish(self.role, &self.health);
         Ok(())
     }
+}
+
+/// The bare refusal of a control file of another build, which allocates nothing.
+fn refused(_: OtherBuild) -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
 }
 
 pub fn now() -> io::Result<u64> {
@@ -950,6 +1015,50 @@ mod tests {
             assert_eq!(control.authority(), authority);
             assert!(!control.stopping());
         }
+    }
+
+    #[test]
+    fn a_worker_names_the_build_of_a_control_file_another_build_wrote() {
+        // Goal: a worker that a recorder of another build started learns which build that is,
+        // as its own outcome, so it can end rather than be started again.
+        // Method: stamp another build into a real control file's build word, as a recorder of
+        // another build leaves it, then open it as a worker under the file's authority.
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+        let written = super::super::BUILD ^ 1;
+        control.word(BUILD_WORD).store(written, Ordering::SeqCst);
+
+        let opened = Control::open_worker(&directory.0, control.authority());
+
+        assert_eq!(opened.unwrap().err(), Some(OtherBuild { written }));
+    }
+
+    #[test]
+    fn a_worker_opens_a_control_file_of_its_own_build() {
+        // Goal: a worker the recorder of its own build started opens the recording's control
+        // file. Method: open a control file this build made, under its authority.
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+
+        let opened = Control::open_worker(&directory.0, control.authority());
+
+        assert!(opened.unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_worker_of_another_recorder_is_refused() {
+        // Goal: a worker started under another recorder's authority is refused as before.
+        // Method: open a control file this build made under an authority it does not hold.
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+        let other = Identity([control.authority().0[0] ^ 1, control.authority().0[1]]);
+
+        let opened = Control::open_worker(&directory.0, other);
+
+        assert_eq!(
+            opened.err().map(|error| error.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
     }
 
     #[test]

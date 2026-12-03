@@ -137,54 +137,16 @@ pub fn run_managed(
     authority: Option<collector::ring::Identity>,
 ) -> Result<Outcome> {
     let control = if let Some(authority) = authority {
-        let control = run_managed_control(root)?;
-        if control.authority() != authority {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
+        // A control file of another build ends the persister, naming that build, so its error
+        // may allocate.
+        let control = collector::recording::control::Control::open_worker(root, authority)?
+            .map_err(io::Error::from)?;
         Some(control)
     } else {
         None
     };
     run_paced(root, memory_limit, derive, &mut thread::sleep, control)
 }
-
-/// Opens the recording's control file, naming the build that wrote it where that is another, since
-/// the bare `InvalidData` a refused file gives says nothing of why.
-fn run_managed_control(root: &Path) -> Result<collector::recording::control::Control> {
-    use collector::recording::control::Control;
-    match Control::open_writable(root) {
-        Ok(control) => Ok(control),
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let written = Control::read_across_builds(root)?.build;
-            if written == collector::recording::BUILD {
-                return Err(error.into());
-            }
-            Err(io::Error::new(io::ErrorKind::InvalidData, ForeignBuild { written }).into())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// A recording's control file that a recorder of another build wrote, which a persister refuses,
-/// since it knows only its own build's layout of the file.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ForeignBuild {
-    /// The build the control file names.
-    pub written: u64,
-}
-
-impl std::fmt::Display for ForeignBuild {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "recorder.control is of build {:016x}, not this persister's build {:016x}",
-            self.written,
-            collector::recording::BUILD
-        )
-    }
-}
-
-impl std::error::Error for ForeignBuild {}
 
 fn run_paced(
     root: &Path,
@@ -1139,11 +1101,12 @@ mod tests {
 
     #[test]
     fn a_managed_persister_names_the_build_of_a_control_file_another_build_wrote() {
-        // Goal: a persister started beside a recorder of another build names that build, rather
-        // than a bare invalid-data error that names neither the file nor the cause.
+        // Goal: a persister started beside a recorder of another build ends on that build, as an
+        // outcome of its own that names it, rather than a bare invalid-data error that names
+        // neither the file nor the cause.
         // Method: stamp another build into a real control file's build word, as a recorder of
         // another build leaves it, then start the managed worker under that file's authority.
-        use collector::recording::control::Control;
+        use collector::recording::control::{Control, OtherBuild};
         use std::os::unix::fs::FileExt;
         let root = Directory::new();
         let authority = Control::create(&root.0).unwrap().authority();
@@ -1160,11 +1123,11 @@ mod tests {
         let Err(crate::Error::Io(error)) = result else {
             panic!("a control file of another build was accepted");
         };
-        let foreign = error
+        let other = error
             .get_ref()
-            .and_then(|source| source.downcast_ref::<ForeignBuild>());
+            .and_then(|source| source.downcast_ref::<OtherBuild>());
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(foreign, Some(&ForeignBuild { written }));
+        assert_eq!(other, Some(&OtherBuild { written }));
     }
 
     #[test]

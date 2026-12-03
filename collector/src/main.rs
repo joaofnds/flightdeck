@@ -115,10 +115,21 @@ fn main() {
         Ok(()) => 0,
         Err(error) => {
             diagnostics::error(format_args!("collector: {error}"));
-            1
+            exit_status(&error)
         }
     };
     diagnostics::exit(status);
+}
+
+/// The status a run that failed with `error` exits with: the one that tells the recorder not to
+/// start the collector again where the recording's control file is of another build, and 1,
+/// which the recorder retries, otherwise.
+fn exit_status(error: &io::Error) -> i32 {
+    if recording::control::is_other_build(error) {
+        i32::from(recording::child::OTHER_BUILD_EXIT_STATUS)
+    } else {
+        1
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -248,10 +259,8 @@ fn run_control(
     authority: Option<collector::ring::Identity>,
 ) -> io::Result<Option<recording::control::Control>> {
     if let Some(authority) = authority {
-        let control = recording::control::Control::open_writable(recording)?;
-        if control.authority() != authority {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-        }
+        // A control file of another build ends the run, so its error may allocate.
+        let control = recording::control::Control::open_worker(recording, authority)??;
 
         Ok(Some(control))
     } else {
@@ -1036,6 +1045,47 @@ mod tests {
         let control = Control::create(&recording.root).unwrap();
         let persister = persister_reporting(&recording.root, run, events_end);
         (control, persister)
+    }
+
+    #[test]
+    fn a_control_file_of_another_build_ends_the_collector_with_the_other_build_status() {
+        // Goal: a collector that a recorder of another build started ends with the status that
+        // tells its recorder not to start it again.
+        // Method: stamp another build into a real control file's build word, as a recorder of
+        // another build leaves it, open it as the collector does under the file's authority, and
+        // map the error to the collector's exit status.
+        use std::os::unix::fs::FileExt;
+        let recording = TestRecording::new("other-build");
+        recording::private::create_private_dir(&recording.root).unwrap();
+        let authority = Control::create(&recording.root).unwrap().authority();
+        let control = std::fs::OpenOptions::new()
+            .write(true)
+            .open(recording.root.join("recorder.control"))
+            .unwrap();
+        // The build word is the control file's seventh.
+        control
+            .write_all_at(&(collector::recording::BUILD ^ 1).to_ne_bytes(), 6 * 8)
+            .unwrap();
+
+        let error = super::run_control(&recording.root, Some(authority))
+            .err()
+            .unwrap();
+
+        assert_eq!(
+            super::exit_status(&error),
+            i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS)
+        );
+    }
+
+    #[test]
+    fn any_other_failure_ends_the_collector_with_status_one() {
+        // Goal: every failure but another build keeps the status the recorder retries.
+        // Method: map a refused authority, the error a collector of another recorder meets.
+        let error = io::Error::from(io::ErrorKind::PermissionDenied);
+
+        let status = super::exit_status(&error);
+
+        assert_eq!(status, 1);
     }
 
     /// A persister of the recording at `root`, whose control file exists, that reports the

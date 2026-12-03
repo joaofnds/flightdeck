@@ -66,6 +66,9 @@ fn run() -> i32 {
 fn failure_status(error: &persistence::Error) -> i32 {
     match error {
         persistence::Error::Io(error) if error.kind() == std::io::ErrorKind::OutOfMemory => 74,
+        persistence::Error::Io(error) if collector::recording::control::is_other_build(error) => {
+            i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS)
+        }
         _ => 1,
     }
 }
@@ -89,6 +92,22 @@ mod tests {
         assert_eq!(
             super::failure_status(&persistence::Error::Bound("input")),
             1
+        );
+    }
+
+    #[test]
+    fn a_control_file_of_another_build_exits_with_the_other_build_status() {
+        // Goal: a persister that a recorder of another build started ends with the status that
+        // tells its recorder not to start it again.
+        // Method: the production exit mapping for the error a worker's open gives on another
+        // build.
+        let other = collector::recording::control::OtherBuild { written: 1 };
+
+        let status = super::failure_status(&std::io::Error::from(other).into());
+
+        assert_eq!(
+            status,
+            i32::from(collector::recording::child::OTHER_BUILD_EXIT_STATUS)
         );
     }
 
