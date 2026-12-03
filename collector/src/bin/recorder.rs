@@ -29,11 +29,62 @@ fn main() {
         Ok(()) => 0,
         Err(error) => {
             collector::diagnostics::error(format_args!("recorder: {error}"));
-            1
+            exit_status(&error)
         }
     };
     collector::diagnostics::exit(status);
 }
+
+/// The status a recorder that failed with `error` exits with: the one that tells the app that
+/// Flightdeck was replaced while it ran where a worker was of another build, and 1 otherwise.
+fn exit_status(error: &io::Error) -> i32 {
+    let other_build = error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<Ended>())
+        .is_some_and(|ended| ended.failure == Failure::OtherBuild);
+    if other_build {
+        i32::from(recording::child::OTHER_BUILD_EXIT_STATUS)
+    } else {
+        1
+    }
+}
+
+/// A worker's exit that no start of it again can heal: an invariant or configuration failure,
+/// or a worker of another build than this recorder. The recorder then stops the recording as a
+/// quit does, so the other worker ends its part and none is left running, and ends failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ended {
+    role: Role,
+    failure: Failure,
+    /// The worker's exit code, or -1 where a signal ended it.
+    code: i32,
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let worker = match self.role {
+            Role::Collector => "collector",
+            Role::Persister => "persister",
+            Role::Controller => unreachable!("the recorder is no worker of its own"),
+        };
+        if self.failure == Failure::OtherBuild {
+            return write!(
+                formatter,
+                "the {worker} beside this recorder is of another build, as when Flightdeck is \
+                 replaced while it runs, so the recording stopped; quit Flightdeck and open it \
+                 again to go on recording"
+            );
+        }
+        write!(
+            formatter,
+            "the {worker} stopped on a {:?} failure (exit code {}), which no restart heals, so \
+             the recording stopped",
+            self.failure, self.code
+        )
+    }
+}
+
+impl std::error::Error for Ended {}
 
 struct Options {
     root: PathBuf,
@@ -75,6 +126,8 @@ struct Worker {
     started_ns: u64,
     cost: resources::WorkerCost,
     adopted: Option<recording::exit_watch::ExitWatch>,
+    /// The exit that no start of the worker again can heal, after which it is never started.
+    ended: Option<Ended>,
 }
 
 fn run() -> io::Result<()> {
@@ -101,7 +154,7 @@ fn run() -> io::Result<()> {
     for _step in 0..u64::MAX {
         let stop_asked = stop::Stop::requested() || owner.departed();
         if supervisor.step(stop_asked, Clocks::read())? {
-            return Ok(());
+            return supervisor.outcome();
         }
         std::thread::sleep(STEP_INTERVAL);
     }
@@ -172,6 +225,9 @@ impl Supervisor {
             self.reporter.control().request_stop()?;
         }
         let persister_exit = self.step_supervise_reap(now)?;
+        if self.ended() && !self.reporter.control().stopping() {
+            self.reporter.control().request_stop()?;
+        }
         let collector_locked = FileLock::held(&self.options.root.join("collector.lock"))?;
         let persister_locked = FileLock::held(&self.options.root.join("persister.lock"))?;
         let collector = observed(self.reporter.control(), Role::Collector)?;
@@ -284,12 +340,14 @@ impl Supervisor {
                     "collector exited with {status} while the recorder stopped"
                 ));
             } else {
-                self.acquisition.exited(status, now, &mut self.reporter)?;
+                self.acquisition
+                    .exited(Role::Collector, status, now, &mut self.reporter)?;
             }
         }
         if let Some(status) = persister_exit {
             if !status.success() {
-                self.persistence.exited(status, now, &mut self.reporter)?;
+                self.persistence
+                    .exited(Role::Persister, status, now, &mut self.reporter)?;
             }
         }
         Ok(persister_exit)
@@ -378,15 +436,24 @@ impl Supervisor {
             && !step.locks.collector;
         // A previous persister's stopped record says nothing about its replacement's tail.
         // Read the latest receipt only after no worker can still register another source.
+        // A persister that ended for good saves nothing more, so the drain ends once the
+        // collector has, leaving what the ring holds to the next recorder.
         let completed = workers_idle
-            && (finished_every_run(step.persister_exit) || self.current_completed()?);
+            && (finished_every_run(step.persister_exit)
+                || self.persistence.ended.is_some()
+                || self.current_completed()?);
         if completed {
             self.costs.report(
                 "tail",
                 &mut self.acquisition.cost,
                 &mut self.persistence.cost,
             )?;
-            self.reporter.set_state(State::Stopped)?;
+            let state = if self.ended() {
+                State::Failed
+            } else {
+                State::Stopped
+            };
+            self.reporter.set_state(state)?;
             return Ok(true);
         }
         let drained_ns = step
@@ -401,7 +468,7 @@ impl Supervisor {
         if Duration::from_nanos(drained_ns) >= recording::RECORDER_DRAIN_LIMIT {
             return Err(self.drain_limit_error()?);
         }
-        if persistence_idle {
+        if persistence_idle && self.persistence.ended.is_none() {
             self.persistence.start(
                 &self.options,
                 Role::Persister,
@@ -411,6 +478,21 @@ impl Supervisor {
             )?;
         }
         Ok(false)
+    }
+
+    /// How the recording this recorder stopped ended: failed where a worker's exit could not be
+    /// healed, which the error names.
+    fn outcome(&self) -> io::Result<()> {
+        match self.acquisition.ended.or(self.persistence.ended) {
+            // The message is allocated as the recorder ends.
+            Some(ended) => Err(io::Error::other(ended)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether a worker's exit that no restart heals asked the recording to stop.
+    fn ended(&self) -> bool {
+        self.acquisition.ended.is_some() || self.persistence.ended.is_some()
     }
 
     /// Whether this recorder is stopping. A drain once begun stays one, since the control
@@ -493,6 +575,9 @@ fn failure(status: ExitStatus) -> Failure {
         Some(code) if code == i32::from(recording::child::OWNERSHIP_EXIT_STATUS) => {
             Failure::Ownership
         }
+        Some(code) if code == i32::from(recording::child::OTHER_BUILD_EXIT_STATUS) => {
+            Failure::OtherBuild
+        }
         _ => Failure::Operating,
     }
 }
@@ -506,6 +591,7 @@ impl Worker {
             started_ns: 0,
             cost: resources::WorkerCost::default(),
             adopted: None,
+            ended: None,
         }
     }
 
@@ -536,15 +622,29 @@ impl Worker {
         Ok(None)
     }
 
-    fn exited(&mut self, status: ExitStatus, now: u64, reporter: &mut Reporter) -> io::Result<()> {
+    /// Notes the exit of this worker in `role` with `status`: one that no start again can heal
+    /// ends the worker for good and reports the recording failed, and any other is retried.
+    fn exited(
+        &mut self,
+        role: Role,
+        status: ExitStatus,
+        now: u64,
+        reporter: &mut Reporter,
+    ) -> io::Result<()> {
         let class = failure(status);
+        let code = status.code().unwrap_or(-1);
         self.failed(now);
-        reporter.retry(class, status.code().unwrap_or(-1), self.attempts, self.due)?;
-        if matches!(class, Failure::Configuration | Failure::Invariant) {
+        reporter.retry(class, code, self.attempts, self.due)?;
+        if matches!(
+            class,
+            Failure::Configuration | Failure::Invariant | Failure::OtherBuild
+        ) {
+            self.ended = Some(Ended {
+                role,
+                failure: class,
+                code,
+            });
             reporter.update(State::Failed, Identity([0; 2]), 0)?;
-            return Err(io::Error::other(
-                "worker stopped on an invariant or configuration failure",
-            ));
         }
         Ok(())
     }

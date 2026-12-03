@@ -136,6 +136,9 @@ pub enum Failure {
     Configuration,
     Invariant,
     Ownership,
+    /// A worker of another build than its recorder, as when Flightdeck is replaced while it
+    /// runs, which a restart from the same place starts again.
+    OtherBuild,
 }
 
 pub struct Reporter {
@@ -679,6 +682,7 @@ impl Failure {
             Self::Configuration => 4,
             Self::Invariant => 5,
             Self::Ownership => 6,
+            Self::OtherBuild => 7,
         }
     }
 
@@ -691,6 +695,7 @@ impl Failure {
             4 => Ok(Self::Configuration),
             5 => Ok(Self::Invariant),
             6 => Ok(Self::Ownership),
+            7 => Ok(Self::OtherBuild),
             _ => Err(io::Error::from(io::ErrorKind::InvalidData)),
         }
     }

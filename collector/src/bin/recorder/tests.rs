@@ -84,24 +84,116 @@ fn giving_up_a_drain_ends_and_reaps_the_workers_it_started() {
 }
 
 #[test]
-fn a_worker_failure_while_stopping_ends_and_reaps_the_other_worker() {
-    // Goal: a stopping recorder that a worker's configuration failure ends leaves no worker it
-    // started running.
-    // Method: stand a sleeping child in for the collector and a child that exits with the
-    // configuration status for the persister, step until the step that reaps it fails, and ask
-    // the kernel whether the collector's child is still this process's to reap.
+fn a_worker_failure_while_stopping_lets_the_other_worker_stop_and_ends_failed() {
+    // Goal: a stopping recorder whose persister fails on its configuration lets the collector
+    // end its run as asked, leaves no worker it started running, and ends failed rather than
+    // stopped.
+    // Method: stand a child that exits as a collector asked to stop does in for the collector
+    // and a child that exits with the configuration status for the persister, step until the
+    // recorder ends, and ask the kernel whether the collector's child is still this process's.
     let root = DrainRoot::new("failed-worker");
     let mut fixture = OwnedSupervisor::stopping(
         &root,
-        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sh").args(["-c", "sleep 0.2"]),
         Command::new("/bin/sh").args(["-c", "exit 2"]),
     );
     let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
 
-    let failed = fixture.step_until(Duration::from_secs(2), |_, stepped| stepped.err());
+    let ended = fixture.step_until(Duration::from_secs(2), |_, stepped| {
+        (!matches!(stepped, Ok(false))).then_some(stepped)
+    });
 
-    assert_eq!(failed.unwrap().kind(), io::ErrorKind::Other);
+    assert!(ended.unwrap().unwrap());
+    let outcome = fixture.inner.outcome().unwrap_err();
+    assert_eq!(exit_status(&outcome), 1);
+    assert_eq!(controller(&fixture.inner).failure, Failure::Configuration);
+    assert_eq!(controller(&fixture.inner).state, State::Failed);
     assert!(reaped(collector));
+}
+
+#[test]
+fn a_worker_of_another_build_stops_the_recording_and_is_not_started_again() {
+    // Goal: a persister of another build, which a restart from a replaced bundle starts, asks
+    // the recording to stop rather than be retried, and leaves the collector running to end
+    // its run as asked.
+    // Method: stand a sleeping child in for the collector and a child that exits with the
+    // other-build status for the persister, with a persister launch due, step until the
+    // persister's child is reaped, take more steps, and read the stop word, the controller's
+    // record and the persister's place.
+    let root = DrainRoot::new("other-build");
+    let mut fixture = OwnedSupervisor::with_workers(
+        &root,
+        Command::new("/bin/sleep").arg("60"),
+        Command::new("/bin/sh").args(["-c", "exit 78"]),
+    );
+    fixture.inner.persistence.due = 0;
+    let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
+    fixture.step_until(Duration::from_secs(2), |supervisor, stepped| {
+        (stepped.is_err() || supervisor.persistence.idle()).then_some(())
+    });
+
+    let later = fixture.inner.step(false, Clocks::read());
+
+    assert!(!later.unwrap());
+    assert!(fixture.inner.reporter.control().stopping());
+    assert!(fixture.inner.persistence.idle());
+    assert_eq!(controller(&fixture.inner).failure, Failure::OtherBuild);
+    assert!(running(collector));
+}
+
+#[test]
+fn a_recording_stopped_on_another_build_ends_with_the_other_build_status() {
+    // Goal: once its collector has ended the run as asked, a recorder that met a persister of
+    // another build exits with the status that tells the app Flightdeck was replaced.
+    // Method: stand a child that exits as a collector asked to stop does in for the collector
+    // and a child that exits with the other-build status for the persister, step until the
+    // recorder ends, and map its outcome to its exit status.
+    let root = DrainRoot::new("other-build-ended");
+    let mut fixture = OwnedSupervisor::with_workers(
+        &root,
+        Command::new("/bin/sh").args(["-c", "sleep 0.2"]),
+        Command::new("/bin/sh").args(["-c", "exit 78"]),
+    );
+    let collector = fixture.inner.acquisition.child.as_ref().unwrap().id();
+
+    let ended = fixture.step_until(Duration::from_secs(2), |_, stepped| {
+        (!matches!(stepped, Ok(false))).then_some(stepped)
+    });
+
+    assert!(ended.unwrap().unwrap());
+    let outcome = fixture.inner.outcome().unwrap_err();
+    assert_eq!(
+        exit_status(&outcome),
+        i32::from(recording::child::OTHER_BUILD_EXIT_STATUS)
+    );
+    assert_eq!(controller(&fixture.inner).state, State::Failed);
+    assert!(reaped(collector));
+}
+
+#[test]
+fn a_collector_of_another_build_lets_the_persister_save_what_it_left() {
+    // Goal: a collector of another build stops the recording and leaves the persister running
+    // to save what the ring holds, starting no other collector.
+    // Method: stand a child that exits with the other-build status in for the collector and a
+    // sleeping child for the persister, step until the collector's child is reaped, take more
+    // steps, and read the stop word and each worker's place.
+    let root = DrainRoot::new("other-build-collector");
+    let mut fixture = OwnedSupervisor::with_workers(
+        &root,
+        Command::new("/bin/sh").args(["-c", "exit 78"]),
+        Command::new("/bin/sleep").arg("60"),
+    );
+    let persister = fixture.inner.persistence.child.as_ref().unwrap().id();
+    fixture.step_until(Duration::from_secs(2), |supervisor, stepped| {
+        (stepped.is_err() || supervisor.acquisition.idle()).then_some(())
+    });
+
+    let later = fixture.inner.step(false, Clocks::read());
+
+    assert!(!later.unwrap());
+    assert!(fixture.inner.reporter.control().stopping());
+    assert!(fixture.inner.acquisition.idle());
+    assert!(running(persister));
 }
 
 #[test]
@@ -651,6 +743,15 @@ fn a_drain_once_begun_goes_on_while_the_stop_word_reads_clear() {
             .state,
         State::Stopping
     );
+}
+
+/// The supervisor's own record, as it publishes it.
+fn controller(supervisor: &Supervisor) -> Health {
+    supervisor
+        .reporter
+        .control()
+        .read(Role::Controller)
+        .unwrap()
 }
 
 /// The launch retries the supervisor's own record publishes.
