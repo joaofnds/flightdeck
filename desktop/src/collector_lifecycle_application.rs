@@ -78,7 +78,12 @@ impl Session {
 
     fn quit(&mut self) -> std::io::Result<()> {
         match self {
-            Self::Ring(session) => session.quit(),
+            Self::Ring(session) => session.quit().map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!("could not ask the recording to stop: {error}"),
+                )
+            }),
             #[cfg(debug_assertions)]
             Self::Files(session) => session.quit(),
         }
@@ -118,7 +123,7 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         drop(collection.wake.take());
         drop(collection.worker_wake.take());
         if let Err(error) = collection.session.quit() {
-            eprintln!("Flightdeck could not ask its recording to stop at quit: {error}");
+            eprintln!("Flightdeck's recording did not end cleanly at quit: {error}");
         }
         std::future::ready(())
     })
