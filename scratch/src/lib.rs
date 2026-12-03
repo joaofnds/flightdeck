@@ -1,13 +1,26 @@
 //! The one directory each test process makes its files in, so that nothing it made stays
 //! behind however the process ends. The process removes the directory as it exits, whether its
 //! tests passed or failed. A process that never exits, killed or aborted, cannot, so the next
-//! test process to start removes it: each directory holds a lock its process keeps until it
-//! dies, when the kernel releases it, and a directory whose lock can be taken has no process.
+//! test process to start removes it: beside each directory is a lock file its process holds
+//! until it dies, when the kernel releases it, and a directory whose lock can be taken has no
+//! process.
+//!
+//! A directory goes through these states, and each one a process can be stopped in is one a
+//! later sweep ends:
+//! - a lock file without its directory, from a process stopped between making the two, which a
+//!   sweep removes since nothing holds the lock;
+//! - the directory beside its held lock, which no sweep touches while its process lives;
+//! - the directory, whole or partly removed, beside a lock nobody holds, which a sweep removes
+//!   whatever modes the test left on it, the lock file last, so a sweep stopped partway leaves
+//!   the same state for the next;
+//! - a directory renamed for a reader, `<name>.retained`, which no sweep takes.
+//!
+//! Removal stays on the directory's own file system, so a disk image a test left attached inside
+//! keeps what it holds, and its directory goes at a sweep after the image is detached.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,19 +34,23 @@ pub const RETAIN: &str = "FLIGHTDECK_DIAGNOSTIC_RETAIN";
 /// round again within a second. The name is kept short, since a test's Unix socket path in it
 /// may hold no more than 104 bytes.
 const PREFIX: &str = "flightdeck-test-";
-/// What a directory is named while it is made, before it holds its lock, so no sweep meets it
-/// unlocked.
-const MAKING_SUFFIX: &str = ".making";
+/// What ends the name of a directory's lock file, which sits beside it.
+const LOCK_SUFFIX: &str = ".lock";
 const RETAINED_SUFFIX: &str = ".retained";
-const LOCK: &str = "lock";
 
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
-const EWOULDBLOCK: i32 = 35;
+/// `fcntl.h`'s flags: take an exclusive `flock` as the file opens, and fail rather than wait.
+const O_EXLOCK: i32 = 0x20;
+const O_NONBLOCK: i32 = 0x4;
+const O_NOFOLLOW: i32 = 0x100;
+/// `errno.h`'s error for a link `O_NOFOLLOW` refused to follow.
+const ELOOP: i32 = 62;
+
+/// The entries one removal walks at most, far above what any test's directory holds, so a
+/// directory that keeps growing under the walk ends it.
+const REMOVAL_ENTRIES_MAX: u64 = 1 << 24;
 
 unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> i32;
-    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 static DIRECTORY: OnceLock<Held> = OnceLock::new();
@@ -41,18 +58,19 @@ static DIRECTORY: OnceLock<Held> = OnceLock::new();
 /// A directory and the lock that marks its process alive, kept open until the process ends.
 struct Held {
     path: PathBuf,
+    lock_path: PathBuf,
     _lock: File,
 }
 
-/// This process's directory, private to the user, made at the first call after a sweep of the
-/// directories that processes killed earlier left.
+/// This process's directory, private to the user, made at the first call after a sweep of what
+/// processes killed earlier left.
 #[must_use]
 pub fn directory() -> &'static Path {
     &DIRECTORY
         .get_or_init(|| {
             let parent = std::env::temp_dir();
             sweep(&parent);
-            let held = directory_made(&parent).unwrap_or_else(|error| {
+            let held = held_made(&parent).unwrap_or_else(|error| {
                 panic!("no test directory in {}: {error}", parent.display())
             });
             // SAFETY: `directory_removed` is a function with no arguments, as `atexit` takes.
@@ -67,26 +85,37 @@ pub fn directory() -> &'static Path {
         .path
 }
 
-/// Makes the directory under a name no sweep reads, locks it, then gives it its name.
-fn directory_made(parent: &Path) -> io::Result<Held> {
+/// Makes the lock file already locked, so no sweep ever finds it free while this process lives,
+/// then the directory beside it.
+fn held_made(parent: &Path) -> io::Result<Held> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
     let name = format!("{PREFIX}{}-{:x}", std::process::id(), since.as_secs());
-    let making = parent.join(format!("{name}{MAKING_SUFFIX}"));
-    fs::DirBuilder::new().mode(0o700).create(&making)?;
-    let lock = File::create(making.join(LOCK))?;
-    // SAFETY: the descriptor is open for the call, since `lock` owns it.
-    if unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let lock_path = parent.join(format!("{name}{LOCK_SUFFIX}"));
+    let lock = lock_created(&lock_path)?;
     let path = parent.join(name);
-    fs::rename(&making, &path)?;
-    Ok(Held { path, _lock: lock })
+    fs::DirBuilder::new().mode(0o700).create(&path)?;
+    Ok(Held {
+        path,
+        lock_path,
+        _lock: lock,
+    })
 }
 
-/// Removes this process's directory as it exits, or renames it for a reader when `RETAIN` is
-/// set.
+/// Creates the lock file at `path`, holding its lock from the moment it exists.
+fn lock_created(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(O_EXLOCK | O_NONBLOCK)
+        .open(path)
+}
+
+/// Removes this process's directory as it exits, then its lock file, or renames the directory
+/// for a reader when `RETAIN` is set. A directory that stays keeps its lock file, so the next
+/// sweep finds it.
 extern "C" fn directory_removed() {
     let Some(held) = DIRECTORY.get() else {
         return;
@@ -95,10 +124,13 @@ extern "C" fn directory_removed() {
         let retained = retained_path(&held.path);
         fs::rename(&held.path, &retained).map(|()| format!("retained {}", retained.display()))
     } else {
-        fs::remove_dir_all(&held.path).map(|()| String::new())
+        removed(&held.path).map(|()| String::new())
     };
     let report = match ended {
-        Ok(report) => report,
+        Ok(report) => match fs::remove_file(&held.lock_path) {
+            Ok(()) => report,
+            Err(error) => format!("{} stayed: {error}", held.lock_path.display()),
+        },
         Err(error) => format!("{} stayed: {error}", held.path.display()),
     };
     if !report.is_empty() {
@@ -115,64 +147,144 @@ fn retained_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Removes each test directory in `parent` whose lock no process holds.
+/// Removes each test directory in `parent` whose lock no process holds, then its lock file.
 fn sweep(parent: &Path) {
     let entries = match fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(error) => panic!("cannot list {}: {error}", parent.display()),
     };
     for entry in entries {
-        let path = match entry {
+        let lock_path = match entry {
             Ok(entry) => entry.path(),
             Err(error) => panic!("cannot list {}: {error}", parent.display()),
         };
-        if sweep_named(&path) && sweep_unlocked(&path) {
-            match fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                // Another process's sweep took it first.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => eprintln!("{} stayed: {error}", path.display()),
+        let Some(path) = sweep_directory_of(&lock_path) else {
+            continue;
+        };
+        let _lock = match sweep_lock_taken(&lock_path) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => continue,
+            Err(error) => {
+                eprintln!("{} passed over: {error}", lock_path.display());
+                continue;
             }
+        };
+        let emptied = match removed(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => fs::remove_file(&lock_path),
+        };
+        match emptied {
+            Ok(()) => {}
+            // Another process's sweep took it first.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("{} stayed: {error}", path.display()),
         }
     }
 }
 
-/// Whether `path` is named as a test directory with its lock, `<PREFIX><pid>-<seconds>`.
-fn sweep_named(path: &Path) -> bool {
-    let Some(rest) = path
-        .file_name()
-        .and_then(|name| name.to_str()?.strip_prefix(PREFIX))
-    else {
-        return false;
-    };
-    let Some((pid, since)) = rest.split_once('-') else {
-        return false;
-    };
+/// The directory whose lock file `lock_path` is, where it is named as one,
+/// `<PREFIX><pid>-<seconds><LOCK_SUFFIX>`.
+fn sweep_directory_of(lock_path: &Path) -> Option<PathBuf> {
+    let name = lock_path.file_name()?.to_str()?.strip_suffix(LOCK_SUFFIX)?;
+    let (pid, since) = name.strip_prefix(PREFIX)?.split_once('-')?;
     let digits = |text: &str, radix: u32| {
         !text.is_empty() && text.chars().all(|character| character.is_digit(radix))
     };
-    digits(pid, 10) && digits(since, 16)
+    if digits(pid, 10) && digits(since, 16) {
+        Some(lock_path.with_file_name(name))
+    } else {
+        None
+    }
 }
 
-/// Whether the lock of the directory at `path` can be taken, so no process holds it.
-fn sweep_unlocked(path: &Path) -> bool {
-    let lock = match File::open(path.join(LOCK)) {
+/// The lock at `lock_path`, taken, or `None` where a process holds it or the entry is no lock
+/// file a test process made: a link, a pipe or anything else that is not a plain file.
+fn sweep_lock_taken(lock_path: &Path) -> io::Result<Option<File>> {
+    let lock = match OpenOptions::new()
+        .read(true)
+        .custom_flags(O_EXLOCK | O_NONBLOCK | O_NOFOLLOW)
+        .open(lock_path)
+    {
         Ok(lock) => lock,
-        // Removed by another sweep since it was listed.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
-        Err(error) => panic!("cannot open the lock of {}: {error}", path.display()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::NotFound | io::ErrorKind::Unsupported
+            ) || error.raw_os_error() == Some(ELOOP) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
-    // SAFETY: the descriptor is open for the call, since `lock` owns it.
-    if unsafe { flock(lock.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
-        return true;
+    if lock.metadata()?.is_file() {
+        Ok(Some(lock))
+    } else {
+        Ok(None)
     }
-    let error = io::Error::last_os_error();
-    assert!(
-        error.raw_os_error() == Some(EWOULDBLOCK),
-        "cannot lock {}: {error}",
-        path.display()
-    );
-    false
+}
+
+/// Removes the directory at `root` and what it holds on its own file system, giving each
+/// directory in it back to its owner first, since a test may leave one it made read-only. What
+/// lies on another file system stays, with the directories above it, and the first entry that
+/// stayed is the error.
+fn removed(root: &Path) -> io::Result<()> {
+    let device = fs::symlink_metadata(root)?.dev();
+    // Each directory to empty, and each emptied one to remove once what it held is gone.
+    let mut pending = vec![(root.to_path_buf(), false)];
+    let mut stayed = None;
+    for _entry in 0..REMOVAL_ENTRIES_MAX {
+        let Some((directory, emptied)) = pending.pop() else {
+            return stayed.map_or(Ok(()), Err);
+        };
+        if emptied {
+            removed_entry(fs::remove_dir(&directory), &mut stayed);
+            continue;
+        }
+        let opened = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+            .and_then(|()| fs::read_dir(&directory));
+        let entries = match opened {
+            Ok(entries) => entries,
+            Err(error) => {
+                removed_entry(Err(error), &mut stayed);
+                continue;
+            }
+        };
+        pending.push((directory, true));
+        for entry in entries {
+            let held = entry.and_then(|entry| Ok((entry.path(), entry.metadata()?)));
+            match held {
+                Ok((path, metadata)) if metadata.is_dir() && metadata.dev() == device => {
+                    pending.push((path, false));
+                }
+                Ok((path, metadata)) if metadata.is_dir() => removed_entry(
+                    Err(io::Error::other(format!(
+                        "{} is on another file system",
+                        path.display()
+                    ))),
+                    &mut stayed,
+                ),
+                Ok((path, _)) => removed_entry(fs::remove_file(path), &mut stayed),
+                Err(error) => removed_entry(Err(error), &mut stayed),
+            }
+        }
+    }
+    Err(io::Error::other(format!(
+        "{} holds more than {REMOVAL_ENTRIES_MAX} entries",
+        root.display()
+    )))
+}
+
+/// Keeps the first error of a removal in `stayed`, passing over an entry already gone.
+fn removed_entry(removal: io::Result<()>, stayed: &mut Option<io::Error>) {
+    match removal {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            if stayed.is_none() {
+                *stayed = Some(error);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
