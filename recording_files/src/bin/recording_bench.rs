@@ -30,7 +30,7 @@ use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{
-    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
+    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables, Recovered,
 };
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
@@ -437,10 +437,26 @@ fn minute_bytes(
         writer.append(&second, programs, &mut open)?;
     }
     let mut file = DecodedFile::new();
-    OpenFileReader::new().read(open.as_slice(), &mut file);
+    let recovered = OpenFileReader::new().read(open.as_slice(), &mut file);
+    read_back_whole(recovered, file.seconds.len())?;
     let mut sealed = Vec::new();
     MinuteEncoder::new().encode(&file, wall_minute * 60, &mut sealed)?;
     Ok(sealed)
+}
+
+/// Refuses a read of an open file of the bench's minute that failed, stopped at a record, or
+/// found other than the 60 seconds written, as `seconds` counts them, so no figure is of a
+/// shorter minute.
+fn read_back_whole(recovered: Recovered, seconds: usize) -> io::Result<()> {
+    if let Some(kind) = recovered.unreadable {
+        return Err(kind.into());
+    }
+    if recovered.stopped_early || seconds != 60 {
+        return Err(io::Error::other(
+            "the open file did not read back as the 60 seconds written",
+        ));
+    }
+    Ok(())
 }
 
 /// Fills `second` with second `tick` of a Mac running `processes` processes, of which `changing`
@@ -506,7 +522,8 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
         drop(open);
         let started = Instant::now();
         let source = File::open(&open_path)?;
-        reader.read_tables(&source, &mut tables);
+        let recovered = reader.read_tables(&source, &mut tables);
+        read_back_whole(recovered, tables.ticks.len())?;
         let mut sealed = File::create(&sealed_path)?;
         encoder.encode_open(&tables, &mut reader, &source, wall_minute * 60, &mut sealed)?;
         seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
