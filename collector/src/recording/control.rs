@@ -32,6 +32,10 @@ const _: () = assert!(BUILD_WORD < RECORD_START);
 const _: () = assert!(RECORD_START + 3 * RECORD_WORDS <= WORDS);
 const _: () = assert!(STOP_BOOT_WORDS[1] < RECORD_START);
 
+/// The tries a stop request makes, each after a renewal replaced the file it wrote to. A renewal
+/// takes a recorder's start, so more than this in one request means recorders start back to back.
+const STOP_ATTEMPTS_MAX: usize = 4;
+
 const O_RDONLY: c_int = 0;
 const O_NOFOLLOW: c_int = 0x0100;
 const O_CLOEXEC: c_int = 0x0100_0000;
@@ -62,6 +66,14 @@ impl FileIdentity {
             inode: metadata.ino(),
         }
     }
+}
+
+/// What `create` makes of the control file it finds.
+enum Judgment {
+    /// The file serves the cohort this process starts.
+    Keep(Control),
+    /// A new file replaces the one given, if any of this build was there.
+    Renew(Option<Control>),
 }
 
 /// A control file that a recorder of another build wrote, which this build refuses, since it
@@ -195,11 +207,32 @@ impl Control {
     /// Called under the controller lifetime lock before any managed worker is launched.
     pub fn create(root: &Path) -> io::Result<Self> {
         super::check_writer(root)?;
-        // Held until the file is settled, so `request_recording_stop` cannot land on a file this
-        // has judged and is about to replace.
         let registration = private::FileLock::wait_short(&root.join("registration.lock"))?;
         let identity = recording_identity(root, &registration)?;
-        let path = root.join("recorder.control");
+        let judgment = Self::create_judge(root)?;
+        Self::create_settle(root, identity, judgment)
+    }
+
+    /// Gives the file `judgment` keeps, or puts a new one in place.
+    fn create_settle(root: &Path, identity: Identity, judgment: Judgment) -> io::Result<Self> {
+        let previous = match judgment {
+            Judgment::Keep(control) => return Ok(control),
+            Judgment::Renew(previous) => previous,
+        };
+        let control = Self::create_renew(root, identity)?;
+        // A stop request takes no lock, so one may have landed on the file judged above after
+        // the judgment. Its requester checks the path once it has written, so a request that
+        // found the old file still in place is one this carries, and one that found the new
+        // file writes it again there.
+        if let Some(previous) = &previous {
+            control.create_carry_stop(previous)?;
+        }
+        Ok(control)
+    }
+
+    /// Whether the control file at `root` serves the cohort this process starts, or gives way to a
+    /// new one, with the file it replaces where that file is of this build.
+    fn create_judge(root: &Path) -> io::Result<Judgment> {
         let previous = match Self::open_writable(root) {
             Ok(control) => Some(control),
             Err(error)
@@ -220,14 +253,30 @@ impl Control {
                 || private::FileLock::held(&root.join("persister.lock"))?
                 || control.stop_follows_this_process()?
             {
-                return Ok(control);
+                return Ok(Judgment::Keep(control));
             }
+            Self::create_judge_idle(root)?;
+            return Ok(Judgment::Renew(Some(control)));
         }
+        Self::create_judge_idle(root)?;
+        Ok(Judgment::Renew(None))
+    }
+
+    /// Refuses a renewal while a worker holds its lock, since a live worker maps the file a
+    /// renewal would replace.
+    fn create_judge_idle(root: &Path) -> io::Result<()> {
         if private::FileLock::held(&root.join("collector.lock"))?
             || private::FileLock::held(&root.join("persister.lock"))?
         {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
+        Ok(())
+    }
+
+    /// Puts a new control file for the recording `identity` names in place at `root`, with a new
+    /// authority and no stop.
+    fn create_renew(root: &Path, identity: Identity) -> io::Result<Self> {
+        let path = root.join("recorder.control");
         let authority = super::random_identity()?;
         let mut bytes = [0_u8; BYTES];
         let header: [u64; BUILD_WORD + 1] = [
@@ -246,6 +295,26 @@ impl Control {
         let control = Self::map(&path, &private::open_private_file_writable(&path)?, true)?;
         control.validate(identity)?.map_err(refused)?;
         Ok(control)
+    }
+
+    /// Copies onto this new file a stop that reached `previous` after this process started, with
+    /// its boot. A stop older than that is the finished one the renewal leaves behind. A request
+    /// caught part-way reads as no stop here, since it clears the stop before it changes the
+    /// boot, and its requester, which checks the path only after it has written, finds this file
+    /// and writes the stop again.
+    fn create_carry_stop(&self, previous: &Self) -> io::Result<()> {
+        if !previous.stop_follows_this_process()? {
+            return Ok(());
+        }
+        for word in STOP_BOOT_WORDS {
+            self.word(word)
+                .store(previous.word(word).load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+        self.word(STOP_WORD).store(
+            previous.word(STOP_WORD).load(Ordering::SeqCst),
+            Ordering::SeqCst,
+        );
+        Ok(())
     }
 
     /// Opens the recording's control file to read. A file of another build is refused as
@@ -397,14 +466,10 @@ impl Control {
         self.word(STOP_WORD).load(Ordering::SeqCst) != 0
     }
 
-    /// Asks a recording to stop from outside its controller. Holding the registration lock orders
-    /// the request with `create`, so it lands on the file `create` is about to judge or on the one
-    /// that replaced it, never on a file already judged and about to be replaced.
+    /// Asks a recording to stop from outside its controller, waiting for no lock, since the app
+    /// asks on its main thread as it quits.
     pub fn request_recording_stop(root: &Path) -> io::Result<()> {
-        // A root with no control file refuses here, before the lock could be created inside it.
-        drop(Self::open_writable(root)?);
-        let _registration = private::FileLock::wait_short(&root.join("registration.lock"))?;
-        Self::open_writable(root)?.request_stop()
+        Self::request_recording_stop_through(root, Self::open_writable)
     }
 
     /// Asks a recording another build may run to stop, as `request_recording_stop` does but
@@ -412,15 +477,36 @@ impl Control {
     /// recording that needs a newer writer is refused, since this build could not start the
     /// recorder that replaces the one it stops.
     pub fn request_recording_stop_across_builds(root: &Path) -> io::Result<()> {
-        // A root with no control file refuses here, before the lock could be created inside it.
-        drop(Self::open_across_builds(root, true)?);
-        let _registration = private::FileLock::wait_short(&root.join("registration.lock"))?;
-        // A newer build replaces an older recording at this root under this lock, so the writer
-        // read here is the one of the recording the stop lands on.
+        Self::request_recording_stop_through(root, Self::request_recording_stop_across_builds_open)
+    }
+
+    /// Opens the control file a stop across builds writes to. The recording's writer is read
+    /// after the file is opened, and the path is checked after the stop, so a newer build that
+    /// replaces the recording at `root` in between is met on the next attempt.
+    fn request_recording_stop_across_builds_open(root: &Path) -> io::Result<Self> {
+        let control = Self::open_across_builds(root, true)?;
         if super::format::requires_newer_writer(root)? {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
-        Self::open_across_builds(root, true)?.request_stop()
+        Ok(control)
+    }
+
+    /// Writes the stop to the file `open` finds at `root`, then checks that the path still keeps
+    /// that file. A renewal that replaced it before the check is asked again through the new
+    /// file, and one that replaces it after the check carries the stop over (`create`), so the
+    /// stop reaches whichever file survives.
+    fn request_recording_stop_through(
+        root: &Path,
+        open: impl Fn(&Path) -> io::Result<Self>,
+    ) -> io::Result<()> {
+        for _attempt in 0..STOP_ATTEMPTS_MAX {
+            let control = open(root)?;
+            control.request_stop()?;
+            if !control.removed()? {
+                return Ok(());
+            }
+        }
+        Err(io::Error::from(io::ErrorKind::WouldBlock))
     }
 
     pub fn request_stop(&self) -> io::Result<()> {
@@ -968,6 +1054,139 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_reaches_the_file_that_survives_in_every_order_of_its_steps_and_a_renewal() {
+        // Goal: a stop request, which takes no lock, is never lost to a renewal that replaces the
+        // file it writes to, whatever order the two take their steps in.
+        // Method: leave a finished stop, then run the request's open, stop and path check and
+        // the renewal's judgment, replacement and carry in each of the 20 orders that keep each
+        // side's own order, asking again as the request does where its check finds the file
+        // replaced, and read the file that survives.
+        let orders = (0..1_u32 << 6).filter(|order| order.count_ones() == 3);
+        for order in orders {
+            let directory = Directory::new();
+            let root = directory.0.as_path();
+            let finished = Control::create(root).unwrap();
+            finished.request_stop().unwrap();
+            age_stop(&finished);
+            let identity = read_identity(root).unwrap();
+            let mut request = None;
+            let mut judgment = None;
+            let mut renewed = None;
+            let (mut request_step, mut renewal_step) = (0, 0);
+
+            for position in 0..6 {
+                if order & (1 << position) != 0 {
+                    match request_step {
+                        0 => request = Some(Control::open_writable(root).unwrap()),
+                        1 => request.as_ref().unwrap().request_stop().unwrap(),
+                        _ => {
+                            if request.as_ref().unwrap().removed().unwrap() {
+                                Control::request_recording_stop(root).unwrap();
+                            }
+                        }
+                    }
+                    request_step += 1;
+                } else {
+                    match (renewal_step, &judgment) {
+                        (0, _) => judgment = Some(Control::create_judge(root).unwrap()),
+                        (1, Some(Judgment::Renew(_))) => {
+                            renewed = Some(Control::create_renew(root, identity).unwrap());
+                        }
+                        (2, Some(Judgment::Renew(Some(previous)))) => {
+                            renewed
+                                .as_ref()
+                                .unwrap()
+                                .create_carry_stop(previous)
+                                .unwrap();
+                        }
+                        _ => {}
+                    }
+                    renewal_step += 1;
+                }
+            }
+
+            assert!(
+                Control::open(root).unwrap().stopping(),
+                "the order {order:06b}, a set bit for each of the request's steps, lost the stop"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_that_lands_after_a_renewal_judged_the_file_reaches_the_renewal() {
+        // Goal: a stop request finished on a file the renewal has judged but not yet replaced is
+        // carried to the file that replaces it.
+        // Method: leave a finished stop, judge the file as a relaunch does, ask for the stop
+        // through the request, then let the renewal replace the file.
+        let directory = Directory::new();
+        let root = directory.0.as_path();
+        let finished = Control::create(root).unwrap();
+        finished.request_stop().unwrap();
+        age_stop(&finished);
+        let judgment = Control::create_judge(root).unwrap();
+
+        Control::request_recording_stop(root).unwrap();
+        let renewed = Control::create_settle(root, read_identity(root).unwrap(), judgment).unwrap();
+
+        assert_ne!(renewed.authority(), finished.authority());
+        assert!(renewed.stopping());
+    }
+
+    /// Renews the recording at `root` as a relaunch would, its finished stop aged first so the
+    /// renewal replaces the file.
+    fn renew_after_a_finished_stop(root: &Path) {
+        age_stop(&Control::open_writable(root).unwrap());
+        let Judgment::Renew(Some(previous)) = Control::create_judge(root).unwrap() else {
+            panic!("a finished stop with no worker is renewed");
+        };
+        let renewed = Control::create_renew(root, read_identity(root).unwrap()).unwrap();
+        renewed.create_carry_stop(&previous).unwrap();
+    }
+
+    #[test]
+    fn a_stop_written_to_a_file_a_renewal_replaced_after_it_was_opened_reaches_the_renewal() {
+        // Goal: a stop that lands on a file already replaced, after the renewal carried what it
+        // found, is asked again through the file that replaced it.
+        // Method: open the file as the request does, then renew the recording completely before
+        // the request writes, and read the file that survives.
+        let directory = Directory::new();
+        let root = directory.0.as_path();
+        drop(Control::create(root).unwrap());
+        let opened = std::cell::Cell::new(false);
+
+        Control::request_recording_stop_through(root, |root| {
+            let control = Control::open_writable(root)?;
+            if !opened.replace(true) {
+                renew_after_a_finished_stop(root);
+            }
+            Ok(control)
+        })
+        .unwrap();
+
+        assert!(Control::open(root).unwrap().stopping());
+    }
+
+    #[test]
+    fn a_stop_whose_file_is_replaced_at_every_attempt_gives_up() {
+        // Goal: a request ends when recorders renew the file faster than it can write a stop.
+        // Method: renew the recording after every open the request makes.
+        let directory = Directory::new();
+        let root = directory.0.as_path();
+        drop(Control::create(root).unwrap());
+        let opens = std::cell::Cell::new(0);
+
+        let result = Control::request_recording_stop_through(root, |root| {
+            let control = Control::open_writable(root)?;
+            opens.set(opens.get() + 1);
+            renew_after_a_finished_stop(root);
+            Ok(control)
+        });
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(opens.get(), STOP_ATTEMPTS_MAX);
+    }
+
+    #[test]
     fn a_stop_racing_a_renewal_reaches_the_file_that_survives() {
         // Goal: a stop after this process started is not stored on a file about to be replaced.
         // Method: leave a finished stop, then race a renewal against a stop at stepped delays that
@@ -992,6 +1211,36 @@ mod tests {
                 "a stop {delay_us} us after the renewal began was lost"
             );
         }
+    }
+
+    #[test]
+    fn a_stop_reaches_the_recording_while_another_process_holds_its_registration() {
+        // Goal: a stop request, which the app makes on its main thread as it quits, waits for no
+        // registration, such as a recorder creating the recording through many full syncs.
+        // Method: hold the registration lock through another open for the whole request.
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+        let _registration =
+            private::FileLock::try_lock(&directory.0.join("registration.lock")).unwrap();
+
+        Control::request_recording_stop(&directory.0).unwrap();
+
+        assert!(control.stopping());
+    }
+
+    #[test]
+    fn a_stop_across_builds_reaches_the_recording_while_another_process_holds_its_registration() {
+        // Goal: the app's step that stops another build's helpers waits for no registration.
+        // Method: hold the registration lock through another open for the whole request.
+        let directory = Directory::new();
+        let control = Control::create(&directory.0).unwrap();
+        control.word(BUILD_WORD).fetch_xor(1, Ordering::SeqCst);
+        let _registration =
+            private::FileLock::try_lock(&directory.0.join("registration.lock")).unwrap();
+
+        Control::request_recording_stop_across_builds(&directory.0).unwrap();
+
+        assert!(control.stopping());
     }
 
     #[test]

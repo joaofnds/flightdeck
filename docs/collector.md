@@ -360,8 +360,9 @@ derive in order. A minute derived without the one before it has no App rates at 
 
 The recording continues across restarts. Each collector run makes a new ring and registers it
 with the recording, and the registry keeps the active ring and one earlier one. Creating the
-recording, changing its registry and asking it to stop each hold its registration lock, and a
-process waits up to 30 seconds for it. Creating the recording makes 100 full syncs under the
+recording, renewing its control file and changing its registry each hold its registration lock,
+and a process waits up to 30 seconds for it. A stop request takes no lock, so the app's quit
+never waits on another process's disk work. Creating the recording makes 100 full syncs under the
 lock, which take 0.2 to 0.4 seconds at rest on this Mac. Behind sustained writes a full sync
 there took 75 ms on average and up to 260 ms, so the 100 could take 26 seconds. A busy disk
 delays such a change rather than failing it, and only a holder that stopped making progress,
@@ -395,7 +396,12 @@ reboot before then loses them.
 Closing the GUI leaves the recording going. A Quit of the user's own window on the default
 recording asks the recorder to stop through the control file, or sends SIGTERM to a recorder it
 started where no control file it reads can carry the stop, and a Quit of any other window
-detaches. A GUI sends no signal to processes it did not start. An explicit CLI `--parent-pid`
+detaches. The request writes the stop into the file the recording keeps and then checks that the
+recording still keeps that file. A recorder renewing the file in between replaced it, so the
+request writes the stop again into the new file, trying four times before it gives up. A renewal
+that replaces the file after the check copies onto the new file a stop the old one took after
+the recorder started, so the stop reaches whichever file survives (`Control::create` in
+`collector/src/recording/control.rs`). A GUI sends no signal to processes it did not start. An explicit CLI `--parent-pid`
 binding still stops when that parent exits.
 
 The recorder checks worker state once a second. Operating failures retry after 1, 2, 4 and

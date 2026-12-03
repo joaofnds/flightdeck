@@ -295,6 +295,24 @@ fn the_own_window_asks_another_builds_running_recording_to_stop() {
 }
 
 #[test]
+fn the_own_window_asks_another_builds_recording_to_stop_while_its_registration_is_held() {
+    // Goal: the app's step that stops another build's helpers waits for no other process's
+    // registration, such as a recorder creating the recording through many full syncs.
+    // Method: stamp a real control file with another build, hold the collector's lock and the
+    // registration lock, and take the first step of the user's own window.
+    let fixture = Controlled::new();
+    fixture.stamp_build(OTHER_BUILD);
+    let _collector = fixture.hold("collector.lock");
+    let _registration = fixture.hold("registration.lock");
+    let mut session = fixture.session(true);
+
+    session.tick();
+
+    assert!(Control::read_across_builds(&fixture.root).unwrap().stopping);
+    assert!(session.failure().is_none());
+}
+
+#[test]
 fn a_refused_stop_of_another_build_fails_with_the_pkill_line() {
     // Goal: older helpers this app may not stop are left to the user, with the command to do it.
     // Method: raise the writer the recording requires past this build's, stamp another build,
@@ -346,6 +364,21 @@ fn a_quit_of_the_own_window_on_a_recording_without_a_control_file_reports_nothin
     let quit = session.quit();
 
     quit.unwrap();
+}
+
+#[test]
+fn a_quit_of_the_own_window_asks_the_stop_while_another_process_holds_the_registration() {
+    // Goal: the quit, which runs on the app's main thread, waits for no other process's
+    // registration, such as a recorder creating the recording through many full syncs.
+    // Method: hold the registration lock of a real recording, then quit the user's own window.
+    let fixture = Controlled::new();
+    let _registration = fixture.hold("registration.lock");
+    let mut session = fixture.session(true);
+
+    let quit = session.quit();
+
+    quit.unwrap();
+    assert!(Control::open(&fixture.root).unwrap().stopping());
 }
 
 #[test]
