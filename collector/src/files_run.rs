@@ -76,10 +76,8 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         shared: Shared::new(),
     };
     let builder = run_builder(path)?;
-    let mut sealer = match Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps) {
-        Ok(sealer) => sealer,
-        Err(failure) => return Err(start_error(failure)),
-    };
+    let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
+        .map_err(start_error)?;
     let dropped_told = sealer_reported(&mut sealer, 0);
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
