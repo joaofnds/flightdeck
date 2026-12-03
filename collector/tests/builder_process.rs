@@ -43,7 +43,7 @@ mod tests {
         )
         .unwrap();
 
-        let (hour_files, notices) = record_and_pass(&scratch, builder);
+        let (hour_files, notices) = record_and_pass(&scratch.path, builder);
 
         assert_eq!(notices, []);
         assert_eq!(hour_files.len(), 1);
@@ -67,7 +67,7 @@ mod tests {
         let scratch = Scratch::new("failing-builder");
         let builder = ChildBuild::new(Path::new("/usr/bin/false"), DEADLINE, never).unwrap();
 
-        let (hour_files, notices) = record_and_pass(&scratch, builder);
+        let (hour_files, notices) = record_and_pass(&scratch.path, builder);
 
         assert!(hour_files.is_empty());
         assert!(matches!(
@@ -77,7 +77,7 @@ mod tests {
                 ..
             }]
         ));
-        let open: Vec<_> = std::fs::read_dir(scratch.join("recording/open"))
+        let open: Vec<_> = std::fs::read_dir(scratch.path.join("recording/open"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
@@ -95,7 +95,7 @@ mod tests {
             ChildBuild::new(Path::new("/usr/bin/yes"), Duration::from_millis(500), never).unwrap();
         let started = Instant::now();
 
-        let (hour_files, notices) = record_and_pass(&scratch, builder);
+        let (hour_files, notices) = record_and_pass(&scratch.path, builder);
 
         let took = started.elapsed();
         assert!(hour_files.is_empty());
@@ -123,7 +123,7 @@ mod tests {
             STOPPED.store(true, std::sync::atomic::Ordering::Relaxed);
         });
 
-        let (hour_files, notices) = record_and_pass(&scratch, builder);
+        let (hour_files, notices) = record_and_pass(&scratch.path, builder);
 
         let took = started.elapsed();
         stopping.join().unwrap();
@@ -158,7 +158,7 @@ mod tests {
         // opens a minute file of its own, two past the build's bound, and pass until the hour
         // has its file.
         let scratch = Scratch::new("builder-left-out");
-        let path = scratch.join("recording");
+        let path = scratch.path.join("recording");
         let recording = Recording::open(&path).unwrap();
         let mut now = ClockReading {
             boot: 1,
