@@ -157,7 +157,7 @@ struct Stored {
 
 /// A file's header and directory as its columns are written: the columns in the order of their
 /// ids after room left for the header, then the prefix and the header at the start.
-struct Directory {
+struct ColumnDirectory {
     header: Vec<u8>,
     entries: Vec<Entry>,
     column_count: usize,
@@ -165,7 +165,7 @@ struct Directory {
     next_offset: u64,
 }
 
-impl Directory {
+impl ColumnDirectory {
     fn new() -> Self {
         Self {
             header: vec![0; HEADER_BYTES_MAX],
@@ -302,7 +302,7 @@ pub struct ColumnFileWriter {
     compressor: Compressor,
     raw: Vec<u8>,
     frame: Vec<u8>,
-    directory: Directory,
+    directory: ColumnDirectory,
 }
 
 /// The ids of a frames index column and of the frames column it indexes.
@@ -327,7 +327,7 @@ impl ColumnFileWriter {
             compressor: Compressor::new(level, COLUMN_BYTES_MAX),
             raw: vec![0; COLUMN_BYTES_MAX],
             frame: vec![0; Compressor::output_bound(COLUMN_BYTES_MAX)],
-            directory: Directory::new(),
+            directory: ColumnDirectory::new(),
         }
     }
 
@@ -470,19 +470,19 @@ pub trait Segments {
 pub const SEGMENT_CHUNK_BYTES: usize = 128 * 1024;
 
 /// Counts what a column's segments hold.
-pub struct Measure<'chunk> {
+pub struct ColumnMeasure<'chunk> {
     chunk: &'chunk mut [u8],
     measured: Measured,
 }
 
-impl Measure<'_> {
+impl ColumnMeasure<'_> {
     #[must_use]
     pub fn measured(&self) -> Measured {
         self.measured
     }
 }
 
-impl Segments for Measure<'_> {
+impl Segments for ColumnMeasure<'_> {
     fn segment(
         &mut self,
         bytes_max: usize,
@@ -490,8 +490,7 @@ impl Segments for Measure<'_> {
     ) -> io::Result<()> {
         assert!(bytes_max <= self.chunk.len());
         let mut writer = Writer::new(&mut self.chunk[..bytes_max]);
-        let values =
-            encode(&mut writer).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let values = encode(&mut writer)?;
         self.measured.bytes = self.measured.bytes.strict_add(writer.length());
         self.measured.values = self.measured.values.strict_add(values);
         Ok(())
@@ -504,7 +503,7 @@ impl Segments for Measure<'_> {
 pub struct StreamedColumnWriter {
     stream: StreamCompressor,
     chunk: Vec<u8>,
-    directory: Directory,
+    directory: ColumnDirectory,
 }
 
 impl StreamedColumnWriter {
@@ -514,7 +513,7 @@ impl StreamedColumnWriter {
         Self {
             stream: StreamCompressor::new(level, COLUMN_BYTES_MAX),
             chunk: vec![0; SEGMENT_CHUNK_BYTES],
-            directory: Directory::new(),
+            directory: ColumnDirectory::new(),
         }
     }
 
@@ -530,9 +529,9 @@ impl StreamedColumnWriter {
     /// Measures the column whose segments `segments` gives.
     pub fn measure(
         &mut self,
-        segments: impl FnOnce(&mut Measure<'_>) -> io::Result<()>,
+        segments: impl FnOnce(&mut ColumnMeasure<'_>) -> io::Result<()>,
     ) -> io::Result<Measured> {
-        let mut measure = Measure {
+        let mut measure = ColumnMeasure {
             chunk: &mut self.chunk,
             measured: Measured::default(),
         };
@@ -563,9 +562,7 @@ impl StreamedColumnWriter {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if !raw {
-            self.stream
-                .begin(measured.bytes)
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            self.stream.begin(measured.bytes)?;
         }
         let mut write = ColumnWrite {
             stream: &mut self.stream,
@@ -662,8 +659,7 @@ impl<File: WriteAt> Segments for ColumnWrite<'_, File> {
             self.flush(false)?;
         }
         let mut writer = Writer::new(&mut self.chunk[self.chunk_length..][..bytes_max]);
-        let values =
-            encode(&mut writer).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let values = encode(&mut writer)?;
         let length = writer.length();
         self.chunk_length = self.chunk_length.strict_add(length);
         self.taken.bytes = self.taken.bytes.strict_add(length);

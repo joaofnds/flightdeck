@@ -8,8 +8,8 @@
 use std::io;
 
 use super::{
-    EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS, SpanTotals, ids, member_add,
-    minute_offset,
+    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS,
+    SpanTotals, ids, member_add, minute_offset,
 };
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
@@ -39,8 +39,8 @@ use crate::varint::{VARINT_BYTES_MAX, Writer};
 
 /// The values a seal stages in one pass for the process and coalition readings' columns: 4 MiB,
 /// so a minute of the most rows a file holds, 131,072, stages four readings a pass. Each pass
-/// costs a read of the open file, and each value staged a page the process keeps touched, so the
-/// room is what kept the process's peak 8 MiB under its cap beside heavy builds
+/// costs a read of the open file, and each value staged a page the process keeps touched. With
+/// this room the highest peak measured was 55.2 MB, 11.9 MB under the cap
 /// (docs/recording-research.md, Where the recording process's memory goes).
 const STAGED_VALUES_MAX: usize = 1 << 19;
 /// The App and process group summaries one pass gathers: one column of the most Apps a file
@@ -48,8 +48,6 @@ const STAGED_VALUES_MAX: usize = 1 << 19;
 const STAGED_OWNERS_MAX: usize = PROGRAMS_MAX + 1;
 /// The whole-Mac values a file holds at most, all of which one pass stages.
 const STAGED_MACHINE_MAX: usize = SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX;
-/// The App and process group summary columns, Apps' measures then groups'.
-const APP_COLUMNS: usize = 2 * MEASURES.len();
 
 // A staged whole-Mac value's key holds its place in the file in 25 bits and its second in 7.
 const _: () = assert!(STAGED_MACHINE_MAX < 1 << 25);
@@ -71,24 +69,23 @@ impl MinuteRows for DecodedRows<'_> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         let file = self.0;
         assert_eq!(file.seconds.len(), file.tables.ticks.len());
-        let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
         let of =
             |range: &std::ops::Range<u32>| usize_from_u32(range.start)..usize_from_u32(range.end);
         for (second, &tick) in file.seconds.iter().zip(&file.tables.ticks) {
-            visit.second(tick).map_err(refused)?;
+            visit.second(tick)?;
             for &value in &file.machine[of(&second.machine)] {
-                visit.machine(value).map_err(refused)?;
+                visit.machine(value)?;
             }
             for row in &file.process_rows[of(&second.processes)] {
-                visit.process_row(row).map_err(refused)?;
+                visit.process_row(row)?;
             }
             for row in &file.coalition_rows[of(&second.coalitions)] {
-                visit.coalition_row(row).map_err(refused)?;
+                visit.coalition_row(row)?;
             }
             for event in &file.events[of(&second.events)] {
-                visit.event(event).map_err(refused)?;
+                visit.event(event)?;
             }
-            visit.second_end().map_err(refused)?;
+            visit.second_end()?;
         }
         Ok(())
     }
@@ -305,9 +302,27 @@ struct ReadingsStaged {
     at: usize,
 }
 
+/// What a staging pass has room for: the readings from `first` of `readings` of `rows` rows, in
+/// `room` values of the staging from `at`.
+#[derive(Clone, Copy)]
+struct StagingRoom {
+    first: usize,
+    readings: usize,
+    rows: usize,
+    at: usize,
+    room: usize,
+}
+
 impl ReadingsStaged {
-    /// The readings from `first` of `readings` of `rows` rows that fit `room` values from `at`.
-    fn fitting(first: usize, readings: usize, rows: usize, (at, room): (usize, usize)) -> Self {
+    /// The readings that fit `staging`'s room.
+    fn fitting(staging: StagingRoom) -> Self {
+        let StagingRoom {
+            first,
+            readings,
+            rows,
+            at,
+            room,
+        } = staging;
         let fitting = room.checked_div(rows).unwrap_or(readings);
         Self {
             first,
@@ -426,7 +441,6 @@ impl MinuteEncoder {
         stamp: u64,
         out: &mut impl WriteAt,
     ) -> io::Result<u64> {
-        let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
         assert!(!tables.ticks.is_empty(), "an empty minute is not saved");
         assert!(tables.ticks.len() <= SECONDS_MAX);
         let rows = &mut TicksChecked {
@@ -434,18 +448,16 @@ impl MinuteEncoder {
             ticks: &tables.ticks,
         };
         self.grouping.group(tables);
-        self.census(tables, rows)?;
+        self.encode_passes_census(tables, rows)?;
         let readings = summary_readings(&self.series);
         let column_count = FIXED_COLUMNS
             .strict_add(self.series.len())
             .strict_add(readings);
-        let spans = span_totals(tables).map_err(refused)?;
-        self.writer
-            .begin(column_count, |fields| {
-                header_encode(tables, stamp, &spans, fields)
-            })
-            .map_err(refused)?;
-        let mut plan = self.stage_first(tables, rows)?;
+        let spans = span_totals(tables)?;
+        self.writer.begin(column_count, |fields| {
+            header_encode(tables, stamp, &spans, fields)
+        })?;
+        let mut plan = self.encode_passes_stage_first(tables, rows)?;
         self.columns_app_tables(tables, out)?;
         self.columns_app_summaries(tables, rows, out)?;
         self.columns_machine_summaries(tables, out)?;
@@ -453,13 +465,17 @@ impl MinuteEncoder {
         self.columns_machine(tables, out)?;
         self.columns_processes(tables, rows, &mut plan, out)?;
         self.columns_coalitions(tables, rows, &mut plan, out)?;
-        self.column_events(rows, out)?;
+        self.encode_passes_events(rows, out)?;
         self.writer.finish(out, MINUTE_MAGIC)
     }
 
     /// The first pass: each process's and coalition's seconds, the whole-Mac series, sorted, and
     /// the events column's measure. Refuses a minute that names more series than a file holds.
-    fn census(&mut self, tables: &OpenTables, rows: &mut impl MinuteRows) -> io::Result<()> {
+    fn encode_passes_census(
+        &mut self,
+        tables: &OpenTables,
+        rows: &mut impl MinuteRows,
+    ) -> io::Result<()> {
         self.processes.clear(tables.processes.len());
         self.coalitions.clear(tables.coalitions.len());
         self.series.clear();
@@ -766,7 +782,7 @@ impl MinuteEncoder {
         let owners = [self.grouping.apps.len(), self.grouping.groups.len()];
         let mut staged = 0_usize;
         let mut end = first;
-        while end < APP_COLUMNS {
+        while end < APP_SUMMARY_COLUMNS {
             let more = owners[usize::from(app_column(end).0)];
             if staged.strict_add(more) > STAGED_OWNERS_MAX {
                 break;
@@ -784,14 +800,28 @@ impl MinuteEncoder {
     /// The first staging pass: the App summary columns that fit, every whole-Mac value, and as
     /// many process and then coalition readings as fit, with every row's presence, absences and
     /// attribution.
-    fn stage_first(&mut self, tables: &OpenTables, rows: &mut impl MinuteRows) -> io::Result<Plan> {
+    fn encode_passes_stage_first(
+        &mut self,
+        tables: &OpenTables,
+        rows: &mut impl MinuteRows,
+    ) -> io::Result<Plan> {
         let process_rows = self.processes.rows();
         let coalition_rows = self.coalitions.rows();
-        let processes =
-            ReadingsStaged::fitting(0, PROCESS_READINGS, process_rows, (0, STAGED_VALUES_MAX));
+        let processes = ReadingsStaged::fitting(StagingRoom {
+            first: 0,
+            readings: PROCESS_READINGS,
+            rows: process_rows,
+            at: 0,
+            room: STAGED_VALUES_MAX,
+        });
         let at = processes.end_at();
-        let room = (at, STAGED_VALUES_MAX.strict_sub(at));
-        let coalitions = ReadingsStaged::fitting(0, COALITION_READINGS, coalition_rows, room);
+        let coalitions = ReadingsStaged::fitting(StagingRoom {
+            first: 0,
+            readings: COALITION_READINGS,
+            rows: coalition_rows,
+            at,
+            room: STAGED_VALUES_MAX.strict_sub(at),
+        });
         let plan = Plan {
             processes,
             coalitions,
@@ -811,7 +841,7 @@ impl MinuteEncoder {
             .resize(coalition_rows, [None; COALITION_READINGS]);
         self.machine.clear();
         let apps = self.apps_fitting(0);
-        self.stage(tables, rows, (apps, plan), StagePass::First)?;
+        self.stage(tables, rows, apps, plan, StagePass::First)?;
         self.machine.sort_unstable_by_key(|staged| staged.key);
         Ok(plan)
     }
@@ -822,7 +852,8 @@ impl MinuteEncoder {
         &mut self,
         tables: &OpenTables,
         rows: &mut impl MinuteRows,
-        (apps, plan): (std::ops::Range<usize>, Plan),
+        apps: std::ops::Range<usize>,
+        plan: Plan,
         pass: StagePass,
     ) -> io::Result<()> {
         let first = pass == StagePass::First;
@@ -925,14 +956,15 @@ impl MinuteEncoder {
                     app_summaries_segments(spans, segments)
                 });
             }
-            if apps.end == APP_COLUMNS {
+            if apps.end == APP_SUMMARY_COLUMNS {
                 return Ok(());
             }
             apps = self.apps_fitting(apps.end);
             self.stage(
                 tables,
                 rows,
-                (apps.clone(), Plan::default()),
+                apps.clone(),
+                Plan::default(),
                 StagePass::Again,
             )?;
         }
@@ -965,9 +997,16 @@ impl MinuteEncoder {
             if let Some(reading) = machine_reading(code) {
                 let values = &machine[staged..staged_end];
                 let id = ids::machine_summary(ids::TEN_SECONDS, code);
-                let instances = (start, &series[start..end]);
+                let instances = &series[start..end];
                 column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
-                    machine_summaries_segments(tables, reading.kind, instances, values, segments)
+                    machine_summaries_segments(
+                        tables,
+                        reading.kind,
+                        start,
+                        instances,
+                        values,
+                        segments,
+                    )
                 });
             }
             start = end;
@@ -1137,11 +1176,15 @@ impl MinuteEncoder {
         let readings = kind.readings();
         for reading in 0..readings {
             if !plan.of(kind).holds(reading) {
-                let rows_staged = self.owners(kind).rows();
-                let room = (0, STAGED_VALUES_MAX);
                 *plan = Plan::default();
-                *plan.of_mut(kind) = ReadingsStaged::fitting(reading, readings, rows_staged, room);
-                self.stage(tables, rows, (0..0, *plan), StagePass::Again)?;
+                *plan.of_mut(kind) = ReadingsStaged::fitting(StagingRoom {
+                    first: reading,
+                    readings,
+                    rows: self.owners(kind).rows(),
+                    at: 0,
+                    room: STAGED_VALUES_MAX,
+                });
+                self.stage(tables, rows, 0..0, *plan, StagePass::Again)?;
             }
             let (owners, present) = match kind {
                 RowKind::Process => (&self.processes, &self.process_present),
@@ -1167,7 +1210,7 @@ impl MinuteEncoder {
 
     /// The events column, written as a last pass reads them, which must hold what the first
     /// pass measured.
-    fn column_events(
+    fn encode_passes_events(
         &mut self,
         rows: &mut impl MinuteRows,
         out: &mut impl WriteAt,
@@ -1451,17 +1494,17 @@ fn app_summaries_segments(spans: &[AppSpans], segments: &mut impl Segments) -> i
     Ok(())
 }
 
-/// The summaries of the instances of one whole-Mac reading of kind `kind`, the series `series.1`
-/// from place `series.0` of the list, from their staged `values`: each instance, then its six
-/// spans.
+/// The summaries of the instances of one whole-Mac reading of kind `kind`, the series
+/// `instances` from place `first` of the list, from their staged `values`: each instance, then
+/// its six spans.
 fn machine_summaries_segments(
     tables: &OpenTables,
     kind: Kind,
-    series: (usize, &[Series]),
+    first: usize,
+    instances: &[Series],
     values: &[MachineStaged],
     segments: &mut impl Segments,
 ) -> io::Result<()> {
-    let (first, instances) = series;
     let mut staged = 0_usize;
     for (index, one) in (first..).zip(instances) {
         let end = staged.strict_add(

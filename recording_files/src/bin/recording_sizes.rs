@@ -53,7 +53,7 @@ fn main_read(path: &Path, column_file: &mut ColumnFile) -> io::Result<Kind> {
         match column_file.read(&file, magic) {
             Ok(()) => return Ok(kind),
             Err(ReadError::Refused) => {}
-            Err(ReadError::Unreadable(kind)) => return Err(named(kind.into())),
+            Err(ReadError::Unreadable(error_kind)) => return Err(named(error_kind.into())),
         }
     }
     Err(named(io::Error::new(

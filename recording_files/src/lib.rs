@@ -57,6 +57,14 @@ pub enum ReadError {
     Unreadable(std::io::ErrorKind),
 }
 
+/// Bytes a check refused are data that is not valid, which an operation that refuses them reports
+/// as such.
+impl From<Refusal> for std::io::Error {
+    fn from(_: Refusal) -> Self {
+        std::io::ErrorKind::InvalidData.into()
+    }
+}
+
 impl From<Refusal> for ReadError {
     fn from(_: Refusal) -> Self {
         Self::Refused

@@ -206,6 +206,7 @@ const TABLE_COLUMNS: usize = 6;
 const PROCESS_COLUMNS: usize = PROCESS_READINGS + 3;
 const COALITION_COLUMNS: usize = COALITION_READINGS + 2;
 const EVENT_COLUMNS: usize = 1;
+/// The App and process group summary columns, Apps' measures then groups'.
 const APP_SUMMARY_COLUMNS: usize = 2 * MEASURES.len();
 const FIXED_COLUMNS: usize = SECONDS_COLUMNS
     + TABLE_COLUMNS

@@ -54,19 +54,7 @@ impl Compressor {
     /// Makes the context in a workspace of `size` bytes, which a test makes smaller than a
     /// compression needs.
     fn in_workspace(level: i32, input_max: usize, size: usize) -> Self {
-        let mut workspace = vec![0_u64; size.div_ceil(8)];
-        // SAFETY: the workspace is `size` bytes or more, 8-byte aligned, and outlives the
-        // context, which `_workspace` keeps beside it.
-        let context = unsafe { ZSTD_initStaticCCtx(workspace.as_mut_ptr().cast(), size) };
-        let Some(context) = NonNull::new(context) else {
-            panic!("zstd refused a static compression context of {size} bytes");
-        };
-        // A static context starts with every parameter zero, the content size flag among them,
-        // so each one a frame's reader relies on is set here.
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_compressionLevel, level);
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_contentSizeFlag, 1);
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_checksumFlag, 0);
-
+        let (workspace, context) = context_in_workspace(level, size);
         Self {
             _workspace: workspace,
             context,
@@ -128,15 +116,7 @@ impl StreamCompressor {
         let size = unsafe {
             ZSTD_estimateCStreamSize_usingCParams(ZSTD_getCParams(level, input_estimate, 0))
         };
-        let mut workspace = vec![0_u64; size.div_ceil(8)];
-        // SAFETY: as in `Compressor::in_workspace`.
-        let context = unsafe { ZSTD_initStaticCCtx(workspace.as_mut_ptr().cast(), size) };
-        let Some(context) = NonNull::new(context) else {
-            panic!("zstd refused a static stream compression context of {size} bytes");
-        };
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_compressionLevel, level);
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_contentSizeFlag, 1);
-        compressor_set(context, ZSTD_cParameter::ZSTD_c_checksumFlag, 0);
+        let (workspace, context) = context_in_workspace(level, size);
         // SAFETY: the call only returns a size.
         let output = vec![0; unsafe { ZSTD_CStreamOutSize() }];
         Self {
@@ -174,7 +154,6 @@ impl StreamCompressor {
         last: bool,
         mut frame: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let refused = |_| io::Error::from(io::ErrorKind::InvalidData);
         let directive = if last {
             ZSTD_EndDirective::ZSTD_e_end
         } else {
@@ -206,7 +185,7 @@ impl StreamCompressor {
                     directive,
                 )
             };
-            let left = zstd_result(left).map_err(refused)?;
+            let left = zstd_result(left)?;
             frame(&self.output[..sink.pos])?;
             let taken = source.pos == source.size;
             if taken && (!last || left == 0) {
@@ -217,7 +196,26 @@ impl StreamCompressor {
     }
 }
 
-/// Sets one parameter of a context `Compressor::new` just made.
+/// A compression context at `level` in a workspace of `size` bytes, which it gives with the
+/// context, since the context lives in it. It panics where zstd refuses the context, which happens
+/// only at startup, before any reading is taken.
+fn context_in_workspace(level: i32, size: usize) -> (Vec<u64>, NonNull<ZSTD_CCtx>) {
+    let mut workspace = vec![0_u64; size.div_ceil(8)];
+    // SAFETY: the workspace is `size` bytes or more, 8-byte aligned, and outlives the context,
+    // since the compressor that keeps the context keeps the workspace beside it.
+    let context = unsafe { ZSTD_initStaticCCtx(workspace.as_mut_ptr().cast(), size) };
+    let Some(context) = NonNull::new(context) else {
+        panic!("zstd refused a static compression context of {size} bytes");
+    };
+    // A static context starts with every parameter zero, the content size flag among them, so
+    // each one a frame's reader relies on is set here.
+    compressor_set(context, ZSTD_cParameter::ZSTD_c_compressionLevel, level);
+    compressor_set(context, ZSTD_cParameter::ZSTD_c_contentSizeFlag, 1);
+    compressor_set(context, ZSTD_cParameter::ZSTD_c_checksumFlag, 0);
+    (workspace, context)
+}
+
+/// Sets one parameter of a context `context_in_workspace` just made.
 fn compressor_set(context: NonNull<ZSTD_CCtx>, parameter: ZSTD_cParameter, value: i32) {
     // SAFETY: the context is valid and no frame is under way.
     let result = unsafe { ZSTD_CCtx_setParameter(context.as_ptr(), parameter, value) };
