@@ -13,6 +13,16 @@ fn the_pid_after_the_last_one_macos_hands_out_is_the_first_after_a_wrap() {
 }
 
 #[test]
+fn a_pid_macos_does_not_hand_out_in_a_lap_is_followed_by_the_next_one_it_does() {
+    // Goal: the newest pid known comes from a listing, so a pid macOS has never handed out in a
+    // lap, such as the highest the known table holds, moves a walk on rather than stopping the
+    // collector.
+    // Method: step from the highest pid the known table holds and from the kernel's own.
+    assert_eq!(100, pid_after(processes::PID_MAX));
+    assert_eq!(1, pid_after(0));
+}
+
+#[test]
 fn the_newest_pid_moves_to_the_furthest_new_pid_ahead_of_it() {
     // Goal: the newest pid known moves to the new pid handed out last, counting across a wrap,
     // and never back to a pid handed out before it.

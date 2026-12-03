@@ -31,15 +31,14 @@ const PIDS_AHEAD_MAX: i32 = (PID_LAST_BEFORE_WRAP - PID_FIRST_AFTER_WRAP + 1) / 
 const _: () = assert!(PID_FIRST_AFTER_WRAP < PID_LAST_BEFORE_WRAP);
 const _: () = assert!(PIDS_AHEAD_MAX > 0);
 
-/// The pid macOS hands out after `pid`.
+/// The pid macOS hands out after `pid`. A pid at or past the last it hands out in a lap, which a
+/// listing may hold though macOS has not been seen to hand it out, is followed by the first
+/// after a wrap, as is any pid no process can hold.
 pub(super) fn pid_after(pid: i32) -> i32 {
-    assert!(pid > 0);
-    assert!(pid <= PID_LAST_BEFORE_WRAP);
-
-    if pid == PID_LAST_BEFORE_WRAP {
-        PID_FIRST_AFTER_WRAP
-    } else {
+    if (0..PID_LAST_BEFORE_WRAP).contains(&pid) {
         pid + 1
+    } else {
+        PID_FIRST_AFTER_WRAP
     }
 }
 
