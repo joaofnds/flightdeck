@@ -87,16 +87,14 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     };
     let mut appender = Appender::new(&recording, run, &start)?;
     let mut acquisition = Acquisition::new(&collector, meter);
-    let stopping = Arc::new(AtomicBool::new(false));
     let sealing = Arc::new(AtomicBool::new(true));
-    let seal_thread = run_seal_thread(sealer, timebase, &stopping, &sealing)?;
+    let seal_thread = run_seal_thread(sealer, timebase, &sealing)?;
     let recorded = acquisition.record(&mut collector, &mut appender, timebase, seconds, &sealing);
     // The tracker follows no process once the ticks end, so the processes the report counts end
     // here, before the stop seals the run's last file, as those of the ring's run end at its
     // last tick.
     let last_marker = run_report::marker_child();
-    appender.close();
-    stopping.store(true, Ordering::Release);
+    appender.end();
     let (passes, sealing_meter) = seal_thread
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
@@ -122,22 +120,20 @@ struct Marks<'live> {
     live_at_first_scan: &'live [i32],
 }
 
-/// Starts the thread that passes `sealer` once a minute until `stopping`, which clears
+/// Starts the thread that passes `sealer` once a minute until its run ends, which clears
 /// `sealing` when it ends and gives how its passes ended and the meter they were charged to.
 fn run_seal_thread(
     mut sealer: Sealer<ChildBuild>,
     timebase: Timebase,
-    stopping: &Arc<AtomicBool>,
     sealing: &Arc<AtomicBool>,
 ) -> io::Result<std::thread::JoinHandle<(io::Result<()>, Meter)>> {
-    let stopping = Arc::clone(stopping);
     let sealing = Arc::clone(sealing);
     std::thread::Builder::new()
         .name("seal".to_owned())
         .spawn(move || {
             let _sealing = Sealing(&sealing);
             let mut meter = Meter::default();
-            let passes = seal_loop(&mut sealer, timebase, &stopping, &mut meter);
+            let passes = seal_loop(&mut sealer, timebase, &mut meter);
             (passes, meter)
         })
 }
@@ -598,15 +594,15 @@ fn record_stopped(waited: &io::Result<()>) -> bool {
         && stop::Stop::requested()
 }
 
-/// Passes once a minute, each a minute after the last began, until `stopping`, then once more,
-/// the stop's pass, which seals the run's last file, charging each pass to sealing in `meter`.
+/// Passes once a minute, each a minute after the last began, until the run ends, then once
+/// more, the stop's pass, which seals the run's last file, charging each pass to sealing in
+/// `meter`.
 /// A builder of another build than this process, which a bundle replaced while the process runs
 /// holds, ends the loop, and with it the run, since none of its builds can succeed; the app
 /// then starts the process again from the bundle as it is.
 fn seal_loop(
     sealer: &mut Sealer<ChildBuild>,
     timebase: Timebase,
-    stopping: &AtomicBool,
     meter: &mut Meter,
 ) -> io::Result<()> {
     let looks = PASS_PERIOD.as_millis() / STOP_LOOK.as_millis();
@@ -617,13 +613,13 @@ fn seal_loop(
             return Err(io::Error::other(BuilderOfAnotherBuild));
         }
         for _look in 0..looks {
-            if stopping.load(Ordering::Acquire) || began.elapsed() >= PASS_PERIOD {
+            if sealer.run_ended() || began.elapsed() >= PASS_PERIOD {
                 break;
             }
             std::thread::sleep(STOP_LOOK);
         }
         began = std::time::Instant::now();
-        let last = stopping.load(Ordering::Acquire);
+        let last = sealer.run_ended();
         meter.measure(Source::Sealing, || {
             let now = reading(timebase)?;
             let passed = if last {

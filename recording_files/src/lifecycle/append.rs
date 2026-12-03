@@ -170,7 +170,14 @@ impl Appender {
         }
     }
 
-    /// Closes the current file, so the sealer may seal it, ending the run's appending.
+    /// Ends the run: closes the current file and tells the sealer the run has ended, after
+    /// which its passes seal no more and its stop's pass seals the file closed last.
+    pub fn end(&mut self) {
+        self.close();
+        self.shared.ended.store(true, Ordering::Release);
+    }
+
+    /// Closes the current file, so the sealer may seal it.
     pub fn close(&mut self) {
         if let Some(current) = self.current.take() {
             drop(current.file);

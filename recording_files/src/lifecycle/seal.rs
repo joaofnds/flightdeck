@@ -265,18 +265,29 @@ impl<Builder: Build> Sealer<Builder> {
         }
     }
 
-    /// One pass of the seal thread at `now`.
+    /// Whether the run has ended, after which the stop's pass is the one left to take.
+    #[must_use]
+    pub fn run_ended(&self) -> bool {
+        self.shared.ended()
+    }
+
+    /// One pass of the seal thread at `now`. Once the run ends it seals no more, so the stop
+    /// waits for one seal, not a pass's backlog.
     pub fn pass(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
         self.pass_begin(now);
         self.seal_closed(steps)?;
         self.pass_end(now, steps)
     }
 
-    /// The pass of a stop at `now`: it seals the run's last file, the one the appender closed as
-    /// the run ended, and no other, so it ends within the app's quit deadline however many
-    /// closed files wait, which the next start's recovery seals, then builds and runs retention
-    /// as a pass does.
+    /// The pass of a stop at `now`, once the run has ended: it seals the run's last file, the
+    /// one the appender closed as the run ended, and no other, so it ends within the app's quit
+    /// deadline however many closed files wait, which the next start's recovery seals, then
+    /// builds and runs retention as a pass does.
     pub fn pass_last(&mut self, now: &ClockReading, steps: Steps<'_>) -> Result<(), Crash> {
+        assert!(
+            self.shared.ended(),
+            "the stop's pass comes after the run ends"
+        );
         self.pass_begin(now);
         let last = self.shared.closed_below().checked_sub(1);
         let listed = self
@@ -412,7 +423,7 @@ impl<Builder: Build> Sealer<Builder> {
         let closed_below = self.shared.closed_below();
         let mut sealed = 0_u64;
         for index in 0..self.opens.len() {
-            if sealed == SEALS_PER_PASS_MAX {
+            if sealed == SEALS_PER_PASS_MAX || self.shared.ended() {
                 break;
             }
             let listed = self.opens[index];

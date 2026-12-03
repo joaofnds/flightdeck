@@ -1005,6 +1005,19 @@ fn a_seal_whose_write_fails_deletes_its_temporary_file() {
     assert_eq!(open_parts(&left), [0, 1], "{left:?}");
 }
 
+/// The parts of the minute files in the recording at `path`, in order.
+fn minute_parts(path: &std::path::Path) -> Vec<u32> {
+    let mut parts: Vec<u32> = files(path)
+        .iter()
+        .filter_map(|(date, name)| match name_parse(date, name) {
+            Ok(FileName::Minute { part, .. }) => Some(part),
+            _ => None,
+        })
+        .collect();
+    parts.sort_unstable();
+    parts
+}
+
 /// The parts of the open files among `names`, in order.
 fn open_parts(names: &[String]) -> Vec<u32> {
     let mut parts: Vec<u32> = names
@@ -1118,6 +1131,41 @@ fn an_open_file_whose_seconds_lie_past_the_clock_s_range_is_left_and_reported() 
 }
 
 #[test]
+fn a_pass_seals_no_more_once_its_run_has_ended() {
+    // Goal: a pass under way when the run ends stops after the seal it is in, so a stop waits
+    // for one seal and not a pass's backlog, and the stop's pass comes within the app's quit
+    // deadline (docs/recording-format.md, Which thread seals, The stop's pass).
+    // Method: append four seconds each a second earlier on the wall than the one before, so
+    // three parts are closed, and end the run as the pass renames its first minute file.
+    let scratch = Scratch::new("pass-ended");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 0..4 {
+        second_at(&mut second, &mac, tick, 3);
+        process.append(&second);
+        mac.wait(1);
+        mac.step_wall(-2);
+    }
+    let Process {
+        appender, sealer, ..
+    } = &mut process;
+    let mut end_at_first_rename = |step: Step| {
+        if step == Step::MinuteRenamed {
+            appender.end();
+        }
+        Ok(())
+    };
+
+    sealer
+        .pass(&mac.reading(), &mut end_at_first_rename)
+        .unwrap();
+
+    assert_eq!(minute_parts(&path), [0]);
+}
+
+#[test]
 fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start() {
     // Goal: however many closed files wait, the stop's pass seals the file the run closed as it
     // ended, within the app's quit deadline, and leaves the rest to the next start's recovery
@@ -1135,7 +1183,7 @@ fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start
         mac.wait(1);
         mac.step_wall(-2);
     }
-    process.appender.close();
+    process.appender.end();
 
     process
         .sealer
@@ -1144,14 +1192,7 @@ fn a_stop_s_pass_seals_the_run_s_last_file_and_leaves_the_rest_to_the_next_start
 
     let mut open = names(&path.join("open"));
     open.sort();
-    let minute_parts: Vec<u32> = files(&path)
-        .iter()
-        .filter_map(|(date, name)| match name_parse(date, name) {
-            Ok(FileName::Minute { part, .. }) => Some(part),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(minute_parts, [2]);
+    assert_eq!(minute_parts(&path), [2]);
     assert_eq!(open.len(), 2, "{open:?}");
     assert!(
         open.iter().all(|name| extension(name) == "open"),

@@ -10,7 +10,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::directory::{Directory, Listing};
 use crate::names::{Name, date_name, day_of_date};
@@ -230,6 +230,9 @@ pub struct Run {
 pub struct Shared {
     closed_below: AtomicU32,
     current_minute: AtomicU64,
+    /// Whether the run has ended, so the appender opens no more files and `closed_below` is
+    /// past its last.
+    ended: AtomicBool,
 }
 
 impl Shared {
@@ -238,7 +241,12 @@ impl Shared {
         Arc::new(Self {
             closed_below: AtomicU32::new(0),
             current_minute: AtomicU64::new(u64::MAX),
+            ended: AtomicBool::new(false),
         })
+    }
+
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     fn closed_below(&self) -> u32 {
