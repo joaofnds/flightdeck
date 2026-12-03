@@ -9,7 +9,11 @@ mod scratch;
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use recording_files::open_file::{DecodedFile, OpenFileReader};
 
     use super::scratch::Scratch;
 
@@ -111,5 +115,78 @@ mod tests {
                 .any(|line| line == "whole run: no tick past the first to report"),
             "{errors}"
         );
+    }
+
+    #[test]
+    fn a_run_stopped_after_its_second_tick_reports_what_it_cost() {
+        // Goal: a stop, which most often lands inside a tick's wait, ends the run with its
+        // report, as a run that ends after its ticks does (docs/recording-format.md, What the
+        // process reports of itself).
+        // Method: record until the open file holds three seconds, send SIGTERM, and read the
+        // exit status and the standard error.
+        let scratch = Scratch::new("files-report-stopped");
+        let recording = scratch.path.join("recording");
+        let child = Command::new(COLLECTOR)
+            .arg("--files")
+            .arg(&recording)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(seconds_recorded_within(
+            &recording,
+            3,
+            Duration::from_secs(30)
+        ));
+        let pid = i32::try_from(child.id()).unwrap();
+
+        // SAFETY: the child is not yet reaped, so its pid names no other process.
+        let sent = unsafe { kill(pid, SIGTERM) };
+        let output = child.wait_with_output().unwrap();
+
+        assert_eq!(sent, 0);
+        assert!(output.status.success(), "{output:?}");
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let report: Vec<&str> = errors
+            .lines()
+            .skip_while(|line| !line.starts_with("whole run, ticks "))
+            .collect();
+        assert_eq!(report.len(), 6, "{errors}");
+    }
+
+    /// Whether the open files of `recording` hold `count` whole seconds within `limit`.
+    fn seconds_recorded_within(recording: &Path, count: usize, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if open_seconds(recording) >= count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// The whole seconds the open files of `recording` hold.
+    fn open_seconds(recording: &Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(recording.join("open")) else {
+            return 0;
+        };
+        let mut seconds = 0;
+        for entry in entries {
+            // A seal may delete an open file between the listing and the open.
+            let Ok(file) = std::fs::File::open(entry.unwrap().path()) else {
+                continue;
+            };
+            let mut decoded = DecodedFile::new();
+            OpenFileReader::new().read(&file, &mut decoded);
+            seconds += decoded.seconds.len();
+        }
+        seconds
+    }
+
+    const SIGTERM: i32 = 15;
+
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
     }
 }

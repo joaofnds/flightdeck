@@ -95,20 +95,12 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("the seal thread panicked"))?;
     // A seal thread that ended ends the acquisition too, so its reason comes first.
-    let ended = passes.and(recorded)?;
+    passes.and(recorded)?;
     acquisition.meter.absorb(&sealing_meter)?;
     let markers = (first_marker, live_at_first_scan.as_slice());
-    acquisition.report(&mut *out, ended, &collector, timebase, markers)?;
+    acquisition.report(&mut *out, &collector, timebase, markers)?;
     out.submit();
     Ok(())
-}
-
-/// Where the acquisition ended: between two ticks, after its ticks or a stop between them, or
-/// inside a tick's wait, which a stop ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ended {
-    BetweenTicks,
-    InWait,
 }
 
 /// Starts the thread that passes `sealer` once a minute until `stopping`, which clears
@@ -240,7 +232,7 @@ impl Acquisition {
     }
 
     /// Reads and appends a second each tick until `seconds` ticks, a stop, or the end of the
-    /// seal thread, which `sealing` says, and gives where it ended.
+    /// seal thread, which `sealing` says.
     fn record(
         &mut self,
         collector: &mut Collector,
@@ -248,7 +240,7 @@ impl Acquisition {
         timebase: Timebase,
         seconds: Option<u64>,
         sealing: &AtomicBool,
-    ) -> io::Result<Ended> {
+    ) -> io::Result<()> {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
         let mut told_last = None;
@@ -256,7 +248,7 @@ impl Acquisition {
         for _step in 0..u64::MAX {
             let deadline = schedule.deadline(tick);
             let Some((times, late)) = self.record_read(collector, timebase, deadline)? else {
-                return Ok(Ended::InWait);
+                return Ok(());
             };
             let outcome =
                 self.record_append(collector, appender, tick, &times, &mut wall_minute_last)?;
@@ -267,7 +259,7 @@ impl Acquisition {
                 return Err(io::Error::other("the seal thread ended"));
             }
             if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
-                return Ok(Ended::BetweenTicks);
+                return Ok(());
             }
             tick = following;
         }
@@ -364,20 +356,14 @@ impl Acquisition {
 
     /// Writes what the run cost and counted over the ticks after its first, and the processes
     /// it missed, which started after the first marker child of `markers` and before a last one
-    /// it starts now, less those live at the first scan, with what `collector` counted. A run
-    /// that `ended` inside a wait writes none of it: a stop that ends the tracker's wait leaves
-    /// what it holds unknown, so nothing reads it, as the ring's run does.
+    /// it starts now, less those live at the first scan, with what `collector` counted.
     fn report(
         &self,
         out: &mut impl io::Write,
-        ended: Ended,
         collector: &Collector,
         timebase: Timebase,
         (first_marker, live_at_first_scan): (io::Result<i32>, &[i32]),
     ) -> io::Result<()> {
-        if ended == Ended::InWait {
-            return writeln!(out, "whole run: stopped during a wait, so not reported");
-        }
         let whole = match &self.whole {
             Some(whole) if whole.ticks() > 0 => whole,
             _ => return writeln!(out, "whole run: no tick past the first to report"),
