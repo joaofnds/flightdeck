@@ -547,23 +547,24 @@ fn interning_and_a_reclaim_allocate_nothing() {
 }
 
 #[test]
-fn a_run_meeting_far_more_pids_than_its_room_keeps_the_state_of_those_alive() {
-    // Goal: the fill keeps each process's state from one tick to the next in room for the
+fn a_run_meeting_far_more_pids_than_its_entries_keeps_the_state_of_those_alive() {
+    // Goal: the fill keeps each process's state from one tick to the next in entries for the
     // processes macOS runs at once, not for every pid, so a run that forks across the whole pid
     // space touches the memory of the processes alive, and none is left out.
-    // Method: give the fill room for 10 processes, read 3,000 ticks of 5 processes, each tick 4
-    // new pids, the last tick's 5 listed, and count the rows left out and the change of the one
-    // process alive throughout.
+    // Method: read enough ticks of 5 processes, each tick 4 new pids, the last tick's 5 listed,
+    // to meet twice as many pids as the fill has entries, and count the rows left out and the
+    // change of the one process alive throughout.
     let mut fill = SecondFill::with_room(Room {
         cpus: 1,
         coalitions: 1,
         processes: 10,
     });
+    let ticks = u64::try_from(fill.process_entries_count() / 2).unwrap();
     let alive = measured(creation(1, 0), 1);
     let mut left_out = 0;
     let mut last = Err(None);
 
-    for tick in 0..3_000_u64 {
+    for tick in 0..ticks {
         let user_ns = 100 * tick;
         let mut read = TickRead::default().live(process(1, user_ns), alive);
         read.listing.push(1);
@@ -580,4 +581,30 @@ fn a_run_meeting_far_more_pids_than_its_room_keeps_the_state_of_those_alive() {
 
     assert_eq!(left_out, 0);
     assert_eq!(last, Ok(100));
+}
+
+#[test]
+fn a_process_whose_slot_follows_a_gone_process_s_keeps_its_state() {
+    // Goal: freeing a gone process's entry leaves the process alive whose probe passes its slot
+    // findable, so it keeps the read its next change is taken from.
+    // Method: read pid 1,000 and then a pid whose probe starts at the same slot, so it takes the
+    // slot after, list only the second at the next tick, so the first is freed, and read the
+    // second's change at the tick after.
+    let mut fill = fill();
+    let gone = 1_000;
+    let alive = (gone + 1..100_000)
+        .find(|&pid| fill.process_home(pid) == fill.process_home(gone))
+        .unwrap();
+    let identity = measured(creation(2, 0), 1);
+    let both = TickRead::default()
+        .live(process(gone, 1), measured(creation(1, 0), 1))
+        .live(process(alive, 0), identity);
+    second_of(&mut fill, &both, 0);
+    let mut only_alive = TickRead::default().live(process(alive, 100), identity);
+    only_alive.listing.push(alive);
+    second_of(&mut fill, &only_alive, 1);
+
+    let change = live_user_time(&mut fill, process(alive, 300), identity, 2);
+
+    assert_eq!(change, Ok(200));
 }

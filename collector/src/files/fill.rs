@@ -544,6 +544,18 @@ impl SecondFill {
         self.process_rows_left_out
     }
 
+    /// The processes the fill keeps state for at once.
+    #[cfg(test)]
+    pub(crate) fn process_entries_count(&self) -> usize {
+        self.processes.pids.len()
+    }
+
+    /// The slot `pid`'s probe for its entry starts at.
+    #[cfg(test)]
+    pub(crate) fn process_home(&self, pid: i32) -> usize {
+        self.processes.home_of(pid)
+    }
+
     /// Fills `second`'s processes and events from what the tick `tick` read of them, whose
     /// identities name their programs in the dictionary `program_number` numbers them in.
     pub(crate) fn fill_processes(
@@ -826,7 +838,7 @@ impl ProcessTables {
     /// and of two ticks' events, whose processes may have started or exited between listings.
     fn with_room(processes: usize) -> Self {
         let entries = processes.strict_add(EVENTS_PER_TICK_MAX).strict_mul(2);
-        assert!(entries < usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+        assert!(entries < crate::usize_from_u32(u32::MAX));
         let mut free: Vec<u32> = Vec::with_capacity(entries);
         // The lowest entries are taken first, so a run touches as few pages as it can.
         free.extend((0..entries).rev().map(u32_of));
@@ -851,12 +863,21 @@ impl ProcessTables {
         }
     }
 
-    /// The slot of `pid`'s entry, or the empty slot it would take.
-    fn slot_of(&self, pid: i32) -> usize {
+    /// The slot `pid`'s probe starts at.
+    fn home_of(&self, pid: i32) -> usize {
         let mask = self.slots.len().strict_sub(1);
         // Fibonacci hashing spreads pids, which come one after another, over the slots.
         let hash = u64::from(pid.cast_unsigned()).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
-        let start = usize::try_from(hash).unwrap_or(0) & mask;
+        match u32::try_from(hash) {
+            Ok(hash) => crate::usize_from_u32(hash) & mask,
+            Err(error) => unreachable!("{error}"),
+        }
+    }
+
+    /// The slot of `pid`'s entry, or the empty slot it would take.
+    fn slot_of(&self, pid: i32) -> usize {
+        let mask = self.slots.len().strict_sub(1);
+        let start = self.home_of(pid);
         for probe in 0..self.slots.len() {
             let slot = start.strict_add(probe) & mask;
             let entry = self.slots[slot];
