@@ -416,14 +416,26 @@ fn retains_discovered_program_after_the_child_has_exited_without_allocating() {
 fn captures_program_during_the_wait_that_discovers_a_start() {
     // Goal: between-tick discovery uses the supplied writer before the scheduled sweep.
     // Method: wait for a held child's Start and inspect its captured metadata and source charge.
+    // A wait's walk captures every process the Mac started meanwhile, whose programs fill the
+    // dictionary, so the child's program is its one entry before the wait and every other
+    // program is refused: the child's capture finds that entry however busy the Mac is.
     let mut tracker = tests::tracker(Duration::ZERO);
-    let mut harness = Harness::new();
+    let mut harness = Harness::with_entries(1);
     let mut sweep = Sweep::new(4);
     let mut meter = Meter::default();
     let timebase = Timebase::read().unwrap();
     let start = crate::cost::Snapshot::take(&meter, timebase).unwrap();
     let mut child = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
     let pid = child.0.id().cast_signed();
+    let mut scratch = [0; 4096];
+    let length = programs::read_path(pid, &mut scratch).unwrap();
+    let mut bytes = None;
+    programs::split_program(&scratch[..length], &mut bytes).unwrap();
+    let mut program = None;
+    harness
+        .writer
+        .intern_program(&bytes.unwrap(), &mut program)
+        .unwrap();
 
     let observation = wait_for_start(
         &mut tracker,
@@ -441,7 +453,8 @@ fn captures_program_during_the_wait_that_discovers_a_start() {
 
     assert!(matches!(
         observation.identity.creation,
-        EventCreation::Program(ProcessIdentity::Measured { .. })
+        EventCreation::Program(ProcessIdentity::Measured { program: found, .. })
+            if found == program.unwrap()
     ));
     assert!(cost.ms_per_second(Source::StartReads) > 0.0);
     assert!(sweep.observations().is_empty());
