@@ -147,7 +147,7 @@ clippy: sweep
 # Test the root workspace. The files mode's tests start the collector, which refuses to start
 # without recording_build beside it, so both are built whatever packages are tested.
 test: sweep
-    cargo build --locked -p collector -p persister -p recording_files --bin collector --bin recorder --bin persister --bin recording_build
+    cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister --bin recording_build
     cargo test --locked {{test_packages}} --no-fail-fast -- {{test_arguments}}
 
 # Opt-in optimized maximum native event fidelity and worker resource observations.
@@ -203,20 +203,20 @@ desktop-clippy: sweep
 
 # Build a test build of the app with the automation feature, and the helpers it starts beside it.
 desktop-automation: sweep
-    cargo build --locked -p collector -p persister -p recording_files --bin collector \
+    cargo build --locked -p collector -p persister --bin collector \
         --bin recorder --bin persister --bin recording_build
     cargo build --locked --manifest-path desktop/Cargo.toml --features automation
 
 # Run a test build's window, recording into FILES and charting RECORDING, built from one commit.
 desktop-files files recording: sweep
-    cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
+    cargo build --locked -p collector --bin collector --bin recording_build
     cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}} --recording {{recording}}
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, with recording_build beside it, from the
 # profile they were built in, so the recipe builds those first.
 desktop-test: sweep
-    cargo build --locked -p collector -p recording_files --bin collector --bin recording_build
+    cargo build --locked -p collector --bin collector --bin recording_build
     cargo test --locked --manifest-path desktop/Cargo.toml
     cargo test --locked --manifest-path desktop/Cargo.toml --features automation --bin flightdeck
     cargo run --locked --manifest-path desktop/Cargo.toml --bin text_backend_check -- --check
