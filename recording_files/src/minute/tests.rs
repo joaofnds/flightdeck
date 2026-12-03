@@ -766,3 +766,75 @@ fn a_seal_from_the_open_file_s_passes_writes_what_a_seal_of_the_whole_minute_wri
 fn digest(bytes: &[u8]) -> (usize, u32) {
     (bytes.len(), crate::crc::crc32c(bytes))
 }
+
+#[test]
+fn each_column_id_names_the_column_it_was_made_for() {
+    // Goal: a tool that reads a minute file's directory names each column by the id the encoder
+    // gave it, so a change to how ids are laid out cannot name a column wrongly.
+    // Method: make the id of every kind of column, each reading and measure, a summary of each
+    // resolution and a whole-Mac series, read each back, and read an id no column has.
+    use super::ids::{self, Column};
+    let mut made = vec![
+        (ids::APPS, Column::Apps),
+        (ids::GROUPS, Column::Groups),
+        (ids::SECONDS, Column::Seconds),
+        (ids::PROGRAMS, Column::Programs),
+        (ids::PROCESSES, Column::Processes),
+        (ids::COALITIONS, Column::Coalitions),
+        (ids::LABELS, Column::Labels),
+        (ids::PROCESS_PRESENCE, Column::ProcessPresence),
+        (ids::PROCESS_ABSENCES, Column::ProcessAbsences),
+        (ids::PROCESS_ATTRIBUTION, Column::ProcessAttribution),
+        (ids::COALITION_PRESENCE, Column::CoalitionPresence),
+        (ids::COALITION_ABSENCES, Column::CoalitionAbsences),
+        (ids::EVENTS, Column::Events),
+        (ids::machine(CPU_USER), Column::Machine(CPU_USER)),
+    ];
+    made.extend(
+        (0..PROCESS_READINGS)
+            .map(|reading| (ids::process_values(reading), Column::ProcessValues(reading))),
+    );
+    made.extend((0..crate::second::COALITION_READINGS).map(|reading| {
+        (
+            ids::coalition_values(reading),
+            Column::CoalitionValues(reading),
+        )
+    }));
+    for resolution in [ids::MINUTES, ids::TEN_SECONDS] {
+        for measure in 0..crate::summary::MEASURES.len() {
+            made.push((
+                ids::app_summary(resolution, measure),
+                Column::AppSummary {
+                    resolution,
+                    measure,
+                },
+            ));
+            made.push((
+                ids::group_summary(resolution, measure),
+                Column::GroupSummary {
+                    resolution,
+                    measure,
+                },
+            ));
+        }
+        made.push((
+            ids::machine_summary(resolution, CPU_USER.reading),
+            Column::MachineSummary {
+                resolution,
+                reading: CPU_USER.reading,
+            },
+        ));
+    }
+
+    let read: Vec<_> = made
+        .iter()
+        .map(|&(id, _)| (id, ids::column_of(id)))
+        .collect();
+
+    let expected: Vec<_> = made
+        .iter()
+        .map(|&(id, column)| (id, Some(column)))
+        .collect();
+    assert_eq!(read, expected);
+    assert_eq!(ids::column_of(42 << 56), None);
+}

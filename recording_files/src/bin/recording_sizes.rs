@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use recording_files::ReadError;
 use recording_files::column::{ColumnFile, Entry, STORED_FRAMES, open_checked};
 use recording_files::minute::{MINUTE_MAGIC, ids as minute_ids};
-use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, ids as period_ids};
+use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, Part, ids as period_ids};
 use recording_files::second::PROCESS_READING_NAMES;
 use recording_files::summary::MEASURES;
 
@@ -121,54 +121,46 @@ fn print_sizes(path: &Path, file: &ColumnFile, kind: Kind) {
     }
 }
 
-/// The group a minute file's column belongs to, by the top byte of its id and, for process
+/// The group a minute file's column belongs to, by what its id names and, for process
 /// columns, its reading.
 fn minute_group(id: u64) -> String {
-    let group = id >> 56;
-    match group {
-        1 => "tables: apps and groups".to_owned(),
-        2 => format!("summaries: app {}", measure_name(id)),
-        3 => format!("summaries: group {}", measure_name(id)),
-        4 => "summaries: whole Mac".to_owned(),
-        5 => "seconds".to_owned(),
-        6 => match id {
-            minute_ids::PROGRAMS => "identity: programs".to_owned(),
-            minute_ids::PROCESSES => "identity: processes".to_owned(),
-            minute_ids::COALITIONS => "identity: coalitions".to_owned(),
-            minute_ids::LABELS => "identity: labels".to_owned(),
-            _ => "identity: other".to_owned(),
-        },
-        7 => format!("whole Mac: reading {}", (id >> 32) & 0xFF_FFFF),
-        8 => process_group(id),
-        9 => match id {
-            minute_ids::COALITION_PRESENCE => "coalitions: presence".to_owned(),
-            minute_ids::COALITION_ABSENCES => "coalitions: absences".to_owned(),
-            _ if (id >> 16) & 0xFF == 1 => "coalitions: values".to_owned(),
-            _ => "coalitions: other".to_owned(),
-        },
-        10 => "events".to_owned(),
-        _ => format!("group {group}"),
+    use minute_ids::Column;
+    let Some(column) = minute_ids::column_of(id) else {
+        return format!("unknown group {}", id >> 56);
+    };
+    match column {
+        Column::Apps | Column::Groups => "tables: apps and groups".to_owned(),
+        Column::AppSummary { measure, .. } => format!("summaries: app {}", measure_name(measure)),
+        Column::GroupSummary { measure, .. } => {
+            format!("summaries: group {}", measure_name(measure))
+        }
+        Column::MachineSummary { .. } => "summaries: whole Mac".to_owned(),
+        Column::Seconds => "seconds".to_owned(),
+        Column::Programs => "identity: programs".to_owned(),
+        Column::Processes => "identity: processes".to_owned(),
+        Column::Coalitions => "identity: coalitions".to_owned(),
+        Column::Labels => "identity: labels".to_owned(),
+        Column::Machine(series) => format!("whole Mac: reading {}", series.reading),
+        Column::ProcessPresence => "processes: presence".to_owned(),
+        Column::ProcessValues(reading) => {
+            let name = PROCESS_READING_NAMES.get(reading).copied().unwrap_or("?");
+            format!("processes: values {name}")
+        }
+        Column::ProcessAbsences => "processes: absences".to_owned(),
+        Column::ProcessAttribution => "processes: attribution".to_owned(),
+        Column::CoalitionPresence => "coalitions: presence".to_owned(),
+        Column::CoalitionValues(_) => "coalitions: values".to_owned(),
+        Column::CoalitionAbsences => "coalitions: absences".to_owned(),
+        Column::Events => "events".to_owned(),
     }
 }
 
-fn process_group(id: u64) -> String {
-    let reading = usize::try_from(id & 0xFFFF).unwrap_or(usize::MAX);
-    let name = PROCESS_READING_NAMES.get(reading).copied().unwrap_or("?");
-    match id {
-        minute_ids::PROCESS_PRESENCE => "processes: presence".to_owned(),
-        minute_ids::PROCESS_ABSENCES => "processes: absences".to_owned(),
-        minute_ids::PROCESS_ATTRIBUTION => "processes: attribution".to_owned(),
-        _ if (id >> 16) & 0xFF == 1 => format!("processes: values {name}"),
-        _ => "processes: other".to_owned(),
-    }
-}
-
-fn measure_name(id: u64) -> &'static str {
-    let measure = usize::try_from(id & 0xFF).unwrap_or(usize::MAX);
+fn measure_name(measure: usize) -> &'static str {
     MEASURES.get(measure).map_or("?", |measure| measure.name)
 }
 
-/// The group an hour or day file's column belongs to: its table, or its level and part.
+/// The group an hour or day file's column belongs to: its table, or its level and part, by what
+/// its id names.
 fn period_group(entry: &Entry) -> String {
     match entry.id {
         period_ids::RUNS => return "tables: runs".to_owned(),
@@ -177,21 +169,20 @@ fn period_group(entry: &Entry) -> String {
         _ => {}
     }
     let Some(level) = period_ids::level_of(entry.id) else {
-        return format!("group {}", entry.id >> 56);
+        return format!("unknown group {}", entry.id >> 56);
     };
-    let section = (entry.id >> 48) & 0xFF;
-    let owner = match section {
-        1 => return format!("{level:?}: whole Mac"),
-        2 => "apps",
-        3 => "groups",
-        _ => return format!("{level:?}: section {section}"),
+    if period_ids::machine_of(level, entry.id).is_some() {
+        return format!("{level:?}: whole Mac");
+    }
+    let Some((groups, measure, part)) = period_ids::owner_of(level, entry.id) else {
+        return format!("{level:?}: unknown column");
     };
-    let part = match entry.id & 0xFF {
-        0 => "ranking",
-        1 => "frames index",
-        2 if entry.stored == STORED_FRAMES => "frames",
-        2 => "frames (one stream)",
-        _ => "other",
+    let owner = if groups { "groups" } else { "apps" };
+    let part = match part {
+        Part::Rank => "ranking",
+        Part::Index => "frames index",
+        Part::Frames if entry.stored == STORED_FRAMES => "frames",
+        Part::Frames => "frames (one stream)",
     };
-    format!("{level:?}: {owner} {part} {}", measure_name(entry.id >> 8))
+    format!("{level:?}: {owner} {part} {}", measure_name(measure))
 }

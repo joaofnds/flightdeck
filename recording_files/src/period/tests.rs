@@ -341,3 +341,37 @@ fn highests_whose_ticks_parts_and_elapsed_times_fall_read_back_as_sealed() {
         ]
     );
 }
+
+#[test]
+fn each_owner_column_id_names_its_level_measure_and_part() {
+    // Goal: a tool that reads an hour or day file's directory names each App or group column by
+    // the id the builder gave it, so a change to how ids are laid out cannot name one wrongly.
+    // Method: make the id of every level, owner, measure and part, read each back, and read a
+    // whole-Mac column's id, which names no owner.
+    let mut made = Vec::new();
+    for level in Level::ALL {
+        for groups in [false, true] {
+            for measure in 0..crate::summary::MEASURES.len() {
+                for part in [Part::Rank, Part::Index, Part::Frames] {
+                    made.push((
+                        level,
+                        ids::owner(level, groups, measure, part),
+                        (groups, measure, part),
+                    ));
+                }
+            }
+        }
+    }
+
+    let read: Vec<_> = made
+        .iter()
+        .map(|&(level, id, _)| ids::owner_of(level, id))
+        .collect();
+
+    let expected: Vec<_> = made.iter().map(|&(_, _, owner)| Some(owner)).collect();
+    assert_eq!(read, expected);
+    assert_eq!(
+        ids::owner_of(Level::Hour, ids::machine(Level::Hour, 30, 0)),
+        None
+    );
+}

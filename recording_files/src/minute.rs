@@ -88,6 +88,98 @@ pub mod ids {
         assert!(reading < COALITION_READINGS);
         COALITION_PRESENCE | (1 << 16) | u64_from_usize(reading)
     }
+
+    /// What a minute file's column holds, as its id names it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Column {
+        Apps,
+        Groups,
+        AppSummary { resolution: u64, measure: usize },
+        GroupSummary { resolution: u64, measure: usize },
+        MachineSummary { resolution: u64, reading: u16 },
+        Seconds,
+        Programs,
+        Processes,
+        Coalitions,
+        Labels,
+        Machine(Series),
+        ProcessPresence,
+        ProcessValues(usize),
+        ProcessAbsences,
+        ProcessAttribution,
+        CoalitionPresence,
+        CoalitionValues(usize),
+        CoalitionAbsences,
+        Events,
+    }
+
+    /// The column `id` names, found among the ids the functions above make, so a change to how
+    /// they lay an id out changes what this finds with it; none for an id none of them makes.
+    #[must_use]
+    pub fn column_of(id: u64) -> Option<Column> {
+        let fixed = [
+            (APPS, Column::Apps),
+            (GROUPS, Column::Groups),
+            (SECONDS, Column::Seconds),
+            (PROGRAMS, Column::Programs),
+            (PROCESSES, Column::Processes),
+            (COALITIONS, Column::Coalitions),
+            (LABELS, Column::Labels),
+            (PROCESS_PRESENCE, Column::ProcessPresence),
+            (PROCESS_ABSENCES, Column::ProcessAbsences),
+            (PROCESS_ATTRIBUTION, Column::ProcessAttribution),
+            (COALITION_PRESENCE, Column::CoalitionPresence),
+            (COALITION_ABSENCES, Column::CoalitionAbsences),
+            (EVENTS, Column::Events),
+        ];
+        if let Some(&(_, column)) = fixed.iter().find(|&&(fixed_id, _)| fixed_id == id) {
+            return Some(column);
+        }
+        let process = (0..PROCESS_READINGS).find(|&reading| process_values(reading) == id);
+        let coalition = (0..COALITION_READINGS).find(|&reading| coalition_values(reading) == id);
+        process
+            .map(Column::ProcessValues)
+            .or_else(|| coalition.map(Column::CoalitionValues))
+            .or_else(|| summary_of(id))
+            .or_else(|| machine_of(id))
+    }
+
+    /// The summary column `id` names, of either resolution.
+    fn summary_of(id: u64) -> Option<Column> {
+        for resolution in [MINUTES, TEN_SECONDS] {
+            for measure in 0..MEASURES.len() {
+                if app_summary(resolution, measure) == id {
+                    return Some(Column::AppSummary {
+                        resolution,
+                        measure,
+                    });
+                }
+                if group_summary(resolution, measure) == id {
+                    return Some(Column::GroupSummary {
+                        resolution,
+                        measure,
+                    });
+                }
+            }
+            let reading = u16::try_from(id & 0xFFFF).ok()?;
+            if machine_summary(resolution, reading) == id {
+                return Some(Column::MachineSummary {
+                    resolution,
+                    reading,
+                });
+            }
+        }
+        None
+    }
+
+    /// The whole-Mac series column `id` names.
+    fn machine_of(id: u64) -> Option<Column> {
+        let series = Series {
+            reading: u16::try_from((id >> 32) & 0xFFFF).ok()?,
+            instance: u32::try_from(id & 0xFFFF_FFFF).ok()?,
+        };
+        (machine(series) == id).then_some(Column::Machine(series))
+    }
 }
 
 /// The count of seconds a span holds and the sum of their elapsed times, for the seconds that

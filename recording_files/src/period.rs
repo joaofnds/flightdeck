@@ -273,6 +273,22 @@ pub mod ids {
         assert!(measure < crate::summary::MEASURES.len());
         block(level) | (section << 48) | (crate::convert::u64_from_usize(measure) << 8) | part
     }
+
+    /// Whether the column `id` names at `level` is the process groups', its measure and its
+    /// part, found among the ids `owner` makes; none for another column.
+    #[must_use]
+    pub fn owner_of(level: Level, id: u64) -> Option<(bool, usize, Part)> {
+        for groups in [false, true] {
+            for measure in 0..crate::summary::MEASURES.len() {
+                for part in [Part::Rank, Part::Index, Part::Frames] {
+                    if owner(level, groups, measure, part) == id {
+                        return Some((groups, measure, part));
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 /// What a build left out, which the file records so a page can say so: inputs that failed
