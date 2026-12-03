@@ -126,16 +126,26 @@ fn the_children_s_cpu_over_a_span_is_what_it_grew_by_less_the_marker_s() {
     // Goal: the report gives the builders' CPU over the span it covers as what the children's
     // CPU time grew by, less the last marker child's, which is the run's child too.
     // Method: give the span a start and an end of the children's CPU time, and a marker's.
-    let spent = super::report_children_spent(3_000, 200_003_000, 1_000_000).unwrap();
+    let spent = super::report_children_spent(3_000, 200_003_000, Some(1_000_000)).unwrap();
 
-    assert_eq!(std::time::Duration::from_millis(199), spent);
+    assert_eq!(Some(std::time::Duration::from_millis(199)), spent);
+}
+
+#[test]
+fn the_children_s_cpu_is_not_measured_when_the_last_marker_s_is_unknown() {
+    // Goal: a last marker child that failed may still have spent CPU the children's time
+    // holds, so the builders' CPU is not given rather than given with the marker's in it.
+    // Method: give the span a start and an end of the children's CPU time and no marker's.
+    let spent = super::report_children_spent(3_000, 200_003_000, None).unwrap();
+
+    assert_eq!(None, spent);
 }
 
 #[test]
 fn a_children_s_cpu_time_that_went_back_is_an_error() {
     // Goal: a children's CPU time lower than before is an error, never a subtraction that traps.
     // Method: end the span a nanosecond before it began.
-    let spent = super::report_children_spent(3_000, 2_999, 0);
+    let spent = super::report_children_spent(3_000, 2_999, Some(0));
 
     assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
 }
@@ -145,7 +155,7 @@ fn a_marker_that_spent_more_than_the_children_grew_by_is_an_error() {
     // Goal: a marker child's CPU time past what all children spent over the span is an error,
     // never a subtraction that traps.
     // Method: give the marker a nanosecond more than the span grew by.
-    let spent = super::report_children_spent(3_000, 4_000, 1_001);
+    let spent = super::report_children_spent(3_000, 4_000, Some(1_001));
 
     assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
 }

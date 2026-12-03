@@ -384,12 +384,8 @@ fn run_finish(
     first_marker_pid: io::Result<i32>,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let markers = first_marker_pid.and_then(|first| {
-        Ok(Markers {
-            first,
-            last: run_report::marker_child()?.pid,
-        })
-    });
+    let last_marker_pid = run_report::marker_child().map(|marker| marker.pid);
+    let markers = Markers::of(first_marker_pid, last_marker_pid);
     run.finish(tick, &markers, out)
 }
 

@@ -443,6 +443,15 @@ pub struct Markers {
 }
 
 impl Markers {
+    /// The markers of a run whose first marker child had `first` and last had `last`, or the
+    /// first of their errors.
+    pub fn of(first: io::Result<i32>, last: io::Result<i32>) -> io::Result<Self> {
+        Ok(Self {
+            first: first?,
+            last: last?,
+        })
+    }
+
     /// The processes that started between the marker children, less those live at the first
     /// scan, or `None` where the pids may have wrapped. `live_at_first_scan` holds each pid once,
     /// in increasing order.

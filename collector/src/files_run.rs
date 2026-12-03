@@ -391,13 +391,11 @@ impl Acquisition {
         let end = Mark::take(&self.meter, timebase, collector)?;
         let children_end_ns = processes::read_own_children_cpu_ns()?;
         let (last, last_cpu_ns) = match marks.last {
-            Ok(marker) => (Ok(marker.pid), marker.cpu_ns),
-            // A marker child that failed to start spent nothing.
-            Err(error) => (Err(error), 0),
+            Ok(marker) => (Ok(marker.pid), Some(marker.cpu_ns)),
+            // A marker child that failed may have spent CPU the children's time holds.
+            Err(error) => (Err(error), None),
         };
-        let markers = marks
-            .first
-            .and_then(|first| Ok(Markers { first, last: last? }));
+        let markers = Markers::of(marks.first, last);
         whole.report(
             out,
             "whole run, ticks",
@@ -413,12 +411,17 @@ impl Acquisition {
             &end,
         )?;
         let cost = whole.cost_until(&end)?;
-        let children = report_children_spent(self.children_start_ns, children_end_ns, last_cpu_ns)?;
-        writeln!(
-            out,
-            "  builder processes {:.2} ms of CPU a second",
-            cost.ms_per_second_of(children)
-        )?;
+        match report_children_spent(self.children_start_ns, children_end_ns, last_cpu_ns)? {
+            Some(children) => writeln!(
+                out,
+                "  builder processes {:.2} ms of CPU a second",
+                cost.ms_per_second_of(children)
+            )?,
+            None => writeln!(
+                out,
+                "  builder processes not measured, a marker child failed"
+            )?,
+        }
         writeln!(
             out,
             "  disk written by this process {} bytes",
@@ -428,14 +431,22 @@ impl Acquisition {
 }
 
 /// The CPU time the builders spent from `start_ns` to `end_ns` of the children's, less the
-/// `marker_ns` the last marker child spent, or an error where the children's went back or grew
-/// by less than the marker's, which only a fault in macOS's accounting gives.
-fn report_children_spent(start_ns: u64, end_ns: u64, marker_ns: u64) -> io::Result<Duration> {
+/// `marker_ns` the last marker child spent, `None` where the marker's is unknown, or an error
+/// where the children's went back or grew by less than the marker's, which only a fault in
+/// macOS's accounting gives.
+fn report_children_spent(
+    start_ns: u64,
+    end_ns: u64,
+    marker_ns: Option<u64>,
+) -> io::Result<Option<Duration>> {
+    let Some(marker_ns) = marker_ns else {
+        return Ok(None);
+    };
     match end_ns
         .checked_sub(start_ns)
         .and_then(|spent_ns| spent_ns.checked_sub(marker_ns))
     {
-        Some(spent_ns) => Ok(Duration::from_nanos(spent_ns)),
+        Some(spent_ns) => Ok(Some(Duration::from_nanos(spent_ns))),
         None => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
