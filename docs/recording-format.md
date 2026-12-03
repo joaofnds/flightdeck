@@ -1182,11 +1182,13 @@ cap is not shown: the buffers that grow with the processes, their rows and their
 the format's bounds and by every pid, and their reservations alone come to 115.8 MiB, so the
 footprint there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and
 the App summaries (*computed*, recording-research.md, What the recording process can still touch).
-The cap holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and a
-heavy-build hour, and is made to hold at any load together with the user's memory budget, which
-needs the same sizing (the owner's ruling of 2026-12-03). Forks, not the processes alive, fill the
-largest of those buffers, the open file's tables by a file's rows: a process that lived a moment
-takes a row as a long-lived one does.
+The cap holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and 15
+minutes beside heavy builds. An hour of heavy builds, which ends an hour and so runs an hour
+build, is not measured on 93314941 or later; the last, on the build of 12de17d2, peaked at 77.6 MB
+(recording-research.md, An hour of a heavy build). The cap is made to hold at any load together
+with the user's memory budget, which needs the same sizing (the owner's ruling of 2026-12-03).
+Forks, not the processes alive, fill the largest of those buffers, the open file's tables by a
+file's rows: a process that lived a moment takes a row as a long-lived one does.
 The run's program dictionary does not grow with the run: when a new open file begins, after its
 first second, it frees each program no read named since the one before and that second does not
 name, as the open file's program table starts empty, so it holds what about a minute names. A
