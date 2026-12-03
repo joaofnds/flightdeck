@@ -878,6 +878,13 @@ record with every build failing. A period that does not read at a start is repor
 then takes no hour or day as expired, so it builds every ended one it finds and deletes nothing.
 Each step of a pass that fails is reported with the step it was, and the pass goes on without it.
 
+A builder is told the build of the recording process that starts it, and refuses any other with
+status 78, since the process starts `recording_build` by its path for every build, so a bundle
+replaced while the process runs holds a builder of another build, which may read and write the
+files by another layout. That hour or day stays pending with none of its tries spent, no other
+build is tried, and the run ends with the reason, so the app starts the recording process again
+from the bundle as it is, whose start builds what is pending.
+
 ## Retention
 
 Retention never compares a file's wall time with the wall clock. It follows today's rule

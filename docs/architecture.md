@@ -37,6 +37,11 @@ Closing the GUI leaves the recording going. A Quit of the user's own window on t
 recording asks that recording to stop, and a Quit of any other window detaches, so acquisition
 and saving continue. A launch of the user's own window that finds another build's recording
 asks it to stop through its control file and sends no signal to processes it did not start.
+A recorder whose collector or persister turns out to be of another build, as when Flightdeck is
+replaced while it runs and the recorder starts a worker again from the new bundle, does not retry
+that worker: it asks the recording to stop, lets the other worker end its part, and exits with a
+status the app shows as Flightdeck having been replaced, to be quit and opened again. A worker's
+invariant or configuration failure ends the recording the same way, failed rather than stopped.
 Opening a saved recording with `--recording` is read-only unless collection is explicitly
 requested. Collector ownership and window visibility are separate lifecycles.
 

@@ -134,7 +134,8 @@ them again. A recorder that has not saved everything within about two minutes en
 started and exits anyway. The next launch saves what was left before it records again, so a
 launch whose persister cannot start records nothing, and a restart of the Mac before then loses
 those readings. A default launch that finds a recorder another build started asks it to stop the same
-way, waits up to 150 seconds for its workers to finish, then starts its own. To stop them
+way, waits up to 150 seconds for its workers to finish, then starts its own. Replacing Flightdeck
+while it runs stops its recording, with a message to quit Flightdeck and open it again. To stop them
 without quitting, run `Flightdeck.app/Contents/Helpers/recorder --recording PATH --stop yes`,
 using the recording's path. `--recording PATH` on the app opens a
 recording read-only; `--reference` opens captured prototype data.
