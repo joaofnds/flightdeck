@@ -7,8 +7,8 @@
 //! costs what listing a real day does.
 //!
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
-//! `recording_bench read --directory PATH --range day|week|month|year [--runs N] [--cold yes|no]
-//!     [--pixels N] [--threads N]`
+//! `recording_bench read --directory PATH --range quarter-hour|hour|day|week|month|year
+//!     [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,13 +25,13 @@ use std::time::Instant;
 
 use model::programs::Program;
 use recording_files::ReadAt;
-use recording_files::apps::KeyKind;
+use recording_files::apps::{AppGrouping, KeyKind, slice as apps_slice};
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{
-    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables, Recovered,
+    DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables, Recovered,
 };
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
@@ -40,6 +41,7 @@ use recording_files::second::{
     ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series, THREADS, Tick,
     USER_NS, Usage,
 };
+use recording_files::summary::MEASURES;
 
 /// `F_NOCACHE` of macOS's `sys/fcntl.h`: the descriptor's reads and writes bypass the unified
 /// buffer cache, so a read of a file written this way comes from the disk.
@@ -95,6 +97,14 @@ const OVERVIEW_PIXELS: u32 = 568;
 /// files so far.
 const NEWEST_HOUR: u64 = 498_925;
 const NEWEST_MINUTES: u64 = 59;
+/// The wall minute of the open file, which a window ending now reaches.
+const NOW_MINUTE: u64 = NEWEST_HOUR * 60 + NEWEST_MINUTES;
+/// How far back the older windows a generated recording can read end: the owner's "two weeks
+/// ago", which a recording keeps at a retention period of 14 days or more.
+const AGO_DAYS: u64 = 14;
+/// The minute files a generated recording holds before each window's end, so an hour's window
+/// reads every minute it covers.
+const WINDOW_MINUTES: u64 = 120;
 
 fn main() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -121,6 +131,8 @@ fn main() -> io::Result<()> {
         ),
         "read" => {
             let range_seconds = match flag("--range").as_deref() {
+                Some("quarter-hour") => 900,
+                Some("hour") => 3_600,
                 Some("day") => 86_400,
                 Some("week") => 7 * 86_400,
                 Some("month") => 30 * 86_400,
@@ -140,7 +152,7 @@ fn main() -> io::Result<()> {
                 .ok_or_else(usage)?;
             read(
                 &directory,
-                (range_seconds, pixels),
+                (range_seconds, number("--ago-days", 0)?, pixels),
                 Run {
                     runs: number("--runs", 20)?,
                     cold,
@@ -159,13 +171,14 @@ fn main() -> io::Result<()> {
 }
 
 /// The flags the bench takes, each with a value.
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 11] = [
     "--minutes",
     "--directory",
     "--processes",
     "--changing",
     "--days",
     "--range",
+    "--ago-days",
     "--runs",
     "--cold",
     "--pixels",
@@ -174,7 +187,7 @@ const FLAGS: [&str; 10] = [
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
 /// value and a flag given twice.
-fn flags_parsed(flags: &[String], known: [&str; 10]) -> io::Result<Vec<(String, String)>> {
+fn flags_parsed(flags: &[String], known: [&str; 11]) -> io::Result<Vec<(String, String)>> {
     let (pairs, rest) = flags.as_chunks::<2>();
     if !rest.is_empty() {
         return Err(usage());
@@ -193,9 +206,9 @@ fn flags_parsed(flags: &[String], known: [&str; 10]) -> io::Result<Vec<(String, 
 fn usage() -> io::Error {
     io::Error::other(
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
-         [--days N] | read --directory PATH --range day|week|month|year [--runs N] \
-         [--cold yes|no] [--pixels N] [--threads N] | seal --directory PATH [--processes N] \
-         [--changing PERCENT] [--minutes N]",
+         [--days N] | read --directory PATH --range quarter-hour|hour|day|week|month|year \
+         [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] \
+         | seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]",
     )
 }
 
@@ -258,12 +271,14 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         let name = format!("{:02}Z-{}.hour", hour % 24, hour * 3_600);
         uncached_write(&day_directory(&recording, hour / 24)?.join(name), &bytes)?;
     }
+    let windows = window_minutes(days);
     for day in today - days..today {
         let bytes = restarted(&day_template, Period::Day, day)?;
         let directory = day_directory(&recording, day)?;
         uncached_write(&directory.join(format!("day-{}.day", day * 86_400)), &bytes)?;
-        names_fill(&directory, day + 1 < today)?;
+        names_fill(&directory, (day, day + 1 < today), &windows)?;
     }
+    windows_write(&recording, &windows, (processes, changing, &names))?;
     let minute_bytes_mean = minutes.iter().map(Vec::len).sum::<usize>() / minutes.len();
     let day_bytes = minute_bytes_mean * 1_440 + hour_template.len() * 24 + day_template.len();
     writeln!(
@@ -278,33 +293,73 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     )
 }
 
-/// Writes the current hour's minute files so far, each named by the stamp its seal gave it.
+/// Writes the current hour's minute files so far.
 fn minutes_write(recording: &Path, minutes: &[Vec<u8>]) -> io::Result<()> {
-    let written = usize::try_from(NEWEST_MINUTES).unwrap_or(0);
-    for (minute, bytes) in minutes.iter().enumerate().take(written) {
-        let wall_minute = NEWEST_HOUR * 60 + u64::try_from(minute).unwrap_or(0);
-        let name = format!(
-            "{:02}-{:02}Z-{}-0-{}.minute",
-            NEWEST_HOUR % 24,
-            minute,
-            "ab".repeat(16),
-            wall_minute * 60
-        );
-        uncached_write(
-            &day_directory(recording, wall_minute / 60 / 24)?.join(name),
-            bytes,
-        )?;
+    for (wall_minute, bytes) in (NEWEST_HOUR * 60..NOW_MINUTE).zip(minutes) {
+        minute_write(recording, wall_minute, bytes)?;
     }
     Ok(())
 }
 
-/// Fills a day directory with an empty file under each name its minute files take, and where
-/// `hours`, its hour files, as a real day's directory holds them, so listing it costs what
-/// listing a real day does. Yesterday's directory holds its real hour files, so it takes the
-/// minute names alone.
-fn names_fill(directory: &Path, hours: bool) -> io::Result<()> {
+/// Writes the minute file of wall minute `wall_minute`, named by the stamp its seal gave it.
+fn minute_write(recording: &Path, wall_minute: u64, bytes: &[u8]) -> io::Result<()> {
+    let name = format!(
+        "{:02}-{:02}Z-{}-0-{}.minute",
+        wall_minute / 60 % 24,
+        wall_minute % 60,
+        "ab".repeat(16),
+        wall_minute * 60
+    );
+    uncached_write(
+        &day_directory(recording, wall_minute / 1_440)?.join(name),
+        bytes,
+    )
+}
+
+/// The wall minutes whose minute files a generated recording of `days` ended days holds besides
+/// the current hour's: the `WINDOW_MINUTES` before the current hour, and the `WINDOW_MINUTES`
+/// before the window ending `AGO_DAYS` days back where the recording reaches that far.
+fn window_minutes(days: u64) -> Vec<Range<u64>> {
+    let ago_end = NOW_MINUTE - AGO_DAYS * 1_440;
+    let oldest_day = NEWEST_HOUR / 24 - days;
+    let ago = ((ago_end - WINDOW_MINUTES) / 1_440 >= oldest_day)
+        .then_some(ago_end - WINDOW_MINUTES..ago_end);
+    std::iter::once(NOW_MINUTE - WINDOW_MINUTES..NEWEST_HOUR * 60)
+        .chain(ago)
+        .collect()
+}
+
+/// Writes the minute file of each minute of `windows`, of a Mac running `processes` processes of
+/// which `changing` percent change each second.
+fn windows_write(
+    recording: &Path,
+    windows: &[Range<u64>],
+    (processes, changing, names): (u64, u64, &[String]),
+) -> io::Result<()> {
+    for window in windows {
+        for wall_minute in window.clone() {
+            let bytes = minute_bytes(wall_minute, processes, changing, names)?;
+            minute_write(recording, wall_minute, &bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fills day `day`'s directory with an empty file under each name its minute files take, but for
+/// the minutes of `windows`, which hold real ones, and where `hours`, under its hour files' names,
+/// as a real day's directory holds them, so listing it costs what listing a real day does.
+/// Yesterday's directory holds its real hour files, so it takes the minute names alone.
+fn names_fill(
+    directory: &Path,
+    (day, hours): (u64, bool),
+    windows: &[Range<u64>],
+) -> io::Result<()> {
     for hour in 0..24 {
         for minute in 0..60 {
+            let wall_minute = day * 1_440 + hour * 60 + minute;
+            if windows.iter().any(|window| window.contains(&wall_minute)) {
+                continue;
+            }
             let name = format!("{hour:02}-{minute:02}Z-{}-0-1.minute", "cd".repeat(16));
             File::create(directory.join(name))?;
         }
@@ -804,9 +859,35 @@ struct Run {
     threads: usize,
 }
 
-fn read(directory: &Path, (range_seconds, pixels): (u64, u32), run: Run) -> io::Result<()> {
-    let Run { runs, threads, .. } = run;
+/// Reads a chart of `range_seconds` ending `ago_days` days back, drawn over `pixels` pixels, at
+/// the level the format's rule picks: a window of minute files at the second or ten-second level,
+/// and a range of day and hour files ending now at a coarser one.
+fn read(
+    directory: &Path,
+    (range_seconds, ago_days, pixels): (u64, u64, u32),
+    run: Run,
+) -> io::Result<()> {
     let level = level_for(range_seconds, pixels);
+    if level <= Level::TenSeconds {
+        let to = NOW_MINUTE * 60 - ago_days * 86_400;
+        return window_read(directory, (to - range_seconds, to, level), run);
+    }
+    if ago_days > 0 {
+        return Err(io::Error::other(
+            "--ago-days reads a window of minute files, at the second or ten-second level",
+        ));
+    }
+    periods_read(directory, (range_seconds, level), run)
+}
+
+/// Reads a range of `range_seconds` ending now at `level`, a coarser one than ten seconds, from
+/// its day and hour files and the current hour's minute and open files, `run.runs` times.
+fn periods_read(
+    directory: &Path,
+    (range_seconds, level): (u64, Level),
+    run: Run,
+) -> io::Result<()> {
+    let Run { runs, threads, .. } = run;
     let mut times = Vec::new();
     let mut phases = [0.0_f64; 4];
     let mut phase_reads = [[0_u64; 2]; 4];
@@ -869,6 +950,239 @@ fn read(directory: &Path, (range_seconds, pixels): (u64, u32), run: Run) -> io::
         &mut times,
         (runs, values),
     )
+}
+
+/// Reads a chart's window `from..to` at `level`, the second or ten seconds, `run.runs` times: the
+/// minute files of the minutes it covers, and the open files where it ends now. This is the
+/// retrieval a chart of the newest 15 minutes or hour, or of one held two weeks back, does, and
+/// the recording process takes no part in it.
+fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run) -> io::Result<()> {
+    assert!(level <= Level::TenSeconds, "a window reads minute files");
+    assert!(from < to);
+    let mut times = Vec::new();
+    let mut phases = [0.0_f64; 2];
+    let mut reads = [0_u64; 2];
+    let mut files = 0;
+    let mut values = 0;
+    for _run in 0..run.runs {
+        let started = Instant::now();
+        let reads_started = reads_counted();
+        let mut paths = window_plan(directory, from, to)?;
+        let listed = started.elapsed().as_secs_f64();
+        let gathered = window_files_read(&mut paths, level, run)?;
+        let whole = started.elapsed().as_secs_f64();
+        let reads_whole = reads_counted();
+
+        phases[0] += listed * 1_000.0;
+        phases[1] += (whole - listed) * 1_000.0;
+        for (sum, (start, end)) in reads
+            .iter_mut()
+            .zip(reads_started.into_iter().zip(reads_whole))
+        {
+            *sum += end - start;
+        }
+        times.push(whole * 1_000.0);
+        files = paths.len();
+        values += gathered.values;
+        if gathered.decoded != files {
+            return Err(io::Error::other(format!(
+                "{} of {files} files decoded",
+                gathered.decoded
+            )));
+        }
+    }
+    let runs_count = f64::from(u32::try_from(run.runs).map_err(io::Error::other)?);
+    let [reads_count, read_bytes] = reads.map(|sum| sum / run.runs.max(1));
+    writeln!(
+        io::stdout(),
+        "level {level:?}, {files} files; mean ms: listing {:.1}, minute and open files {:.1} \
+         ({reads_count} reads {:.0} KB)",
+        phases[0] / runs_count,
+        phases[1] / runs_count,
+        f64::from(u32::try_from(read_bytes / 1_000).map_err(io::Error::other)?)
+    )?;
+    percentiles_write((to - from, run), &mut times, (run.runs, values))
+}
+
+/// The files a window `from..to` reads, each with whether it is an open file: the open files
+/// where it ends now, listed first, since a seal renames a minute file in before it deletes the
+/// open file (recording-format.md, Which file a reader takes), and the minute files of the
+/// minutes it covers, from a listing of the day directories it reaches.
+fn window_plan(directory: &Path, from: u64, to: u64) -> io::Result<Vec<(PathBuf, bool)>> {
+    let recording = directory.join("recording");
+    let mut paths = Vec::new();
+    if to == NOW_MINUTE * 60 {
+        for entry in fs::read_dir(recording.join("open"))? {
+            let path = entry?.path();
+            if path.extension().and_then(|extension| extension.to_str()) == Some("open") {
+                paths.push((path, true));
+            }
+        }
+    }
+    for day in from / 86_400..=(to - 1) / 86_400 {
+        let listing = match fs::read_dir(recording.join(date(day))) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in listing {
+            let path = entry?.path();
+            if let Some(FileName::Minute { wall_minute, .. }) = file_name(&path)
+                && (from..to).contains(&(wall_minute * 60))
+            {
+                paths.push((path, false));
+            }
+        }
+    }
+    if paths.iter().all(|&(_, open)| open) {
+        return Err(io::Error::other(format!(
+            "no minute file covers {from}..{to}; generate at least {AGO_DAYS} days for a window \
+             {AGO_DAYS} days back"
+        )));
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+/// Reads a window's `paths` at `level`, a share of them a thread: each minute file's seconds at
+/// the second level, or its ten-second summaries, and each open file replayed whole.
+fn window_files_read(
+    paths: &mut [(PathBuf, bool)],
+    level: Level,
+    run: Run,
+) -> io::Result<Gathered> {
+    let shares = shared(paths, run.threads, |paths| -> io::Result<Gathered> {
+        let mut gathered = Gathered::default();
+        let mut replay = (OpenFileReader::new(), DecodedFile::new());
+        let mut seconds = SecondsRead {
+            decoded: DecodedFile::new(),
+            grouping: AppGrouping::new(),
+            sums: Vec::new(),
+        };
+        for (path, open) in paths.iter() {
+            let file = opened(path, run.cold)?;
+            let name = file_name(path);
+            if *open {
+                let read = open_replayed(&file, name, &mut replay);
+                gathered.values += read;
+                gathered.decoded += usize::from(read > 0);
+            } else if level == Level::Second {
+                let read = minute_seconds_read(&file, name, &mut seconds, &mut gathered);
+                gathered.decoded += usize::from(read);
+            } else {
+                let read = minute_summaries_read(&file, name, &mut gathered);
+                gathered.decoded += usize::from(read);
+            }
+        }
+        Ok(gathered)
+    });
+    let mut gathered = Gathered::default();
+    for share in shares {
+        gathered.absorb(share?);
+    }
+    Ok(gathered)
+}
+
+/// What a read at the second level reuses from file to file: the decoded file, its Apps, and the
+/// sums of each App's readings under the Overview's measures in each second, App by App.
+struct SecondsRead {
+    decoded: DecodedFile,
+    grouping: AppGrouping,
+    sums: Vec<[i64; 4]>,
+}
+
+/// Reads a minute file whole, once its header matches its name, as a chart at the second level
+/// does: sums each App's readings under the Overview's measures in each of its seconds, and adds
+/// each App's sums over the minute, which rank the Apps. Returns whether every part passed its
+/// checks.
+fn minute_seconds_read(
+    file: &Counted,
+    name: Option<FileName>,
+    read: &mut SecondsRead,
+    gathered: &mut Gathered,
+) -> bool {
+    let Ok(mut minute) = MinuteFile::read(file) else {
+        return false;
+    };
+    if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
+        return false;
+    }
+    let SecondsRead {
+        decoded,
+        grouping,
+        sums,
+    } = read;
+    if minute.decode_whole(file, decoded).is_err() {
+        return false;
+    }
+    grouping.group(&decoded.tables);
+    let seconds = decoded.seconds.len();
+    sums.clear();
+    sums.resize(grouping.apps.len() * seconds, [0; 4]);
+    for (second, entry) in decoded.seconds.iter().enumerate() {
+        let (Ok(start), Ok(end)) = (
+            usize::try_from(entry.processes.start),
+            usize::try_from(entry.processes.end),
+        ) else {
+            return false;
+        };
+        let Some(rows) = decoded.process_rows.get(start..end) else {
+            return false;
+        };
+        if !seconds_sum(rows, &grouping.process_app, (second, seconds), sums) {
+            return false;
+        }
+    }
+    for (app, entry) in grouping.apps.iter().enumerate() {
+        let key = (
+            entry.kind,
+            apps_slice(&decoded.tables.program_text, &entry.key).to_vec(),
+        );
+        let totals = gathered.sums.entry(key).or_insert([0; 4]);
+        for cell in &sums[app * seconds..(app + 1) * seconds] {
+            for (total, value) in totals.iter_mut().zip(cell) {
+                *total += value;
+            }
+        }
+    }
+    gathered.values += decoded.process_rows.len();
+    gathered.values += decoded
+        .machine
+        .iter()
+        .filter(|value| OVERVIEW_READINGS.contains(&value.series.reading))
+        .count();
+    true
+}
+
+/// Adds each of one second's process `rows` under the Overview's measures to its App's sums of
+/// that second, `sums[app * seconds + second]`. Returns whether every row's process has an App.
+fn seconds_sum(
+    rows: &[DecodedProcess],
+    process_app: &[u32],
+    (second, seconds): (usize, usize),
+    sums: &mut [[i64; 4]],
+) -> bool {
+    assert!(second < seconds);
+    for row in rows {
+        let Some(app) = usize::try_from(row.process)
+            .ok()
+            .and_then(|process| process_app.get(process))
+            .and_then(|&app| usize::try_from(app).ok())
+        else {
+            return false;
+        };
+        let Some(cell) = sums.get_mut(app * seconds + second) else {
+            return false;
+        };
+        for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
+            for &reading in MEASURES[measure].readings {
+                if row.usage.has(reading) {
+                    cell[slot] += row.usage.values[reading];
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are
@@ -999,6 +1313,16 @@ fn report(
         phases[3] / runs_count,
         reads(3)
     )?;
+    percentiles_write((range_seconds, run), times, (runs, values))
+}
+
+/// Prints a read's percentiles over its runs' `times`.
+fn percentiles_write(
+    (range_seconds, run): (u64, Run),
+    times: &mut [f64],
+    (runs, values): (u64, usize),
+) -> io::Result<()> {
+    assert!(!times.is_empty(), "a read reports at least one run");
     times.sort_by(f64::total_cmp);
     // The nearest rank, which rounds up.
     let at = |percent: usize| times[(times.len() * percent).div_ceil(100).max(1) - 1];
