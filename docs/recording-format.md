@@ -1315,3 +1315,14 @@ control, `collector/src/recording`, until the switch deletes that module.
    at a time (recording-research.md, The recording's files measured). Recommendation: the app's
    reader takes a range's files on several threads, confirmed with `purge` before each read, and on
    a recording the collector wrote.
+5. **A per-second App summary.** Not settled. A chart's newest sixteen minutes draw each second,
+   and with no per-second App sum in the minute file their reader decodes every process row: 15
+   minutes took 917 ms at p95 on one thread with `purge` before each read. A prototype of one
+   column a measure of each App's seconds, written beside the minute files, read the same window
+   in 22 to 27 ms, at 131 KB a minute, 189 MB a day, on generated files whose every App changes
+   every second (recording-research.md, A chart's 15-minute and 1-hour windows). Recommendation:
+   the seal writes it as a column of each App measure the Overview draws, beside the ten-second
+   summaries, which adds a column id and changes no version (Versions). The seal's 4 MiB value
+   staging holds a measure's seconds of about 2,000 Apps over the longest file, two values each,
+   in one pass, so it needs no more memory (*computed*, not built). Its bytes a day are measured on
+   a recording the collector wrote before it is kept.

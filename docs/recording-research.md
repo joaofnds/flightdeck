@@ -1196,6 +1196,48 @@ hour so far, rewritten at each seal, would make it one file. The long ranges' li
 names a day to find one day file; day files kept in a directory of their own would make it one
 listing, which a year's 271 ms needs most. Neither is built.
 
+### A chart's 15-minute and 1-hour windows
+
+A chart reads its window as retrieval, apart from the recording process, which takes no part in
+it. `recording_bench read --range quarter-hour|hour [--ago-days 14]` reads the minute files of a
+window ending now or 14 days back, on files `generate` wrote of 1,000 processes, 223 Apps and a
+quarter of processes changing each second. Each run below ran on one thread, with
+`/usr/sbin/purge` run as root before every read and a one- and five-minute load under 4 at each
+start, on 2026-12-05 (TASK-223's evidence `final-runs/windows/purge/`):
+
+| Window, cold | Read | p50 | p95 | Max |
+|---|---|---|---|---|
+| 15 minutes, 14 days back | every process row | 783.4 ms | 916.6 ms | 916.6 ms |
+| 15 minutes, now | per-second App summary | 24.5 ms | 27.0 ms | 37.3 ms |
+| 15 minutes, 14 days back | per-second App summary | 19.0 ms | 22.4 ms | 22.6 ms |
+| An hour, now | ten-second summaries | 44.1 ms | 47.3 ms | 48.0 ms |
+| An hour, 14 days back | ten-second summaries | 38.6 ms | 40.5 ms | 43.3 ms |
+
+**Every process row.** A chart that draws each second needs each App's sum in each second, and a
+minute file keeps no such sum, so the reader decodes every process row: 15 minute files of 7.8 MB
+in 11,850 reads. Eight threads took it to 71.5 ms at p95 through `F_NOCACHE`, which is not
+measured with the cache emptied.
+
+**A per-second App summary.** `recording_bench digest` writes beside each minute file, as a
+prototype, what a seal could write once: for each of the Overview's four measures, one zstd frame
+of each App's seconds, its known and unknown member counts and its sum's change from its second
+before, summed with `member_add` as the ten-second summaries are. A read takes the minute file's
+header, App table and the Overview's whole-Mac columns, and the prototype whole, 3.5 MB in 45
+reads for 15 minutes. Its Apps' sums equal the sums of the rows to the unit on all four measures.
+A file beside the minute file costs one more open a minute than a column inside it would, so these
+times bound that layout from above.
+
+**What it costs to keep.** 131 KB a minute stored, 264 KB before compression, beside a minute file
+of 658 KB: 189 MB a day, and to build it 0.7 ms of summing and 1.1 ms of encoding a minute. Every
+generated App changes every second, with random values, so a Mac at rest, with most of its Apps
+idle, would store less. That is not measured, and on the generator's figure a day of heavy builds,
+1.34 GB, would pass the 1.5 GB budget.
+
+**An hour.** A chart draws its newest sixteen minutes a second apart and older readings ten seconds
+apart (the glossary's Point), so an hour reads 16 minutes of per-second summaries and 44 of
+ten-second summaries. The two reads above add to under 75 ms at p95, an upper bound, since
+together they open the window's minute files once and not twice.
+
 ### The recording process's footprint
 
 *Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `/usr/bin/time -l`, whose peak memory
