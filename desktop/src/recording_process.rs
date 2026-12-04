@@ -44,6 +44,18 @@ pub(super) struct Configuration {
     pub recording: PathBuf,
 }
 
+impl Configuration {
+    /// The command that starts the recording process on the recording, until its input ends.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.binary);
+        command
+            .arg("--files")
+            .arg(&self.recording)
+            .arg("--until-input-ends");
+        command
+    }
+}
+
 pub(super) struct RecordingProcess {
     configuration: Configuration,
     policy: Policy,
@@ -230,10 +242,9 @@ impl RecordingProcess {
         assert!(self.running.is_none());
         self.policy.started(now);
         let binary = self.configuration.binary.display().to_string();
-        let spawned = Command::new(&self.configuration.binary)
-            .arg("--files")
-            .arg(&self.configuration.recording)
-            .arg("--until-input-ends")
+        let spawned = self
+            .configuration
+            .command()
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -110,7 +110,9 @@ fn a_process_the_app_lets_go_is_ended_without_holding_up_a_tick() {
     // process left.
     // Method: start this test binary again as an app that ignores SIGTERM, which the processes
     // it starts inherit, with `yes` as its recording process, whose first line names no
-    // protocol. That app times each tick until the recording stops.
+    // protocol. That app times each tick until the recording stops, and expects the reason to
+    // quote the first line `yes` writes, which some versions of macOS make of every argument
+    // and others of the first alone.
     if let Some(recording) = std::env::var_os(LET_GO_APP_RECORDING) {
         let_go_app_record(std::path::Path::new(&recording));
         return;
@@ -135,10 +137,12 @@ fn let_go_app_record(recording: &std::path::Path) {
     // this one test, so only its recording process inherits the disposition.
     let previous = unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     assert_ne!(previous, libc::SIG_ERR);
-    let mut session = RecordingProcess::new(Configuration {
+    let configuration = Configuration {
         binary: PathBuf::from("/usr/bin/yes"),
         recording: recording.to_path_buf(),
-    });
+    };
+    let first_line = first_line_written(&configuration);
+    let mut session = RecordingProcess::new(configuration);
 
     let ticks = ticks_until(&mut session, Duration::from_secs(30), |status| {
         matches!(status, Some((_, true)))
@@ -155,13 +159,32 @@ fn let_go_app_record(recording: &std::path::Path) {
         Some((
             format!(
                 "Recording stopped: the recording process is of another build of Flightdeck: \
-                 its first line was \"--files {} --until-input-ends\"",
-                recording.display()
+                 its first line was \"{first_line}\""
             ),
             true
         ))
     );
     assert_eq!(leaders_of(recording), Vec::<u32>::new());
+}
+
+/// The first line the program of `configuration` writes when started as the app starts its
+/// recording process, read from a run of its own, which the call then kills.
+fn first_line_written(configuration: &Configuration) -> String {
+    use std::io::BufRead;
+    let mut program = configuration
+        .command()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+
+    let read = std::io::BufReader::new(program.stdout.take().unwrap()).read_line(&mut line);
+    program.kill().unwrap();
+    program.wait().unwrap();
+
+    read.unwrap();
+    line.strip_suffix('\n').unwrap().to_owned()
 }
 
 #[test]
