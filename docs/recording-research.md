@@ -1108,10 +1108,10 @@ level, a week at the ten-minute level, and 30 days and a year at the hour level.
   decoded, each checked against its ranking.
 - Each file's header was checked against its name, and a run failed unless every file it planned
   passed its checks, so no figure times a file skipped.
-- Cold runs opened every file with `F_NOCACHE`, which the generator also wrote them with, since
-  `/usr/sbin/purge` belongs to root and was not run. A `purge` run by the owner is still owed:
-  directory listings and files a warm run of another range had read may have come from memory. 20
-  runs each, 10 for a year.
+- Cold runs in the table opened every file with `F_NOCACHE`, which the generator also wrote them
+  with. `F_NOCACHE` leaves directory listings, and files a warm run of another range had read, in
+  memory, so the runs below with `/usr/sbin/purge` before each read are the cold figures. 20 runs
+  each, 10 for a year.
 
 | Range, 25% changing | Files | p50 | p95 | Target |
 |---|---|---|---|---|
@@ -1130,9 +1130,24 @@ no warm run of any range before them, so that no read found another's files cach
 year in 632.7 and 639.3 ms (TASK-223's evidence `final-runs/f26/cold-no-purge/`). The current hour
 took 45 to 46 ms in every range, where 30 days in the table took 22.6 ms for it and the week its
 whole read in 60.4 ms, so those two rows read the current hour partly from memory a warm run had
-filled. The day and 30 days
-stay within their targets. A purge before each run, which empties what `F_NOCACHE` leaves cached,
-such as the directory listings, is still owed (`final-runs/f26/cold-reads.sh.txt` runs it).
+filled. The day and 30 days stay within their targets there.
+
+**With the disk cache emptied.** The same build, on 2026-12-04, with `/usr/sbin/purge` run as root
+before every read and a one-minute load under 4 at each start (TASK-223's evidence
+`final-runs/purge/`):
+
+| Range, 25% changing, cold | p50 | p95 | Max | Target |
+|---|---|---|---|---|
+| A day | 99.1 ms | 118.4 ms | 140.3 ms | 100 ms |
+| A week | 96.9 ms | 125.7 ms | 128.8 ms | none set |
+| 30 days | 119.4 ms | 123.3 ms | 232.6 ms | 500 ms |
+| A year | 634.3 ms | 2,402 ms | 2,402 ms | none set |
+
+On one thread a day misses its target: 9 of its 20 reads took over 100 ms, and its p95 passes the
+target by 18 ms. 30 days stays within its target. The slowest read of the week, 30 days and the
+year was each range's first, and the year's other nine took 630 to 658 ms. Eight threads, which
+took a day to 19.7 ms at p95 through `F_NOCACHE` (below), are not yet measured with the cache
+emptied.
 
 At 5% changing a day read in 93.3 ms cold at p50 and 96.8 ms at p95, a week in 59.4 ms and 30 days
 in 84.3 ms. At 60% a day read in 96.8 ms cold at p50 and 101.5 ms at p95, a week in 60.4 ms and 30

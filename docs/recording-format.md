@@ -1308,9 +1308,10 @@ control, `collector/src/recording`, until the switch deletes that module.
    the plot's width needs, day files, frames behind rankings, merged reads and the current
    minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`, well under 500 ms.
    A day read on one thread takes 91 to 96 ms at p50 and its p95 comes within 1 ms of 100 ms at
-   60% of processes changing, and passed it by 1.5 ms in an earlier run. A reader that takes a
-   range's files on eight threads reads the same day in 21 ms at p95, since about half of a cold
-   read on one thread waits for the disk one read at a time (recording-research.md, The
-   recording's files measured). Recommendation: the app's reader takes a range's files on
-   several threads, and both ranges are confirmed with a true cold run after `purge`, and on a
-   recording the collector wrote.
+   60% of processes changing, and passed it by 1.5 ms in an earlier run. With `purge` before
+   each read, one thread misses: a day took 99.1 ms at p50 and 118.4 ms at p95, and 30 days 123 ms
+   at p95. A reader that takes a range's files on eight threads reads the same day in 21 ms at p95
+   through `F_NOCACHE`, since about half of a cold read on one thread waits for the disk one read
+   at a time (recording-research.md, The recording's files measured). Recommendation: the app's
+   reader takes a range's files on several threads, confirmed with `purge` before each read, and on
+   a recording the collector wrote.
