@@ -471,8 +471,9 @@ exit still holds unreaped, and asks `proc_pidinfo` there, as the listing's check
 does. The built walk was checked only against the rescan in pairs of 20-second runs during this
 Mac's own forking, at a one-minute load of 3.6 to 11.8, so upper bounds outside the plan
 (`f12-runs/storm/`): in the busiest pair the rescan missed 391 of 6,237 processes, 6.3%, and the
-walk 155 of 2,536, 6.1%. The acceptance's measurements are still to be taken on the build that
-ships.
+walk 155 of 2,536, 6.1%. On the build that ships the walk missed within 6 processes of the rescan
+in each of eight pairs run side by side, from rest to 1,744 forks a second (The recording process
+against today's collector, On the build that ships).
 
 Pids are handed out one past the last, skipping pids in use, and wrap from 99,998 to 100 (a run
 of children went 99,996, 99,997, 99,998, 100, 101). kqueue folds the forks of one parent between
@@ -1123,6 +1124,16 @@ level, a week at the ten-minute level, and 30 days and a year at the hour level.
 | A year, cold | 438 | 675.2 ms | 924.4 ms | none set |
 | A year, warm | 438 | 471.8 ms | 622.9 ms | none set |
 
+On the build of c7d7156c, on 2026-12-04, at a one-minute load of 2.7 to 3.0, with only cold runs and
+no warm run of any range before them, so that no read found another's files cached: a day read in
+96.5 ms at p50 and 98.4 ms at p95, a week in 95.9 and 97.5 ms, 30 days in 119.3 and 123.5 ms and a
+year in 632.7 and 639.3 ms (TASK-223's evidence `final-runs/f26/cold-no-purge/`). The current hour
+took 45 to 46 ms in every range, where 30 days in the table took 22.6 ms for it and the week its
+whole read in 60.4 ms, so those two rows read the current hour partly from memory a warm run had
+filled. The day and 30 days
+stay within their targets. A purge before each run, which empties what `F_NOCACHE` leaves cached,
+such as the directory listings, is still owed (`final-runs/f26/cold-reads.sh.txt` runs it).
+
 At 5% changing a day read in 93.3 ms cold at p50 and 96.8 ms at p95, a week in 59.4 ms and 30 days
 in 84.3 ms. At 60% a day read in 96.8 ms cold at p50 and 101.5 ms at p95, a week in 60.4 ms and 30
 days in 88.7 ms. The share of processes changing barely moves a read, since a read decodes
@@ -1194,10 +1205,103 @@ spread of pids the run meets, which fits run 1's higher figure without being mea
 An earlier run on 2026-12-02, before the files mode filled IOReport, SMC, battery, disk,
 interface, coalition and event readings, peaked at 28 MB beside 1,030 processes.
 
+On the build that ships, c7d7156c, the files mode peaked at 27.4 and 33.2 MB at rest beside about
+590 processes and at 53.1 MB at the most, at 1,000 forks a second, 14.0 MB under the cap
+(*measured* on 2026-12-04, The recording process against today's collector, On the build that
+ships).
+
 ### The recording process against today's collector
 
-*Measured* on 2026-12-02 on this Mac (MacBook Pro Mac17,8, M5 Pro, 18 cores, macOS 27.2.1, on AC
-power) with one build of 12de17d2, optimized with assertions on
+**On the build that ships.** *Measured* on 2026-12-04 on this Mac (MacBook Pro Mac17,8, M5 Pro, 18
+cores, macOS 27.2.1, on AC power) with one build of c7d7156c, optimized with assertions on, the
+files mode and today's collector (the ring mode of the same build, which starts the recorder, the
+collector and the persister as the app does) run one after the other, two runs of 130 s at each
+load, under `/usr/bin/time -l`, beside the installed app's collector, recorder and persister, so
+every figure is an upper bound (TASK-223's evidence `final-runs/f26/` on the board, the commands
+in `runs.sh.txt`). Each run started once the one- and five-minute load averages were under 4 with
+no compiler running, and the one-minute load stayed between 0.5 and 4.3. Both walk the pids past
+the newest one known (How the collector finds new processes). A share is the collector's own, from
+its report; whole is every process of the run by `/usr/bin/time`.
+
+| | At rest | 100 forks a second | 1,000 | 1,744, two generators |
+|---|---|---|---|---|
+| Today's collector, share of a core | 2.45%, 2.19% | 3.15%, 3.17% | 3.77%, 3.51% | 5.24%, 4.93% |
+| Recording process, share | 2.49%, 2.32% | 3.21%, 3.49% | 3.79%, 4.11% | 5.55%, 5.36% |
+| Today's three processes, whole | 3.09%, 2.84% | 3.76%, 3.80% | 4.46%, 4.20% | 6.15%, 5.80% |
+| Recording process, whole | 2.58%, 2.42% | 3.35%, 3.61% | 3.89%, 4.22% | 5.65%, 5.46% |
+
+The gate holds: at 1,000 forks a second the recording process took 3.79% and 4.11% of a core by its
+report and 3.89% and 4.22% whole, against today's three processes' 4.46% and 4.20%. The 4.11% run
+met a burst of this Mac's own forks that filled a tick's event list (1,919 starts dropped), as did
+today's collector's first run at rest (1,332), its first at 1,000 (4,599) and its first at 1,744
+(3,413), and the recording process's second at 100 (1,471) and first at 1,744 (677).
+
+Each source in ms of CPU a second, today's collector first and the recording process second:
+
+| Source | At rest | 100 forks a second | 1,000 | 1,744 |
+|---|---|---|---|---|
+| scans | 1.86, 0.12; 0.41, 0.11 | 3.44, 2.93; 2.90, 3.68 | 5.56, 4.60; 4.73, 6.12 | 8.98, 8.09; 9.11, 7.93 |
+| events | 0.67, 0.10; 0.23, 0.09 | 1.75, 1.60; 1.58, 1.81 | 7.87, 7.56; 7.56, 7.99 | 11.23, 10.77; 11.20, 10.94 |
+| start reads | 0.26, 0.05; 0.10, 0.04 | 2.10, 1.78; 2.00, 1.87 | 5.31, 5.17; 5.30, 5.32 | 8.63, 8.61; 8.52, 8.47 |
+| watches | 0.37, 0.02; 0.11, 0.02 | 1.06, 0.94; 0.95, 1.07 | 3.54, 3.10; 3.41, 3.31 | 5.46, 5.27; 5.45, 5.26 |
+| exit reads | 1.02, 0.02; 0.32, 0.02 | 1.17, 0.75; 0.97, 1.13 | 2.01, 1.75; 1.87, 2.56 | 3.32, 3.13; 3.46, 3.08 |
+| processes | 8.72, 8.73; 9.57, 8.72 | 9.54, 10.12; 9.40, 9.89 | 4.95, 4.71; 4.88, 4.73 | 5.03, 4.58; 4.87, 4.84 |
+| coalitions | 2.89, 2.85; 3.20, 2.85 | 3.08, 3.14; 3.11, 3.13 | 1.56, 1.45; 1.59, 1.47 | 1.69, 1.51; 1.57, 1.65 |
+| ioreport | 6.89, 7.87; 7.41, 8.00 | 7.26, 8.02; 7.37, 7.99 | 4.86, 4.80; 4.83, 4.78 | 5.33, 4.73; 4.81, 5.03 |
+| disks | 0.70, 0.96; 0.85, 1.00 | 0.75, 0.97; 0.75, 0.95 | 0.30, 0.28; 0.30, 0.27 | 0.30, 0.28; 0.29, 0.29 |
+| ring | 0.15, 0.16; none | 0.16, 0.16; none | 0.16, 0.15; none | 0.22, 0.22; none |
+| appending | none; 0.64, 0.61 | none; 0.68, 0.74 | none; 0.68, 0.71 | none; 0.93, 0.89 |
+| sealing | none; 0.96, 0.64 | none; 1.14, 1.22 | none; 1.14, 2.23 | none; 3.11, 3.01 |
+| unattributed | 0.28, 0.13; 0.25, 0.21 | 0.47, 0.44; 0.48, 0.55 | 1.24, 1.19; 1.19, 1.30 | 1.84, 1.80; 1.84, 1.80 |
+
+The walk took the scans at 1,000 forks a second from the 17 to 23 ms a second of the rescan on
+93314941 (After the seal came back, below) to 4.6 to 6.1, which is why both collectors now sit
+under the gate. Sealing at 1,000 and 1,744 forks a second, 1.1 to 3.1 ms a second, is the recording
+process's largest cost of its own. Whole, today's three processes took more than the recording
+process in seven of the eight pairs of runs, by up to 0.57 points of a core, and 0.02 points less
+in the eighth, the recording process's run at 1,000 forks a second that a burst joined.
+
+Peak footprint in MB, the recording process by `/usr/bin/time`, today's collector and persister by
+their own sampled maximum:
+
+| | At rest | 100 forks a second | 1,000 | 1,744 |
+|---|---|---|---|---|
+| Recording process | 33.2, 27.4 | 34.8, 44.5 | 42.2, 53.1 | 51.2, 42.3 |
+| Today's collector | 73.3, 54.7 | 73.4, 60.8 | 113.6, 102.5 | 148.0, 138.4 |
+| Today's persister | 94.9, 69.7 | 93.5, 81.7 | 133.8, 127.6 | 170.0, 166.2 |
+
+The recording process stayed under the 64 MiB cap, 67.1 MB, in every run, by 14.0 MB at the
+highest, a run at 1,000 forks a second that a burst of this Mac's own joined.
+
+**Processes missed** on the same build, from pairs run side by side beside the same generators, so
+that the files mode of c7d7156c, which walks, and the files mode of d7cb013b, which rescans after
+every wake that carries a fork, met the same processes, each pair once the pids had room for it
+(`pairs.sh.txt`, `pid_room`):
+
+| | Walk (c7d7156c) | Rescan (d7cb013b) |
+|---|---|---|
+| At rest, 130 s | 11 of 3,047, 10 of 1,024 | 5 of 3,045, 8 of 1,022 |
+| 100 forks a second, 130 s | 92 of 13,248, 63 of 13,471 | 87 of 13,248, 58 of 13,469 |
+| 1,000 forks a second, 60 s | 226 of 60,371, 235 of 60,555 | 221 of 60,366, 233 of 60,553 |
+| 1,744 forks a second, 30 s | 346 of 52,818, 406 of 52,944 | 349 of 52,827, 402 of 52,940 |
+
+The walk missed within 6 processes of the rescan in every pair, more in seven of the eight: 0.37 to
+0.39% of the processes started at 1,000 forks a second against 0.37 to 0.38%, and 0.66 to 0.77% at
+1,744 against 0.66 to 0.76%, within the experiment's bound of the rescan's count times 1.1 plus 10
+(How the collector finds new processes). Beside this Mac's own builds, in a pair of 180 s at a load
+of 6.2 falling to 3.1, the walk missed 3,277 and the rescan 3,315 of the same 40,886 processes, most
+of both dropped from ticks whose events passed the 16,384 a tick keeps (`final-runs/miss-pairs/`).
+
+A pair's CPU is not the walk's: beside the rescan, the walk's scans took 31 to 32 ms a second at
+1,000 forks a second and 43 to 50 at 1,744, against 4.7 to 9.1 alone, while beside a second walk
+they took 9.1 to 10.4 at 1,744 (`final-runs/f26/region/`, runs of 30 s). A program that lists every
+pid about 1,700 times a second makes each pid the walk asks about cost about five times as much,
+which fits contention on the kernel's process list, though the kernel's side was not looked at.
+Where the walk started in the pids just past their wrap, 7,810 and 8,183, or past 46,000, it cost
+the same, 3.33 to 3.47% of a core at 1,000 forks a second.
+
+**Earlier builds.** *Measured* on 2026-12-02 on this Mac (MacBook Pro Mac17,8, M5 Pro, 18 cores,
+macOS 27.2.1, on AC power) with one build of 12de17d2, optimized with assertions on
 (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release`), since the files mode
 exists only where assertions are on. Today's collector ran on a ring and a recording of its own
 (`collector --ring NAME --ring-directory DIR --recording DIR --seconds N`, which starts the

@@ -870,7 +870,9 @@ for each megabyte of uncompressed seconds a pass.
   4 MiB staged, which takes two more passes of a busy part, three runs a load
   (recording-research.md, After the seal came back): 0.59 to 0.91 ms of CPU a second at rest and
   0.84 beside heavy builds, under 0.1% of a core, 1.13 to 2.09 ms at 1,000 forks a second, about
-  0.2%, half the estimate, and 2.09 to 2.94 ms at 1,744.
+  0.2%, half the estimate, and 2.09 to 2.94 ms at 1,744. On the build that ships, c7d7156c, two
+  runs a load: 0.64 and 0.96 ms at rest, 1.14 and 2.23 at 1,000 forks a second and 3.01 and 3.11
+  at 1,744 (*measured* on 2026-12-04, recording-research.md, On the build that ships).
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1213,23 +1215,26 @@ passed the cap. With the seal taking a chunk of a minute and the fill's entries 
 alive, the build of 93314941 peaked at 28.0 to 32.7 MB at rest, 39.7 to 44.9 MB at 1,000 forks a
 second, 41.8 to 44.8 MB at 1,744 and 52.4 MB over 15 minutes beside clean builds, and at 57.4 MB at
 rest in a run that another program's 60,000 forks joined, 9.7 MB under the cap at the highest
-(*measured* on 2026-12-03, recording-research.md, After the seal came back). Those runs listed about
-550 processes a tick. At `kern.maxproc` processes, 12,000, which no run as this user can hold, the
-cap is not shown: the buffers that grow with the processes, their rows and their events are sized by
-the format's bounds and by every pid, and their reservations alone come to 115.8 MiB, so the
-footprint there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and
-the App summaries (*computed*, recording-research.md, What the recording process can still touch).
-The cap holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and 15
-minutes beside heavy builds. An hour's end adds no work to the recording process, since the
-builder process seals each minute and builds each hour (The builder process above). A longer run
-can still peak higher than 15 minutes did, without any growth, where it meets a busier second or
-minute, because each buffer keeps the pages its largest use touched (Pages a spike touched). No
-whole hour of heavy builds ran on 93314941 or later, since it loads this Mac for the hour. The
-last, on the build of 12de17d2, which sealed in the recording process, peaked at 77.6 MB
-(recording-research.md, An hour of a heavy build). The cap is made to hold at any load together
-with the user's memory budget, which needs the same sizing (the owner's ruling of 2026-12-03).
-Forks, not the processes alive, fill the largest of those buffers, the open file's tables by a
-file's rows: a process that lived a moment takes a row as a long-lived one does.
+(*measured* on 2026-12-03, recording-research.md, After the seal came back). On the build that
+ships, c7d7156c, it peaked at 27.4 and 33.2 MB at rest, 34.8 and 44.5 MB at 100 forks a second, 42.2
+and 53.1 MB at 1,000 and 51.2 and 42.3 MB at 1,744, 14.0 MB under the cap at the highest (*measured*
+on 2026-12-04, recording-research.md, On the build that ships). Those runs listed about 550 to 590
+processes a tick. At `kern.maxproc` processes, 12,000, which no run as this user can hold, the cap
+is not shown: the buffers that grow with the processes, their rows and their events are sized by the
+format's bounds and by every pid, and their reservations alone come to 115.8 MiB, so the footprint
+there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and the App
+summaries (*computed*, recording-research.md, What the recording process can still touch). The cap
+holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and 15 minutes beside
+heavy builds. An hour's end adds no work to the recording process, since the builder process seals
+each minute and builds each hour (The builder process above). A longer run can still peak higher
+than 15 minutes did, without any growth, where it meets a busier second or minute, because each
+buffer keeps the pages its largest use touched (Pages a spike touched). No whole hour of heavy
+builds ran on 93314941 or later, since it loads this Mac for the hour. The last, on the build of
+12de17d2, which sealed in the recording process, peaked at 77.6 MB (recording-research.md, An hour
+of a heavy build). The cap is made to hold at any load together with the user's memory budget, which
+needs the same sizing (the owner's ruling of 2026-12-03). Forks, not the processes alive, fill the
+largest of those buffers, the open file's tables by a file's rows: a process that lived a moment
+takes a row as a long-lived one does.
 The run's program dictionary does not grow with the run: when a new open file begins, after its
 first second, it frees each program no read named since the one before and that second does not
 name, as the open file's program table starts empty, so it holds what about a minute names. A
