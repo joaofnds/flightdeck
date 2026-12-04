@@ -5,7 +5,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{RETAIN, directory};
+use super::{RETAIN, directory, enterable_directory};
 
 /// What a child run of this binary does, named in its environment.
 const ROLE: &str = "SCRATCH_TEST_ROLE";
@@ -200,7 +200,7 @@ fn a_retained_directory_stays_past_its_process_and_the_next() {
         return;
     }
     let parent = Parent::new("tests::a_retained_directory_stays_past_its_process_and_the_next");
-    let mut retaining = parent.started_with("exit", &[(RETAIN, "1")]);
+    let (mut retaining, _) = parent.started_with("exit", &[(RETAIN, "1")]);
     assert!(retaining.wait().unwrap().success());
 
     let mut next = parent.started("exit");
@@ -221,9 +221,67 @@ fn the_directory_is_private_to_the_user() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
+#[test]
+fn every_user_may_enter_the_enterable_directory_and_none_may_list_or_change_it() {
+    // Goal: a process of another user, as a test starts it, reaches what a test puts in the
+    // enterable directory by its path, and cannot list the directory or write in it.
+    // Method: read the mode of the directory and of every directory above it.
+    let path = enterable_directory();
+
+    let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    let closed: Vec<_> = path
+        .ancestors()
+        .skip(1)
+        .filter(|above| std::fs::metadata(above).unwrap().permissions().mode() & 0o001 == 0)
+        .collect();
+
+    assert_eq!(mode & 0o777, 0o711);
+    assert_eq!(closed, Vec::<&Path>::new());
+}
+
+#[test]
+fn a_process_that_exits_leaves_no_enterable_directory() {
+    // Goal: a test process that ends normally leaves nothing of its enterable directory.
+    // Method: a child process makes its enterable directory, writes a file in it and exits.
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_process_that_exits_leaves_no_enterable_directory");
+    let (mut child, path) = parent.started_with("enterable-exit", &[]);
+
+    let status = child.wait().unwrap();
+
+    assert!(status.success());
+    assert!(!path.exists());
+    assert!(!lock_path_of(&path).exists());
+}
+
+#[test]
+fn a_new_process_removes_the_enterable_directory_a_killed_one_left() {
+    // Goal: what a killed process left in its enterable directory goes when the next test
+    // process makes its own.
+    // Method: kill a child that holds its enterable directory, then run another child that
+    // makes one to its exit.
+    if child_role() {
+        return;
+    }
+    let parent =
+        Parent::new("tests::a_new_process_removes_the_enterable_directory_a_killed_one_left");
+    let (mut killed, path) = parent.started_with("enterable-wait", &[]);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+
+    let (mut next, _) = parent.started_with("enterable-exit", &[]);
+
+    assert!(next.wait().unwrap().success());
+    assert!(!path.exists());
+    assert!(!lock_path_of(&path).exists());
+}
+
 /// Whether this process is a child a test above started, run again as that test in the role
 /// `ROLE` names, in which case it has acted out that ending of a test process: made its
-/// directory, written a file in it and named it on stdout, then ended as the role says.
+/// directory, or its enterable directory where the role starts with `enterable-`, written a file
+/// in it and named it on stdout, then ended as the role says.
 fn child_role() -> bool {
     let role = match std::env::var(ROLE) {
         Ok(role) => role,
@@ -240,17 +298,21 @@ fn child_role() -> bool {
         std::io::stdin().read_line(&mut line).unwrap();
         return true;
     }
-    std::fs::write(directory().join("written"), b"written").unwrap();
-    if role.starts_with("shielded") {
-        let shielded = directory().join("shielded");
+    let (made, ending) = match role.strip_prefix("enterable-") {
+        Some(ending) => (enterable_directory(), ending),
+        None => (directory(), role.as_str()),
+    };
+    std::fs::write(made.join("written"), b"written").unwrap();
+    if ending.starts_with("shielded") {
+        let shielded = made.join("shielded");
         std::fs::create_dir(&shielded).unwrap();
         std::fs::write(shielded.join("inner"), b"inner").unwrap();
         std::fs::set_permissions(&shielded, std::fs::Permissions::from_mode(0o500)).unwrap();
     }
     // On a line of its own, since libtest's line for this test is still open.
-    println!("\n{DIRECTORY_LINE}{}", directory().display());
+    println!("\n{DIRECTORY_LINE}{}", made.display());
     std::io::stdout().flush().unwrap();
-    match role.as_str() {
+    match ending {
         "exit" | "shielded-exit" => {}
         "panic" => panic!("the child's test fails"),
         "wait" | "shielded-wait" => {
@@ -281,13 +343,15 @@ impl Parent {
     /// Starts its test again as a child in `role` with this directory as its temporary one,
     /// once it has made its own directory.
     fn started(&self, role: &str) -> Child {
-        self.started_with(role, &[])
+        self.started_with(role, &[]).0
     }
 
-    fn started_with(&self, role: &str, environment: &[(&str, &str)]) -> Child {
+    /// Starts its test again as a child in `role`, as `started` does, with `environment` added,
+    /// and gives the directory the child named.
+    fn started_with(&self, role: &str, environment: &[(&str, &str)]) -> (Child, PathBuf) {
         let mut child = self.spawned(role, environment);
         let named = directory_line(child.stdout.take().unwrap());
-        if named.is_none() {
+        let Some(path) = named else {
             let status = child.wait().unwrap();
             let mut diagnostics = String::new();
             child
@@ -297,8 +361,8 @@ impl Parent {
                 .read_to_string(&mut diagnostics)
                 .unwrap();
             panic!("the child named no directory, {status}: {diagnostics}");
-        }
-        child
+        };
+        (child, path)
     }
 
     /// Starts its test again as a child in `role`, without waiting for it to make its
@@ -337,6 +401,13 @@ fn running_directory(parent: &Parent) -> PathBuf {
         .collect();
     assert_eq!(directories.len(), 1, "{directories:?}");
     directories.into_iter().next().unwrap()
+}
+
+/// The lock file beside the test directory at `path`.
+fn lock_path_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(super::LOCK_SUFFIX);
+    PathBuf::from(name)
 }
 
 /// Whether the child named its directory past libtest's own lines. The rest is read to its end

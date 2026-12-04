@@ -1,7 +1,9 @@
-//! The one directory each test process makes its files in, so that nothing it made stays
-//! behind however the process ends. The process removes the directory as it exits, whether its
-//! tests passed or failed. A process that never exits, killed or aborted, cannot, so the next
-//! test process to start removes it: beside each directory is a lock file its process holds
+//! The directories each test process makes its files in, so that nothing it made stays behind
+//! however the process ends: one private to the user in the temporary directory, and one in
+//! /private/tmp that every user may enter, for a test that starts a process of another user. The
+//! process removes each directory as it exits, whether its tests passed or failed. A process
+//! that never exits, killed or aborted, cannot, so the next test process to start removes it:
+//! beside each directory is a lock file its process holds
 //! until it dies, when the kernel releases it, and a directory whose lock can be taken has no
 //! process.
 //!
@@ -37,6 +39,9 @@ const PREFIX: &str = "flightdeck-test-";
 /// What ends the name of a directory's lock file, which sits beside it.
 const LOCK_SUFFIX: &str = ".lock";
 const RETAINED_SUFFIX: &str = ".retained";
+/// Where the enterable directory goes, which every user may enter, as no user's temporary
+/// directory is.
+const ENTERABLE_PARENT: &str = "/private/tmp";
 
 /// `fcntl.h`'s flags: take an exclusive `flock` as the file opens, and fail rather than wait.
 const O_EXLOCK: i32 = 0x20;
@@ -54,6 +59,7 @@ unsafe extern "C" {
 }
 
 static DIRECTORY: OnceLock<Held> = OnceLock::new();
+static ENTERABLE_DIRECTORY: OnceLock<Held> = OnceLock::new();
 
 /// A directory and the lock that marks its process alive, kept open until the process ends.
 struct Held {
@@ -67,27 +73,45 @@ struct Held {
 #[must_use]
 pub fn directory() -> &'static Path {
     &DIRECTORY
+        .get_or_init(|| held(&std::env::temp_dir(), 0o700, directory_removed))
+        .path
+}
+
+/// This process's directory that every user may enter, and none but the user may list or
+/// change, for what a process of another user must reach by its path. It is made and goes as
+/// `directory` does.
+#[must_use]
+pub fn enterable_directory() -> &'static Path {
+    &ENTERABLE_DIRECTORY
         .get_or_init(|| {
-            let parent = std::env::temp_dir();
-            sweep(&parent);
-            let held = held_made(&parent).unwrap_or_else(|error| {
-                panic!("no test directory in {}: {error}", parent.display())
-            });
-            // SAFETY: `directory_removed` is a function with no arguments, as `atexit` takes.
-            let registered = unsafe { atexit(directory_removed) };
-            assert!(
-                registered == 0,
-                "atexit refused: {}",
-                io::Error::last_os_error()
-            );
-            held
+            held(
+                Path::new(ENTERABLE_PARENT),
+                0o711,
+                enterable_directory_removed,
+            )
         })
         .path
 }
 
+/// A directory of mode `mode` in `parent`, made after a sweep of what processes killed earlier
+/// left there, which `removal` removes as the process exits.
+fn held(parent: &Path, mode: u32, removal: extern "C" fn()) -> Held {
+    sweep(parent);
+    let held = held_made(parent, mode)
+        .unwrap_or_else(|error| panic!("no test directory in {}: {error}", parent.display()));
+    // SAFETY: `removal` is a function with no arguments, as `atexit` takes.
+    let registered = unsafe { atexit(removal) };
+    assert!(
+        registered == 0,
+        "atexit refused: {}",
+        io::Error::last_os_error()
+    );
+    held
+}
+
 /// Makes the lock file already locked, so no sweep ever finds it free while this process lives,
-/// then the directory beside it.
-fn held_made(parent: &Path) -> io::Result<Held> {
+/// then the directory beside it, of mode `mode` whatever the process's umask.
+fn held_made(parent: &Path, mode: u32) -> io::Result<Held> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
@@ -96,6 +120,7 @@ fn held_made(parent: &Path) -> io::Result<Held> {
     let lock = lock_created(&lock_path)?;
     let path = parent.join(name);
     fs::DirBuilder::new().mode(0o700).create(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
     Ok(Held {
         path,
         lock_path,
@@ -113,13 +138,22 @@ fn lock_created(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-/// Removes this process's directory as it exits, then its lock file, or renames the directory
-/// for a reader when `RETAIN` is set. A directory that stays keeps its lock file, so the next
-/// sweep finds it.
 extern "C" fn directory_removed() {
-    let Some(held) = DIRECTORY.get() else {
-        return;
-    };
+    if let Some(held) = DIRECTORY.get() {
+        held_removed(held);
+    }
+}
+
+extern "C" fn enterable_directory_removed() {
+    if let Some(held) = ENTERABLE_DIRECTORY.get() {
+        held_removed(held);
+    }
+}
+
+/// Removes a directory of this process as it exits, then its lock file, or renames the
+/// directory for a reader when `RETAIN` is set. A directory that stays keeps its lock file, so
+/// the next sweep finds it.
+fn held_removed(held: &Held) {
     let ended = if std::env::var_os(RETAIN).is_some() {
         let retained = retained_path(&held.path);
         fs::rename(&held.path, &retained).map(|()| format!("retained {}", retained.display()))

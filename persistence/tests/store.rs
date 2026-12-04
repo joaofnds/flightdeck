@@ -46,20 +46,30 @@ mod tests {
     impl Recording {
         fn new() -> Self {
             let guard = TURNS.read().unwrap_or_else(PoisonError::into_inner);
-            Self::taking(Turn::Shared { _guard: guard })
+            Self::taking(Turn::Shared { _guard: guard }, scratch::directory())
         }
 
         /// The recording of a test that starts a child process, which no other test of this
         /// binary runs beside.
         fn alone() -> Self {
             let guard = TURNS.write().unwrap_or_else(PoisonError::into_inner);
-            Self::taking(Turn::Alone { _guard: guard })
+            Self::taking(Turn::Alone { _guard: guard }, scratch::directory())
         }
 
-        fn taking(turn: Turn) -> Self {
+        /// The recording of a test that starts a child process alone, as `alone` does, where a
+        /// process of another user can reach it.
+        fn alone_enterable() -> Self {
+            let guard = TURNS.write().unwrap_or_else(PoisonError::into_inner);
+            Self::taking(
+                Turn::Alone { _guard: guard },
+                scratch::enterable_directory(),
+            )
+        }
+
+        fn taking(turn: Turn, parent: &std::path::Path) -> Self {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
             Self {
-                path: scratch::directory().join(format!("store-{serial}")),
+                path: parent.join(format!("store-{serial}")),
                 _turn: turn,
             }
         }
@@ -555,7 +565,7 @@ mod tests {
             parquet_privacy_child(&PathBuf::from(root), other_user);
             return;
         }
-        let recording = Recording::alone();
+        let recording = Recording::alone_enterable();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
