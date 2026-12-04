@@ -18,7 +18,10 @@ const CHILD_LIMIT: Duration = Duration::from_secs(20);
 fn a_process_that_exits_leaves_nothing() {
     // Goal: a test process that ends normally leaves nothing in the temporary directory.
     // Method: a child process makes its directory, writes a file in it and exits.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_process_that_exits_leaves_nothing");
     let mut child = parent.started("exit");
 
     let status = child.wait().unwrap();
@@ -31,7 +34,10 @@ fn a_process_that_exits_leaves_nothing() {
 fn a_process_whose_test_fails_leaves_nothing() {
     // Goal: a failed test, which ends its process with an error, leaves nothing either.
     // Method: a child process makes its directory, then panics, so libtest exits with 101.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_process_whose_test_fails_leaves_nothing");
     let mut child = parent.started("panic");
 
     let status = child.wait().unwrap();
@@ -45,7 +51,10 @@ fn a_process_that_made_a_directory_read_only_leaves_nothing() {
     // Goal: a test that leaves a directory it may no longer change still leaves nothing, as a
     // failed test that set a mode and never restored it does.
     // Method: a child process makes a directory of mode 500 holding a file, then exits.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_process_that_made_a_directory_read_only_leaves_nothing");
     let mut child = parent.started("shielded-exit");
 
     let status = child.wait().unwrap();
@@ -59,7 +68,10 @@ fn a_new_process_removes_what_a_killed_one_left() {
     // Goal: what a process that was killed, and so never exited, left goes when the next test
     // process starts.
     // Method: kill a child that holds its directory, then run another child to its exit.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_new_process_removes_what_a_killed_one_left");
     let mut killed = parent.started("wait");
     killed.kill().unwrap();
     killed.wait().unwrap();
@@ -75,7 +87,11 @@ fn a_new_process_removes_a_read_only_directory_a_killed_one_left() {
     // Goal: a killed process's directory goes even where it holds a directory of mode 500,
     // which a plain removal cannot empty.
     // Method: kill a child that made such a directory, then run another child to its exit.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent =
+        Parent::new("tests::a_new_process_removes_a_read_only_directory_a_killed_one_left");
     let mut killed = parent.started("shielded-wait");
     killed.kill().unwrap();
     killed.wait().unwrap();
@@ -92,7 +108,11 @@ fn a_new_process_removes_the_lock_of_one_killed_before_its_directory() {
     // nothing past the next test process's start.
     // Method: a child makes a lock file as a test process does first, then is killed, and
     // another child runs to its exit.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent =
+        Parent::new("tests::a_new_process_removes_the_lock_of_one_killed_before_its_directory");
     let mut killed = parent.started("locked");
     killed.kill().unwrap();
     killed.wait().unwrap();
@@ -107,7 +127,10 @@ fn a_new_process_removes_the_lock_of_one_killed_before_its_directory() {
 fn a_new_process_keeps_the_directory_of_a_running_one() {
     // Goal: a test process starting never removes what a running one still uses.
     // Method: run a child while another holds its directory, then let the holder exit.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_new_process_keeps_the_directory_of_a_running_one");
     let mut running = parent.started("wait");
     let path = running_directory(&parent);
 
@@ -126,7 +149,11 @@ fn a_disk_attached_inside_a_killed_process_s_directory_keeps_its_files() {
     // it, and the directory goes once the image is detached.
     // Method: attach an image inside a child's directory and write a file on it, kill the child,
     // run another, then detach the image and run a third.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent =
+        Parent::new("tests::a_disk_attached_inside_a_killed_process_s_directory_keeps_its_files");
     let mut killed = parent.started("wait");
     let path = running_directory(&parent);
     let disk = Disk::attached(&path.join("mount"));
@@ -150,7 +177,10 @@ fn entries_of_other_kinds_neither_hold_nor_fail_a_process() {
     // careless or hostile program may make, never hangs or fails a test process.
     // Method: make a pipe and a directory holding a pipe under test names, then run a child to
     // its exit within a limit.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::entries_of_other_kinds_neither_hold_nor_fail_a_process");
     pipe_made(&parent.path.join("flightdeck-test-1-1.lock"));
     std::fs::create_dir(parent.path.join("flightdeck-test-2-2")).unwrap();
     pipe_made(&parent.path.join("flightdeck-test-2-2/lock"));
@@ -166,7 +196,10 @@ fn a_retained_directory_stays_past_its_process_and_the_next() {
     // Goal: asked to retain, a process keeps its directory for a reader, and no later process
     // removes it.
     // Method: a child exits with the retain variable set, then another runs.
-    let parent = Parent::new();
+    if child_role() {
+        return;
+    }
+    let parent = Parent::new("tests::a_retained_directory_stays_past_its_process_and_the_next");
     let mut retaining = parent.started_with("exit", &[(RETAIN, "1")]);
     assert!(retaining.wait().unwrap().success());
 
@@ -188,14 +221,15 @@ fn the_directory_is_private_to_the_user() {
     assert_eq!(mode & 0o777, 0o700);
 }
 
-/// The child's side of the tests above, which they run as a process of its own in its role.
-#[test]
-#[ignore = "the tests above run it in a child process"]
-fn child() {
-    // Goal: act out one ending of a test process, as the test that started it names.
-    // Method: make the directory, write a file in it, name it on stdout, then end as `ROLE`
-    // says.
-    let role = std::env::var(ROLE).unwrap();
+/// Whether this process is a child a test above started, run again as that test in the role
+/// `ROLE` names, in which case it has acted out that ending of a test process: made its
+/// directory, written a file in it and named it on stdout, then ended as the role says.
+fn child_role() -> bool {
+    let role = match std::env::var(ROLE) {
+        Ok(role) => role,
+        Err(std::env::VarError::NotPresent) => return false,
+        Err(error) => panic!("invalid child role: {error}"),
+    };
     if role == "locked" {
         let lock_path =
             std::env::temp_dir().join(format!("flightdeck-test-{}-1.lock", std::process::id()));
@@ -204,7 +238,7 @@ fn child() {
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).unwrap();
-        return;
+        return true;
     }
     std::fs::write(directory().join("written"), b"written").unwrap();
     if role.starts_with("shielded") {
@@ -225,23 +259,26 @@ fn child() {
         }
         other => panic!("unknown role {other}"),
     }
+    true
 }
 
 /// A temporary directory of one test's own, in which the children it starts make theirs, so no
 /// other test process meets them. It goes with this process's own directory.
 struct Parent {
     path: PathBuf,
+    /// The test that made it, which its children run again in their roles.
+    test: &'static str,
 }
 
 impl Parent {
-    fn new() -> Self {
+    fn new(test: &'static str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let path = directory().join(format!("parent-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir(&path).unwrap();
-        Self { path }
+        Self { path, test }
     }
 
-    /// Starts this binary's `child` test in `role` with this directory as its temporary one,
+    /// Starts its test again as a child in `role` with this directory as its temporary one,
     /// once it has made its own directory.
     fn started(&self, role: &str) -> Child {
         self.started_with(role, &[])
@@ -264,17 +301,11 @@ impl Parent {
         child
     }
 
-    /// Starts this binary's `child` test in `role`, without waiting for it to make its
+    /// Starts its test again as a child in `role`, without waiting for it to make its
     /// directory.
     fn spawned(&self, role: &str, environment: &[(&str, &str)]) -> Child {
         Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "tests::child",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
+            .args(["--exact", self.test, "--nocapture", "--test-threads=1"])
             .env(ROLE, role)
             .env("TMPDIR", &self.path)
             .env_remove(RETAIN)
