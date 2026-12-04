@@ -1561,19 +1561,7 @@ fn digest_decode(
     read.sums.clear();
     read.sums.resize(apps * DIGEST_MEASURES, 0);
     for (measure, lengths) in header.as_chunks::<16>().0.iter().enumerate() {
-        let (Ok(column_bytes), Ok(stored)) = (
-            lengths[..8]
-                .try_into()
-                .map(u64::from_le_bytes)
-                .map(usize::try_from),
-            lengths[8..]
-                .try_into()
-                .map(u64::from_le_bytes)
-                .map(usize::try_from),
-        ) else {
-            return false;
-        };
-        let (Ok(column_bytes), Ok(stored)) = (column_bytes, stored) else {
+        let Some((column_bytes, stored)) = digest_lengths(lengths) else {
             return false;
         };
         let Some((frame, rest)) = frames.split_at_checked(stored) else {
@@ -1584,30 +1572,51 @@ fn digest_decode(
         if decompressor.decompress(frame, &mut read.column).is_err() {
             return false;
         }
-        let mut cursor = Cursor::new(&read.column);
-        for app in 0..apps {
-            let mut sum = 0_i64;
-            let mut before = 0_i64;
-            for _second in 0..seconds_count {
-                let (Ok(known), Ok(_unknown)) = (cursor.unsigned(), cursor.unsigned()) else {
-                    return false;
-                };
-                if known > 0 {
-                    let Ok(change) = cursor.signed() else {
-                        return false;
-                    };
-                    before += change;
-                    sum += before;
-                }
-                gathered.values += 1;
-            }
-            read.sums[app * DIGEST_MEASURES + measure] = sum;
-        }
-        if !cursor.is_empty() {
+        let sums = (read.sums.as_mut_slice(), measure);
+        if !digest_column_decode(&read.column, (apps, seconds_count), sums, gathered) {
             return false;
         }
     }
     frames.is_empty()
+}
+
+/// A measure's decompressed and stored lengths in the prototype's header, or none where either
+/// passes a `usize`.
+fn digest_lengths(lengths: &[u8; 16]) -> Option<(usize, usize)> {
+    let (column_bytes, stored) = lengths.split_at(8);
+    let column_bytes = usize::try_from(u64::from_le_bytes(column_bytes.try_into().ok()?)).ok()?;
+    let stored = usize::try_from(u64::from_le_bytes(stored.try_into().ok()?)).ok()?;
+    Some((column_bytes, stored))
+}
+
+/// Decodes one measure's decompressed `column` of `apps` Apps over `seconds_count` seconds into
+/// `sums[app * DIGEST_MEASURES + measure]`. Returns whether it held exactly those seconds.
+fn digest_column_decode(
+    column: &[u8],
+    (apps, seconds_count): (usize, usize),
+    (sums, measure): (&mut [i64], usize),
+    gathered: &mut Gathered,
+) -> bool {
+    let mut cursor = Cursor::new(column);
+    for app in 0..apps {
+        let mut sum = 0_i64;
+        let mut before = 0_i64;
+        for _second in 0..seconds_count {
+            let (Ok(known), Ok(_unknown)) = (cursor.unsigned(), cursor.unsigned()) else {
+                return false;
+            };
+            if known > 0 {
+                let Ok(change) = cursor.signed() else {
+                    return false;
+                };
+                before += change;
+                sum += before;
+            }
+            gathered.values += 1;
+        }
+        sums[app * DIGEST_MEASURES + measure] = sum;
+    }
+    cursor.is_empty()
 }
 
 /// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are
