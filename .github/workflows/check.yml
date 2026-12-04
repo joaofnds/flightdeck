@@ -72,13 +72,15 @@ jobs:
             fi
           done
           [ "$(rustup toolchain list --quiet)" = "$RUSTUP_TOOLCHAIN-aarch64-apple-darwin" ]
-      # Only main saves, so a branch starts from main's build and never evicts it. A failed test
-      # keeps the build, since otherwise a red job makes every later run of it build cold.
+      # Only main saves, so a branch starts from main's build and never evicts it. Only a job that
+      # passed saves, since a failed one may have stopped before its later builds, and the action
+      # never replaces a key it restored whole, so an incomplete cache would rebuild those builds
+      # in every run until the lock file changed. A red job's next run restores the newest cache
+      # by the key's prefix and builds only what changed.
       - &restore-root-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       # Installs only just, at the version and the checksum mise.toml and mise.lock pin, so CI
       # runs the justfile's recipes with the just a contributor runs them with. The other jobs
       # repeat this step through its anchor. The hash of that version's macos-arm64 binary lets
@@ -133,7 +135,6 @@ jobs:
         with:
           shared-key: persistence
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - *install-just
       - run: >-
           just test_packages='--package persistence --lib'
@@ -177,7 +178,6 @@ jobs:
         with:
           workspaces: desktop -> ../target
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-on-failure: true
       - *install-just
       # The bundle a release ships is this job's, so it alone carries the release identity.
       - run: just check-desktop release
