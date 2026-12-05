@@ -1297,10 +1297,9 @@ the dropped starts together and do not show that one causes the other. Before th
 load has one run under the rule, so the comparison rests on it.
 
 A day of heavy builds kept 1.34 GB without the columns, 0.81 GB of it minute files (Where a heavy
-day's bytes go). Each App's seconds would add 0.09 GB to it at the 10% of a minute file they took
-at rest and 0.16 GB at the 20% they added to the generated files, where most Apps change every
-second, about 1.43 to 1.50 GB against the 1.5 GB budget, *estimated*, since no heavy build ran
-with them.
+day's bytes go). Under a quarter hour of clean release builds each App's seconds took 10.2% of a
+minute file, *measured*, which keeps that day under the 1.5 GB budget by about 0.07 GB, *estimated*
+(same section, A quarter hour of heavy builds with each App's seconds).
 
 **An hour.** Under the reader's level rule (docs/recording-format.md, Which level a chart
 reads), an Overview plot of 568 device pixels reads an hour at the second level, so from 60 minute
@@ -1875,6 +1874,39 @@ processes listed were not recorded.
   at this rate writes 1.42 GB. Were every open file written out whole, as the 3,279 KB of the four
   captured minutes suggest, about 0.8 MB a minute more, a day would write 2.6 GB, under the 4 GiB
   budget.
+
+**A quarter hour of heavy builds with each App's seconds.** *Measured* on 2026-12-05: the files
+mode of 8b9a8ef7, optimized with assertions on, recorded `collector --files DIR --seconds 960` from
+16:47:05Z, started once the one- and five-minute load were under 4, while a clean `cargo build
+--release --workspace` of the same commit ran back to back under `nice -n 10`, eight builds of 1:44
+to 1:56 and a ninth stopped with the run (TASK-223's evidence `final-runs/heavy-quarter-hour/`).
+This Mac forked 101,179 times, 105 a second, and the last tick read 609 processes, so this load is
+lighter than the hour above, of an earlier commit. The collector took 1.83% of a core with no
+slipped tick, sealing 1.05 ms of CPU a second, dropped 269 starts and 269 exits from a full event
+list, and peaked at a footprint of 46.6 MB, upper bounds beside the installed app's collector.
+- Minute files: 14 whole minutes of 508 KB on average, 412 to 690 KB, of which each App's seconds
+  took 51.7 KB, 10.2%, and 7.8 to 12.0% of each minute.
+- The hour file of 16Z's 13 minutes, 775 s: 5.93 MB, 27.6 MB scaled to an hour. Rebuilt by the
+  builder from the first or the last one to eleven of those minutes, one minute builds 1.22 MB and
+  each further minute adds 309 to 475 KB as the builds' phases change, 393 KB on average from the
+  second minute to the thirteenth, so straight scaling overstates an hour. That average held for
+  the rest of the hour gives 24.4 MB, *estimated*, above the 21.8 MB of the heavier hour above,
+  which this run does not explain. An hour file holds no column of each App's seconds, which
+  `recording_sizes` confirms on this one.
+- A day at this rate keeps 1,440 minute files, 0.73 GB, and 24 hour files, 0.59 GB, 1.32 GB, the
+  hour files *estimated*. The hour above with the columns added keeps 1.41 to 1.43 GB, *estimated*,
+  at their 51.7 KB a minute or their 10.2% of a minute, under the 1.5 GB budget by 0.07 GB. At the
+  12.0% of this run's minute they took most of, it keeps 1.45 GB, and at the 20% they added to the
+  generated files below, where most Apps change every second, 1.50 GB, at the budget. Neither run
+  reached the budget's 1,000 processes, as the hour above says.
+- Writes: the recording process seals each minute itself, and its own count of 8.38 MB is above
+  the 7.74 MB of the minutes it sealed, so the count holds them, inferred from the two figures. At
+  the run's rate it writes 0.75 GB a day, or 0.79 GB counting 1,440 sealed minutes and the rest of
+  its writes at the same rate, and with the builder's 0.59 GB of hour files a day writes 1.34 to
+  1.38 GB. Were every open file also written out whole, at the 550 KB of the one open file the stop
+  left, a day would write about 0.79 GB more, 2.2 GB, under the 4 GiB budget.
+- The stop's pass sealed only the run's last minute and left the minute before it open for the
+  next start's recovery, as Which thread seals in docs/recording-format.md describes.
 
 **Generated files** (`recording_bench generate`, 1,000 processes, each changing value drawn at
 random): a minute file of 318 KB, 658 KB and 1.08 MB at 5, 25 and 60% changing, and a day of

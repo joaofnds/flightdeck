@@ -1145,9 +1145,10 @@ So the 1.5 GB budget holds at rest with about a third to spare, and a day of hea
 it by this estimate. *Measured* on an hour of clean release builds run back to back, 177 forks a
 second (recording-research.md, Where a heavy day's bytes go): minute files of 564 KB on average
 and an hour file of 21.8 MB, a day of 1.34 GB, once each row's absences were stored once and the
-process table and events as changes. Each App's seconds would add 0.09 to 0.16 GB to it, about
-1.43 to 1.50 GB, *estimated* from their share of the files above, since no heavy build ran with
-them. Inside the format, the lever is a
+process table and events as changes. Over a quarter hour of clean release builds of a later
+commit, 105 forks a second, each App's seconds took 10.2% of a 508 KB minute file, *measured*, and
+with them that hour's day keeps about 1.41 to 1.43 GB, *estimated* (recording-research.md, A
+quarter hour of heavy builds with each App's seconds). Inside the format, the lever is a
 longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
 the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
 changes the minute file, so it is the owner's decision if the measurement calls for it.
@@ -1268,9 +1269,9 @@ format's bounds and by every pid, and their reservations alone come to 115.8 MiB
 there is bounded at about 124.5 MiB, and at about 99.6 MiB leaving out the dictionary and the App
 summaries (*computed*, recording-research.md, What the recording process can still touch). The cap
 holds at the loads measured here, rest and 100, 1,000 and 1,744 forks a second and 15 minutes beside
-heavy builds. An hour's end adds no work to the recording process, since the builder process seals
-each minute and builds each hour (The builder process above). A longer run can still peak higher
-than 15 minutes did, without any growth, where it meets a busier second or minute, because each
+heavy builds. An hour's end adds no build to the recording process, since the builder process
+builds each hour (The builder process above). A longer run can still peak higher than 15 minutes
+did, without any growth, where it meets a busier second or minute, because each
 buffer keeps the pages its largest use touched (Pages a spike touched). No whole hour of heavy
 builds ran on 93314941 or later, since it loads this Mac for the hour. The last, on the build of
 12de17d2, which sealed in the recording process, peaked at 77.6 MB (recording-research.md, An hour
@@ -1340,12 +1341,13 @@ control, `collector/src/recording`, until the switch deletes that module.
    above about 1,090 processes under a heavy build. Recommendation: compress from the start, and
    drop it only if an hour of a heavy build at this Mac's process count measures well under the
    budget without it.
-2. **The sealed size under a heavy build.** It comes to about 1.65 GB a day against 1.5, and on
-   generated files of 1,000 processes, 60% of them changing, to 1.81 GB, 1.56 GB of it minute
-   files, whose random values compress worse than real counters, both before each App's seconds,
-   which add an estimated 0.09 to 0.16 GB to a heavy day (Sizes). Recommendation: measure an hour of
-   a heavy build first, and bring the five-minute span to the owner only if that hour is on track
-   past the budget.
+2. **The sealed size under a heavy build.** Computed under Sizes, it comes to about 1.65 GB a day
+   against 1.5, and generated files of 1,000 processes, 60% of them changing, to 1.81 GB, 1.56 GB
+   of it minute files, whose random values compress worse than real counters. *Measured* on an
+   hour of heavy builds, a day keeps 1.34 GB before each App's seconds, and about 1.41 to 1.43 GB
+   with them, *estimated* from the 10.2% of a minute they took under a quarter hour of heavy builds
+   (Sizes). Neither heavy run reached 1,000 processes. Recommendation: leave the five-minute span
+   unbuilt, and bring it to the owner only if a heavy day measures past the budget.
 3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
    new open file what the run no longer names, within a 16 MiB arena.
 4. **Cold reads.** Not settled. On generated files, under Reading costs, with reads at the level
