@@ -1242,10 +1242,11 @@ A seal on the build of ab4a99e1 took longer than on the build before (33ea0b17),
 1,000 processes, a quarter changing, five pairs of ten-minute seals took 57 to 58 ms against 48 to
 49 ms, 8 to 10 ms more. At 2,000 processes all changing, six pairs of five-minute seals took 20 to
 31 ms more in five pairs, 166 to 171 ms against 140 to 150 ms, and 53 ms more in the sixth, 195 ms
-against 142 ms. A seal runs on one thread, so its wall time bounds its CPU time: at one seal a
-minute, at most about 0.17 ms of CPU a second more at 1,000 processes and 0.5 ms at 2,000, 0.9 ms
-in the slow pair. The seal stages the sums in its 4 MiB value staging, not in memory of their own,
-and pays with passes of the open file (docs/recording-format.md, What a seal costs).
+against 142 ms. A seal runs on one thread, so its wall time bounds its CPU time, but a difference of
+wall times does not bound the difference of CPU times. At one seal a minute the added wall time
+comes to about 0.17 ms a second at 1,000 processes and 0.5 ms at 2,000, 0.9 ms in the slow pair. The
+seal stages the sums in its 4 MiB value staging, not in memory of their own, and pays with passes of
+the open file (docs/recording-format.md, What a seal costs).
 
 On files the collector wrote, by `collector --files DIR --seconds 420` on the build of 1f5ef510,
 optimized with assertions on, beside the installed app's collector and other work (ab4a99e1
@@ -1263,36 +1264,37 @@ as well.
 
 *Measured* against the build before, on 2026-12-05: `collector --files DIR --seconds 130` on the
 builds of 33ea0b17 and 22878202, optimized with assertions on, alternated run by run, each run
-started at a one- and five-minute load under 4 and beside the installed app's collector. At rest,
-three runs a build, each started at second 5 of a minute, so that each sealed three minute files
-of 55, 60 and 15 seconds, counted in each run (TASK-223's evidence
-`final-runs/app-seconds-ab-rest-aligned/`). With one `forkrate` process forking 1,000 times a
-second, two runs a build, each started between seconds 9 and 30 of a minute, so that by the seal
-loop each sealed all its seconds (`final-runs/app-seconds-ab/`). By the collector's own report:
+started at a one- and five-minute load under 4 and beside the installed app's collector, so the
+figures are upper bounds. At rest, three runs a build, each collector started at second 5 of a
+minute, so that each sealed three minute files of 55, 60 and 15 seconds, counted in each run
+(TASK-223's evidence `final-runs/app-seconds-ab-rest-aligned/`). With one `forkrate` process
+forking 1,000 times a second, two runs a build, each collector started between seconds 11 and 32
+of a minute, so that by the seal loop each sealed all its seconds (`final-runs/app-seconds-ab/`).
+Under the benchmark rule, which takes a run only while its one- and five-minute load stays under
+4, the table leaves out three runs before the columns in which other work raised the load: at
+rest the first (one-minute 6.13, five-minute 4.28) and the second (one-minute 4.31 as it ended),
+and at 1,000 forks a second the second (one-minute 4.24). They read 0.86, 0.87 and 1.96 ms of
+sealing. By the collector's own report:
 
 | Load | Sealing before, ms of CPU a second | Sealing with each App's seconds | Share of a core before | Share with | Peak footprint before | Peak footprint with |
 |---|---|---|---|---|---|---|
-| At rest | 0.86, 0.87, 0.92 | 1.30, 1.04, 1.24 | 1.88%, 2.03%, 2.52% | 2.21%, 1.68%, 2.42% | 28.3, 28.8, 34.0 MB | 43.7, 29.0, 27.9 MB |
-| 1,000 forks a second | 2.02, 1.96 | 2.40, 2.39 | 3.94%, 3.92% | 3.89%, 3.94% | 41.8, 40.6 MB | 41.8, 41.3 MB |
+| At rest | 0.92 | 1.30, 1.04, 1.24 | 2.52% | 2.21%, 1.68%, 2.42% | 34.0 MB | 43.7, 29.0, 27.9 MB |
+| 1,000 forks a second | 2.02 | 2.40, 2.39 | 3.94% | 3.89%, 3.94% | 41.8 MB | 41.8, 41.3 MB |
 
-Sealing each App's seconds took the collector about 0.3 ms of CPU a second more at rest, 1.19
-against 0.88 on average, 0.12 apart in the closest runs and 0.44 in the farthest, and about 0.4 ms
-more at 1,000 forks a second, 0.37 to 0.44. Both are above the 0.17 ms `recording_bench seal`
-bounds at 1,000 generated processes, although the collector read about 610 processes at rest, and
-within the 0.5 to 0.9 ms it bounds at 2,000. No run sealed once a minute: each sealed three times
-in 130 s, two of them short, and how much of a seal's cost is the same however many seconds it
-seals, which a seal a minute would spread wider, was not measured. The collector's whole share
-stayed under 5% of a core with either build, and at rest the two builds' shares overlap. At 1,000
-forks a second the peak footprints of the two builds were within 1.2 MB of each other. At rest five
-runs peaked at 27.9 to 34.0 MB, and the sixth at 43.7 MB, the one run in which other work forked
-14,165 times in 130 s and the collector dropped 3,130 starts from a full event list; the 420 s run
-above, at 43.8 MB, dropped 1,988. Two runs show the footprint and the dropped starts together and
-do not show that one causes the other.
-
-Other work raised the load during two of these runs after they started, and both are kept: the
-one-minute load to 6.13 and the five-minute to 4.28 in the first run at rest before the columns,
-and the one-minute load to 4.24 in the second run at 1,000 forks a second before them. Each figure
-is from two or three runs, so a range is the spread of two or three values.
+Sealing each App's seconds took the collector about 0.3 ms of CPU a second more at rest, 0.12 to
+0.38 against the one run before, the most beside the run in which other work forked 14,165 times,
+and about 0.4 ms more at 1,000 forks a second, 0.37 and 0.38. That is more than the 0.17 ms of
+added wall time `recording_bench seal` gave at 1,000 generated processes and 223 Apps, and less
+than the 0.5 to 0.9 ms at 2,000; the collector's Apps were not counted. No run sealed once a
+minute: each sealed three times in 130 s, two of them short, and how much of a seal's cost is the
+same however many seconds it seals, which a seal a minute would spread wider, was not measured.
+The collector's share of a core stayed under 5% with either build. At 1,000 forks a second the
+peak footprints of the two builds were within 0.5 MB of each other. At rest three runs peaked at
+27.9 to 34.0 MB, as did the two left out at 28.3 and 28.8 MB, and the fourth at 43.7 MB, the one
+run in which other work forked 14,165 times in 130 s and the collector dropped 3,130 starts from a
+full event list; the 420 s run above, at 43.8 MB, dropped 1,988. Two runs show the footprint and
+the dropped starts together and do not show that one causes the other. Before the columns each
+load has one run under the rule, so the comparison rests on it.
 
 A day of heavy builds kept 1.34 GB without the columns, 0.81 GB of it minute files (Where a heavy
 day's bytes go). Each App's seconds would add 0.09 GB to it at the 10% of a minute file they took
@@ -1314,7 +1316,8 @@ build's `recording_bench generate` wrote with 1,000 processes, 223 Apps, a quart
 `/usr/sbin/purge` run as root before every read and each read through `F_NOCACHE` (`--cold
 yes`), 20 runs each, the one- and five-minute load under 4 at each start (1.5 to 2.2 one-minute,
 3.91 to 3.95 five-minute, 5.53 to 5.57 fifteen-minute) and the installed app's collector running
-(TASK-223's evidence `final-runs/windows/app-seconds-hour-purge/`):
+(TASK-223's evidence `final-runs/windows/app-seconds-hour-purge/`), so the figures are upper
+bounds:
 
 | An hour at the second level, cold | Threads | p50 | p95 | Max |
 |---|---|---|---|---|
@@ -1323,12 +1326,14 @@ yes`), 20 runs each, the one- and five-minute load under 4 at each start (1.5 to
 | Ending now | 8 | 17.6 ms | 22.8 ms | 22.9 ms |
 | Ending 14 days back | 8 | 18.1 ms | 18.9 ms | 19.6 ms |
 
-On one thread the hour misses the 100 ms target, and on eight it meets it with room, as open
-question 4 in docs/recording-format.md recommends several threads. Two trial reads of each case,
-before the runs above, through `F_NOCACHE` without `purge` and with no wait for a calm load, took
-245 and 283 ms on one thread and 16.5 and 21.4 ms on eight for the hour ending now; the one-minute
-load was 7.8 when the last case began, and no load was recorded at the first. How load moves these
-reads was not measured further.
+On one thread the hour's p95 passes the 100 ms target beside the installed app's collector, with
+its p50 just under it, and whether it passes on a quiet Mac was not measured; on eight threads it
+meets the target with room, as open question 4 in docs/recording-format.md recommends several
+threads. Two trial reads of each case, before the runs above, through `F_NOCACHE` without `purge`
+and with no wait for a calm load, took 245 and 283 ms on one thread and 16.5 and 21.4 ms on eight
+for the hour ending now, and 181 and 184 ms and 14.5 and 15.7 ms for the hour ending 14 days back;
+the one-minute load was 7.8 when the last case began, and the other cases' loads were recorded but
+not kept. How load moves these reads was not measured further.
 
 ### The recording process's footprint
 
