@@ -437,8 +437,8 @@ fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
 #[test]
 fn an_app_s_summary_adds_the_runs_that_split_its_ten_seconds() {
     // Goal: an App's ten-second summary covers every run that read the span: its sum, which
-    // gives its mean, adds both runs' seconds, and its highest names the run and second that
-    // read it (AC #2).
+    // gives its mean over the span's seconds, adds both runs' seconds, and its highest names
+    // the run and second that read it (AC #2).
     // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one with
     // tool 0 spiking at 4:45, and read tool 0's summary of the span.
     let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
@@ -450,7 +450,9 @@ fn an_app_s_summary_adds_the_runs_that_split_its_ten_seconds() {
 
     let summary = owners[app_row(&mut hour, &bytes, b"tool-00000")][SPLIT_SPAN].unwrap();
     let high = summary.high.unwrap();
+    let totals = hour.header.totals(Period::Hour, Level::TenSeconds)[SPLIT_SPAN];
     assert_eq!(summary.sum, (4 + 51 + 4) * 1_000_000);
+    assert_eq!(totals.seconds, 10);
     assert_eq!(high.reading.value, 51 * 1_000_000);
     assert_eq!(
         high.name,
