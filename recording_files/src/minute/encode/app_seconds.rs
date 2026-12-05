@@ -44,8 +44,7 @@ pub(super) struct AppSecondsStaging<'pass, Rows: MinuteRows> {
 impl<Rows: MinuteRows> AppSecondsStaging<'_, Rows> {
     /// The units from `first` a pass stages: every unit left, after what the plan holds, where
     /// they fit there, and otherwise as many as fit the whole staging, which the plan then
-    /// gives up. A pass that holds the rest of `first`'s measure ends at a measure's end, so
-    /// the column of each measure it holds is written from this one pass.
+    /// gives up.
     fn fitting(&self, first: usize) -> ReadingsStaged {
         let units = SECOND_MEASURES.len().strict_mul(self.apps);
         let unit_values = SECOND_VALUES.strict_mul(self.seconds);
@@ -56,21 +55,13 @@ impl<Rows: MinuteRows> AppSecondsStaging<'_, Rows> {
         } else {
             0
         };
-        let mut staged = ReadingsStaged::fitting(StagingRoom {
+        ReadingsStaged::fitting(StagingRoom {
             first,
             readings: units,
             rows: unit_values,
             at,
             room: STAGED_VALUES_MAX.strict_sub(at),
-        });
-        let measure_end = first
-            .strict_div(self.apps)
-            .strict_add(1)
-            .strict_mul(self.apps);
-        if staged.end >= measure_end {
-            staged.end = staged.end.strict_sub(staged.end.strict_rem(self.apps));
-        }
-        staged
+        })
     }
 
     /// Stages the units from `first` that fit, by a pass of the minute's rows.
