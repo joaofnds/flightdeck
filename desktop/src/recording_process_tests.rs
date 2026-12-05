@@ -49,6 +49,32 @@ fn three_quick_exits_on_a_held_recording_stop_it_with_the_lock_s_reason() {
 }
 
 #[test]
+fn three_quick_exits_on_a_refused_directory_stop_it_with_the_refusal() {
+    // Goal: a recording directory the process refuses stops the recording after three tries,
+    // with the reason the recording process wrote, and a retry.
+    // Method: make the recording a directory other users may open, and tick a session on it.
+    let scratch = Scratch::new("refused");
+    std::fs::DirBuilder::new()
+        .mode(0o755)
+        .create(scratch.path.join("recording"))
+        .unwrap();
+    let mut session = RecordingProcess::new(scratch.configuration());
+
+    let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
+        matches!(status, Some((_, true)))
+    });
+
+    assert!(stopped, "{:?}", session.status());
+    assert_eq!(
+        session.status(),
+        Some((
+            "Recording stopped: the data directory is refused".to_owned(),
+            true
+        ))
+    );
+}
+
+#[test]
 fn a_retry_once_the_lock_is_free_starts_the_recording_again() {
     // Goal: the user's retry starts a stopped recording once its cause is gone.
     // Method: stop a session by holding its recording's lock, let go of the lock, and retry.
@@ -582,5 +608,28 @@ mod full_disk {
         assert!(paused, "{:?}", session.status());
         assert!(resumed, "{:?}", session.status());
         session.quit().unwrap();
+    }
+
+    #[test]
+    fn three_quick_exits_on_a_full_disk_stop_it_with_the_disk_s_reason() {
+        // Goal: a recording the process cannot make for want of space stops after three tries,
+        // with the reason the recording process wrote, and a retry.
+        // Method: fill a small disk image, and tick a session on a new recording there.
+        let disk = Disk::attached("start", 2).unwrap();
+        fill(&disk.mount().join("filler")).unwrap();
+        let mut session = RecordingProcess::new(Configuration {
+            binary: collector_built(),
+            recording: disk.mount().join("recording"),
+        });
+
+        let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
+            matches!(status, Some((_, true)))
+        });
+
+        assert!(stopped, "{:?}", session.status());
+        assert_eq!(
+            session.status(),
+            Some(("Recording stopped: the disk is full".to_owned(), true))
+        );
     }
 }
