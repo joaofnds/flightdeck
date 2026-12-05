@@ -318,10 +318,12 @@ columns one page reads next to each other, so a reader merges them into one read
 - **Each App's seconds**, one column for each App measure an Overview chart draws, CPU time,
   resident memory, disk bytes and energy: for each App in the App table's order, a bitmap of the
   file's seconds it had a member in, as two varints, low bits first, then for each of those
-  seconds its known members, its members whose reading the minute did not keep or whose App takes
-  none of their changes, and, where any member is known, the sum of the known members' values as
-  its change from the App's sum at its last such second. A second's sum of a counter measure is
-  the members' changes in that second, as the ten-second summaries add them.
+  seconds its known members, its unknown members, and, where any member is known, the sum of the
+  known members' values as its change from the App's sum at its last such second. A member is
+  unknown where one of the measure's readings is absent from its row, and, under a counter
+  measure, where its App takes none of its changes, as across an exec; a gauge's level stays
+  known there. A second's sum of a counter measure is the members' changes in that second, as
+  the ten-second summaries add them.
 - The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
   of the minute read, holding every instance of it, since a page draws a reading's instances
   together, such as every CPU, and one column for each App measure and each process group
@@ -343,9 +345,10 @@ needs, checked against their CRC32C before they are decompressed. A chart of an 
 sixteen minutes reads, from each minute file, the App table, then the seconds and that measure's
 column of each App's seconds, which lie together.
 
-**Readers group processes into Apps.** The file stores each App's seconds only for the measures an
-Overview chart draws. One function in the format's crate groups a minute's process columns, for
-the seal's summaries and each App's seconds and for every reader, so the knowledge lives once.
+**Apps are grouped in one place.** The file stores each App's seconds only for the measures an
+Overview chart draws, so a chart of another measure's seconds groups the minute's process rows as
+it reads them. One function in the format's crate groups a minute's process columns, for the
+seal's summaries and each App's seconds and for every reader, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
@@ -755,6 +758,10 @@ It checks, before any value is used:
   readings, each reading's absences against its values, the same for coalitions, each event's
   second index against the second count and never going back, and every per-second column's
   count against the second count;
+- each App's seconds against the file: one App's segment for each App of the App table and the
+  column consumed exactly, each set bit of a bitmap under the second count, each second's members
+  at least one and at most 28,384, a second's process bound, and each sum within the minute's sum
+  bound;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
@@ -863,7 +870,8 @@ type.
 
 Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
 that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
-holds, 131,072, stages four readings a pass, so its eighteen readings take five passes.
+holds, 131,072, stages four readings a pass, so its eighteen readings take five passes, and
+each App's seconds at least one more.
 
 **What a seal costs**, *estimated* on 2026-12-03 before it was measured. Decoding takes about 3 ms
 for each megabyte of uncompressed seconds a pass.
@@ -883,10 +891,15 @@ for each megabyte of uncompressed seconds a pass.
   runs a load: 0.64 and 0.96 ms at rest, 1.14 and 2.23 at 1,000 forks a second and 3.01 and 3.11
   at 1,744 (*measured* on 2026-12-04, recording-research.md, On the build that ships).
 - Each App's seconds add 8 to 10 ms to a seal of 1,000 processes, a quarter changing, 48 to 49 ms
-  before and 57 to 58 after, and 25 to 30 ms to one of 2,000 all changing, about 0.5 ms of CPU a
-  second at the most (*measured* on 2026-12-05 with `recording_bench seal`, recording-research.md,
-  A chart's 15-minute and 1-hour windows). A minute of more than about 1,090 Apps takes the seal
-  another pass of the open file for each staging's worth of their seconds, which is not measured.
+  before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all changing in five of six pairs,
+  53 ms in the sixth, by the wall time `recording_bench seal` times, which bounds the CPU of a seal
+  on one thread: at one seal a minute, at most about 0.17 and 0.5 ms of CPU a second (*measured*
+  on 2026-12-05, recording-research.md, A chart's 15-minute and 1-hour windows). At 1,000
+  processes and 223 Apps their seconds, about 107,000 values, do not fit the 44,000 the first
+  staging pass leaves beside its 480,000 of readings, so by the code they take the whole staging
+  in a pass of their own and the readings it held take one more, and those costs include both.
+  Each staging pass holds about 1,090 Apps' seconds of a minute of 60 seconds, half that at 120,
+  and more Apps take a pass for each further staging's worth, which is not measured.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1104,6 +1117,11 @@ about 4.5 KB.
 | Hour files | 0.14 GB | 0.14 GB | 0.14 GB |
 | Total | 1.06 GB | 1.65 GB | 3.40 GB |
 
+The table predates each App's seconds in the minute files. *Measured* on minute files the
+collector wrote beside other work, they take about 10% of a minute file, 73 MB a day, and on
+generated files of 1,000 processes, a quarter changing, 133 KB a minute, 0.19 GB a day
+(recording-research.md, A chart's 15-minute and 1-hour windows).
+
 *Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
 measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings
 and frames for every App and process group, and its day file, with its hour and ten-minute levels,
@@ -1118,7 +1136,9 @@ So the 1.5 GB budget holds at rest with about a third to spare, and a day of hea
 it by this estimate. *Measured* on an hour of clean release builds run back to back, 177 forks a
 second (recording-research.md, Where a heavy day's bytes go): minute files of 564 KB on average
 and an hour file of 21.8 MB, a day of 1.34 GB, once each row's absences were stored once and the
-process table and events as changes. Inside the format, the lever is a
+process table and events as changes. Each App's seconds would add 0.09 to 0.16 GB to it, about
+1.43 to 1.50 GB, *estimated* from their share of the files above, since no heavy build ran with
+them. Inside the format, the lever is a
 longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
 the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
 changes the minute file, so it is the owner's decision if the measurement calls for it.
@@ -1313,7 +1333,8 @@ control, `collector/src/recording`, until the switch deletes that module.
    budget without it.
 2. **The sealed size under a heavy build.** It comes to about 1.65 GB a day against 1.5, and on
    generated files of 1,000 processes, 60% of them changing, to 1.81 GB, 1.56 GB of it minute
-   files, whose random values compress worse than real counters. Recommendation: measure an hour of
+   files, whose random values compress worse than real counters, both before each App's seconds,
+   which add an estimated 0.09 to 0.16 GB to a heavy day (Sizes). Recommendation: measure an hour of
    a heavy build first, and bring the five-minute span to the owner only if that hour is on track
    past the budget.
 3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
@@ -1330,11 +1351,12 @@ control, `collector/src/recording`, until the switch deletes that module.
    reader takes a range's files on several threads, confirmed with `purge` before each read, and on
    a recording the collector wrote.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
-   under the four measures the Overview draws (The minute file). A chart's newest sixteen minutes
-   read them in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against
-   917 ms decoding every process row. On a recording the collector wrote at rest they take about
-   10% of a minute file, 71 MB a day, and a seal of 1,000 processes takes 8 to 10 ms more
-   (recording-research.md, A chart's 15-minute and 1-hour windows). An hour ending now adds that
-   read to the ten-second one for 101.4 ms at p95, past the 100 ms target, as an upper bound taken
-   beside a collector recording. Recommendation: measure one read of an hour as the chart draws
-   it, which opens each minute file once, before changing anything.
+   under the four measures the Overview draws (The minute file). A window of 15 minutes reads
+   them in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms
+   decoding every process row. On a recording the collector wrote they take about 10% of a minute
+   file, 73 MB a day, and a seal of 1,000 processes takes 8 to 10 ms more (recording-research.md,
+   A chart's 15-minute and 1-hour windows). An hour at the second level, which a plot of 568
+   device pixels reads, took 96.9 ms at p95 on one thread through `F_NOCACHE` and 15.3 ms on
+   eight, so on one thread with the cache emptied it likely passes the 100 ms target,
+   *estimated*. That read is open question 4's, whose recommendation of several threads covers
+   it.
