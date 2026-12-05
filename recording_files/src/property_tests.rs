@@ -1075,6 +1075,68 @@ fn the_name_parser_survives_any_names() {
 }
 
 #[test]
+fn the_temporary_name_parser_survives_any_names() {
+    // Goal: a name in `open/`, however a hand or a damaged disk made it, is a seal's or a
+    // build's temporary or is left alone, never a panic.
+    // Method: parse names built from a temporary name's pieces and multibyte ones, and valid
+    // temporary names with one character changed, from a fixed seed.
+    const PIECES: [&str; 14] = [
+        ".",
+        "1",
+        "0",
+        "-",
+        "Z-",
+        ".minute",
+        ".hour",
+        ".day",
+        ".tmp",
+        "2026-12-01",
+        "é",
+        "ab",
+        "∂",
+        "-5",
+    ];
+    use crate::names::{day_of_date, minute_temp_name, period_temp_name};
+    use crate::period::{Period, PeriodName};
+    let mut random = Random(0x7E3B);
+    let day = day_of_date("2026-12-01").unwrap();
+    let valid = [
+        minute_temp_name(day * 1_440 + 604, [0xAB; 16], 1, 5),
+        period_temp_name(
+            Period::Hour,
+            PeriodName {
+                start: day * 24 + 13,
+                stamp: 5,
+            },
+        ),
+        period_temp_name(
+            Period::Day,
+            PeriodName {
+                start: day,
+                stamp: 5,
+            },
+        ),
+    ];
+
+    for case in 0..CASES * 10 {
+        let built: String = (0..random.below(16))
+            .map(|_| PIECES[random.below(PIECES.len())])
+            .collect();
+        survives(case, built.as_bytes(), |_| {
+            let _parsed: Result<_, _> = crate::names::temporary_parse(&built);
+        });
+        let file = valid[random.below(valid.len())].as_str();
+        let mut changed: Vec<char> = file.chars().collect();
+        let place = random.below(changed.len());
+        changed[place] = PIECES[random.below(PIECES.len())].chars().next().unwrap();
+        let changed: String = changed.into_iter().collect();
+        survives(case, changed.as_bytes(), |_| {
+            let _parsed: Result<_, _> = crate::names::temporary_parse(&changed);
+        });
+    }
+}
+
+#[test]
 fn the_facts_decoder_survives_any_bytes() {
     // Goal: a header's machine facts, however damaged, decode to facts within their bounds or
     // are refused, never a panic.
