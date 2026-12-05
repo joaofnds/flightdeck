@@ -1203,40 +1203,54 @@ it. `recording_bench read --range quarter-hour|hour [--ago-days 14]` reads the m
 window ending now or 14 days back, on files `generate` wrote of 1,000 processes, 223 Apps and a
 quarter of processes changing each second. Each run below ran on one thread, with
 `/usr/sbin/purge` run as root before every read and a one- and five-minute load under 4 at each
-start, on 2026-12-05 (TASK-223's evidence `final-runs/windows/purge/`):
+start, on 2026-12-05. The reads of each App's seconds and of the ten-second summaries ran on the
+build of 1f5ef510 beside the installed app's collector and a test build's collector recording at
+rest, so they are upper bounds (TASK-223's evidence `final-runs/windows/app-seconds-purge/`); the
+read of every process row ran earlier the same day on minute files without each App's seconds,
+whose rows are the same (`final-runs/windows/purge/`):
 
 | Window, cold | Read | p50 | p95 | Max |
 |---|---|---|---|---|
 | 15 minutes, 14 days back | every process row | 783.4 ms | 916.6 ms | 916.6 ms |
-| 15 minutes, now | per-second App summary | 24.5 ms | 27.0 ms | 37.3 ms |
-| 15 minutes, 14 days back | per-second App summary | 19.0 ms | 22.4 ms | 22.6 ms |
-| An hour, now | ten-second summaries | 44.1 ms | 47.3 ms | 48.0 ms |
-| An hour, 14 days back | ten-second summaries | 38.6 ms | 40.5 ms | 43.3 ms |
+| 15 minutes, now | each App's seconds | 33.1 ms | 44.2 ms | 44.6 ms |
+| 15 minutes, 14 days back | each App's seconds | 26.2 ms | 32.2 ms | 35.1 ms |
+| An hour, now | ten-second summaries | 47.1 ms | 57.2 ms | 57.8 ms |
+| An hour, 14 days back | ten-second summaries | 40.8 ms | 42.7 ms | 43.2 ms |
 
-**Every process row.** A chart that draws each second needs each App's sum in each second, and a
-minute file keeps no such sum, so the reader decodes every process row: 15 minute files of 7.8 MB
+**Every process row.** A chart that draws each second needs each App's sum in each second. Without
+the columns of each App's seconds the reader decodes every process row: 15 minute files of 7.8 MB
 in 11,850 reads. Eight threads took it to 71.5 ms at p95 through `F_NOCACHE`, which is not
 measured with the cache emptied.
 
-**A per-second App summary.** `recording_bench digest` writes beside each minute file, as a
-prototype, what a seal could write once: for each of the Overview's four measures, one zstd frame
-of each App's seconds, its known and unknown member counts and its sum's change from its second
-before, summed with `member_add` as the ten-second summaries are. A read takes the minute file's
-header, App table and the Overview's whole-Mac columns, and the prototype whole, 3.5 MB in 45
-reads for 15 minutes. Its Apps' sums equal the sums of the rows to the unit on all four measures.
-A file beside the minute file costs one more open a minute than a column inside it would, so these
-times bound that layout from above.
+**Each App's seconds.** The seal writes, for each of the Overview's four measures, a column of each
+App's seconds, its known and unknown members and its known sum's change from its last such
+second, summed with `member_add` as the ten-second summaries are (docs/recording-format.md, The
+minute file). A read takes the minute file's header, App table, seconds, those four columns and
+the Overview's whole-Mac columns in one load, 3.5 MB in 30 reads for 15 minutes 14 days back. Its
+Apps' sums equal the sums of the rows to the unit on all four measures, read both ways from the
+same files.
 
-**What it costs to keep.** 131 KB a minute stored, 264 KB before compression, beside a minute file
-of 658 KB: 189 MB a day, and to build it 0.7 ms of summing and 1.1 ms of encoding a minute. Every
-generated App changes every second, with random values, so a Mac at rest, with most of its Apps
-idle, would store less. That is not measured, and on the generator's figure a day of heavy builds,
-1.34 GB, would pass the 1.5 GB budget.
+**What it costs to keep.** On generated files, where every App changes every second with random
+values, a minute file took 791 KB against 659 KB without the columns, 133 KB more, and a day 1.38
+GB against 1.19 GB. A seal of 1,000 processes, a quarter changing, took 57 to 63 ms against 50 to
+53 ms on the build before (33ea0b17), three runs of ten minutes each, alternated, and one of 2,000
+processes all changing 166 to 167 ms against 140 to 142 ms, two runs of five minutes, about 0.4 ms
+of CPU a second more at the most. The seal stages the sums in its 4 MiB value staging and adds
+passes of the open file, not memory. On files the collector wrote, the files mode of 1f5ef510,
+optimized with assertions on, `collector --files DIR --seconds 420` at rest with the one-minute load
+at 4 to 7, beside the installed app's collector: six whole minute files of 477 KB on average, 414
+to 562 KB, of which each App's seconds took 49 KB on average, 42 to 57 KB, about 10%, so 71 MB a
+day. The run's peak footprint was 43.8 MB. A day of heavy builds kept 1.34 GB without the columns
+(Where a heavy day's bytes go); at the same 10% of its minute files, 0.08 GB more, about 1.42 GB,
+under the 1.5 GB budget, *estimated*, since no heavy build ran.
 
 **An hour.** A chart draws its newest sixteen minutes a second apart and older readings ten seconds
-apart (the glossary's Point), so an hour reads 16 minutes of per-second summaries and 44 of
-ten-second summaries. The two reads above add to under 75 ms at p95, an upper bound, since
-together they open the window's minute files once and not twice.
+apart (the glossary's Point), so an hour reads 16 minutes of each App's seconds and 44 of
+ten-second summaries. The two reads above add to 101.4 ms at p95 for an hour ending now, past the
+100 ms target, and 74.9 ms for one 14 days back. Each sum is an upper bound, since together the
+reads open the window's minute files once and not twice, and these ran beside a collector
+recording, where the same hour's ten-second read took 47.3 ms at p95 in the run before. One read
+of an hour as the chart draws it is not measured.
 
 ### The recording process's footprint
 
