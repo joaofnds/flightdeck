@@ -1360,7 +1360,6 @@ control, `collector/src/recording`, until the switch deletes that module.
    decoding every process row. On a recording the collector wrote they take about 10% of a minute
    file, 73 MB a day, and a seal of 1,000 processes takes 8 to 10 ms more (recording-research.md,
    A chart's 15-minute and 1-hour windows). An hour at the second level, which a plot of 568
-   device pixels reads, took 96.9 ms at p95 on one thread through `F_NOCACHE` and 15.3 ms on
-   eight, so on one thread with the cache emptied it likely passes the 100 ms target,
-   *estimated*. That read is open question 4's, whose recommendation of several threads covers
-   it.
+   device pixels reads, with `purge` before each read took 108.8 ms at p95 on one thread ending
+   now and 102.4 ms ending 14 days back, past the 100 ms target, and 22.8 and 18.9 ms on eight
+   threads. That read is open question 4's, whose recommendation of several threads covers it.

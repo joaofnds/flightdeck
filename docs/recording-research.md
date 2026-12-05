@@ -1272,10 +1272,24 @@ table above. *Measured* on the
 build of ab4a99e1 with `recording_bench read --range hour --app-seconds yes`, through `F_NOCACHE`
 and without `purge`, 20 runs each, the one-minute load under 3 (TASK-223's evidence
 `final-runs/windows/app-seconds-hour-nocache/`): an hour ending now took 61 files in 182 reads of
-14.5 MB, 96.9 ms at p95 and 104.3 ms at most on one thread, and 15.3 ms at p95 on eight. The same
-runs read 15 minutes in 31.2 ms at p95 on one thread, where `purge` gave 44.2 ms, so an hour on one
-thread with the cache emptied likely passes 100 ms, *estimated*. On eight threads it stays far
-under it, which is open question 4's recommendation in docs/recording-format.md.
+14.5 MB, 96.9 ms at p95 and 104.3 ms at most on one thread, and 15.3 ms at p95 on eight.
+
+*Measured* again on the build of 22878202, on a recording `generate` wrote of 15 days, with
+`/usr/sbin/purge` run as root before every read, 20 runs each, the one- and five-minute load under
+4 at each start (1.5 to 2.2 one-minute) and the installed app's collector running (TASK-223's
+evidence `final-runs/windows/app-seconds-hour-purge/`):
+
+| An hour at the second level, cold | Threads | p50 | p95 | Max |
+|---|---|---|---|---|
+| Ending now | 1 | 99.5 ms | 108.8 ms | 114.2 ms |
+| Ending 14 days back | 1 | 99.3 ms | 102.4 ms | 110.5 ms |
+| Ending now | 8 | 17.6 ms | 22.8 ms | 22.9 ms |
+| Ending 14 days back | 8 | 18.1 ms | 18.9 ms | 19.6 ms |
+
+On one thread the hour misses the 100 ms target, and on eight it meets it with room, which is open
+question 4's recommendation in docs/recording-format.md. Two trial reads of the hour ending now,
+before the runs above, without `purge` and at a one-minute load of 7.8, took 245 and 283 ms on one
+thread and 16.5 and 21.4 ms on eight; how load moves these reads was not measured further.
 
 ### The recording process's footprint
 
