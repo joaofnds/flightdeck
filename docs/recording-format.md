@@ -1371,6 +1371,12 @@ control, `collector/src/recording`, until the switch deletes that module.
    reads, with `purge` before each read took 108.8 ms at p95 on one thread ending now and 102.4 ms
    ending 14 days back, past the 100 ms target beside the installed app's collector and not measured
    on a quiet Mac, and 22.8 and 18.9 ms on eight threads (*measured* on 2026-12-05 on the build of
-   22878202, on a recording `recording_bench` generated). That read is open question 4's, and it
-   stays open with it: no reads were made on a recording the collector wrote, and what a cold read
-   on eight threads costs the collector beside it is not measured.
+   22878202, on a recording `recording_bench` generated). An hour read each second on eight threads
+   beside the collector, through `F_NOCACHE` from the disk, raised the collector's share of a core
+   by 0.07 points on average over three runs a side, between -0.21 and +0.35 points at 95%, with its
+   sealing 0.12 ms higher in one run at a raised load; with `purge` before each run its share was
+   lower with the reads, while other work forked less and the load was lower beside them, so that
+   set bounds nothing (*measured* on 2026-12-05 on the build of 133d163a beside the installed app's
+   collector, recording-research.md, A chart's 15-minute and 1-hour windows). How long a seal waits
+   on the disk behind the reads was not measured. The hour's read is open question 4's, and it stays
+   open with it: no reads were made on a recording the collector wrote.

@@ -1335,6 +1335,76 @@ for the hour ending now, and 181 and 184 ms and 14.5 and 15.7 ms for the hour en
 the one-minute load was 7.8 when the last case began, and the other cases' loads were recorded but
 not kept. How load moves these reads was not measured further.
 
+**The collector beside the reads.** *Measured* on 2026-12-05 on the build of 133d163a, optimized
+with assertions on: `collector --files DIR --seconds 130`, each run started at second 5 of a minute
+and at a one- and five-minute load under 4, beside the installed app's collector, so each figure is
+an upper bound (TASK-223's evidence `final-runs/reads-beside-collector/`). The reader ran
+`recording_bench read --range hour --app-seconds yes --threads 8 --cold yes` once a second,
+alternating the hour ending now, 14.5 MB, and the hour ending 14 days back, 14.1 MB, on a recording
+of 15 days that the same build's `generate` wrote with 1,000 processes. Only the hour was read
+beside the collector, not the 15 minutes, whose 3.5 MB it exceeds. The reads went to the disk:
+`generate` writes through `F_NOCACHE`, the reader reads through it, and after the runs four such
+reads back to back each raised the internal disk's count of bytes read (`ioreg -c
+IOBlockStorageDriver`, "Bytes (Read)") by 16.1 or 14.7 MB (`disk-probe.txt`). Each read started
+three processes (`date`, `recording_bench` and `sleep`), which the collector recorded as it does any
+other; a reader in the app would start none. A run of 130 s builds no hour file, so the builder
+process did not run. "Sealing" and "Appending" below are CPU time on the collector's threads; how
+long a seal waited on the disk behind the reads, its `F_FULLFSYNC` included, was not measured.
+
+Three runs had no reader and two had one, alternated, 126 reads a run. A third run with the reader
+is left out under the benchmark rule, since other work forked 66,075 times in it and raised the
+one-minute load to 15.3; it peaked at 54.0 MB, under the 64 MiB cap, and dropped no starts. One run
+on its own eleven minutes after it ended replaced it, at a five-minute load of 3.18 to 3.78 against
+at most 1.53 in the other runs. By the collector's own report:
+
+| Reader | Forks the collector saw | Share of a core | Sealing, ms of CPU a second | Appending | Power | Peak footprint |
+|---|---|---|---|---|---|---|
+| None | 695, 6,155, 2,528 | 2.17%, 2.35%, 2.43% | 1.14, 1.18, 1.17 | 0.62, 0.66, 0.61 | 16.7, 19.2, 18.6 mW | 28.1, 33.8, 29.4 MB |
+| An hour a second, eight threads, the replacement last | 727, 4,828, 8,059 | 2.31%, 2.51%, 2.34% | 1.10, 1.17, 1.30 | 0.61, 0.62, 0.53 | 17.1, 19.1, 26.0 mW | 28.0, 32.5, 33.1 MB |
+
+The collector's share of a core averaged 0.07 points more with the reader, and by Welch's t on three
+runs a side the difference lies between -0.21 and +0.35 points at 95%, so the runs cannot rule out a
+cost of up to about a seventh of the collector's share. Its appending was no higher, and its
+footprint no higher than the highest run without it, though the replacement run's 33.1 MB is above
+two of them. Its sealing was no higher in two runs and 0.12 ms higher in the replacement run, which
+also drew the most power, 26.0 mW against at most 19.2 mW, and was preempted most, 18,357
+involuntary context switches against 4,111 to 9,700 without the reader; that run had both the reader
+and the raised load beside it, so it does not tell which raised them. The first run of each, at a
+one-minute load under 1.5, differ by 0.14 points, 2.17% against 2.31%, while about 380 of the second
+run's 727 forks were the reader's own. No tick slipped in any run, and ticks started 3.1 to 5.6 ms
+late on average with the reader against 5.1 to 6.0 ms without. The reads beside the collector took
+22.3 to 22.6 ms at p95, and 73.8 ms at most in the replacement run.
+
+*Measured* again the same day, 15:00 to 15:17, the same way on the same binaries but with
+`/usr/sbin/purge` run as root at second 58 before each run, so that the collector too started from
+an empty cache, with the collector and the reader run as the user, alternated none, reads, reads,
+none, none, reads (`final-runs/reads-beside-collector/cold/`). The purge is before each run, not
+each read, since a purge each second would empty the collector's cache as well. The disk read 2.9 to
+3.2 GB over each run with the reader, which read 1.8 GB, against 2.7 and 1.5 GB without it, the Mac
+refilling its cache after the purge. The third run without the reader is left out under the
+benchmark rule, its one-minute load having reached 4.03; it took 2.05% of a core and peaked at 43.3
+MB while other work forked 15,102 times and it dropped 2,654 starts. By the collector's own report,
+with 125, 125 and 124 reads in the runs with the reader:
+
+| Reader, purge before each run | Forks the collector saw | Share of a core | Sealing, ms of CPU a second | Appending | Power | Peak footprint |
+|---|---|---|---|---|---|---|
+| None | 9,682, 10,660 | 2.41%, 2.47% | 1.37, 1.24 | 0.62, 0.66 | 23.1, 20.9 mW | 36.9, 36.6 MB |
+| An hour a second, eight threads | 3,319, 3,029, 8,442 | 1.99%, 2.03%, 2.31% | 1.03, 1.11, 1.39 | 0.49, 0.56, 0.63 | 26.5, 20.2, 20.4 mW | 28.6, 28.6, 38.8 MB |
+
+With the reader, the collector's share of a core was lower in each run than in either run without
+it, its appending lower in two runs and 0.01 ms above in the third, its sealing within 0.02 ms of
+the higher run without it, its footprint at most 1.9 MB above, and its power 3.4 mW above in one
+run. Both confounders run the same way as the result: other work forked a quarter to a third as
+often in two runs with the reader, net of the reader's own processes, and the one-minute load peaked
+at 1.40 to 2.15 with the reader against 2.28 and 3.18 without it. So this set shows no cost of the
+reads to the collector and bounds none. No tick slipped, and ticks started 3.2 to 5.6 ms late on
+average with the reader against 3.4 and 5.4 ms without. The reads took 20.0 to 20.3 ms at p95 and
+23.2 ms at most.
+
+Neither set measured the collector's missed processes against the reads, since the reader's own
+short-lived processes are the kind a collector misses. Both read a generated recording, not the one
+the collector was writing.
+
 ### The recording process's footprint
 
 *Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `/usr/bin/time -l`, whose peak memory
