@@ -6,10 +6,13 @@ continues across collector restarts.
 **Retention period**: how long the recording keeps each reading, which the user sets in
 minutes, hours or days. A reading older than the retention period is deleted.
 
+**Range**: the stretch of the recording the charts show, from its oldest second to its newest,
+which the user picks from the range choices or by dragging over a chart.
+
 **Hold**: the user's pause on one second of the recording, made by picking a second or a range
 on a chart, by picking a line's highest reading in its Data table or by pausing, so that every
 page shows that second's readings rather than the live Mac's until the user lets go. The charts
-keep the window they showed when the hold began, and the recording goes on collecting. The held
+keep the range they showed when the hold began, and the recording goes on collecting. The held
 second is the second a hold names.
 
 **Tick**: one scheduled collection of the Mac's readings. A missed tick has no readings.
