@@ -28,6 +28,10 @@ pub const SPANS: usize = 6;
 /// The App measures a minute file also keeps each second of, those the Overview draws an App's
 /// newest sixteen minutes of: CPU, resident memory, disk and power, as indexes into `MEASURES`.
 pub const SECOND_MEASURES: [usize; 4] = [0, 1, 2, 3];
+/// The 64-bit words of the bitmap of a file's seconds that each App's seconds start with, each a
+/// varint, the low bits first.
+pub(crate) const SECONDS_BITMAP_WORDS: usize = 2;
+const _: () = assert!(crate::bounds::SECONDS_MAX <= SECONDS_BITMAP_WORDS * 64);
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The ids of a file's columns. The top byte is the column's group and the rest its place in

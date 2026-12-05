@@ -8,7 +8,7 @@
 //! adds nothing.
 use std::ops::Range;
 
-use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
+use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals, ids};
 use crate::apps::KeyKind;
 use crate::bounds::{
     COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
@@ -448,10 +448,13 @@ fn app_seconds_decode(
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
     for app in 0..apps {
-        let present = [cursor.unsigned()?, cursor.unsigned()?];
-        read = read.strict_add(2);
+        let mut present = [0_u64; SECONDS_BITMAP_WORDS];
+        for word in &mut present {
+            *word = cursor.unsigned()?;
+        }
+        read = read.strict_add(SECONDS_BITMAP_WORDS);
         let mut before = 0_i64;
-        for second in 0..128 {
+        for second in 0..SECONDS_BITMAP_WORDS * 64 {
             if present[second / 64] & (1 << (second % 64)) == 0 {
                 continue;
             }

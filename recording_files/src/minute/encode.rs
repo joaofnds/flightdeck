@@ -36,7 +36,7 @@ use crate::summary::{
     SERIES_SUMMARY_VALUES_MAX, SeriesSummary, app_summary_encode, series_summary_encode,
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
-use app_seconds::{AppSecondsStaged, AppSecondsStaging, app_seconds_segments};
+use app_seconds::{AppSecondsStaging, app_seconds_segments};
 
 mod app_seconds;
 
@@ -631,19 +631,11 @@ enum StagePass {
     Again,
 }
 
-/// What the staging holds of the process and coalition readings and of the Apps' seconds.
+/// What the staging holds of the process and coalition readings.
 #[derive(Clone, Copy, Default)]
 struct Plan {
     processes: ReadingsStaged,
     coalitions: ReadingsStaged,
-    app_seconds: AppSecondsStaged,
-}
-
-impl Plan {
-    /// Where the staged readings end in the staging.
-    fn end_at(self) -> usize {
-        self.processes.end_at().max(self.coalitions.end_at())
-    }
 }
 
 /// A staging pass's visitor: the App summaries of columns `apps` of the App column list, the
@@ -837,7 +829,6 @@ impl MinuteEncoder {
         let plan = Plan {
             processes,
             coalitions,
-            app_seconds: AppSecondsStaged::default(),
         };
         self.process_present.clear();
         self.process_present.resize(process_rows, 0);
@@ -1048,7 +1039,9 @@ impl MinuteEncoder {
         let mut staging = AppSecondsStaging {
             rows,
             plan,
+            staged: ReadingsStaged::default(),
             values: &mut self.values,
+            processes: &self.processes,
             process_app: &self.grouping.process_app,
             apps,
             seconds: tables.ticks.len(),
@@ -1308,6 +1301,11 @@ impl RowKind {
 }
 
 impl Plan {
+    /// Where the staged readings end in the staging.
+    fn end_at(self) -> usize {
+        self.processes.end_at().max(self.coalitions.end_at())
+    }
+
     fn of(self, kind: RowKind) -> ReadingsStaged {
         match kind {
             RowKind::Process => self.processes,

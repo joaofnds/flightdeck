@@ -507,16 +507,40 @@ fn minute_readers(bytes: &[u8]) {
         }
     }
     for measure in SECOND_MEASURES {
-        let each = |app: usize, _second: usize, _one: crate::summary::AppSecond| {
-            assert!(app < apps);
-        };
-        // A refused column is an outcome the property allows, and a panic is not.
-        if let Ok(read) = minute.app_seconds_each(bytes, measure, apps, each) {
-            assert_eq!(
-                read,
-                ids.contains(&crate::minute::ids::app_seconds(measure))
-            );
+        app_seconds_valid(&mut minute, bytes, (measure, apps), &ids);
+    }
+}
+
+/// Reads the column of the Apps' seconds under measure `measure` of a minute file of `apps`
+/// Apps whose columns are `ids`, and checks each second it hands back against what a seal writes.
+/// A refused column is an outcome the property allows, and a panic is not, but a refused column
+/// hands back no second.
+fn app_seconds_valid(
+    minute: &mut MinuteFile,
+    bytes: &[u8],
+    (measure, apps): (usize, usize),
+    ids: &[u64],
+) {
+    let seconds = minute.header().seconds;
+    let mut handed = 0_usize;
+    let each = |app: usize, second: usize, one: crate::summary::AppSecond| {
+        let members = u64::from(one.known) + u64::from(one.unknown);
+        assert!(app < apps);
+        assert!(second < seconds);
+        assert!(members >= 1);
+        assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
+        assert!(one.known_sum.unsigned_abs() <= crate::bounds::MINUTE_SUM_MAX);
+        if one.known == 0 {
+            assert_eq!(one.known_sum, 0);
         }
+        handed += 1;
+    };
+    match minute.app_seconds_each(bytes, measure, apps, each) {
+        Ok(read) => assert_eq!(
+            read,
+            ids.contains(&crate::minute::ids::app_seconds(measure))
+        ),
+        Err(_) => assert_eq!(handed, 0),
     }
 }
 

@@ -262,6 +262,8 @@ reads_back_cases! {
         open_minute(60, 2_000);
     a_sealed_minute_of_more_coalitions_than_processes_reads_back_as_its_open_file_held_it:
         open_minute_of_coalitions(60, 400, 700);
+    a_sealed_minute_whose_apps_seconds_take_several_passes_reads_back_as_its_open_file_held_it:
+        open_minute_of_many_apps();
 }
 
 #[test]
@@ -388,6 +390,46 @@ fn an_app_s_second_sums_its_known_members_and_counts_withheld_ones_as_unknown() 
 }
 
 #[test]
+fn an_app_s_second_sums_each_of_its_members() {
+    // Goal: an App of several processes, such as Brave with its helpers, draws one line of
+    // their sum, and a member's withheld change leaves the others' sum, partial.
+    // Method: seal a minute of twelve processes, the last two Brave's, the last with its CPU
+    // withheld at second 20, and read Brave's CPU seconds 19 and 20.
+    let open = open_minute_with(60, 12, |offset, second| {
+        if offset == 20 {
+            second.processes[11]
+                .usage
+                .withhold(USER_NS, Absence::Refused);
+        }
+    });
+    let bytes = sealed(&open);
+
+    let seconds = app_seconds_of(&bytes, b"/Applications/Brave Browser.app", 0).unwrap();
+
+    assert_eq!(
+        seconds[19..21],
+        [
+            (
+                19,
+                AppSecond {
+                    known_sum: 19 * (11 + 12) * 1_000_000,
+                    known: 2,
+                    unknown: 0,
+                }
+            ),
+            (
+                20,
+                AppSecond {
+                    known_sum: 20 * 11 * 1_000_000,
+                    known: 1,
+                    unknown: 1,
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
 fn an_app_without_a_member_in_a_second_has_no_value_there() {
     // Goal: a chart breaks an App's line at a second the App had no process in, rather than
     // draw a zero there.
@@ -439,21 +481,63 @@ fn the_apps_seconds_lie_right_after_the_seconds() {
     }
 }
 
-#[test]
-fn apps_whose_seconds_take_several_passes_read_back_each_sum() {
-    // Goal: a minute whose Apps' seconds do not fit the seal's staging in one pass, which only
-    // a minute of over a thousand Apps reaches, still keeps every App's every second.
-    // Method: seal 120 seconds, two ticks in each wall second, of 1,000 processes, each its own
-    // App, 120,000 rows against the 131,072 a minute holds, so 4,000 Apps' measures of 240
-    // staged values against the staging's 524,288, and read every App's resident memory back
-    // against each process's own.
-    let open = open_minute_programs(120, 1_000, app_programs, |offset, second| {
+/// A minute whose Apps' seconds take the seal several passes: 120 seconds, two ticks in each
+/// wall second, of 1,000 processes, each its own App, 120,000 rows against the 131,072 a minute
+/// holds, so 4,000 Apps' measures of 240 staged values against the staging's 524,288.
+fn open_minute_of_many_apps() -> DecodedFile {
+    open_minute_programs(120, 1_000, app_programs, |offset, second| {
         second.tick.wall_ns = MINUTE_NS + offset / 2 * 1_000_000_000 + offset % 2 * 500_000_000;
         for (entry, process) in (0_u32..).zip(second.processes.iter_mut()) {
             process.program = entry;
         }
+    })
+}
+
+#[test]
+fn a_seal_of_an_app_second_summing_past_what_a_minute_holds_fails() {
+    // Goal: a minute file holds no App second past its sum bound (bounds.rs, `MINUTE_SUM_MAX`),
+    // even where the second's ten-second span sums within it, which only an open file a hand or
+    // a fault made holds.
+    // Method: give tool-0 a resident memory past the bound at second 1 and its negation at
+    // second 2, so span 0 sums within the bound, and seal the minute.
+    let past = i64::try_from(crate::bounds::MINUTE_SUM_MAX + 1).unwrap();
+    let open = open_minute_with(4, 3, |offset, second| {
+        let resident = match offset {
+            1 => past,
+            2 => -past,
+            _ => return,
+        };
+        let mut values = [0; PROCESS_READINGS];
+        values[RESIDENT_BYTES] = resident;
+        second.processes[0].usage = Usage::read(values);
     });
-    let bytes = sealed(&open);
+    let mut bytes = vec![0_u8; 64 << 20];
+
+    let sealed = MinuteEncoder::new().encode(&open, 9, &mut bytes);
+
+    assert!(sealed.is_err());
+}
+
+#[test]
+fn each_column_of_the_apps_seconds_keeps_the_measure_it_was_sealed_under() {
+    // Goal: a column id names its measure by its place in `MEASURES`, so files already sealed
+    // keep their meaning only while the Overview's four measures keep their places.
+    // Method: name the measure of each place `SECOND_MEASURES` lists.
+    let names = SECOND_MEASURES.map(|measure| crate::summary::MEASURES[measure].name);
+
+    assert_eq!(
+        names,
+        ["cpu_ns", "resident_bytes", "disk_bytes", "energy_nj"]
+    );
+}
+
+#[test]
+fn apps_whose_seconds_take_several_passes_read_back_each_sum() {
+    // Goal: a minute whose Apps' seconds do not fit the seal's staging in one pass, which only
+    // a minute of over a thousand Apps reaches, still keeps every App's every second.
+    // Method: seal the minute of `open_minute_of_many_apps` and read every App's resident memory
+    // back against each process's own.
+    let bytes = sealed(&open_minute_of_many_apps());
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
     let apps = minute.apps(bytes.as_slice()).unwrap();
     let process_of =
@@ -507,6 +591,7 @@ allocates_nothing_cases! {
     a_seal_of_a_thousand_processes_allocates_nothing: open_minute(60, 1_000);
     a_seal_of_more_coalitions_than_processes_allocates_nothing:
         open_minute_of_coalitions(60, 400, 700);
+    a_seal_whose_apps_seconds_take_several_passes_allocates_nothing: open_minute_of_many_apps();
 }
 
 #[test]
@@ -753,15 +838,22 @@ fn with_process_absences(
     edit: impl FnOnce(&mut Vec<u64>),
     count: impl FnOnce(u32) -> u32,
 ) -> Vec<u8> {
-    use super::ids;
+    let valid = sealed(&open_minute_withholding());
+    with_column_values(&valid, super::ids::PROCESS_ABSENCES, edit, count)
+}
+
+/// The minute file `valid` with its column of id `id`, read as unsigned varints, changed by
+/// `edit`, and its count of values set by `count` from the count after `edit`.
+fn with_column_values(
+    valid: &[u8],
+    id: u64,
+    edit: impl FnOnce(&mut Vec<u64>),
+    count: impl FnOnce(u32) -> u32,
+) -> Vec<u8> {
     use crate::test_files::{columns_of, columns_written};
     use crate::varint::{Cursor, Writer};
-    let valid = sealed(&open_minute_withholding());
-    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
-    let column = columns
-        .iter_mut()
-        .find(|column| column.id == ids::PROCESS_ABSENCES)
-        .unwrap();
+    let (mut columns, fields) = columns_of(valid, super::MINUTE_MAGIC);
+    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
     let mut cursor = Cursor::new(&column.bytes);
     let mut values = Vec::new();
     while !cursor.is_empty() {
@@ -832,6 +924,152 @@ refused_absences_cases! {
     refuses_absences_holding_a_value_past_the_last_row: |values| values.push(0), |count| count;
     refuses_absences_whose_count_names_a_value_more_than_they_hold: |_| {}, |count| count + 1;
     refuses_absences_whose_count_names_a_value_fewer_than_they_hold: |_| {}, |count| count - 1;
+}
+
+/// `open_minute(4, 3)` sealed, with its column of the Apps' resident memory seconds changed by
+/// `edit` and its count of values set by `count`. Each App has one member, known in each of the
+/// four seconds, so each App's values are its bitmap's two words, then a known count of 1, an
+/// unknown count of 0 and the change of its sum, a second at a time, and tool-0, the first App,
+/// starts at 1 MiB.
+fn with_app_seconds(edit: impl FnOnce(&mut Vec<u64>), count: impl FnOnce(u32) -> u32) -> Vec<u8> {
+    use crate::varint::zigzag;
+    let valid = sealed(&open_minute(4, 3));
+    with_column_values(
+        &valid,
+        super::ids::app_seconds(1),
+        |values| {
+            assert_eq!(values[..5], [0b1111, 0, 1, 0, zigzag(1 << 20)]);
+            assert_eq!(values.len(), 3 * (2 + 4 * 3));
+            edit(values);
+        },
+        count,
+    )
+}
+
+/// What `app_seconds_each` hands back from the resident memory column of a minute file: each
+/// App second it handed `each`, as its App, its second and its sum, and its result.
+#[derive(Debug, PartialEq)]
+struct AppSecondsRead {
+    seconds: Vec<(usize, usize, AppSecond)>,
+    held: Result<bool, ()>,
+}
+
+/// The `AppSecondsRead` of the minute file `bytes`.
+fn app_seconds_read(bytes: &[u8]) -> AppSecondsRead {
+    let mut minute = MinuteFile::read(bytes).unwrap();
+    let apps = minute.apps(bytes).unwrap().len();
+    let mut seconds = Vec::new();
+    let held = minute.app_seconds_each(bytes, 1, apps, |app, second, sum| {
+        seconds.push((app, second, sum));
+    });
+    AppSecondsRead {
+        seconds,
+        held: held.map_err(|_| ()),
+    }
+}
+
+#[test]
+fn an_apps_seconds_column_rewritten_unchanged_reads_as_sealed() {
+    // Goal: the damage cases below fail on their damage alone, since rewriting the column as it
+    // was keeps every App's seconds.
+    // Method: rewrite the resident memory column of the Apps' seconds unchanged and compare
+    // what it reads with the sealed minute's.
+    let bytes = with_app_seconds(|_| {}, |count| count);
+
+    let read = app_seconds_read(&bytes);
+
+    assert_eq!(read, app_seconds_read(&sealed(&open_minute(4, 3))));
+    assert_eq!(read.seconds.len(), 3 * 4);
+}
+
+/// A test for each damage to the column of `with_app_seconds`: the edit to its values and the
+/// change to the count of values its entry gives.
+macro_rules! refused_app_seconds_cases {
+    ($($name:ident: $edit:expr, $count:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the reader refuses an App seconds column so damaged, before it hands a
+            // page any second of it, so a chart never draws a reading the seal did not write.
+            // Method: rewrite the column with the damage, CRCs made to match, and read it.
+            let bytes = with_app_seconds($edit, $count);
+
+            let read = app_seconds_read(&bytes);
+
+            assert_eq!(read.held, Err(()));
+            assert_eq!(read.seconds, []);
+        }
+    )*};
+}
+
+refused_app_seconds_cases! {
+    refuses_app_seconds_naming_a_second_past_the_files:
+        |values| {
+            values[0] = 0b1_1111;
+            values.splice(2 + 4 * 3..2 + 4 * 3, [1, 0, crate::varint::zigzag(1)]);
+        },
+        |count| count;
+    refuses_an_app_second_of_no_members:
+        |values| {
+            values[2] = 0;
+            values.remove(4);
+        },
+        |count| count;
+    refuses_an_app_second_of_more_members_than_a_second_holds:
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap(),
+        |count| count;
+    refuses_an_app_second_summing_past_what_a_minute_holds:
+        |values| {
+            let past = i64::try_from(crate::bounds::MINUTE_SUM_MAX + 1).unwrap();
+            values[4] = crate::varint::zigzag(past);
+        },
+        |count| count;
+    refuses_app_seconds_holding_a_value_past_the_last_app: |values| values.push(0), |count| count;
+    refuses_app_seconds_whose_count_names_a_value_more_than_they_hold:
+        |_| {},
+        |count| count + 1;
+    refuses_app_seconds_whose_count_names_a_value_fewer_than_they_hold:
+        |_| {},
+        |count| count - 1;
+}
+
+/// A test for each App seconds column at a bound a second may reach: the edit to the column of
+/// `with_app_seconds` and tool-0's first second it then reads.
+macro_rules! app_seconds_at_a_bound_cases {
+    ($($name:ident: $edit:expr, $first:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the reader's bounds refuse only past what a seal writes, so a busy second
+            // still reads.
+            // Method: rewrite the column with tool-0's first second at the bound and read it.
+            let bytes = with_app_seconds($edit, |count| count);
+
+            let read = app_seconds_read(&bytes);
+
+            assert_eq!(read.held, Ok(true));
+            assert_eq!(read.seconds[0], (0, 0, $first));
+        }
+    )*};
+}
+
+app_seconds_at_a_bound_cases! {
+    reads_an_app_second_of_as_many_members_as_a_second_holds:
+        |values| values[3] = u64::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+        AppSecond {
+            known_sum: 1 << 20,
+            known: 1,
+            unknown: u32::try_from(crate::bounds::SECOND_PROCESSES_MAX - 1).unwrap(),
+        };
+    reads_an_app_second_summing_what_a_minute_holds:
+        |values| {
+            let most = i64::try_from(crate::bounds::MINUTE_SUM_MAX).unwrap();
+            values[4] = crate::varint::zigzag(most);
+            values[7] = crate::varint::zigzag(-most);
+        },
+        AppSecond {
+            known_sum: i64::try_from(crate::bounds::MINUTE_SUM_MAX).unwrap(),
+            known: 1,
+            unknown: 0,
+        };
 }
 
 #[test]
@@ -1127,6 +1365,8 @@ changed_between_passes_cases! {
         1;
     a_pass_holding_a_row_where_the_census_found_none_fails:
         open_minute_without_a_row(), open_minute(4, 3), 1;
+    a_pass_of_the_apps_seconds_holding_a_row_where_the_census_found_none_fails:
+        open_minute_without_a_row(), open_minute(4, 3), 2;
     a_pass_holding_a_row_of_a_process_past_the_tables_fails:
         open_minute(4, 3), open_minute_changed(|file| file.process_rows[0].process = 3), 1;
     a_pass_holding_a_row_of_a_coalition_past_the_tables_fails:
