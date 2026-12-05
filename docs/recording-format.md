@@ -898,8 +898,13 @@ for each megabyte of uncompressed seconds a pass.
   processes and 223 Apps their seconds, about 107,000 values, do not fit the 44,000 the first
   staging pass leaves beside its 480,000 of readings, so by the code they take the whole staging
   in a pass of their own and the readings it held take one more, and those costs include both.
-  Each staging pass holds about 1,090 Apps' seconds of a minute of 60 seconds, half that at 120,
-  and more Apps take a pass for each further staging's worth, which is not measured.
+  Each staging pass holds about 1,090 Apps' seconds of a minute of 60 seconds, half that at 120.
+  More Apps take a pass for each staging's worth while one measure of theirs fits a staging, and
+  past that each staging of a measure is taken twice, once to measure its column and once to
+  write it: a minute of 120 seconds took 2 passes for its Apps' seconds at 1,000 Apps, 4 at 2,000
+  and 16 at 3,000 (*counted* on 2026-12-05 on 91c67a48 as calls of `AppSecondsStaging::stage`,
+  on minutes of 1,000 processes a tick, each process an App, whose processes changed partway),
+  at a cost not measured.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
