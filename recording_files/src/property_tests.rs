@@ -14,7 +14,7 @@ use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
-use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
+use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile, SECOND_MEASURES};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
@@ -504,6 +504,18 @@ fn minute_readers(bytes: &[u8]) {
             if let Ok(summaries) = minute.app_summaries(bytes, (measure, by_group), owners) {
                 assert_eq!(summaries.len(), owners);
             }
+        }
+    }
+    for measure in SECOND_MEASURES {
+        let each = |app: usize, _second: usize, _one: crate::summary::AppSecond| {
+            assert!(app < apps);
+        };
+        // A refused column is an outcome the property allows, and a panic is not.
+        if let Ok(read) = minute.app_seconds_each(bytes, measure, apps, each) {
+            assert_eq!(
+                read,
+                ids.contains(&crate::minute::ids::app_seconds(measure))
+            );
         }
     }
 }

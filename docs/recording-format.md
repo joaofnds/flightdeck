@@ -315,17 +315,24 @@ columns one page reads next to each other, so a reader merges them into one read
 - The events, each its second's index, its number and its process's table index as their change
   from the event before it, then its kind, its coalition and how it was noticed, so the events of
   a burst of forks, numbered one after another, take a few small values each.
+- **Each App's seconds**, one column for each App measure an Overview chart draws, CPU time,
+  resident memory, disk bytes and energy: for each App in the App table's order, a bitmap of the
+  file's seconds it had a member in, as two varints, low bits first, then for each of those
+  seconds its known members, its members whose reading the minute did not keep or whose App takes
+  none of their changes, and, where any member is known, the sum of the known members' values as
+  its change from the App's sum at its last such second. A second's sum of a counter measure is
+  the members' changes in that second, as the ten-second summaries add them.
 - The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
   of the minute read, holding every instance of it, since a page draws a reading's instances
   together, such as every CPU, and one column for each App measure and each process group
   measure. A reader takes a reading with no column as one the minute never read, not as damage.
 
 **Column order.** The App and process group tables come first, then every App measure's
-summaries, then every process group measure's, then the whole-Mac summaries, and only then the seconds, the identity
-tables, the whole-Mac readings, the per-process and per-coalition columns and the events. A page of
-an hour or more reads each minute file of the current hour for its tables and summaries, which then
-lie right after the header, in its first read or one more, and never reads past them into the
-seconds it does not draw.
+summaries, then every process group measure's, then the whole-Mac summaries, and only then the
+seconds, each App's seconds, the identity tables, the whole-Mac readings, the per-process and
+per-coalition columns and the events. A page of an hour or more reads each minute file of the
+current hour for its tables and summaries, which then lie right after the header, in its first read
+or one more, and never reads past them into the seconds it does not draw.
 
 *Computed* on this Mac's 18 CPUs and 42 interfaces: about 550 whole-Mac columns, about 60 process,
 coalition, event and identity columns, and about 270 summary columns, a directory of about 28 KB.
@@ -333,12 +340,12 @@ coalition, event and identity columns, and about 270 summary columns, a director
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
 needs, checked against their CRC32C before they are decompressed. A chart of an App over its newest
-sixteen minutes reads, from each minute file, the program and process tables, the presence column
-and the one reading's columns, and sums each second by App.
+sixteen minutes reads, from each minute file, the App table, then the seconds and that measure's
+column of each App's seconds, which lie together.
 
-**Readers group processes into Apps.** The file stores no per-second App totals. One function in
-the format's crate groups a minute's process columns, for the seal's summaries and for every
-reader, so the knowledge lives once.
+**Readers group processes into Apps.** The file stores each App's seconds only for the measures an
+Overview chart draws. One function in the format's crate groups a minute's process columns, for
+the seal's summaries and each App's seconds and for every reader, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
@@ -843,7 +850,9 @@ at most 131,072 rows of each kind.
    owners, every whole-Mac value, at most 491,520, and as many process and then coalition readings
    as fit 524,288 values, 4 MiB, with each row's presence, absences and attribution;
 3. further staging passes gather the summary columns and readings that did not fit, each as its
-   columns are written;
+   columns are written, and each App's seconds, two values a second of each App and measure, in
+   the room the staged readings leave where they all fit there and otherwise in the whole 4 MiB,
+   which a pass then stages again for the readings;
 4. a last pass writes the events as it reads them.
 
 Every pass reads again the bytes the read of the tables found whole, and must hand out the

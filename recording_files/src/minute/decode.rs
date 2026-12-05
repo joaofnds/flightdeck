@@ -11,14 +11,16 @@ use std::ops::Range;
 use super::{MINUTE_MAGIC, SPANS, SpanTotals, ids};
 use crate::apps::KeyKind;
 use crate::bounds::{
-    COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX, SECONDS_MAX,
+    COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
+    SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
+use crate::convert::u64_from_usize;
 use crate::machine::{instances_max, machine_reading};
 use crate::read_at::ReadAt;
 use crate::summary::{
-    AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
+    AppSecond, AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
     series_summary_decode,
 };
 use crate::varint::Cursor;
@@ -254,6 +256,29 @@ impl MinuteFile {
         owners_decode(bytes, &entry, read, &mut each).map_err(ReadError::from)
     }
 
+    /// Hands `each` each second of each of the file's `apps` Apps in which the App had a member,
+    /// under measure `measure`, one of `SECOND_MEASURES`, with the second's index in the file's
+    /// seconds, once the whole column has passed its checks. Returns whether the file holds the
+    /// column: a file sealed before the seal wrote it holds none, which reads as a gap
+    /// (docs/recording-format.md, Versions).
+    pub fn app_seconds_each(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        measure: usize,
+        apps: usize,
+        mut each: impl FnMut(usize, usize, AppSecond),
+    ) -> Result<bool, ReadError> {
+        let id = ids::app_seconds(measure);
+        if self.columns.entry(id).is_none() {
+            return Ok(false);
+        }
+        let seconds = self.header.seconds;
+        let (entry, bytes) = self.column(source, id)?;
+        app_seconds_decode(bytes, &entry, (apps, seconds), &mut |_, _, _| {})?;
+        app_seconds_decode(bytes, &entry, (apps, seconds), &mut each)?;
+        Ok(true)
+    }
+
     /// The file's Apps, each its key's kind and bytes, in table order.
     pub fn apps(
         &mut self,
@@ -400,6 +425,65 @@ fn owners_decode(
     }
     if rows.end < owners {
         return Ok(());
+    }
+    if !cursor.is_empty() {
+        return Err(Refusal);
+    }
+    values_counted(read, entry)
+}
+
+/// Decodes a column of `apps` Apps' seconds in a file of `seconds` seconds: for each App, its
+/// bitmap of the seconds it had a member in, as two varints, then for each of those its known
+/// and unknown members and, where any is known, its known sum's change from the last such
+/// second's.
+fn app_seconds_decode(
+    bytes: &[u8],
+    entry: &Entry,
+    (apps, seconds): (usize, usize),
+    each: &mut impl FnMut(usize, usize, AppSecond),
+) -> Result<(), Refusal> {
+    if apps > PROGRAMS_MAX + 1 || seconds > SECONDS_MAX {
+        return Err(Refusal);
+    }
+    let mut cursor = Cursor::new(bytes);
+    let mut read = 0_usize;
+    for app in 0..apps {
+        let present = [cursor.unsigned()?, cursor.unsigned()?];
+        read = read.strict_add(2);
+        let mut before = 0_i64;
+        for second in 0..128 {
+            if present[second / 64] & (1 << (second % 64)) == 0 {
+                continue;
+            }
+            if second >= seconds {
+                return Err(Refusal);
+            }
+            let known = cursor.unsigned_u32()?;
+            let unknown = cursor.unsigned_u32()?;
+            read = read.strict_add(2);
+            let members = u64::from(known).strict_add(u64::from(unknown));
+            if members == 0 || members > u64_from_usize(SECOND_PROCESSES_MAX) {
+                return Err(Refusal);
+            }
+            let mut known_sum = 0_i64;
+            if known > 0 {
+                known_sum = before.checked_add(cursor.signed()?).ok_or(Refusal)?;
+                if known_sum.unsigned_abs() > MINUTE_SUM_MAX {
+                    return Err(Refusal);
+                }
+                before = known_sum;
+                read = read.strict_add(1);
+            }
+            each(
+                app,
+                second,
+                AppSecond {
+                    known_sum,
+                    known,
+                    unknown,
+                },
+            );
+        }
     }
     if !cursor.is_empty() {
         return Err(Refusal);

@@ -8,8 +8,8 @@
 use std::io;
 
 use super::{
-    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS,
-    SpanTotals, ids, member_add, minute_offset,
+    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS,
+    SECOND_MEASURES, SPANS, SpanTotals, ids, member_add, minute_offset,
 };
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
@@ -36,6 +36,9 @@ use crate::summary::{
     SERIES_SUMMARY_VALUES_MAX, SeriesSummary, app_summary_encode, series_summary_encode,
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
+use app_seconds::{AppSecondsStaged, AppSecondsStaging, app_seconds_segments};
+
+mod app_seconds;
 
 /// The values a seal stages in one pass for the process and coalition readings' columns: 4 MiB,
 /// so a minute of the most rows a file holds, 131,072, stages four readings a pass. Each pass
@@ -461,7 +464,8 @@ impl MinuteEncoder {
         self.encode_passes_columns_app_tables(tables, out)?;
         self.encode_passes_columns_app_summaries(tables, rows, out)?;
         self.encode_passes_columns_machine_summaries(tables, out)?;
-        self.encode_passes_columns_seconds_and_tables(tables, out)?;
+        self.encode_passes_columns_seconds(tables, rows, &mut plan, out)?;
+        self.encode_passes_columns_tables(tables, out)?;
         self.encode_passes_columns_machine(tables, out)?;
         self.encode_passes_columns_processes(tables, rows, &mut plan, out)?;
         self.encode_passes_columns_coalitions(tables, rows, &mut plan, out)?;
@@ -627,11 +631,19 @@ enum StagePass {
     Again,
 }
 
-/// What the staging holds of the process and coalition readings.
+/// What the staging holds of the process and coalition readings and of the Apps' seconds.
 #[derive(Clone, Copy, Default)]
 struct Plan {
     processes: ReadingsStaged,
     coalitions: ReadingsStaged,
+    app_seconds: AppSecondsStaged,
+}
+
+impl Plan {
+    /// Where the staged readings end in the staging.
+    fn end_at(self) -> usize {
+        self.processes.end_at().max(self.coalitions.end_at())
+    }
 }
 
 /// A staging pass's visitor: the App summaries of columns `apps` of the App column list, the
@@ -825,6 +837,7 @@ impl MinuteEncoder {
         let plan = Plan {
             processes,
             coalitions,
+            app_seconds: AppSecondsStaged::default(),
         };
         self.process_present.clear();
         self.process_present.resize(process_rows, 0);
@@ -866,7 +879,7 @@ impl MinuteEncoder {
         self.app_spans.resize(staged_owners, AppSpans::default());
         self.app_seconds.clear();
         self.app_seconds.resize(staged_owners, AppSecond::default());
-        let staged_values = plan.processes.end_at().max(plan.coalitions.end_at());
+        let staged_values = plan.end_at();
         if staged_values > 0 {
             // A pass of App summaries alone keeps the readings an earlier pass staged.
             self.values.clear();
@@ -1015,9 +1028,13 @@ impl MinuteEncoder {
         Ok(())
     }
 
-    fn encode_passes_columns_seconds_and_tables(
+    /// The seconds, then a column of each App's seconds under each of `SECOND_MEASURES`, staged
+    /// after what `plan` holds where they fit there.
+    fn encode_passes_columns_seconds(
         &mut self,
         tables: &OpenTables,
+        rows: &mut impl MinuteRows,
+        plan: &mut Plan,
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let writer = &mut self.writer;
@@ -1027,6 +1044,34 @@ impl MinuteEncoder {
             }
             Ok(())
         });
+        let apps = self.grouping.apps.len();
+        let mut staging = AppSecondsStaging {
+            rows,
+            plan,
+            values: &mut self.values,
+            process_app: &self.grouping.process_app,
+            apps,
+            seconds: tables.ticks.len(),
+        };
+        for (place, &measure) in SECOND_MEASURES.iter().enumerate() {
+            let units = place.strict_mul(apps)..place.strict_add(1).strict_mul(apps);
+            column_streamed!(
+                writer,
+                out,
+                ids::app_seconds(measure),
+                FORM_SIGNED,
+                |segments| { app_seconds_segments(&mut staging, units.clone(), segments) }
+            );
+        }
+        Ok(())
+    }
+
+    fn encode_passes_columns_tables(
+        &mut self,
+        tables: &OpenTables,
+        out: &mut impl WriteAt,
+    ) -> io::Result<()> {
+        let writer = &mut self.writer;
         let text = &tables.program_text;
         column_streamed!(writer, out, ids::PROGRAMS, FORM_NAMES, |segments| {
             for program in &tables.programs {
