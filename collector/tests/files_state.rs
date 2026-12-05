@@ -283,7 +283,6 @@ mod tests {
         false
     }
 
-    /// The entries of the directory at `path`.
     /// A collector on `recording` for `seconds` ticks.
     fn timed(recording: &Path, seconds: u64) -> Command {
         let mut command = Command::new(COLLECTOR);

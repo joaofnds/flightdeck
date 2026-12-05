@@ -15,6 +15,7 @@ use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile, SECOND_MEASURES};
+use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
@@ -1077,7 +1078,7 @@ fn the_name_parser_survives_any_names() {
 #[test]
 fn the_temporary_name_parser_survives_any_names() {
     // Goal: a name in `open/`, however a hand or a damaged disk made it, is a seal's or a
-    // build's temporary or is left alone, never a panic.
+    // build's temporary, which it names exactly, or is left alone, never a panic.
     // Method: parse names built from a temporary name's pieces and multibyte ones, and valid
     // temporary names with one character changed, from a fixed seed.
     const PIECES: [&str; 14] = [
@@ -1096,8 +1097,6 @@ fn the_temporary_name_parser_survives_any_names() {
         "∂",
         "-5",
     ];
-    use crate::names::{day_of_date, minute_temp_name, period_temp_name};
-    use crate::period::{Period, PeriodName};
     let mut random = Random(0x7E3B);
     let day = day_of_date("2026-12-01").unwrap();
     let valid = [
@@ -1123,7 +1122,9 @@ fn the_temporary_name_parser_survives_any_names() {
             .map(|_| PIECES[random.below(PIECES.len())])
             .collect();
         survives(case, built.as_bytes(), |_| {
-            let _parsed: Result<_, _> = crate::names::temporary_parse(&built);
+            if let Ok(temporary) = temporary_parse(&built) {
+                assert!(temporary.as_str() == built, "case {case} took {built:?}");
+            }
         });
         let file = valid[random.below(valid.len())].as_str();
         let mut changed: Vec<char> = file.chars().collect();
@@ -1131,7 +1132,12 @@ fn the_temporary_name_parser_survives_any_names() {
         changed[place] = PIECES[random.below(PIECES.len())].chars().next().unwrap();
         let changed: String = changed.into_iter().collect();
         survives(case, changed.as_bytes(), |_| {
-            let _parsed: Result<_, _> = crate::names::temporary_parse(&changed);
+            if let Ok(temporary) = temporary_parse(&changed) {
+                assert!(
+                    temporary.as_str() == changed,
+                    "case {case} took {changed:?}"
+                );
+            }
         });
     }
 }

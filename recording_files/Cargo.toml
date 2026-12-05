@@ -15,7 +15,8 @@ scratch = { path = "../scratch", optional = true }
 # Builds at the format's bounds, which take minutes in a debug build and so run optimized,
 # in CI's capacity job.
 capacity = []
-# The full disk the tests of other crates write to, as the tests here do.
+# The full disk the tests of other crates write to, as the tests here do, and the parts of a
+# recording's minute files their tests of a stop read.
 fixtures = ["dep:scratch"]
 
 [dev-dependencies]

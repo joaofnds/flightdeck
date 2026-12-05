@@ -1,4 +1,4 @@
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -54,10 +54,13 @@ fn three_quick_exits_on_a_refused_directory_stop_it_with_the_refusal() {
     // with the reason the recording process wrote, and a retry.
     // Method: make the recording a directory other users may open, and tick a session on it.
     let scratch = Scratch::new("refused");
+    let recording = scratch.path.join("recording");
     std::fs::DirBuilder::new()
         .mode(0o755)
-        .create(scratch.path.join("recording"))
+        .create(&recording)
         .unwrap();
+    // The umask narrows the mode a directory is made with, so the mode is set after.
+    std::fs::set_permissions(&recording, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut session = RecordingProcess::new(scratch.configuration());
 
     let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
@@ -573,9 +576,9 @@ impl Drop for Scratch {
     }
 }
 
-/// The full disk's test and what it needs. The desktop's tests run twice, the second time with
-/// automation, and this test waits up to a minute for the next wall minute, so it runs in the
-/// first only.
+/// The full disk's tests and what they need. The desktop's tests run twice, the second time with
+/// automation, and the pause test waits up to a minute for the next wall minute, so these tests
+/// run in the first only.
 #[cfg(not(feature = "automation"))]
 mod full_disk {
     use std::time::Duration;
