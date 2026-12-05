@@ -891,22 +891,23 @@ for each megabyte of uncompressed seconds a pass.
   runs a load: 0.64 and 0.96 ms at rest, 1.14 and 2.23 at 1,000 forks a second and 3.01 and 3.11
   at 1,744 (*measured* on 2026-12-04, recording-research.md, On the build that ships).
 - Each App's seconds add 8 to 10 ms to a seal of 1,000 processes, a quarter changing, 48 to 49 ms
-  before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all changing in five of six pairs,
-  53 ms in the sixth, by the wall time `recording_bench seal` times, which bounds the CPU of a seal
-  on one thread of those generated minutes: at one seal a minute, at most about 0.17 and 0.5 ms
-  of CPU a second (*measured* on 2026-12-05, recording-research.md, A chart's 15-minute and
-  1-hour windows). The collector's own seals cost more: alternated against the build before, its
-  sealing took 0.5 to 0.7 ms of CPU a second more at rest and 0.4 ms more with one process
-  forking 1,000 times a second (*measured* on 2026-12-05, the same section). At 1,000
-  processes and 223 Apps their seconds, about 107,000 values, do not fit the 44,000 the first
-  staging pass leaves beside its 480,000 of readings, so by the code they take the whole staging
-  in a pass of their own and the readings it held take one more, and those costs include both.
-  Each staging pass holds about 1,090 Apps' seconds of a minute of 60 seconds, half that at 120.
-  Past that, a column is measured and then written, and each run stages what the staging no
-  longer holds, so the passes grow faster than the Apps: a minute of 120 seconds took 3 passes
-  for its Apps' seconds at 1,000 Apps, 7 at 2,000 and 13 at 3,000 (*counted* on 2026-12-05 on
-  0280a286 as calls of `AppSecondsStaging::stage`, on minutes of 1,000 processes a tick, each
-  process an App, whose processes changed partway), at a cost not measured.
+  before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all changing in five of six pairs, 53
+  ms in the sixth, by the wall time `recording_bench seal` times, which bounds the CPU of a seal on
+  one thread of those generated minutes: at one seal a minute, at most about 0.17 and 0.5 ms of CPU
+  a second, 0.9 ms in the slow pair (*measured* on 2026-12-05, recording-research.md, A chart's
+  15-minute and 1-hour windows). The collector's own seals cost more than the bound at 1,000
+  processes: alternated against the build before, its sealing took about 0.3 ms of CPU a second more
+  at rest, 0.12 to 0.44 by run, and 0.4 ms more with one process forking 1,000 times a second
+  (*measured* on 2026-12-05, the same section). At 1,000 processes and 223 Apps their seconds, about
+  107,000 values, do not fit the 44,000 the first staging pass leaves beside its 480,000 of
+  readings, so by the code they take the whole staging in a pass of their own and the readings it
+  held take one more, and those costs include both. Each staging pass holds about 1,090 Apps'
+  seconds of a minute of 60 seconds, half that at 120. Past that, a column is measured and then
+  written, and each run stages what the staging no longer holds, so the passes grow faster than the
+  Apps: a minute of 120 seconds took 3 passes for its Apps' seconds at 1,000 Apps, 7 at 2,000 and 13
+  at 3,000 (*counted* on 2026-12-05 on 0280a286 as calls of `AppSecondsStaging::stage`, on minutes
+  of 1,000 processes a tick, each process an App, whose processes changed partway), at a cost not
+  measured.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1358,11 +1359,15 @@ control, `collector/src/recording`, until the switch deletes that module.
    reader takes a range's files on several threads, confirmed with `purge` before each read, and on
    a recording the collector wrote.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
-   under the four measures the Overview draws (The minute file). A window of 15 minutes reads
-   them in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms
-   decoding every process row. On a recording the collector wrote they take about 10% of a minute
-   file, 73 MB a day, and a seal of 1,000 processes takes 8 to 10 ms more (recording-research.md,
-   A chart's 15-minute and 1-hour windows). An hour at the second level, which a plot of 568
-   device pixels reads, with `purge` before each read took 108.8 ms at p95 on one thread ending
-   now and 102.4 ms ending 14 days back, past the 100 ms target, and 22.8 and 18.9 ms on eight
-   threads. That read is open question 4's, whose recommendation of several threads covers it.
+   under the four measures the Overview draws (The minute file). A window of 15 minutes reads them
+   in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms decoding
+   every process row. On a recording the collector wrote they take about 10% of a minute file, 73 MB
+   a day, and the collector's sealing takes about 0.3 ms of CPU a second more at rest and 0.4 ms
+   more at 1,000 forks a second, its whole share staying under 5% of a core (*measured* on
+   2026-12-05 against the build before, recording-research.md, A chart's 15-minute and 1-hour
+   windows). An hour at the second level, which a plot of 568 device pixels reads, with `purge`
+   before each read took 108.8 ms at p95 on one thread ending now and 102.4 ms ending 14 days back,
+   past the 100 ms target, and 22.8 and 18.9 ms on eight threads (*measured* on 2026-12-05 on the
+   build of 22878202, on a recording `recording_bench` generated). That read is open question 4's,
+   and it stays open with it: no reads were made on a recording the collector wrote, and what a cold
+   read on eight threads costs the collector beside it is not measured.
