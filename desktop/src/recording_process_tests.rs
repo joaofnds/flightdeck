@@ -33,13 +33,10 @@ fn three_quick_exits_on_a_held_recording_stop_it_with_the_lock_s_reason() {
     let held = scratch.hold();
     let mut session = RecordingProcess::new(scratch.configuration());
 
-    let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
-        matches!(status, Some((_, true)))
-    });
+    let stopped = stopped_status(&mut session);
 
-    assert!(stopped, "{:?}", session.status());
     assert_eq!(
-        session.status(),
+        stopped,
         Some((
             "Recording stopped: another recording process holds the lock".to_owned(),
             true
@@ -63,13 +60,10 @@ fn three_quick_exits_on_a_refused_directory_stop_it_with_the_refusal() {
     std::fs::set_permissions(&recording, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut session = RecordingProcess::new(scratch.configuration());
 
-    let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
-        matches!(status, Some((_, true)))
-    });
+    let stopped = stopped_status(&mut session);
 
-    assert!(stopped, "{:?}", session.status());
     assert_eq!(
-        session.status(),
+        stopped,
         Some((
             "Recording stopped: the data directory is refused".to_owned(),
             true
@@ -468,6 +462,15 @@ fn collector_built() -> PathBuf {
     collector
 }
 
+/// The status of `session` once it offers a retry, ticking it for up to a minute, or the status
+/// it holds when the minute passes.
+fn stopped_status(session: &mut RecordingProcess) -> Option<(String, bool)> {
+    tick_until(session, Duration::from_secs(60), |status| {
+        matches!(status, Some((_, true)))
+    });
+    session.status()
+}
+
 /// Ticks `session` every 50 ms until its status meets `done`, giving whether it did within
 /// `limit`.
 fn tick_until(
@@ -585,7 +588,7 @@ mod full_disk {
 
     use recording_files::full_disk::{Disk, fill};
 
-    use super::{Configuration, RecordingProcess, collector_built, tick_until};
+    use super::{Configuration, RecordingProcess, collector_built, stopped_status, tick_until};
 
     #[test]
     fn a_full_disk_shows_the_recording_paused_until_it_resumes_on_its_own() {
@@ -628,13 +631,10 @@ mod full_disk {
             recording: disk.mount().join("recording"),
         });
 
-        let stopped = tick_until(&mut session, Duration::from_secs(60), |status| {
-            matches!(status, Some((_, true)))
-        });
+        let stopped = stopped_status(&mut session);
 
-        assert!(stopped, "{:?}", session.status());
         assert_eq!(
-            session.status(),
+            stopped,
             Some(("Recording stopped: the disk is full".to_owned(), true))
         );
     }
