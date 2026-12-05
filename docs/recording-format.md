@@ -893,8 +893,11 @@ for each megabyte of uncompressed seconds a pass.
 - Each App's seconds add 8 to 10 ms to a seal of 1,000 processes, a quarter changing, 48 to 49 ms
   before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all changing in five of six pairs,
   53 ms in the sixth, by the wall time `recording_bench seal` times, which bounds the CPU of a seal
-  on one thread: at one seal a minute, at most about 0.17 and 0.5 ms of CPU a second (*measured*
-  on 2026-12-05, recording-research.md, A chart's 15-minute and 1-hour windows). At 1,000
+  on one thread of those generated minutes: at one seal a minute, at most about 0.17 and 0.5 ms
+  of CPU a second (*measured* on 2026-12-05, recording-research.md, A chart's 15-minute and
+  1-hour windows). The collector's own seals cost more: alternated against the build before, its
+  sealing took 0.5 to 0.7 ms of CPU a second more at rest and 0.4 ms more with one process
+  forking 1,000 times a second (*measured* on 2026-12-05, the same section). At 1,000
   processes and 223 Apps their seconds, about 107,000 values, do not fit the 44,000 the first
   staging pass leaves beside its 480,000 of readings, so by the code they take the whole staging
   in a pass of their own and the readings it held take one more, and those costs include both.

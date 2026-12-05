@@ -1259,6 +1259,24 @@ separate the columns' cost. The run's peak footprint was 43.8 MB, against 27.4 a
 those runs; the seal allocates nothing (its tests count the allocator's calls), so the difference
 is the run's, but no run of the build before under the same load compares them.
 
+*Measured* against the build before, on 2026-12-05: `collector --files DIR --seconds 130` on the
+builds of 33ea0b17 and 22878202, optimized with assertions on, alternated run by run, twice at
+rest and twice with one `forkrate` process forking 1,000 times a second, each run started at a
+one- and five-minute load under 4 and beside the installed app's collector (TASK-223's evidence
+`final-runs/app-seconds-ab/`). In ms of CPU a second, by the collector's own report:
+
+| Load | Sealing, before | Sealing, with each App's seconds | Share of a core, before | Share, with | Peak footprint, before | Peak footprint, with |
+|---|---|---|---|---|---|---|
+| At rest | 0.44, 0.37 | 0.93, 1.10 | 1.66%, 1.95% | 1.63%, 2.41% | 27.9, 28.7 MB | 28.4, 28.3 MB |
+| 1,000 forks a second | 2.02, 1.96 | 2.40, 2.39 | 3.94%, 3.92% | 3.89%, 3.94% | 41.8, 40.6 MB | 41.8, 41.3 MB |
+
+Sealing each App's seconds costs the collector 0.4 to 0.7 ms of CPU a second, two to four times
+the bound `recording_bench seal` gave on generated minutes, so that bound holds for its generated
+minutes and not for the collector's. The collector's whole share stays under 5% of a core at
+1,000 forks a second with either build, and the second run at rest with the columns, 2.41%, was
+slower in every source, not in sealing alone. The peak footprint is the same with and without the
+columns at each load, so the 43.8 MB of the 420 s run came from its load, not from the columns.
+
 A day of heavy builds kept 1.34 GB without the columns, 0.81 GB of it minute files (Where a heavy
 day's bytes go). Each App's seconds would add 0.09 GB to it at the 10% of a minute file they took
 at rest and 0.16 GB at the 20% they added to the generated files, where most Apps change every
