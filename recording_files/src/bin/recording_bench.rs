@@ -8,12 +8,12 @@
 //!
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
 //! `recording_bench read --directory PATH --range quarter-hour|hour|day|week|month|year
-//!     [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] [--digest yes|no]`
-//! `recording_bench digest --directory PATH`
+//!     [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N]
+//!     [--app-seconds yes|no]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
-//! `digest` writes beside each minute file a prototype of a per-second App summary, which a read
-//! at the second level takes with `--digest yes` in place of decoding every process row.
+//! A read at the second level takes each App's seconds the seal wrote into each minute file with
+//! `--app-seconds yes`, and otherwise decodes every process row.
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
@@ -31,9 +31,8 @@ use model::programs::Program;
 use recording_files::ReadAt;
 use recording_files::apps::{AppGrouping, KeyKind, slice as apps_slice};
 use recording_files::column::{ColumnFile, open_checked};
-use recording_files::compression::{Compressor, Decompressor};
 use recording_files::level::{Level, level_for};
-use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids, member_add};
+use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{
     DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables, Recovered,
@@ -92,8 +91,9 @@ fn reads_counted() -> [u64; 2] {
 /// The whole-Mac readings the Overview draws: each CPU's ticks, power, GPU energy, memory in
 /// use, each interface's bytes, each disk's bytes.
 const OVERVIEW_READINGS: [u16; 14] = [30, 31, 32, 33, 2, 1, 12, 15, 16, 21, 40, 41, 80, 81];
-/// The App measures the Overview draws: CPU, memory, disk and power.
-const OVERVIEW_MEASURES: [usize; 4] = [0, 1, 2, 3];
+/// The App measures the Overview draws: CPU, memory, disk and power, those a minute file keeps
+/// each App's seconds of.
+const OVERVIEW_MEASURES: [usize; 4] = SECOND_MEASURES;
 /// The Apps each of the Overview's rankings draws (`RANKS_MAX` in the viewer).
 const RANKS_DRAWN: usize = 10;
 /// The Overview plot's width at the app's default window of 1320 by 900 points, 284 points, in
@@ -156,7 +156,7 @@ fn main() -> io::Result<()> {
                 .ok()
                 .filter(|&threads| (1..=THREADS_MAX).contains(&threads))
                 .ok_or_else(usage)?;
-            let digest = match flag("--digest").as_deref() {
+            let app_seconds = match flag("--app-seconds").as_deref() {
                 None | Some("no") => false,
                 Some("yes") => true,
                 Some(_) => return Err(usage()),
@@ -168,11 +168,10 @@ fn main() -> io::Result<()> {
                     runs: number("--runs", 20)?,
                     cold,
                     threads,
-                    digest,
+                    app_seconds,
                 },
             )
         }
-        "digest" => digest(&directory),
         "seal" => seal(
             &directory,
             number("--processes", 1_000)?,
@@ -196,7 +195,7 @@ const FLAGS: [&str; 12] = [
     "--cold",
     "--pixels",
     "--threads",
-    "--digest",
+    "--app-seconds",
 ];
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
@@ -221,8 +220,8 @@ fn usage() -> io::Error {
     io::Error::other(
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
          [--days N] | read --directory PATH --range quarter-hour|hour|day|week|month|year \
-         [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] [--digest yes|no] \
-         | digest --directory PATH | seal --directory PATH [--processes N] \
+         [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] \
+         [--app-seconds yes|no] | seal --directory PATH [--processes N] \
          [--changing PERCENT] [--minutes N]",
     )
 }
@@ -872,9 +871,9 @@ struct Run {
     runs: u64,
     cold: bool,
     threads: usize,
-    /// Whether a read at the second level takes the prototype per-second App summaries that
-    /// `digest` wrote rather than every process row.
-    digest: bool,
+    /// Whether a read at the second level takes each App's seconds the seal wrote rather than
+    /// every process row.
+    app_seconds: bool,
 }
 
 /// Reads a chart of `range_seconds` ending `ago_days` days back, drawn over `pixels` pixels, at
@@ -1086,7 +1085,6 @@ fn window_files_read(
             grouping: AppGrouping::new(),
             sums: Vec::new(),
         };
-        let mut digested = DigestRead::default();
         for (path, open) in paths.iter() {
             let file = opened(path, run.cold)?;
             let name = file_name(path);
@@ -1094,10 +1092,8 @@ fn window_files_read(
                 let read = open_replayed(&file, name, &mut replay);
                 gathered.values += read;
                 gathered.decoded += usize::from(read > 0);
-            } else if level == Level::Second && run.digest {
-                let digest_file = opened(&digest_path(path), run.cold)?;
-                let read =
-                    minute_digest_read((&file, &digest_file), name, &mut digested, &mut gathered);
+            } else if level == Level::Second && run.app_seconds {
+                let read = minute_app_seconds_read(&file, name, &mut gathered);
                 gathered.decoded += usize::from(read);
             } else if level == Level::Second {
                 let read = minute_seconds_read(&file, name, &mut seconds, &mut gathered);
@@ -1218,271 +1214,14 @@ fn seconds_sum(
     true
 }
 
-/// The measures of the prototype per-second App summary: the Overview's.
-const DIGEST_MEASURES: usize = OVERVIEW_MEASURES.len();
-/// The bytes of the prototype's header: each measure's decompressed and stored lengths, as
-/// little-endian `u64`s, before its frames.
-const DIGEST_HEADER_BYTES: usize = DIGEST_MEASURES * 16;
-/// The most bytes one App's second takes in a measure's column: its known and unknown counts and
-/// its sum's change, each a varint of at most ten bytes.
-const DIGEST_SECOND_BYTES_MAX: usize = 30;
-
-/// The path of the prototype per-second App summary of the minute file at `path`.
-fn digest_path(path: &Path) -> PathBuf {
-    path.with_extension("seconds")
-}
-
-/// Writes beside each minute file of the recording in `directory` the prototype of a per-second
-/// App summary a seal could write: for each of the Overview's measures, one zstd frame of each
-/// App's seconds in table order, each second its known and unknown member counts and its sum's
-/// change from the App's second before, as `member_add` sums them for the seal's ten-second
-/// summaries. Prints its bytes beside the minute files' and the time to sum and to encode it, so
-/// what keeping it costs is measured before the format changes.
-fn digest(directory: &Path) -> io::Result<()> {
-    let paths = digest_minutes(&directory.join("recording"))?;
-    let mut decoded = DecodedFile::new();
-    let mut grouping = AppGrouping::new();
-    let mut seconds = Vec::new();
-    let mut column = Vec::new();
-    let mut frames = Vec::new();
-    let mut totals = DigestTotals::default();
-    for path in &paths {
-        let file = opened(path, false)?;
-        let mut minute = MinuteFile::read(&file).map_err(invalid)?;
-        minute.decode_whole(&file, &mut decoded).map_err(invalid)?;
-
-        let started = Instant::now();
-        grouping.group(&decoded.tables);
-        let apps = grouping.apps.len();
-        digest_sum(&decoded, (&grouping.process_app, apps), &mut seconds)?;
-        let summed = started.elapsed().as_secs_f64();
-        let counts = (apps, decoded.seconds.len());
-        let (bytes, column_bytes) = digest_encode(&seconds, counts, (&mut column, &mut frames))?;
-        let encoded = started.elapsed().as_secs_f64() - summed;
-        uncached_write(&digest_path(path), &bytes)?;
-
-        totals.add(&DigestTotals {
-            files: 1,
-            apps,
-            minute_bytes: file.length()?,
-            stored_bytes: u64::try_from(bytes.len()).map_err(io::Error::other)?,
-            column_bytes: u64::try_from(column_bytes).map_err(io::Error::other)?,
-            summed_ms: summed * 1_000.0,
-            encoded_ms: encoded * 1_000.0,
-        });
-    }
-    totals.write()
-}
-
-/// The non-empty minute files of every day directory of `recording`, sorted: the generated
-/// windows' minute files and the current hour's, and none of the empty names a day is filled
-/// with.
-fn digest_minutes(recording: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
-    for day in fs::read_dir(recording)? {
-        let day = day?;
-        if !day.file_type()?.is_dir() || day.file_name() == "open" {
-            continue;
-        }
-        for entry in fs::read_dir(day.path())? {
-            let entry = entry?;
-            let path = entry.path();
-            if matches!(file_name(&path), Some(FileName::Minute { .. }))
-                && entry.metadata()?.len() > 0
-            {
-                paths.push(path);
-            }
-        }
-    }
-    if paths.is_empty() {
-        return Err(io::Error::other(
-            "no minute file to digest; run generate first",
-        ));
-    }
-    paths.sort();
-    Ok(paths)
-}
-
-/// Sums the members of each of `apps` Apps under the Overview's measures in each second of
-/// `decoded`, into `seconds[(measure * apps + app) * seconds_count + second]`, with `member_add`,
-/// the function the seal's summaries take.
-fn digest_sum(
-    decoded: &DecodedFile,
-    (process_app, apps): (&[u32], usize),
-    seconds: &mut Vec<AppSecond>,
-) -> io::Result<()> {
-    let seconds_count = decoded.seconds.len();
-    seconds.clear();
-    seconds.resize(DIGEST_MEASURES * apps * seconds_count, AppSecond::default());
-    for (second, entry) in decoded.seconds.iter().enumerate() {
-        let start = usize::try_from(entry.processes.start).map_err(io::Error::other)?;
-        let end = usize::try_from(entry.processes.end).map_err(io::Error::other)?;
-        let rows = decoded
-            .process_rows
-            .get(start..end)
-            .ok_or_else(|| io::Error::other("a second's rows lie past the file's"))?;
-        digest_sum_second(rows, process_app, (second, seconds_count, apps), seconds)?;
-    }
-    Ok(())
-}
-
-/// Adds one second's process `rows` to their Apps' seconds under each of the Overview's measures.
-fn digest_sum_second(
-    rows: &[DecodedProcess],
-    process_app: &[u32],
-    (second, seconds_count, apps): (usize, usize, usize),
-    seconds: &mut [AppSecond],
-) -> io::Result<()> {
-    assert!(second < seconds_count);
-    for row in rows {
-        let app = usize::try_from(row.process)
-            .ok()
-            .and_then(|process| process_app.get(process))
-            .and_then(|&app| usize::try_from(app).ok())
-            .ok_or_else(|| io::Error::other("a row's process has no App"))?;
-        assert!(app < apps);
-        for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-            let at = (slot * apps + app) * seconds_count + second;
-            member_add(
-                &mut seconds[at],
-                &row.usage,
-                row.attribution,
-                MEASURES[measure],
-            )
-            .map_err(invalid)?;
-        }
-    }
-    Ok(())
-}
-
-/// Encodes `seconds`, of `apps` Apps over `seconds_count` seconds, as the prototype's header and
-/// one zstd frame a measure, through the scratch `column` and `frames`, and returns its bytes and
-/// its columns' bytes before compression.
-fn digest_encode(
-    seconds: &[AppSecond],
-    (apps, seconds_count): (usize, usize),
-    (column, frames): (&mut Vec<u8>, &mut Vec<u8>),
-) -> io::Result<(Vec<u8>, usize)> {
-    let per_measure = apps * seconds_count;
-    assert_eq!(per_measure * DIGEST_MEASURES, seconds.len());
-    let mut bytes = Vec::with_capacity(DIGEST_HEADER_BYTES);
-    let mut column_bytes = 0;
-    frames.clear();
-    let mut compressor = Compressor::new(3, per_measure * DIGEST_SECOND_BYTES_MAX);
-    for measure in seconds.chunks(per_measure.max(1)) {
-        column.clear();
-        column.resize(per_measure * DIGEST_SECOND_BYTES_MAX, 0);
-        let mut writer = Writer::new(column);
-        for app in measure.chunks(seconds_count.max(1)) {
-            let mut before = 0_i64;
-            for second in app {
-                writer.unsigned(u64::from(second.known)).map_err(invalid)?;
-                writer
-                    .unsigned(u64::from(second.unknown))
-                    .map_err(invalid)?;
-                if second.known > 0 {
-                    let change = second
-                        .known_sum
-                        .checked_sub(before)
-                        .ok_or_else(|| io::Error::other("a sum's change past an i64"))?;
-                    writer.signed(change).map_err(invalid)?;
-                    before = second.known_sum;
-                }
-            }
-        }
-        let length = writer.length();
-        column.truncate(length);
-        column_bytes += length;
-        let start = frames.len();
-        frames.resize(start + Compressor::output_bound(length), 0);
-        let stored = compressor
-            .compress(column, &mut frames[start..])
-            .map_err(invalid)?;
-        frames.truncate(start + stored);
-        bytes.extend_from_slice(
-            &u64::try_from(length)
-                .map_err(io::Error::other)?
-                .to_le_bytes(),
-        );
-        bytes.extend_from_slice(
-            &u64::try_from(stored)
-                .map_err(io::Error::other)?
-                .to_le_bytes(),
-        );
-    }
-    if seconds.is_empty() {
-        for _measure in 0..DIGEST_MEASURES {
-            bytes.extend_from_slice(&[0; 16]);
-        }
-    }
-    assert_eq!(bytes.len(), DIGEST_HEADER_BYTES);
-    bytes.extend_from_slice(frames);
-    Ok((bytes, column_bytes))
-}
-
-/// What `digest` wrote, summed over its files.
-#[derive(Default)]
-struct DigestTotals {
-    files: u64,
-    apps: usize,
-    minute_bytes: u64,
-    stored_bytes: u64,
-    column_bytes: u64,
-    summed_ms: f64,
-    encoded_ms: f64,
-}
-
-impl DigestTotals {
-    fn add(&mut self, other: &Self) {
-        self.files += other.files;
-        self.apps = self.apps.max(other.apps);
-        self.minute_bytes += other.minute_bytes;
-        self.stored_bytes += other.stored_bytes;
-        self.column_bytes += other.column_bytes;
-        self.summed_ms += other.summed_ms;
-        self.encoded_ms += other.encoded_ms;
-    }
-
-    fn write(&self) -> io::Result<()> {
-        assert!(self.files > 0);
-        let files = f64::from(u32::try_from(self.files).map_err(io::Error::other)?);
-        let mean = |bytes: u64| f64::from(u32::try_from(bytes).unwrap_or(u32::MAX)) / files;
-        let stored = mean(self.stored_bytes);
-        writeln!(
-            io::stdout(),
-            "{} minute files, up to {} Apps; per minute: minute file {:.0} KB, digest {:.1} KB \
-             stored ({:.1} KB decompressed), {:.0} MB a day; sum {:.2} ms, encode and compress \
-             {:.2} ms",
-            self.files,
-            self.apps,
-            mean(self.minute_bytes) / 1_000.0,
-            stored / 1_000.0,
-            mean(self.column_bytes) / 1_000.0,
-            stored * 1_440.0 / 1_000_000.0,
-            self.summed_ms / files,
-            self.encoded_ms / files
-        )
-    }
-}
-
-/// What a read of the prototype reuses from file to file: the digest's bytes and a measure's
-/// decompressed column, and the decompression context.
-#[derive(Default)]
-struct DigestRead {
-    bytes: Vec<u8>,
-    column: Vec<u8>,
-    decompressor: Option<Decompressor>,
-    sums: Vec<i64>,
-}
-
-/// Reads a minute at the second level from the prototype: the minute file's header, App table
-/// and the Overview's whole-Mac columns, loaded together, and the digest beside it whole, each
-/// measure's column decompressed and every App's seconds decoded. Adds each App's sums over the
-/// minute, which rank the Apps. Returns whether every part passed its checks.
-fn minute_digest_read(
-    (file, digest_file): (&Counted, &Counted),
+/// Reads a minute at the second level as a chart of its newest sixteen minutes does: the
+/// minute file's header, App table, seconds, each App's seconds under the Overview's measures and
+/// the Overview's whole-Mac columns, loaded together. Adds each App's sums over the minute, which
+/// rank the Apps. Returns whether every part passed its checks and the file held each App's
+/// seconds.
+fn minute_app_seconds_read(
+    file: &Counted,
     name: Option<FileName>,
-    read: &mut DigestRead,
     gathered: &mut Gathered,
 ) -> bool {
     let Ok(mut minute) = MinuteFile::read(file) else {
@@ -1491,8 +1230,8 @@ fn minute_digest_read(
     if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
         return false;
     }
-    let mut wanted = vec![minute_ids::APPS];
-    wanted.extend(
+    let mut counted = vec![minute_ids::SECONDS];
+    counted.extend(
         minute
             .columns()
             .entries()
@@ -1504,13 +1243,16 @@ fn minute_digest_read(
                         .is_ok_and(|reading| OVERVIEW_READINGS.contains(&reading))
             }),
     );
+    let mut wanted = vec![minute_ids::APPS];
+    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::app_seconds));
+    wanted.extend(&counted);
     if minute.load(file, &wanted).is_err() {
         return false;
     }
     let Ok(apps) = minute.apps(file) else {
         return false;
     };
-    for &id in &wanted[1..] {
+    for &id in &counted {
         let Ok((_, bytes)) = minute.column(file, id) else {
             return false;
         };
@@ -1522,101 +1264,26 @@ fn minute_digest_read(
             gathered.values += 1;
         }
     }
-    let seconds_count = minute.header().seconds;
-    if !digest_decode(digest_file, (apps.len(), seconds_count), read, gathered) {
-        return false;
+    let mut sums = vec![[0_i64; 4]; apps.len()];
+    for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
+        let each = |app: usize, _second: usize, one: AppSecond| {
+            sums[app][slot] += one.known_sum;
+            gathered.values += 1;
+        };
+        if !matches!(
+            minute.app_seconds_each(file, measure, apps.len(), each),
+            Ok(true)
+        ) {
+            return false;
+        }
     }
-    for (key, sums) in apps.into_iter().zip(read.sums.chunks(DIGEST_MEASURES)) {
+    for (key, sums) in apps.into_iter().zip(sums) {
         let totals = gathered.sums.entry(key).or_insert([0; 4]);
         for (total, sum) in totals.iter_mut().zip(sums) {
             *total += sum;
         }
     }
     true
-}
-
-/// Reads the prototype digest of a minute of `apps` Apps and `seconds_count` seconds whole and
-/// decodes each measure's column into `read.sums[app * DIGEST_MEASURES + measure]`, each App's
-/// sum over the minute. Returns whether every part passed its checks.
-fn digest_decode(
-    digest_file: &Counted,
-    (apps, seconds_count): (usize, usize),
-    read: &mut DigestRead,
-    gathered: &mut Gathered,
-) -> bool {
-    let Ok(length) = digest_file.length().map(usize::try_from) else {
-        return false;
-    };
-    let Ok(length) = length else {
-        return false;
-    };
-    read.bytes.resize(length, 0);
-    if digest_file.read_exact_at(&mut read.bytes, 0).is_err() {
-        return false;
-    }
-    let Some((header, mut frames)) = read.bytes.split_at_checked(DIGEST_HEADER_BYTES) else {
-        return false;
-    };
-    let decompressor = read.decompressor.get_or_insert_with(Decompressor::new);
-    read.sums.clear();
-    read.sums.resize(apps * DIGEST_MEASURES, 0);
-    for (measure, lengths) in header.as_chunks::<16>().0.iter().enumerate() {
-        let Some((column_bytes, stored)) = digest_lengths(lengths) else {
-            return false;
-        };
-        let Some((frame, rest)) = frames.split_at_checked(stored) else {
-            return false;
-        };
-        frames = rest;
-        read.column.resize(column_bytes, 0);
-        if decompressor.decompress(frame, &mut read.column).is_err() {
-            return false;
-        }
-        let sums = (read.sums.as_mut_slice(), measure);
-        if !digest_column_decode(&read.column, (apps, seconds_count), sums, gathered) {
-            return false;
-        }
-    }
-    frames.is_empty()
-}
-
-/// A measure's decompressed and stored lengths in the prototype's header, or none where either
-/// passes a `usize`.
-fn digest_lengths(lengths: &[u8; 16]) -> Option<(usize, usize)> {
-    let (column_bytes, stored) = lengths.split_at(8);
-    let column_bytes = usize::try_from(u64::from_le_bytes(column_bytes.try_into().ok()?)).ok()?;
-    let stored = usize::try_from(u64::from_le_bytes(stored.try_into().ok()?)).ok()?;
-    Some((column_bytes, stored))
-}
-
-/// Decodes one measure's decompressed `column` of `apps` Apps over `seconds_count` seconds into
-/// `sums[app * DIGEST_MEASURES + measure]`. Returns whether it held exactly those seconds.
-fn digest_column_decode(
-    column: &[u8],
-    (apps, seconds_count): (usize, usize),
-    (sums, measure): (&mut [i64], usize),
-    gathered: &mut Gathered,
-) -> bool {
-    let mut cursor = Cursor::new(column);
-    for app in 0..apps {
-        let mut sum = 0_i64;
-        let mut before = 0_i64;
-        for _second in 0..seconds_count {
-            let (Ok(known), Ok(_unknown)) = (cursor.unsigned(), cursor.unsigned()) else {
-                return false;
-            };
-            if known > 0 {
-                let Ok(change) = cursor.signed() else {
-                    return false;
-                };
-                before += change;
-                sum += before;
-            }
-            gathered.values += 1;
-        }
-        sums[app * DIGEST_MEASURES + measure] = sum;
-    }
-    cursor.is_empty()
 }
 
 /// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are
