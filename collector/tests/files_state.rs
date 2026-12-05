@@ -22,6 +22,7 @@ mod tests {
 
     use collector::files::told::PROTOCOL;
     use recording_files::full_disk::{Disk, fill};
+    use recording_files::parts::Parts;
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::scratch::Scratch;
@@ -211,7 +212,8 @@ mod tests {
         let status = running.exit_within(Duration::from_secs(10));
 
         assert!(status.is_some_and(|status| status.success()), "{status:?}");
-        assert_eq!(entries_in(&recording.join("open")), 0);
+        let parts = Parts::listed(&recording).unwrap();
+        assert!(parts.last_sealed(), "{parts:?}");
     }
 
     #[test]
@@ -282,10 +284,6 @@ mod tests {
     }
 
     /// The entries of the directory at `path`.
-    fn entries_in(path: &Path) -> usize {
-        std::fs::read_dir(path).unwrap().count()
-    }
-
     /// A collector on `recording` for `seconds` ticks.
     fn timed(recording: &Path, seconds: u64) -> Command {
         let mut command = Command::new(COLLECTOR);

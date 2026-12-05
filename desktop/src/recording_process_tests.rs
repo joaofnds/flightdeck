@@ -305,8 +305,11 @@ fn an_app_that_is_killed_leaves_no_recording_process() {
     let ended = process_ends_within(process, Duration::from_secs(10));
 
     assert!(ended, "the recording process {process} outlived its app");
-    let open = std::fs::read_dir(recording.join("open")).unwrap().count();
-    assert_eq!(open, 0, "the last file was left unsealed");
+    let parts = recording_files::parts::Parts::listed(&recording).unwrap();
+    assert!(
+        parts.last_sealed(),
+        "the last file was left unsealed: {parts:?}"
+    );
 }
 
 /// What the app of the killed-app test says once its recording process records.

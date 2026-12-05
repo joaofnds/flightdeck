@@ -28,6 +28,8 @@ pub mod machine;
 pub mod minute;
 pub mod names;
 pub mod open_file;
+#[cfg(feature = "fixtures")]
+pub mod parts;
 pub mod period;
 #[cfg(test)]
 mod property_tests;
