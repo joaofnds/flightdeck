@@ -882,10 +882,11 @@ for each megabyte of uncompressed seconds a pass.
   0.2%, half the estimate, and 2.09 to 2.94 ms at 1,744. On the build that ships, c7d7156c, two
   runs a load: 0.64 and 0.96 ms at rest, 1.14 and 2.23 at 1,000 forks a second and 3.01 and 3.11
   at 1,744 (*measured* on 2026-12-04, recording-research.md, On the build that ships).
-- Each App's seconds add 7 to 10 ms to a seal of 1,000 processes, a quarter changing, 50 to 53 ms
-  before and 57 to 63 after, and 25 ms to one of 2,000 all changing, about 0.4 ms of CPU a second
-  at the most (*measured* on 2026-12-05 with `recording_bench seal`, recording-research.md, A
-  chart's 15-minute and 1-hour windows).
+- Each App's seconds add 8 to 10 ms to a seal of 1,000 processes, a quarter changing, 48 to 49 ms
+  before and 57 to 58 after, and 25 to 30 ms to one of 2,000 all changing, about 0.5 ms of CPU a
+  second at the most (*measured* on 2026-12-05 with `recording_bench seal`, recording-research.md,
+  A chart's 15-minute and 1-hour windows). A minute of more than about 1,090 Apps takes the seal
+  another pass of the open file for each staging's worth of their seconds, which is not measured.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1332,7 +1333,7 @@ control, `collector/src/recording`, until the switch deletes that module.
    under the four measures the Overview draws (The minute file). A chart's newest sixteen minutes
    read them in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against
    917 ms decoding every process row. On a recording the collector wrote at rest they take about
-   10% of a minute file, 71 MB a day, and a seal of 1,000 processes takes 7 to 10 ms more
+   10% of a minute file, 71 MB a day, and a seal of 1,000 processes takes 8 to 10 ms more
    (recording-research.md, A chart's 15-minute and 1-hour windows). An hour ending now adds that
    read to the ten-second one for 101.4 ms at p95, past the 100 ms target, as an upper bound taken
    beside a collector recording. Recommendation: measure one read of an hour as the chart draws

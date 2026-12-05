@@ -1226,23 +1226,30 @@ measured with the cache emptied.
 App's seconds, its known and unknown members and its known sum's change from its last such
 second, summed with `member_add` as the ten-second summaries are (docs/recording-format.md, The
 minute file). A read takes the minute file's header, App table, seconds, those four columns and
-the Overview's whole-Mac columns in one load, 3.5 MB in 30 reads for 15 minutes 14 days back. Its
-Apps' sums equal the sums of the rows to the unit on all four measures, read both ways from the
-same files.
+the Overview's whole-Mac columns in one load, 3.5 MB in 30 reads for 15 minutes 14 days back. On
+these generated files, where every process belongs to its App and no reading is withheld, its
+Apps' sums equal the sums of every process row to the unit on all four measures, read both ways
+from the same files. The read of the rows sums every reading, so this checks neither the known
+and unknown counts nor a withheld reading, which the seal's tests check.
 
 **What it costs to keep.** On generated files, where every App changes every second with random
 values, a minute file took 791 KB against 659 KB without the columns, 133 KB more, and a day 1.38
-GB against 1.19 GB. A seal of 1,000 processes, a quarter changing, took 57 to 63 ms against 50 to
-53 ms on the build before (33ea0b17), three runs of ten minutes each, alternated, and one of 2,000
-processes all changing 166 to 167 ms against 140 to 142 ms, two runs of five minutes, about 0.4 ms
-of CPU a second more at the most. The seal stages the sums in its 4 MiB value staging and adds
-passes of the open file, not memory. On files the collector wrote, the files mode of 1f5ef510,
-optimized with assertions on, `collector --files DIR --seconds 420` at rest with the one-minute load
-at 4 to 7, beside the installed app's collector: six whole minute files of 477 KB on average, 414
-to 562 KB, of which each App's seconds took 49 KB on average, 42 to 57 KB, about 10%, so 71 MB a
-day. The run's peak footprint was 43.8 MB. A day of heavy builds kept 1.34 GB without the columns
-(Where a heavy day's bytes go); at the same 10% of its minute files, 0.08 GB more, about 1.42 GB,
-under the 1.5 GB budget, *estimated*, since no heavy build ran.
+GB against 1.19 GB. On the build of ab4a99e1, a seal of 1,000 processes, a quarter changing, took
+57 to 58 ms against 48 to 49 ms on the build before (33ea0b17), five runs of ten minutes each,
+alternated, and one of 2,000 processes all changing 166 to 171 ms against 140 to 150 ms in five
+of six runs of five minutes, alternated, and 195 ms in the sixth, about 0.5 ms of CPU a second
+more at the most, with the one-minute load at 4.9 to 6.1. The seal stages the sums in its 4 MiB
+value staging and adds passes of the open file, not memory. One measure of one App stages two
+values a second, so a minute of 60 seconds stages every App's seconds in one pass up to about
+1,090 Apps, and a seal of more Apps, or of more seconds in the minute, takes another pass for each
+staging's worth. No run here measured that: the generated files name 223 Apps. On files the
+collector wrote, the files mode of 1f5ef510, optimized with assertions on,
+`collector --files DIR --seconds 420` at rest with the one-minute load at 4 to 7, beside the
+installed app's collector: six whole minute files of 477 KB on average, 414 to 562 KB, of which
+each App's seconds took 49 KB on average, 42 to 57 KB, about 10%, so 71 MB a day. The run's peak
+footprint was 43.8 MB. A day of heavy builds kept 1.34 GB without the columns (Where a heavy
+day's bytes go); at the same 10% of its minute files, 0.08 GB more, about 1.42 GB, under the
+1.5 GB budget, *estimated*, since no heavy build ran.
 
 **An hour.** A chart draws its newest sixteen minutes a second apart and older readings ten seconds
 apart (the glossary's Point), so an hour reads 16 minutes of each App's seconds and 44 of
