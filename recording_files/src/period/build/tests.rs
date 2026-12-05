@@ -355,6 +355,138 @@ fn a_whole_mac_series_keeps_its_hour_s_highest_and_its_run() {
     assert!(summaries[0].1[3 * 6].high.is_none());
 }
 
+/// The second CPU core's instance of `CPU_USER`.
+const CPU_USER_CORE_1: Series = Series {
+    reading: 30,
+    instance: 1,
+};
+/// The ten-second span from 4:40 to 4:50 of an hour.
+const SPLIT_SPAN: usize = 4 * 6 + 4;
+
+/// Run 1 reads minute 4 of `HOUR` up to 4:45 and run 2 from 4:45, so both read `SPLIT_SPAN`.
+/// Each second holds tool 0 at a millisecond of CPU, 51 at 4:45, CPU 0 at 10, 60 at 4:45, and
+/// CPU 1 at 20, 90 at 4:47.
+fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
+    let tool_0 = |offset: u64| vec![tool(0, if offset == 45 { 51 } else { 1 }, 1)];
+    let core_1 = |offset: u64| {
+        Some(MachineValue {
+            series: CPU_USER_CORE_1,
+            value: if offset == 47 { 90 } else { 20 },
+        })
+    };
+    [
+        minute_file_reading((1, HOUR * 60 + 4), 0..45, tool_0, core_1),
+        minute_file_reading((2, HOUR * 60 + 4), 45..60, tool_0, core_1),
+    ]
+}
+
+#[test]
+fn a_whole_mac_series_first_reading_names_the_earlier_run_of_a_split_ten_seconds() {
+    // Goal: a whole-Mac series' ten-second summary covers every run that read the span, so its
+    // first reading is the earlier run's (AC #2).
+    // Method: build the hour from two runs that split the span 4:40 to 4:50 and read CPU 0's
+    // first reading of it.
+    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .unwrap();
+
+    let first = summaries[0].1[SPLIT_SPAN].first.unwrap();
+    assert_eq!(first.reading.value, 10);
+    assert_eq!(
+        first.name,
+        Name {
+            offset: 4 * 60 + 40,
+            run: 0,
+            part: 0,
+            tick: 1_040
+        }
+    );
+}
+
+#[test]
+fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
+    // Goal: a whole-Mac series' ten-second summary keeps the highest of every run that read
+    // the span, with the run and second that read it (AC #2).
+    // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one
+    // reading CPU 0's highest at 4:45, and read CPU 0's highest of the span.
+    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .unwrap();
+
+    let high = summaries[0].1[SPLIT_SPAN].high.unwrap();
+    assert_eq!(high.reading.value, 60);
+    assert_eq!(
+        high.name,
+        Name {
+            offset: 4 * 60 + 45,
+            run: 1,
+            part: 0,
+            tick: 1_045
+        }
+    );
+}
+
+#[test]
+fn an_app_s_summary_adds_the_runs_that_split_its_ten_seconds() {
+    // Goal: an App's ten-second summary covers every run that read the span: its sum, which
+    // gives its mean, adds both runs' seconds, and its highest names the run and second that
+    // read it (AC #2).
+    // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one with
+    // tool 0 spiking at 4:45, and read tool 0's summary of the span.
+    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let owners = hour
+        .owner_summaries(bytes.as_slice(), Level::TenSeconds, (0, false))
+        .unwrap();
+
+    let summary = owners[app_row(&mut hour, &bytes, b"tool-00000")][SPLIT_SPAN].unwrap();
+    assert_eq!(summary.sum, 10 * 1_000_000 + 50 * 1_000_000);
+    assert_eq!(
+        summary.high.unwrap().name,
+        Name {
+            offset: 4 * 60 + 45,
+            run: 1,
+            part: 0,
+            tick: 1_045
+        }
+    );
+}
+
+#[test]
+fn each_core_of_a_whole_mac_series_keeps_its_own_summary() {
+    // Goal: a series read once per core keeps a summary for each core, so one core's highest
+    // is neither lost nor taken for another's (AC #2).
+    // Method: build the hour from two runs that split the span 4:40 to 4:50, CPU 1 reading its
+    // highest at 4:47 in the later run, and read CPU 1's highest of the span.
+    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .unwrap();
+
+    let (instance, core_1) = &summaries[1];
+    let high = core_1[SPLIT_SPAN].high.unwrap();
+    assert_eq!(*instance, 1);
+    assert_eq!(high.reading.value, 90);
+    assert_eq!(
+        high.name,
+        Name {
+            offset: 4 * 60 + 47,
+            run: 1,
+            part: 0,
+            tick: 1_047
+        }
+    );
+}
+
 #[test]
 fn the_order_of_the_minute_files_changes_nothing() {
     // Goal: an hour's file is the same whichever order the seal lists its minute files in, so a
