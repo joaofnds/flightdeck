@@ -910,8 +910,9 @@ fn panel_extremes<O: Observations + ?Sized>(
 /// What a line chart's points stand for, which its help says beside what it measures.
 pub(crate) const LINE_POINT_HELP: &str = "Each point is one reading, drawn where the time it \
     covers ends, until the range holds more seconds than the plot has room for. Then each few \
-    seconds before the newest draw as one point at their mean, so a burst shorter than that \
-    draws lower than it reached.";
+    seconds draw as one point at their mean once the last of them arrives, so the line ends a \
+    few seconds before the newest reading, and a burst shorter than that draws lower than it \
+    reached.";
 
 /// Where a chart with a Data table finds a line's peak, which its help says after what its points
 /// stand for.

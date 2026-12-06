@@ -1,46 +1,51 @@
-//! The newest end of a sliding chart's line on a plot with a point for every second, which draws
-//! each reading once, at the end of its own second, and then only scrolls it left.
+//! The newest end of a sliding chart's line, which ends at the newest span the window holds
+//! whole, and a plot with room for a point every second, which draws each reading once, at the
+//! end of its own second, and then only scrolls it left.
 use gpui::{Bounds, point, px, size};
 
 use super::*;
 
-/// The width of an overview card in the 1320-pixel window.
+/// The width of an overview card in the 1320-pixel window, which over fifteen minutes draws a
+/// point for every ten seconds.
 const CARD_WIDTH: f32 = 360.0;
 /// The steady reading before the burst, and the burst's.
 const STEADY: f32 = 10.0;
 const BURST: f32 = 100.0;
-/// The second the burst's first reading is taken in, the newest a chart shows.
-const BURST_SECOND: u64 = 2000;
 
 #[test]
-fn a_burst_draws_its_first_reading_at_the_right_edge_of_a_five_minute_chart() {
-    // Goal: the frame after a burst's first 100% reading draws it at the top right corner, so
-    // the line passes 70% at its publication. Method: chart five minutes of a steady 10% ending in
-    // one 100% reading, and read where the newest point is drawn.
-    assert_eq!(newest_point_after_a_burst(300), (CARD_WIDTH, 0.0));
+fn a_burst_reaches_the_right_edge_once_the_span_it_fills_ends() {
+    // Goal: a burst that fills a span draws at its own height at the right edge in the frame
+    // after its span's last reading. Method: chart fifteen minutes of a steady 10% whose newest
+    // ten seconds, one span, read 100%, and read where the newest point is drawn.
+    assert_eq!(newest_point_after_a_burst(1990..2000), (CARD_WIDTH, 0.0));
 }
 
 #[test]
-fn a_burst_draws_its_first_reading_at_the_right_edge_of_a_fifteen_minute_chart() {
-    // Goal: as at five minutes, at fifteen, where the card has fewer pixels than readings.
-    // Method: as at five minutes, over fifteen.
-    assert_eq!(newest_point_after_a_burst(900), (CARD_WIDTH, 0.0));
+fn a_burst_waits_for_the_span_it_starts_in_to_end() {
+    // Goal: the first reading of a burst that starts a span leaves the line where it was, so no
+    // point changes as the span fills. Method: chart fifteen minutes of a steady 10% whose newest
+    // reading, the first of a span, reads 100%, and read where the newest point is drawn.
+    let newest_whole_end = CARD_WIDTH * 899.0 / 900.0;
+    assert_eq!(
+        newest_point_after_a_burst(2000..2001),
+        (newest_whole_end, 90.0)
+    );
 }
 
 #[test]
 fn each_point_is_one_reading_at_the_end_of_its_second() {
-    // Goal: a sliding chart with a point for every second draws every reading in view as its own
-    // point, at the end of the second it was taken in, so a point is a measurement and no later
-    // reading moves it. Method: chart 15 minutes of readings that differ from second to second in
-    // a card 900 pixels wide, one pixel a second and one pixel a percent, and compare its points
-    // with the readings.
+    // Goal: a sliding chart with room for a point every second draws every reading in view as its
+    // own point, at the end of the second it was taken in, so a point is a measurement and no
+    // later reading moves it. Method: chart 15 minutes of readings that differ from second to
+    // second in a card 3600 pixels wide, four pixels a second and one pixel a percent, and
+    // compare its points with the readings.
     let span = 900_u16;
     let first = 2000;
     let newest = first + u64::from(span) - 1;
     let reading = |second: u64| f32::from(u16::try_from(second * 37 % 101).unwrap());
     let positions = tick_positions(span);
     let values = readings(first, newest, reading);
-    let geometry = sliding_geometry(first, span, 900.0, &positions);
+    let geometry = sliding_geometry(first, span, 3600.0, &positions);
 
     let curves = run_curves(&values, 0..values.len(), &geometry);
 
@@ -50,20 +55,26 @@ fn each_point_is_one_reading_at_the_end_of_its_second() {
         .collect();
     let expected: Vec<(f32, f32)> = (first..=newest)
         .map(|second| {
-            let pixel = u16::try_from(second + 1 - first).unwrap();
+            let pixel = u16::try_from(4 * (second + 1 - first)).unwrap();
             (f32::from(pixel), 100.0 - reading(second))
         })
         .collect();
     assert_eq!(drawn, expected);
 }
 
-/// Where the newest point of a chart over `span` seconds of a steady reading ending in one
-/// burst reading is drawn, in pixels from the card's top left corner.
-fn newest_point_after_a_burst(span: u16) -> (f32, f32) {
-    let first = BURST_SECOND + 1 - u64::from(span);
+/// Where the newest point of a fifteen-minute chart of a steady reading is drawn, in pixels from
+/// the card's top left corner, where the readings taken in `burst`, the newest of them the newest
+/// the chart shows, read 100%.
+fn newest_point_after_a_burst(burst: std::ops::Range<u64>) -> (f32, f32) {
+    let span = 900;
+    let first = burst.end - u64::from(span);
     let positions = tick_positions(span);
-    let values = readings(first, BURST_SECOND, |second| {
-        if second < BURST_SECOND { STEADY } else { BURST }
+    let values = readings(first, burst.end - 1, |second| {
+        if burst.contains(&second) {
+            BURST
+        } else {
+            STEADY
+        }
     });
     let geometry = sliding_geometry(first, span, CARD_WIDTH, &positions);
 

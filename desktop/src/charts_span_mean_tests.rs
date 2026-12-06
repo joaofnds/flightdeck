@@ -8,12 +8,12 @@ use super::*;
 /// A second that is a multiple of every span, so a span starts on it.
 const FIRST: u64 = 3600;
 
-/// An overview card in the 1320-pixel window over fifteen minutes, the Overview's default range,
-/// which draws a point for every five seconds.
+/// A chart 720 pixels wide over fifteen minutes, the Overview's default range, which draws a
+/// point for every five seconds.
 const FIFTEEN_MINUTES: Card = Card {
     first: FIRST,
     range_seconds: 900,
-    width: 360.0,
+    width: 720.0,
     detail_first: None,
 };
 
@@ -44,7 +44,7 @@ fn a_span_weighs_each_reading_by_the_seconds_it_covers() {
     let card = Card {
         first: FIRST,
         range_seconds: 1800,
-        width: 180.0,
+        width: 720.0,
         detail_first: Some(join),
     };
     let readings = card.thinned_then_each_second(|second| if second < join { 0.0 } else { 100.0 });
@@ -55,10 +55,11 @@ fn a_span_weighs_each_reading_by_the_seconds_it_covers() {
 }
 
 #[test]
-fn the_span_the_window_has_not_reached_the_end_of_draws_each_reading() {
-    // Goal: the newest readings reach the line as they arrive, each its own point, until the
-    // window holds their whole span. Method: chart fifteen minutes whose newest two seconds are
-    // the first two of a span, with readings of 20 and 40 there, and read their points.
+fn the_line_ends_at_the_newest_span_the_window_holds_whole() {
+    // Goal: the newest readings wait for their span to end, so the line ends at the newest whole
+    // span's mean and no point changes as the span fills. Method: chart fifteen minutes whose
+    // newest two seconds are the first two of a span, with readings of 20 and 40 there and 10 to
+    // 50 in the span before, and read the newest point.
     let card = Card {
         first: FIRST + 2,
         ..FIFTEEN_MINUTES
@@ -67,23 +68,21 @@ fn the_span_the_window_has_not_reached_the_end_of_draws_each_reading() {
     let readings = card.each_second(|second| match newest - second {
         1 => 20.0,
         0 => 40.0,
+        offset @ 2..=6 => 10.0 * f32::from(u16::try_from(7 - offset).unwrap()),
         _ => 5.0,
     });
 
-    let drawn = card.drawn_between(&readings, newest - 1, newest + 1);
+    let drawn = card.drawn_between(&readings, card.first, newest + 1);
 
-    assert_eq!(
-        drawn,
-        vec![(card.x_at(newest), 80.0), (card.x_at(newest + 1), 60.0)]
-    );
+    assert_eq!(drawn.last(), Some(&(card.x_at(newest - 1), 70.0)));
 }
 
 #[test]
-fn the_span_the_newest_reading_completes_draws_each_reading_until_a_later_second_arrives() {
-    // Goal: a burst whose first reading ends a span reaches the line at its own height, not
-    // averaged with the steady readings before it. Method: chart fifteen minutes whose newest
-    // second is the last of a span, with readings of 10 there and a burst reading of 100 in that
-    // newest second, and read the points of its last two seconds.
+fn the_span_the_newest_reading_completes_draws_as_its_mean() {
+    // Goal: a span draws as its mean as soon as the reading that ends it arrives, so the line
+    // reaches the newest whole span without waiting for a later second. Method: chart fifteen
+    // minutes whose newest second is the last of a span, with readings of 10 there and a burst
+    // reading of 100 in that newest second, and read the points of the span.
     let card = Card {
         first: FIRST + 5,
         ..FIFTEEN_MINUTES
@@ -91,20 +90,17 @@ fn the_span_the_newest_reading_completes_draws_each_reading_until_a_later_second
     let newest = card.newest();
     let readings = card.each_second(|second| if second == newest { 100.0 } else { 10.0 });
 
-    let drawn = card.drawn_between(&readings, newest - 1, newest + 1);
+    let drawn = card.drawn_between(&readings, newest - 4, newest + 1);
 
-    assert_eq!(
-        drawn,
-        vec![(card.x_at(newest), 90.0), (card.x_at(newest + 1), 0.0)]
-    );
+    assert_eq!(drawn, vec![(card.x_at(newest + 1), 72.0)]);
 }
 
 #[test]
-fn the_span_the_window_cuts_at_its_start_draws_each_reading() {
-    // Goal: a span whose first seconds have left the window draws the readings it still shows,
-    // each its own point, so no mean changes as readings leave. Method: chart fifteen minutes
-    // from two seconds into a span, with readings of 20, 40 and 60 in its last three seconds,
-    // and read their points.
+fn the_line_starts_at_the_oldest_span_the_window_holds_whole() {
+    // Goal: a span whose first seconds have left the window draws nothing, so no point changes
+    // as readings leave and the line starts at the oldest whole span's mean. Method: chart
+    // fifteen minutes from two seconds into a span, with readings of 20, 40 and 60 in its last
+    // three seconds and 10 to 50 in the span after, and read the oldest point.
     let card = Card {
         first: FIRST + 2,
         ..FIFTEEN_MINUTES
@@ -113,27 +109,21 @@ fn the_span_the_window_cuts_at_its_start_draws_each_reading() {
         0 => 20.0,
         1 => 40.0,
         2 => 60.0,
+        offset @ 3..=7 => 10.0 * f32::from(u16::try_from(offset - 2).unwrap()),
         _ => 5.0,
     });
 
-    let drawn = card.drawn_between(&readings, card.first, card.first + 3);
+    let drawn = card.drawn_between(&readings, card.first, card.newest() + 1);
 
-    assert_eq!(
-        drawn,
-        vec![
-            (card.x_at(card.first + 1), 80.0),
-            (card.x_at(card.first + 2), 60.0),
-            (card.x_at(card.first + 3), 40.0),
-        ]
-    );
+    assert_eq!(drawn.first(), Some(&(card.x_at(card.first + 8), 70.0)));
 }
 
 #[test]
-fn a_span_with_a_missed_tick_draws_each_reading_on_either_side_of_the_break() {
-    // Goal: a gap stays a gap however readings are averaged, and the readings beside it keep
-    // their line rather than shrinking to a dot. Method: chart fifteen minutes with a span whose
-    // middle tick was missed, readings of 10 and 20 before the gap and 40 and 50 after it, and
-    // read the curves drawn over the span.
+fn a_span_with_a_missed_tick_draws_the_mean_of_its_readings_on_either_side_of_the_break() {
+    // Goal: a gap stays a gap however readings are averaged, and the readings on each side of it
+    // draw as their mean, as every other span does, so no mean reaches across the break. Method:
+    // chart fifteen minutes with a span whose middle tick was missed, readings of 10 and 20
+    // before the gap and 40 and 50 after it, and read the curves drawn over the span.
     let span_first = FIRST + 100;
     let missed = span_first + 2;
     let readings: Vec<_> = FIFTEEN_MINUTES
@@ -153,32 +143,8 @@ fn a_span_with_a_missed_tick_draws_each_reading_on_either_side_of_the_break() {
     let x = |second| FIFTEEN_MINUTES.x_at(second);
     assert_eq!(
         drawn,
-        vec![
-            vec![(x(span_first + 1), 90.0), (x(missed), 80.0)],
-            vec![(x(span_first + 4), 60.0), (x(span_first + 5), 50.0)],
-        ]
+        vec![vec![(x(missed), 85.0)], vec![(x(span_first + 5), 55.0)]]
     );
-}
-
-#[test]
-fn a_span_draws_as_its_mean_once_the_window_holds_a_second_after_it() {
-    // Goal: the newest readings give way to their mean one second after their span ends, so the
-    // line settles as soon as a later second arrives. Method: chart fifteen minutes whose newest
-    // second is the first after a span, with readings of 10 to 50 in that span, and read the
-    // points drawn over it.
-    let card = Card {
-        first: FIRST + 6,
-        ..FIFTEEN_MINUTES
-    };
-    let span_first = card.newest() - 5;
-    let readings = card.each_second(|second| match second.checked_sub(span_first) {
-        Some(offset) if offset < 5 => 10.0 * f32::from(u16::try_from(offset + 1).unwrap()),
-        _ => 5.0,
-    });
-
-    let drawn = card.drawn_between(&readings, span_first, span_first + 5);
-
-    assert_eq!(drawn, vec![(card.x_at(span_first + 5), 70.0)]);
 }
 
 #[test]
@@ -255,12 +221,16 @@ fn a_span_where_a_stacked_line_starts_draws_each_reading_of_every_stacked_line()
 }
 
 macro_rules! mean_span_cases {
-    ($($name:ident, $window_seconds:expr, $width:expr, $span_seconds:expr;)*) => {$(
+    ($($name:ident, $window_seconds:expr, $width:expr, $stride_seconds:expr, $span_seconds:expr;)*)
+    => {$(
         #[test]
         fn $name() {
-            // Goal: a chart averages over the shortest span that leaves each point at least a
-            // point of the plot. Method: a window's length and a plot's width, then the span.
-            let span_seconds = mean_span_seconds($window_seconds, px($width));
+            // Goal: a chart averages over the shortest span that leaves each point at least
+            // `POINT_SPACING_PIXELS_MIN` of the plot and holds its readings whole. Method: a
+            // window's length, a plot's width and the seconds its readings stand apart, then the
+            // span.
+            let span_seconds =
+                mean_span_seconds($window_seconds, px($width), $stride_seconds);
 
             assert_eq!(span_seconds, $span_seconds);
         }
@@ -268,14 +238,21 @@ macro_rules! mean_span_cases {
 }
 
 mean_span_cases! {
-    five_minutes_on_an_overview_card_draw_each_reading, 300, 360.0, 1;
-    fifteen_minutes_on_an_overview_card_draw_a_point_for_every_five_seconds, 900, 360.0, 5;
-    fifteen_minutes_across_the_whole_window_draw_each_reading, 900, 900.0, 1;
-    half_an_hour_on_an_overview_card_draw_a_point_for_every_five_seconds, 1800, 360.0, 5;
-    half_an_hour_and_a_second_on_an_overview_card_draw_a_point_for_every_ten_seconds,
-        1801, 360.0, 10;
-    half_an_hour_on_a_narrow_card_draws_a_point_for_every_ten_seconds, 1800, 180.0, 10;
-    an_hour_on_an_overview_card_draws_a_point_for_every_ten_seconds, 3600, 360.0, 10;
+    fifteen_minutes_on_the_overview_card_draw_a_point_for_every_fifteen_seconds,
+        900, 269.5, 1, 15;
+    fifteen_minutes_on_a_wider_card_draw_a_point_for_every_ten_seconds, 900, 360.0, 1, 10;
+    fifteen_minutes_on_a_full_screen_chart_draw_a_point_for_every_five_seconds,
+        900, 720.0, 1, 5;
+    fifteen_minutes_four_pixels_a_second_draw_each_reading, 900, 3600.0, 1, 1;
+    five_minutes_on_a_wider_card_draw_a_point_for_every_five_seconds, 300, 360.0, 1, 5;
+    half_an_hour_on_the_overview_card_draws_a_point_for_every_thirty_seconds,
+        1800, 269.5, 1, 30;
+    an_hour_on_the_overview_card_draws_a_point_for_every_minute, 3600, 269.5, 1, 60;
+    a_span_that_leaves_each_point_exactly_four_pixels_is_kept, 900, 240.0, 1, 15;
+    a_second_more_than_four_pixels_allow_takes_the_next_span, 901, 240.0, 1, 20;
+    a_span_that_would_cut_a_ten_second_reading_is_passed_over, 900, 269.5, 10, 20;
+    a_span_inside_one_ten_second_reading_is_kept, 900, 720.0, 10, 5;
+    a_span_inside_one_minute_report_is_kept, 900, 269.5, 60, 15;
 }
 
 /// A chart following the Mac, 100 pixels high on a scale from 0 to 100.

@@ -1,5 +1,7 @@
-//! How long a CPU burst takes to reach Overview's CPU line, from the publication of its first
-//! reading to the first frame whose line passes 70%, timed with nothing on screen. A GPUI test
+//! How long a CPU burst takes to reach Overview's CPU line, from the publication that completes
+//! the first span whose mean passes 70% to the first frame whose line does, timed with nothing on
+//! screen. The line ends at the newest span the window holds whole, so a burst draws only once
+//! a span it fills ends, and the time before that is the span's, not the app's. A GPUI test
 //! window opens a recording the test writes as a collector would, a steady 10% for the whole
 //! range and then bursts of 100%, a publication a second on the test's own clock, and plays
 //! the app's timers and a 120 Hz display as the latency cells do. Each figure leaves out the
@@ -36,11 +38,9 @@ const BURST_PERCENT: u32 = 100;
 /// The share of the chart a burst's line must pass.
 const PASS: f32 = 70.0;
 const PUBLICATION_INTERVAL: Duration = Duration::from_secs(1);
-/// The publications of a burst before it counts as never reaching the line.
-const BURST_PUBLICATIONS_MAX: u32 = 20;
-/// The steady publications after a burst's line falls back below `PASS`, before the next burst,
-/// more than any drawing's newest point stands for.
-const SETTLE_PUBLICATIONS: u32 = 8;
+/// The spans of publications a burst may take before it counts as never reaching the line: the
+/// span it starts in, which may hold too little of it to pass, and the next, which it fills.
+const BURST_SPANS_MAX: u64 = 2;
 /// Room in the ring for the steady range the window opens on, which the Store reads at its start.
 /// Later publications may overwrite it once the Store has read them, as a collector's do.
 const SLOTS: u64 = 1024;
@@ -51,11 +51,12 @@ const AWAKE_FIRST_NS: u64 = 80_000_000_000;
 #[test]
 #[ignore = "opt-in latency of a fabricated burst; takes minutes in a release build"]
 fn a_cpu_burst_reaches_the_overview_line() {
-    // Goal: the time from a CPU burst's first reading to the first frame whose CPU line passes
-    // 70%, at the 5 and 15 minute ranges. Method: steady 10% for the range, then five bursts of
-    // 100% a second, each starting a fifth of the page's tick later than the last, timing each
-    // from its first publication to the frame whose newest point first passes 70%, and letting
-    // the line settle back at 10% between them.
+    // Goal: the time from the reading that completes the first span of a CPU burst whose mean
+    // passes 70% to the first frame whose CPU line does, at the 5 and 15 minute ranges. Method:
+    // steady 10% for the range, then five bursts of 100% a second, each starting a fifth of the
+    // page's tick later than the last, timing each from the publication after which the newest
+    // point first passes 70% to that frame, and letting a whole span settle back at 10% between
+    // them.
     let _cell = super::CELLS.lock().unwrap_or_else(PoisonError::into_inner);
     super::assert_timed_as_shipped();
 
@@ -67,8 +68,9 @@ fn a_cpu_burst_reaches_the_overview_line() {
                 let before = harness.asked();
                 for burst in 0..BURSTS {
                     let phase = crate::live_timer::TICK_INTERVAL * burst / BURSTS;
-                    let passed = harness.burst(phase);
+                    let (passed, publications) = harness.burst(phase);
                     let line = json!({"minutes": minutes, "burst": burst,
+                        "span_seconds": harness.span_seconds, "publications": publications,
                         "phase_ms": phase.as_millis(), "passed_ms": passed.as_secs_f64() * 1e3});
                     println!("{line}");
                     assert!(
@@ -98,6 +100,8 @@ struct BurstHarness {
     clock: AppClock,
     /// When the next publication is due on the test's clock.
     due: Instant,
+    /// The seconds each point of the CPU line stands for in this window and range.
+    span_seconds: u64,
     collector: Collector,
 }
 
@@ -115,6 +119,7 @@ impl BurstHarness {
             dashboard,
             clock,
             due: Instant::now(),
+            span_seconds: 0,
             collector,
         };
 
@@ -129,6 +134,8 @@ impl BurstHarness {
             });
         let drawn = harness.run_until(OPEN_WAIT, |_| newest().is_some_and(|value| value < PASS));
         assert!(drawn.is_some(), "the line never drew the steady reading");
+        harness.span_seconds = newest_drawn::span_seconds(PANEL, LINE)
+            .expect("the CPU line draws on a clock, whose points each stand for a span");
         harness.due = Instant::now();
         harness
     }
@@ -148,38 +155,37 @@ impl BurstHarness {
     }
 
     /// Starts a burst `phase` after the next publication is due and publishes 100% a second until
-    /// a frame's line passes `PASS`, and answers how long that took from the first publication.
-    fn burst(&mut self, phase: Duration) -> Duration {
+    /// a frame's line passes `PASS`, and answers how long that took from the newest publication,
+    /// and how many publications the burst took.
+    fn burst(&mut self, phase: Duration) -> (Duration, u64) {
         self.due += phase;
-        let first = self.publish(BURST_PERCENT);
+        let publications_max = BURST_SPANS_MAX * self.span_seconds;
 
-        for _ in 0..BURST_PUBLICATIONS_MAX {
+        for publications in 1..=publications_max {
+            let published = self.publish(BURST_PERCENT);
             let due = self.due;
             let passed = self.run_until(INPUT_WAIT, |_| {
                 newest().is_some_and(|value| PASS < value) || due <= Instant::now()
             });
             assert!(passed.is_some(), "the page stopped playing");
             if newest().is_some_and(|value| PASS < value) {
-                return passed.unwrap().duration_since(first);
+                return (passed.unwrap().duration_since(published), publications);
             }
-            self.publish(BURST_PERCENT);
         }
-        panic!("a burst never reached the line in {BURST_PUBLICATIONS_MAX} publications");
+        panic!("a burst never reached the line in {publications_max} publications");
     }
 
-    /// Publishes the steady reading until the line falls back below `PASS`, then
-    /// `SETTLE_PUBLICATIONS` more.
+    /// Publishes the steady reading until the line falls back below `PASS`, then a span more, so
+    /// the next burst starts after a span of the steady reading alone.
     fn settle_steady(&mut self) {
+        let publications_max = BURST_SPANS_MAX * self.span_seconds;
         let mut published = 0;
         while newest().is_some_and(|value| PASS < value) {
-            assert!(
-                published < BURST_PUBLICATIONS_MAX,
-                "the line never fell back"
-            );
+            assert!(published < publications_max, "the line never fell back");
             self.publish(STEADY_PERCENT);
             published += 1;
         }
-        for _ in 0..SETTLE_PUBLICATIONS {
+        for _ in 0..self.span_seconds {
             self.publish(STEADY_PERCENT);
         }
     }

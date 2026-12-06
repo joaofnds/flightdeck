@@ -1,8 +1,8 @@
-//! Draws a chart's readings as lines, each reading its own point until the chart's range holds
-//! more seconds than its plot has room for. Then each span of a few seconds that the window shows
-//! whole, and shows a second after, is one point at its readings' mean. Why, and the drawings
-//! weighed and ruled out, are in `docs/chart-research.md`; read it before changing how a chart
-//! draws its readings.
+//! Draws a chart's readings as lines, each reading its own point while the plot has room for a
+//! point every second. Past that, each span of a few seconds that the window shows whole is one
+//! point at its readings' mean, and a span the window cuts draws nothing, so the whole line is
+//! drawn one way. Why, and the drawings weighed and ruled out, are in `docs/chart-research.md`;
+//! read it before changing how a chart draws its readings.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -479,11 +479,11 @@ struct Curve {
     points: Vec<RunPoint>,
 }
 
-/// The unbroken curves through one run of readings. A chart with a clock breaks the curve where
-/// the next reading starts past the stretch the last one covers, after a missed tick, draws the
-/// readings of each span `mean_span_seconds` picks as one point at their mean where `span_means`
-/// finds the span whole, and stands each point at the end of the stretch it covers. A chart with
-/// no clock draws a point for each reading, evenly apart.
+/// The unbroken curves through one run of readings. A chart with a clock leaves out the readings
+/// of a span the window cuts, breaks the curve where the next reading starts past the stretch the
+/// last one covers, after a missed tick, draws the readings of each span `mean_span_seconds`
+/// picks as one point at their mean, as `span_means` finds them, and stands each point at the end
+/// of the stretch it covers. A chart with no clock draws a point for each reading, evenly apart.
 fn run_curves(
     values: &[Option<(f32, f32)>],
     run: std::ops::Range<usize>,
@@ -508,7 +508,9 @@ fn run_curves(
     };
 
     let span_seconds = clock.clock.span_seconds(geometry.bounds.size.width);
-    curve_readings(values, run, clock)
+    let mut readings = curve_readings(values, run, clock);
+    readings.retain(|reading| clock.clock.shown(reading.second, span_seconds));
+    readings
         .chunk_by(|left, right| clock.clock.joins(left.second, right.second))
         .map(|readings| {
             let readings = span_means(readings, clock.clock, span_seconds, geometry.partial_spans);
@@ -526,10 +528,8 @@ fn run_curves(
         .collect()
 }
 
-/// The lengths of span a chart may average its readings over, in seconds, shortest first. Each
-/// divides a thinned reading's stride or is a multiple of it, so a span holds whole thinned
-/// readings.
-const MEAN_SPAN_SECONDS: [u64; 12] = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1800, 3600];
+/// The lengths of span a chart may average its readings over, in seconds, shortest first.
+const MEAN_SPAN_SECONDS: [u64; 13] = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 1800, 3600];
 const _: () = {
     let mut index = 1;
     while index < MEAN_SPAN_SECONDS.len() {
@@ -537,19 +537,28 @@ const _: () = {
         index += 1;
     }
 
-    let mut index = 0;
-    while index < MEAN_SPAN_SECONDS.len() {
-        let span = MEAN_SPAN_SECONDS[index];
-        let stride = viewer::EARLIER_STRIDE_SECONDS;
-        assert!(stride.is_multiple_of(span) || span.is_multiple_of(stride));
-        index += 1;
-    }
+    // The longest span holds whole thinned readings, so `mean_span_seconds` finds one for them.
+    assert!(MEAN_SPAN_LONGEST_SECONDS.is_multiple_of(viewer::EARLIER_STRIDE_SECONDS));
 };
+/// The longest span, which holds whole readings of every chart.
+const MEAN_SPAN_LONGEST_SECONDS: u64 = MEAN_SPAN_SECONDS[MEAN_SPAN_SECONDS.len() - 1];
+
+/// The least room a point of a line has on its plot, in pixels. Closer points draw each swing
+/// between seconds and pile into a block of colour; at four pixels the Overview's CPU card over
+/// fifteen minutes draws a point for every fifteen seconds, a line as calm as the dashboards that
+/// keep a reading every fifteen seconds (`docs/chart-research.md`).
+const POINT_SPACING_PIXELS_MIN: f64 = 4.0;
 
 /// The seconds each point of a chart over `window_span` seconds on a plot `width` wide stands
-/// for: the shortest span that leaves each point at least one point of the plot, so a line has
-/// no more points than the plot has room for, or the longest span on a plot too narrow for any.
-fn mean_span_seconds(window_span: u64, width: Pixels) -> u64 {
+/// for, where its readings stand `stride_seconds` apart at most: the shortest span that leaves
+/// each point `POINT_SPACING_PIXELS_MIN` of the plot and holds whole readings, lying inside one
+/// or holding several, or the longest span on a plot too narrow for any.
+fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u64 {
+    assert!(stride_seconds > 0);
+    assert!(
+        MEAN_SPAN_LONGEST_SECONDS.is_multiple_of(stride_seconds),
+        "the longest span holds whole readings {stride_seconds} seconds apart"
+    );
     let window_span = match u32::try_from(window_span) {
         Ok(span) => f64::from(span),
         Err(error) => panic!("a chart spans at most a few hours of seconds: {error}"),
@@ -557,11 +566,12 @@ fn mean_span_seconds(window_span: u64, width: Pixels) -> u64 {
     let width = f64::from(f32::from(width));
     assert!(width > 0.0);
 
-    let seconds_per_point = window_span / width;
+    let seconds_per_point = window_span * POINT_SPACING_PIXELS_MIN / width;
     MEAN_SPAN_SECONDS
         .into_iter()
+        .filter(|span| stride_seconds.is_multiple_of(*span) || span.is_multiple_of(stride_seconds))
         .find(|span| span_seconds_f64(*span) >= seconds_per_point)
-        .unwrap_or(MEAN_SPAN_SECONDS[MEAN_SPAN_SECONDS.len() - 1])
+        .unwrap_or(MEAN_SPAN_LONGEST_SECONDS)
 }
 
 /// `seconds` within a span, as a float.
@@ -572,11 +582,12 @@ fn span_seconds_f64(seconds: u64) -> f64 {
     }
 }
 
-/// The points of one unbroken curve, `readings` in time order: the readings of each span of
-/// `span_seconds` the window holds whole, and that they cover whole, as one reading at their mean,
-/// standing where the span's last reading does, and every other reading as it is. A span the
-/// curve covers only in part, beside a missed tick, or one in `partial_spans`, draws each reading,
-/// so the line keeps its shape beside a gap and a stacked line meets the line below it.
+/// The points of one unbroken curve, `readings` in time order: the curve's readings in each span
+/// of `span_seconds` as one reading at their mean, standing where the last of them does, and
+/// every other reading as it is. A curve beside a missed tick holds only part of a span, and its
+/// mean is of that part, so no mean reaches across the break. A reading that covers more than one
+/// span, and every reading of a span in `partial_spans`, draws as it is, so a stacked line meets
+/// the line below it.
 fn span_means(
     readings: &[CurveReading],
     clock: ReadingClock,
@@ -588,7 +599,8 @@ fn span_means(
         let span = clock.span_index(left.second, span_seconds);
         span.is_some() && span == clock.span_index(right.second, span_seconds)
     }) {
-        if span_means_whole(span, clock, span_seconds, partial_spans) {
+        let index = clock.span_index(span[0].second, span_seconds);
+        if index.is_some_and(|index| partial_spans.binary_search(&index).is_err()) {
             points.push(span_mean(span, clock));
         } else {
             points.extend_from_slice(span);
@@ -596,28 +608,6 @@ fn span_means(
     }
     assert!(points.len() <= readings.len());
     points
-}
-
-/// Whether the readings of one span of a curve draw as their mean: the window holds the span
-/// whole, the readings cover every second of it, and no stacked line covers only part of it.
-fn span_means_whole(
-    span: &[CurveReading],
-    clock: ReadingClock,
-    span_seconds: u64,
-    partial_spans: &[u64],
-) -> bool {
-    let (Some(first), Some(last)) = (span.first(), span.last()) else {
-        panic!("a span groups at least one reading");
-    };
-    let Some(index) = clock.span_index(first.second, span_seconds) else {
-        return false;
-    };
-
-    // A curve's readings cover their seconds without a gap, so the span is covered whole where
-    // its first reading starts it and its last reading ends it.
-    let covered_whole = clock.covered(first.second).start == index * span_seconds
-        && clock.covered(last.second).end == (index + 1) * span_seconds;
-    covered_whole && partial_spans.binary_search(&index).is_err()
 }
 
 /// The mean of a span's `readings`, at their top and at their base, each counted for the seconds
@@ -1125,9 +1115,8 @@ const _: () = assert!(TICK_SECONDS < viewer::EARLIER_STRIDE_SECONDS);
 
 /// When a chart's readings were taken. Each reading stands at the end of the stretch of the clock
 /// it covers, since only then is it whole, and keeps its second as the window slides. A span's
-/// mean stands where its last reading does, takes the place of the span's readings once the
-/// window holds a second after the span, and gives way to them again once the window's first
-/// second passes the span's first.
+/// mean stands where its last reading does, appears once the window holds the span's last second,
+/// and leaves once the window's first second passes the span's first.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ReadingClock {
     window: TimeWindow,
@@ -1238,14 +1227,11 @@ impl ReadingClock {
     /// The seconds each point stands for where a chart on this clock draws on a plot `width`
     /// wide, as `mean_span_seconds` picks them.
     fn span_seconds(&self, width: Pixels) -> u64 {
-        mean_span_seconds(self.window.span, width)
+        mean_span_seconds(self.window.span, width, self.stride(self.window.first))
     }
 
-    /// Which span of `span_seconds` every second the reading taken in `second` covers lies in,
-    /// where the window holds that span whole and a second after it, or `None` for a reading that
-    /// stands for itself: one covering more than one span, one in a span the window cuts, whose
-    /// mean would change as the window slides, or one in the span of the window's newest second,
-    /// so a burst reaches the line at its own height as it arrives.
+    /// Which span of `span_seconds` every second the reading taken in `second` covers lies in, or
+    /// `None` for a reading that covers more than one span and stands for itself.
     fn span_index(&self, second: u64, span_seconds: u64) -> Option<u64> {
         assert!(span_seconds > 0);
         let covered = self.covered(second);
@@ -1253,17 +1239,22 @@ impl ReadingClock {
         // Each floors, to the span the second lies in.
         let first = covered.start / span_seconds;
         let last = (covered.end - 1) / span_seconds;
-        if first != last {
-            return None;
-        }
+        (first == last).then_some(first)
+    }
 
-        let span_start = first * span_seconds;
+    /// Whether the reading taken in `second` has a point on a chart averaging spans of
+    /// `span_seconds`: one that stands for itself does, and one in a span does where the window
+    /// holds that span whole. A span the window cuts, at its first second or at its newest, would
+    /// change its mean as the window slides, so its readings wait for the span to end or leave
+    /// with its first second.
+    fn shown(&self, second: u64, span_seconds: u64) -> bool {
+        let Some(index) = self.span_index(second, span_seconds) else {
+            return true;
+        };
+
+        let span_start = index * span_seconds;
         let window_end = self.window.first + self.window.span;
-        if self.window.first <= span_start && span_start + span_seconds < window_end {
-            Some(first)
-        } else {
-            None
-        }
+        self.window.first <= span_start && span_start + span_seconds <= window_end
     }
 
     /// Whether a curve runs on from the reading taken in `left` to the next, taken in `right`:
@@ -1997,11 +1988,12 @@ mod live_tests {
         );
     }
 
-    /// The geometry of a 900-pixel chart of the 900 seconds from `first`, one pixel a second,
-    /// from 0 at its bottom to 100 at its top, whose readings in view start at `lower`.
+    /// The geometry of a 3600-pixel chart of the 900 seconds from `first`, four pixels a second,
+    /// room for a point every second, from 0 at its bottom to 100 at its top, whose readings in
+    /// view start at `lower`.
     fn live_geometry(first: u64, lower: usize, positions: &[f32]) -> Geometry<'_> {
         Geometry {
-            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(100.0))),
+            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(3600.0), px(100.0))),
             minimum: 0.0,
             maximum: 100.0,
             count: positions.len() - lower,
@@ -2129,7 +2121,7 @@ mod live_tests {
         // end of the second it was taken in, over its own base, with no mean of its neighbours.
         // Method: in a window from 1000, place readings of 20 over a base of 0 in seconds 1100
         // and 1101 and of 60 over a base of 10 in 1102 and 1103, and read the points on a chart
-        // one pixel a second and one pixel a unit.
+        // four pixels a second and one pixel a unit.
         let positions = live_positions();
         let mut values = vec![None; 900];
         for value in &mut values[100..102] {
@@ -2144,10 +2136,10 @@ mod live_tests {
         assert_places(
             &points,
             &[
-                [101.0, 80.0, 100.0],
-                [102.0, 80.0, 100.0],
-                [103.0, 40.0, 90.0],
-                [104.0, 40.0, 90.0],
+                [404.0, 80.0, 100.0],
+                [408.0, 80.0, 100.0],
+                [412.0, 40.0, 90.0],
+                [416.0, 40.0, 90.0],
             ],
         );
     }
@@ -2200,9 +2192,10 @@ mod live_tests {
         (panel, inspection)
     }
 
-    /// A plot 900 pixels wide and 100 tall whose top left corner stands at `x` and `y`.
+    /// A plot 3600 pixels wide and 100 tall, room for a point every second of 900, whose top
+    /// left corner stands at `x` and `y`.
     fn plot_at(x: f32, y: f32) -> Bounds<Pixels> {
-        Bounds::new(point(px(x), px(y)), size(px(900.0), px(100.0)))
+        Bounds::new(point(px(x), px(y)), size(px(3600.0), px(100.0)))
     }
 
     /// The paths of the one curve `steady_panel(first, newest)` paints on `plot` through
@@ -2348,12 +2341,12 @@ mod live_tests {
     }
 
     #[test]
-    fn a_curve_whose_span_turned_whole_as_the_window_slid_is_built_again() {
-        // Goal: a window that slides past the end of a span turns its readings into their mean,
-        // so the curve is built again even though no reading arrived. Method: paint the readings
-        // of 1002 to 1899 on a plot 360 pixels wide, five seconds a point, in the window from 1000,
-        // whose span from 1895 ends with it, and then from 1001 through one held set of curves,
-        // and compare the second paint with a new build.
+    fn a_curve_whose_oldest_span_the_window_slid_past_is_built_again() {
+        // Goal: a window that slides past the start of a span leaves that span's mean out, so
+        // the curve is built again even though no reading arrived. Method: paint the readings
+        // of 1002 to 1899 on a plot 360 pixels wide, ten seconds a point, in the window from 1000,
+        // which holds the span from 1000 whole, and then from 1001 through one held set of
+        // curves, and compare the second paint with a new build.
         let mut plot = plot_at(0.0, 0.0);
         plot.size.width = px(360.0);
         let builds = Rc::new(Cell::new(0));
@@ -2923,7 +2916,7 @@ mod live_tests {
         curve
             .points
             .iter()
-            .map(|point| 1000.0 + f32::from(point.top.x) * 2.0)
+            .map(|point| 1000.0 + f32::from(point.top.x) / 2.0)
             .collect()
     }
 
@@ -2984,17 +2977,17 @@ mod live_tests {
     }
 
     #[test]
-    fn whole_spans_of_reports_draw_as_their_mean_and_the_newest_report_as_it_is() {
+    fn whole_spans_of_reports_draw_as_their_mean_up_to_the_newest_report() {
         // Goal: a chart of ten-second reports narrow enough to average twenty seconds draws each
-        // two reports whose seconds make up a span as one point at their mean, and the newest
-        // report, read this second, as it is. Method: read a report of 10, 30, 10, 30 and so on
-        // every ten seconds into a 600-second window from 1000 on a plot 30 pixels wide, and read
-        // the heights of the first and the last two points.
+        // two reports whose seconds make up a span as one point at their mean, up to the newest
+        // report, read this second, which ends a span. Method: read a report of 10, 30, 10, 30
+        // and so on every ten seconds into a 600-second window from 1000 on a plot 120 pixels
+        // wide, and read the heights of the points.
         let positions: Vec<f32> = (1..=60_u16)
             .map(|report| f32::from(report) * 10.0 / 600.0)
             .collect();
         let mut geometry = live_geometry(1000, 0, &positions);
-        geometry.bounds.size.width = px(30.0);
+        geometry.bounds.size.width = px(120.0);
         let window = TimeWindow {
             first: 1000,
             span: 600,
@@ -3012,10 +3005,11 @@ mod live_tests {
             .iter()
             .map(|point| 100.0 - f32::from(point.top.y))
             .collect();
-        assert_eq!(heights.len(), 31, "{heights:?}");
-        assert!((heights[0] - 20.0).abs() < 0.01, "{heights:?}");
-        assert!((heights[29] - 10.0).abs() < 0.01, "{heights:?}");
-        assert!((heights[30] - 30.0).abs() < 0.01, "{heights:?}");
+        assert_eq!(heights.len(), 30, "{heights:?}");
+        assert!(
+            heights.iter().all(|height| (height - 20.0).abs() < 0.01),
+            "{heights:?}"
+        );
     }
 
     #[test]
@@ -3035,9 +3029,9 @@ mod live_tests {
         assert_places(
             &points,
             &[
-                [108.0, 90.0, 100.0],
-                [109.0, 80.0, 100.0],
-                [110.0, 70.0, 100.0],
+                [432.0, 90.0, 100.0],
+                [436.0, 80.0, 100.0],
+                [440.0, 70.0, 100.0],
             ],
         );
     }
@@ -3057,8 +3051,8 @@ mod live_tests {
             &points,
             &[
                 [0.0, 90.0, 100.0],
-                [450.0, 80.0, 100.0],
-                [900.0, 70.0, 100.0],
+                [1800.0, 80.0, 100.0],
+                [3600.0, 70.0, 100.0],
             ],
         );
     }
@@ -3093,8 +3087,8 @@ mod live_tests {
             .map(|point| f32::from(point.top.x))
             .collect();
         assert_eq!(xs.len(), 60);
-        assert!((xs[0] - 15.0).abs() < 0.01, "{xs:?}");
-        assert!((xs[59] - 900.0).abs() < 0.01, "{xs:?}");
+        assert!((xs[0] - 60.0).abs() < 0.01, "{xs:?}");
+        assert!((xs[59] - 3600.0).abs() < 0.01, "{xs:?}");
     }
 
     #[test]
