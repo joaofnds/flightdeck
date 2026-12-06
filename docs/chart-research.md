@@ -360,6 +360,11 @@ These wait on the owner. Each carries the current recommendation.
 
    No filter and no squeezed axis either way. A band per line on three lines adds clutter (Albers
    warns of it), so a band on the focused line alone is worth trying.
+
+   Recommended since the second timed check (decision 2): today's design extended. It found bursts
+   at a smaller margin and missed no burst at 18 points or more, where the mean-and-band drawing
+   missed 3- and 5-second bursts at 18, 24 and 30 points. This rests on one person and twelve
+   questions per drawing and question.
 2. **A timed task check before choosing.** Agreed by the owner on 2026-12-06. For each candidate
    drawing, the owner answers timed questions on recorded windows with a known event added. This
    chooses by how well each drawing does the job rather than by how it looks.
@@ -389,6 +394,35 @@ These wait on the owner. Each carries the current recommendation.
    settles where about 71% of answers are right, and the mean strength of the last six questions is
    that drawing's threshold for that question. There are twelve questions per drawing and question,
    with each answer given equally often.
+
+   The owner took the second round on 2026-12-06. Thresholds, in points, today's design extended
+   against the mean and band:
+
+   | Question | Today extended | Mean and band |
+   |---|---|---|
+   | Click the burst | 17, 9 of 12 right, median 10 s off | 28, 8 of 12 right, median 22 s off |
+   | Rise or fall | 3.3, 12 of 12 | 5.8, 10 of 12 |
+   | Comes back or once | 35, 7 of 12 | 21.5, 9 of 12 |
+
+   Bursts separate the drawings, and how they fail says why. Today's design extended missed only at
+   12 and 15 points and found all eight bursts at 18 or 24. The mean and band missed bursts of 3
+   and 5 seconds at 18, 24 and 30 points, and found 3 of 7 bursts that short against 5 of 6 for
+   today's design extended, as principle 3 predicts for a mean that a short burst lowers. Both
+   drawings read a rise or fall of a few points over an hour, so trends do not separate them.
+
+   The comes-back thresholds do not measure the drawings. With both drawings the owner said "comes
+   back" to every burst that did. With today's design extended, the owner also said it to 5 of 6
+   lone bursts, including ones 34 and 36 points above every other reading, and with the mean and
+   band to 3 of 6. So most answers were "comes back" whatever the strength, which drove that
+   staircase to its ceiling. One reading, by inference: the recording's own spikes up to 60%, drawn
+   at full height by today's design extended and only as the faint band by the other, look like a
+   burst coming back. Whether the owner judged the highest burst or spikes in general is not known
+   from these answers.
+
+   Limits: one person, twelve questions per drawing and question, so a staircase moved only a few
+   steps and a difference of a few points is within its noise. The burst difference is larger than
+   that, about two of the staircase's larger steps, and the mean and band missed short bursts at 24
+   and 30 points, while today's design extended missed none at 18 or more.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
