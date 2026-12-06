@@ -48,7 +48,8 @@ Each principle says how strong its support is. The sections after it give the de
    analytics tasks"). Monthly means of daily data "support more accurate trend recognition and
    prediction" than every day drawn (Proma, Quadri and Rosen, preprint). The jobs a system
    monitor's chart can have are to notice a spike now, read the trend over the last minutes, find
-   when something happened, and compare lines.
+   when something happened, and compare lines. The CPU card's job is set below, under its own
+   heading.
 2. **Smoothing filters add lag, and lag costs the "spike now" job.** A standard, a vendor and the
    measurements here agree. The FAA's standard for flight displays says filtering "should not
    introduce significant positioning errors or create system lag that makes it difficult to
@@ -297,40 +298,56 @@ new evidence against what ruled them out.
   draws it, the older quarters are denser and the block returns. Averaged, it looks clean, but
   points change at the quarter edges where no reading arrived, the evidence favours an even
   scale, and finding when something happened costs accuracy across a change of scale.
+- **An Overview card that always shows the last 2 minutes**, with the picked range only on the CPU
+  page: the owner reaches the Mac 5 to 10 minutes after the fans spin up, so the spike has left a
+  2-minute card by then (the card's job, above).
 - **Drawing preferences in the product:** declined by the owner on 2026-12-06. Flightdeck ships one
   drawing chosen with evidence, and a click on a legend entry hides a line or shows it alone. A
   study of people choosing their own simplification asks for "strong defaults" (Proma and Rosen,
   preprint).
 
+## The CPU card's job
+
+The owner set it on 2026-12-06. Flightdeck exists to find out what the Mac was doing when its fans
+spun up, which is often minutes before the owner reaches it: "I should be able to be like doing
+something in the same room and realize that the [fans spun up] and then finish what I'm doing. And
+like five or ten minutes later, get to the machine and see and be able to go back and see what was
+going on and be able to spot the problem". Trends matter too: "I want to be able to see if
+something is trending up or down, or if the graphs have a clear pattern of spikes that I can
+identify".
+
+So a chart's first job is to find when the spikes were over the last 5 to 15 minutes, without
+knowing beforehand when to look, and its second is to read the trend and see repeating spikes.
+Noticing a spike the second it happens matters less, since the owner is often away from the screen
+when it does. Two things follow, the second by inference:
+
+- Every reading's highest value stays visible across the whole range, since a spike the drawing
+  lowers or hides is a spike the owner cannot find later (principle 3).
+- A filter's lag (principle 2) costs less here than a filter lowering or widening a peak, since
+  the job looks back at spikes minutes old. Filters stay ruled out for lowering peaks.
+
 ## Open decisions
 
 These wait on the owner. Each carries the current recommendation.
 
-1. **The Overview CPU card's job.** Recommended: notice a spike now and see what just happened,
-   leaving the trend, finding when, and comparing to the CPU page.
-2. **A short raw card with the long range on its page.** Recommended: the Overview card always
-   shows the last 2 minutes, every reading, drawn as today, which gives each reading about 2
-   points. The CPU page keeps the range the user picks. At 2 points a reading, a one-reading jump
-   each second is the ratcheting of principle 5, so the card would glide its newest reading in as
-   GNOME does, a reading late at most. Whether the glide costs the "spike now" job is not
-   measured. The alternative is one shared range, which keeps the block on the card at 15
-   minutes. This changes how Range applies to the card, so the glossary's Range changes with it.
-3. **How a long range draws.** Two candidates, neither free of a cost:
+1. **How a long range draws.** Two candidates, neither free of a cost:
    - The mean of each clock-aligned span with the span's highest reading kept visible, as a faint
-     line or band, and the newest span drawn as every reading. When a span finishes, its readings
-     become one mean point at the right edge, which breaks principle 4 (measured: up to 9 points
-     at once, in 30 of 300 seconds). The change lands where a reading has just arrived, which may
-     be less of a false alarm than a change mid-chart (inference, not tested).
+     line or band, and the newest span drawn as every reading. The mean serves the trend and the
+     highest serves the spikes (inference). When a span finishes, its readings become one mean
+     point at the right edge, which breaks principle 4 (measured: up to 9 points at once, in 30
+     of 300 seconds). The change lands where a reading has just arrived, which may be less of a
+     false alarm than a change mid-chart (inference, not tested).
    - Today's design extended: the newest minutes as every reading, and older readings as the
      first and highest of each span. This already ships for readings older than sixteen minutes,
      and its seam moves points as readings cross it (principle 4).
 
    No filter and no squeezed axis either way. A band per line on three lines adds clutter (Albers
    warns of it), so a band on the focused line alone is worth trying.
-4. **A timed task check before choosing.** Recommended: for each candidate drawing, the owner
-   answers four timed questions on recorded windows with known events (did a spike just happen,
-   when was the burst, which minute was busiest on average, which cluster is busier now). This
-   chooses by how well each drawing does the job rather than by how it looks.
+2. **A timed task check before choosing.** Agreed by the owner on 2026-12-06. For each candidate
+   drawing, the owner answers timed questions on recorded 15-minute windows with a known event
+   added: when a sustained burst began, whether use trends up, down or stays level, and whether
+   short spikes repeat at a steady interval. This chooses by how well each drawing does the job
+   rather than by how it looks.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
