@@ -20,7 +20,7 @@ const FIFTEEN_MINUTES: Card = Card {
 #[test]
 fn a_span_the_window_holds_whole_draws_as_the_mean_of_its_readings_at_its_end() {
     // Goal: five seconds of readings draw as one point, at their mean, where the span ends.
-    // Method: chart fifteen minutes on an overview card, with five readings of 10 to 50 in one
+    // Method: chart fifteen minutes on a 720-pixel plot, with five readings of 10 to 50 in one
     // span, and read the points drawn over that span.
     let span_first = FIRST + 100;
     let readings = FIFTEEN_MINUTES.each_second(|second| match second.checked_sub(span_first) {
@@ -218,6 +218,47 @@ fn a_span_where_a_stacked_line_starts_draws_each_reading_of_every_stacked_line()
             vec![(x(3), 60.0, 70.0), (x(4), 50.0, 60.0), (x(5), 40.0, 50.0)],
         ]
     );
+}
+
+#[test]
+fn reports_ten_seconds_apart_draw_as_the_mean_of_the_whole_reports_each_span_holds() {
+    // Goal: a chart of reports ten seconds apart picks its span from how far apart its reports
+    // stand, so each span holds whole reports and no report stands for itself beside the means.
+    // Method: chart ten minutes of reports alternating 10 and 30 on a 160-pixel plot, where
+    // four pixels a point would allow fifteen seconds, a span that cuts reports, and read the
+    // height of each point drawn.
+    let window = TimeWindow {
+        first: FIRST,
+        span: 600,
+    };
+    let seconds: Vec<u64> = (FIRST + 10..=FIRST + 600).step_by(10).collect();
+    let positions: Vec<f32> = seconds
+        .iter()
+        .map(|second| f32::from(u16::try_from(second - FIRST).unwrap()) / 600.0)
+        .collect();
+    let values: Vec<_> = seconds
+        .iter()
+        .map(|second| Some((if second % 20 == 0 { 30.0 } else { 10.0 }, 0.0)))
+        .collect();
+    let geometry = Geometry {
+        bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(160.0), px(100.0))),
+        minimum: 0.0,
+        maximum: 100.0,
+        count: positions.len(),
+        positions: Some(&positions),
+        segments: None,
+        lower: 0,
+        clock: Some(ReadingClock::of(window, None, 10)),
+        partial_spans: &[],
+    };
+
+    let curves = run_curves(&values, 0..values.len(), &geometry);
+
+    let heights: Vec<f32> = curves
+        .iter()
+        .flat_map(|curve| curve.points.iter().map(|point| drawn_at(point.top).1))
+        .collect();
+    assert_eq!(heights, vec![80.0; 30]);
 }
 
 macro_rules! mean_span_cases {

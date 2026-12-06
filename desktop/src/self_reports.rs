@@ -30,6 +30,9 @@ const _: () = {
     assert!(TICK_REPORT_SECONDS == 10);
     assert!(MINUTE_REPORT_SECONDS == 60);
     assert!(MINUTE_REPORT_SECONDS.is_multiple_of(TICK_REPORT_SECONDS));
+    // A chart's longest span holds whole reports, so a chart of them finds a span to draw.
+    assert!(crate::charts::MEAN_SPAN_SECONDS_MAX.is_multiple_of(TICK_REPORT_SECONDS));
+    assert!(crate::charts::MEAN_SPAN_SECONDS_MAX.is_multiple_of(MINUTE_REPORT_SECONDS));
 };
 
 /// One ten-second report: what collecting cost over its ticks, and what the last tick read.

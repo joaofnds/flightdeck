@@ -530,6 +530,9 @@ fn run_curves(
 
 /// The lengths of span a chart may average its readings over, in seconds, shortest first.
 const MEAN_SPAN_SECONDS: [u64; 13] = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 1800, 3600];
+/// The longest span, which holds whole readings of every chart, as the `const` blocks here and
+/// beside the self-monitoring reports assert.
+pub(crate) const MEAN_SPAN_SECONDS_MAX: u64 = MEAN_SPAN_SECONDS[MEAN_SPAN_SECONDS.len() - 1];
 const _: () = {
     let mut index = 1;
     while index < MEAN_SPAN_SECONDS.len() {
@@ -538,15 +541,14 @@ const _: () = {
     }
 
     // The longest span holds whole thinned readings, so `mean_span_seconds` finds one for them.
-    assert!(MEAN_SPAN_LONGEST_SECONDS.is_multiple_of(viewer::EARLIER_STRIDE_SECONDS));
+    assert!(MEAN_SPAN_SECONDS_MAX.is_multiple_of(viewer::EARLIER_STRIDE_SECONDS));
 };
-/// The longest span, which holds whole readings of every chart.
-const MEAN_SPAN_LONGEST_SECONDS: u64 = MEAN_SPAN_SECONDS[MEAN_SPAN_SECONDS.len() - 1];
 
 /// The least room a point of a line has on its plot, in pixels. Closer points draw each swing
-/// between seconds and pile into a block of colour; at four pixels the Overview's CPU card over
-/// fifteen minutes draws a point for every fifteen seconds, a line as calm as the dashboards that
-/// keep a reading every fifteen seconds (`docs/chart-research.md`).
+/// between seconds and pile into a block of colour. At four pixels a plot 240 to 359 pixels wide
+/// over fifteen minutes, as the Overview's CPU card was in the windows measured, draws a point
+/// for every fifteen seconds, a line as calm as the dashboards that keep a reading every fifteen
+/// seconds (`docs/chart-research.md`).
 const POINT_SPACING_PIXELS_MIN: f64 = 4.0;
 
 /// The seconds each point of a chart over `window_span` seconds on a plot `width` wide stands
@@ -556,7 +558,7 @@ const POINT_SPACING_PIXELS_MIN: f64 = 4.0;
 fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u64 {
     assert!(stride_seconds > 0);
     assert!(
-        MEAN_SPAN_LONGEST_SECONDS.is_multiple_of(stride_seconds),
+        MEAN_SPAN_SECONDS_MAX.is_multiple_of(stride_seconds),
         "the longest span holds whole readings {stride_seconds} seconds apart"
     );
     let window_span = match u32::try_from(window_span) {
@@ -571,7 +573,7 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
         .into_iter()
         .filter(|span| stride_seconds.is_multiple_of(*span) || span.is_multiple_of(stride_seconds))
         .find(|span| span_seconds_f64(*span) >= seconds_per_point)
-        .unwrap_or(MEAN_SPAN_LONGEST_SECONDS)
+        .unwrap_or(MEAN_SPAN_SECONDS_MAX)
 }
 
 /// `seconds` within a span, as a float.
@@ -1225,7 +1227,9 @@ impl ReadingClock {
     }
 
     /// The seconds each point stands for where a chart on this clock draws on a plot `width`
-    /// wide, as `mean_span_seconds` picks them.
+    /// wide, as `mean_span_seconds` picks them. The window's first second has the widest stride
+    /// of the window, a thinned reading's where the window starts before full detail, and every
+    /// other stride divides it, so a span that holds whole readings there holds them everywhere.
     fn span_seconds(&self, width: Pixels) -> u64 {
         mean_span_seconds(self.window.span, width, self.stride(self.window.first))
     }
@@ -1245,7 +1249,8 @@ impl ReadingClock {
     /// Whether the reading taken in `second` has a point on a chart averaging spans of
     /// `span_seconds`: one that stands for itself does, and one in a span does where the window
     /// holds that span whole. A span the window cuts, at its first second or at its newest, would
-    /// change its mean as the window slides, so its readings wait for the span to end or leave
+    /// draw the mean of only the part the window holds, which is not the span's mean and which
+    /// changes as a following window slides, so its readings wait for the span to end or leave
     /// with its first second.
     fn shown(&self, second: u64, span_seconds: u64) -> bool {
         let Some(index) = self.span_index(second, span_seconds) else {
@@ -2894,7 +2899,7 @@ mod live_tests {
         assert_eq!(seconds, [Some(4980)].into_iter().collect());
     }
 
-    /// The curves a 30-minute window from 1000 draws on the 900-pixel plot, two seconds a pixel,
+    /// The curves a 30-minute window from 1000 draws on the 3600-pixel plot, two pixels a second,
     /// through a reading in each ten seconds before `join` and in each second after it, but none
     /// in the ten seconds from `missed`.
     fn half_hour_curves(join: u64, missed: Option<u64>) -> Vec<Curve> {

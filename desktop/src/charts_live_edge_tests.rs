@@ -5,8 +5,7 @@ use gpui::{Bounds, point, px, size};
 
 use super::*;
 
-/// The width of an overview card in the 1320-pixel window, which over fifteen minutes draws a
-/// point for every ten seconds.
+/// The width of a plot that over fifteen minutes draws a point for every ten seconds.
 const CARD_WIDTH: f32 = 360.0;
 /// The steady reading before the burst, and the burst's.
 const STEADY: f32 = 10.0;

@@ -8,13 +8,13 @@ use crate::data::{Line, Panel};
 
 thread_local! {
     /// The newest point of each line as this thread last drew it, by panel id and line name.
-    static NEWEST: RefCell<BTreeMap<(String, String), Drawn>> =
+    static NEWEST: RefCell<BTreeMap<(String, String), NewestPoint>> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
 /// A line's newest point as a frame drew it.
 #[derive(Clone, Copy)]
-struct Drawn {
+struct NewestPoint {
     /// The value it stood at, in the chart's own units.
     value: f32,
     /// The seconds each point of the line stood for, or none on a chart without a clock.
@@ -33,14 +33,14 @@ pub(super) fn remember(panel: &Panel, line: &Line, points: &[RunPoint], geometry
     let value = geometry.minimum + above_bottom * (geometry.maximum - geometry.minimum);
 
     let span_seconds = geometry
-        .clock
-        .map(|clock| clock.span_seconds(geometry.bounds.size.width));
-    let drawn = Drawn {
+        .clock()
+        .map(|clocked| clocked.clock.span_seconds(geometry.bounds.size.width));
+    let point = NewestPoint {
         value,
         span_seconds,
     };
 
-    NEWEST.with_borrow_mut(|newest| newest.insert((panel.id.clone(), line.name.clone()), drawn));
+    NEWEST.with_borrow_mut(|newest| newest.insert((panel.id.clone(), line.name.clone()), point));
 }
 
 /// Forgets every line's newest point, so a test reads only what a frame drew after this.
@@ -51,17 +51,17 @@ pub(crate) fn forget() {
 /// The value the newest point of the line `line` on the panel `panel` stood at when this
 /// thread last drew it, or none before it drew one.
 pub(crate) fn value(panel: &str, line: &str) -> Option<f32> {
-    drawn(panel, line).map(|drawn| drawn.value)
+    newest_point(panel, line).map(|point| point.value)
 }
 
 /// The seconds each point of the line `line` on the panel `panel` stood for when this thread
 /// last drew it, or none before it drew one or where its chart has no clock.
 pub(crate) fn span_seconds(panel: &str, line: &str) -> Option<u64> {
-    drawn(panel, line).and_then(|drawn| drawn.span_seconds)
+    newest_point(panel, line).and_then(|point| point.span_seconds)
 }
 
 /// The newest point of the line `line` on the panel `panel` as this thread last drew it.
-fn drawn(panel: &str, line: &str) -> Option<Drawn> {
+fn newest_point(panel: &str, line: &str) -> Option<NewestPoint> {
     NEWEST.with_borrow(|newest| newest.get(&(panel.to_owned(), line.to_owned())).copied())
 }
 
@@ -91,19 +91,27 @@ fn a_forgotten_point_reads_as_none() {
 fn a_drawn_point_reads_with_the_seconds_each_point_of_its_line_stood_for() {
     // Goal: a test learns how many seconds each point of a drawn line stood for, so it can wait
     // out a span. Method: draw a point of a chart over fifteen minutes 300 pixels wide, which
-    // leaves four pixels to each twelve seconds and so draws a point for every fifteen, and of a
-    // chart without a clock, then read each back.
+    // leaves four pixels to each twelve seconds and so draws a point for every fifteen, then read
+    // it back.
     let window = super::TimeWindow {
         first: 0,
         span: 900,
     };
+
     draw_a_cpu_point_at(
         70.0,
         Some(ReadingClock::of(window, None, super::TICK_SECONDS)),
     );
-    assert_eq!(span_seconds("live-cpu", "CPU"), Some(15));
 
+    assert_eq!(span_seconds("live-cpu", "CPU"), Some(15));
+}
+
+#[test]
+fn a_drawn_point_of_a_chart_without_a_clock_stood_for_no_span() {
+    // Goal: a chart that draws its readings evenly apart, with no clock, reads as averaging
+    // nothing. Method: draw a point of such a chart, then read its span back.
     draw_a_cpu_point_at(70.0, None);
+
     assert_eq!(span_seconds("live-cpu", "CPU"), None);
 }
 
@@ -124,7 +132,7 @@ fn draw_a_cpu_point_at(value: f32, clock: Option<ReadingClock>) {
         minimum: 0.0,
         maximum: 100.0,
         count: 2,
-        positions: None,
+        positions: Some(&[0.25, 0.75]),
         segments: None,
         lower: 0,
         clock,
