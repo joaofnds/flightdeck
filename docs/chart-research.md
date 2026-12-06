@@ -1,22 +1,25 @@
 # Drawing dense readings on a line chart
 
-This document holds what is known about drawing Flightdeck's line charts so they stay readable.
-It covers how other monitors and dashboards draw, what visualization research and critical-system
-practice say, what was measured, which drawings were tried and ruled out, and which decisions are
-still open. Read it before you change how a chart draws its readings. Sources were read on
-2026-12-05 and 2026-12-06. A claim that is reasoning rather than a source or a measurement is
-labelled as inference.
+This document holds what is known about drawing Flightdeck's line charts so they stay readable. It
+covers how other monitors and dashboards draw, what visualization research and critical-system
+practice say, what was measured, which drawings were tried and ruled out, which decisions were
+taken, and which are still open. Read it before you change how a chart draws its readings. Sources
+were read on 2026-12-05 and 2026-12-06. A claim that is reasoning rather than a source or a
+measurement is labelled as inference.
 
 ## The problem in numbers
 
-A chart draws one Point per reading (see [GLOSSARY.md](../GLOSSARY.md), Point). The collector
-reads the Mac once a second. Overview's default range is the last 15 minutes
-(`HISTORY_SECONDS = 900` in [desktop/src/time_range.rs](../desktop/src/time_range.rs)), and its
-CPU card's plot is about 270 points wide and 180 tall, so 900 readings per line fall on 270
-points: 3.3 readings per point, or about 1.7 per device pixel on a Retina display. With three
-CPU lines (All cores, Performance and Super) on one chart, the lines fill most of the plot as a
-block of colour. The owner's words on 2026-12-05: "Our charts are too full of edges, like it is
-hard to comprehend ... it feels like just a block of color".
+Until the first of the Decisions below, a chart drew one Point per reading (see
+[GLOSSARY.md](../GLOSSARY.md), Point). The collector reads the Mac once a second. Overview's
+default range is the last 15 minutes (`HISTORY_SECONDS = 900` in
+[desktop/src/time_range.rs](../desktop/src/time_range.rs)), and its CPU card's plot is 356 points
+wide and 180 tall in a window 1280 points wide (the `chart_paint` log of the burst test in
+[desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs)), so 900
+readings per line fall on 356 points: 2.5 readings per point, or about 1.3 per device pixel on a
+Retina display. The lab measurements below took a plot 270 points wide, 3.3 readings per point.
+With three CPU lines (All cores, Performance and Super) on one chart, the lines fill most of the
+plot as a block of colour. The owner's words on 2026-12-05: "Our charts are too full of edges, like
+it is hard to comprehend ... it feels like just a block of color".
 
 The curve is not the cause. [desktop/src/charts.rs](../desktop/src/charts.rs) (`smooth_stretches`)
 bends a stretch between two readings halfway across, as GNOME System Monitor does, but draws any
@@ -77,15 +80,17 @@ Each principle says how strong its support is. The sections after it give the de
    perceived in peripheral vision"), so a point that changes where no reading arrived draws the eye
    to nothing. The FAA asks that display elements not "produce unintended dynamic effects" (AC
    25-11B, 5.9.1). A gradual change is the kind people miss (Simons and Rensink 2005), so a point
-   that creeps up as its span fills hides the burst it stands for. Today's drawing keeps this
-   promise only within its newest sixteen minutes. At the 30 and 60 minute ranges, a reading that
-   ages past sixteen minutes leaves the line and its ten seconds become one point, their first
-   reading (`EARLIER_STRIDE_SECONDS` in
+   that creeps up as its span fills hides the burst it stands for. The every-reading drawing,
+   which the charts used until 2026-12-06, kept this promise only within its newest sixteen
+   minutes. At the 30 and 60 minute ranges, a reading that ages past sixteen minutes leaves the
+   line and its ten seconds become one point, their first reading (`EARLIER_STRIDE_SECONDS` in
    [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
-   seam every ten seconds.
+   seam every ten seconds. The mean per span drawing of the Decisions breaks it at both edges as
+   well: where a span finishes at the right edge, and where a span leaves at the left edge and
+   its mean gives way to its readings.
 5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
    should do so smoothly without distracting or objectionable jitter, jerkiness, or ratcheting
-   effects" (AC 25-11B, 5.9). Today's chart jumps one reading to the left each second. At 15
+   effects" (AC 25-11B, 5.9). The chart jumps one reading to the left each second. At 15
    minutes that jump is 0.3 points, under a device pixel. On a 2-minute chart it would be about 2
    points a second, which is the ratcheting the rule names (inference). GNOME glides the newest
    reading in instead (below). The moved-points measure below counts changes of value, not this
@@ -258,7 +263,7 @@ Definitions:
 
 | Drawing | Burst lateness, publications | Seconds with a moved point, of 300 | Most in one second |
 |---|---|---|---|
-| Every reading (today) | 0 | 0 | 0 |
+| Every reading (until 2026-12-06) | 0 | 0 | 0 |
 | Highest per span, 3 points | 0 | 270 | 1 |
 | LTTB, 3 points | 0 | 300 | 57 |
 | Lowest and highest per column (Grafana, M4), 1 point | 0 | 240 | 4 |
@@ -273,8 +278,8 @@ Definitions:
 | Squeezed (M 15) as TMOG draws it, every reading, ending 2 readings behind | 2 | 0 | 0 |
 
 Two notes on the table. The lab's per-column drawing rounds its column to a 5 s span, about 1.5
-points wide, rather than one device pixel. At 900 s the "Today" drawing has no seam, since the
-seam that today's 30 and 60 minute ranges have is sixteen minutes back (principle 4).
+points wide, rather than one device pixel. At 900 s the every-reading drawing has no seam,
+since the seam of the 30 and 60 minute ranges is sixteen minutes back (principle 4).
 
 Short bursts older than the seam, measured over a 1-hour range at 270 points: a 5-second burst
 at 100% over a steady 20%, older than sixteen minutes, at each of the ten offsets within a
@@ -283,9 +288,9 @@ the line reaches 70% at 5 of the 10 offsets. Drawn through the first and the hig
 each ten seconds, it reaches 70% at all 10.
 
 Two timed checks with the owner, on 2026-12-06, compared drawings by the owner's answers to
-questions on recorded windows with a known event added. The first, on 15-minute windows, told
-none of four drawings apart. The second compared today's drawing with each older ten seconds
-drawn through its first and highest reading against the mean with a lowest-to-highest band, on
+questions on recorded windows with a known event added. The first, on 15-minute windows, told none
+of four drawings apart. The second compared the every-reading drawing, with each older ten seconds
+drawn through its first and highest reading, against the mean with a lowest-to-highest band, on
 recorded hours at 270 points, with a staircase per drawing and question. Each threshold is the
 margin in points above the hour's other readings at which about 71% of answers were right:
 
@@ -302,8 +307,8 @@ person answered twelve questions per drawing and question. The owner's fan profi
 sustained loads as well as spikes, which neither check asked about (the card's job).
 
 Seen at 270 × 180 points: TMOG's drawing is a block on its left, Grafana's columns look like
-today's block, the squeezed axis with older quarters averaged is clean, and today's drawing over
-1 minute is smooth with no filter.
+the every-reading block, the squeezed axis with older quarters averaged is clean, and the
+every-reading drawing over 1 minute is smooth with no filter.
 
 ## Options ruled out
 
@@ -337,9 +342,10 @@ new evidence against what ruled them out.
 - **A band or faint line of each span's highest readings beside the line:** the owner on
   2026-12-06: "I don't like the ones that have the shadow that peaks only in the shadow. I don't
   know what that means."
-- **Every reading as its own point where the readings outnumber the plot's points**, which the
-  card draws today at 15 minutes and within the newest sixteen minutes of a longer range: the owner
-  on 2026-12-06 finds it "really confusing". It is the block of colour of The problem in numbers.
+- **Every reading as its own point where the readings outnumber the plot's points**, which the card
+  drew until 2026-12-06 at 15 minutes and within the newest sixteen minutes of a longer range: the
+  owner on 2026-12-06 finds it "really confusing". It is the block of colour of The problem in
+  numbers.
 - **Timed checks of drawings with the owner answering:** two rounds (Measurements) asked the owner
   up to 72 questions, on drawings that look unlike Flightdeck's charts, and assumed the fans follow
   CPU spikes alone, which the owner's fan profile does not (the card's job). The owner on
@@ -385,25 +391,43 @@ things follow, the last two by inference:
 - The line draws a sustained load at the level it held. A line of each span's highest reading
   would draw a load swinging between 10% and 40% at 40%.
 
-## Open decisions
+## Decisions
 
-This waits on the owner and carries the current recommendation.
+1. **How the card draws where its range holds more seconds than its plot has points.** The owner
+   approved it on 2026-12-06 ("yeah go for it"), and `desktop/src/charts.rs` draws it. Each chart
+   draws one line per measure, in the card's look and with no band. It splits time into
+   clock-aligned spans, the shortest of 1, 2, 5, 10, 20, 30 or 60 seconds and on up to an hour
+   that gives each span at least one point of the plot, so fifteen minutes on the 356-point
+   Overview card take 5 s spans. Each span the window shows whole, and shows a second after, draws
+   as one point at the mean of its readings, each counted for the seconds it covers, at the span's
+   end. Every other reading is a point of its own: in the span of the window's newest second, in a
+   span the window cuts at either edge, in a span a missed tick leaves part empty, and, on a
+   stacked chart, in a span where an App starts or stops, on every line, so each line stands on
+   the one below it. A missed tick breaks the line, and no mean reaches across it. Every chart
+   drawn against the clock draws this way, since they share one drawing. No filter and no
+   squeezed axis.
 
-1. **How the card draws when its readings outnumber its points.** Recommended on 2026-12-06: one
-   line per measure, in the card's look today and with no band, where each clock-aligned span of
-   about one to three plot points draws as the mean of its readings, and the newest span, still
-   filling, draws as every reading. That newest span keeps a burst from reaching the line late,
-   the cost that made commit 316fea1f drop the earlier per-pixel mean (measured at a 10 s span: 1
-   publication late, against 6 when the newest span draws as its mean so far). It replaces every reading
-   within the newest sixteen minutes and the first reading of each ten seconds beyond. No filter
-   and no squeezed axis.
+   Drawing the newest span as its readings keeps a burst from reaching the line late, the cost
+   that made commit 316fea1f drop the earlier per-pixel mean. In the lab at a 10 s span, a burst
+   reached the line 1 publication late this way, against 6 when the newest span drew as its mean
+   so far. The shipped drawing also waits a second past a span before averaging it, so a burst
+   whose first reading ends a span still arrives at its own height, which the release test
+   `a_cpu_burst_reaches_the_overview_line` checks on the app.
 
-   Its costs: a burst shorter than a span draws lower than it reached, so at a 5 s span the
-   highest point of a 3 s burst of 100% over 20% draws at 52% to 68%, with its exact reading in
-   the Data table. When a span finishes, its readings become one point at the right edge, which
-   breaks principle 4 where a reading has just arrived (measured at a 10 s span: up to 9 points at
-   once, in 30 of 300 seconds). The span is picked on the app, with the owner judging the line,
-   before the change is called done. Building it changes what ships, so it waits on the owner.
+   Its costs:
+   - A burst shorter than a span draws lower than it reached, so at a 5 s span the highest point
+     of a 3 s burst of 100% over 20% draws at 52% to 68%, with its exact reading in the Data table.
+   - The value axis still spans every reading, so it holds still as spans turn whole, and above
+     such a burst the line leaves the headroom of the reading it no longer reaches.
+   - When a span finishes, its readings become one point at the right edge, which breaks
+     principle 4 where a reading has just arrived. The lab measured up to 9 points at once, in 30
+     of 300 seconds, at a 10 s span, the span of the 30 minute range on the Overview card, not of
+     the 15 minute default.
+   - As a span leaves at the left edge, its mean gives way to its readings, a change of the
+     oldest point once a span.
+
+   Still open: the span length on the owner's screen. The owner looks at the charts of the
+   release build and judges the line while the span is set, before the work is called done.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.

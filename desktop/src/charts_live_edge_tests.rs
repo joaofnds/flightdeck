@@ -1,5 +1,5 @@
-//! The newest end of a sliding chart's line, which draws each reading once, at the end of its
-//! own second, and then only scrolls it left.
+//! The newest end of a sliding chart's line on a plot with a point for every second, which draws
+//! each reading once, at the end of its own second, and then only scrolls it left.
 use gpui::{Bounds, point, px, size};
 
 use super::*;
@@ -29,10 +29,11 @@ fn a_burst_draws_its_first_reading_at_the_right_edge_of_a_fifteen_minute_chart()
 
 #[test]
 fn each_point_is_one_reading_at_the_end_of_its_second() {
-    // Goal: a sliding chart draws every reading in view as its own point, at the end of the
-    // second it was taken in, so a point is a measurement and no later reading moves it. Method:
-    // chart 15 minutes of readings that differ from second to second in a card 900 pixels wide,
-    // one pixel a second and one pixel a percent, and compare its points with the readings.
+    // Goal: a sliding chart with a point for every second draws every reading in view as its own
+    // point, at the end of the second it was taken in, so a point is a measurement and no later
+    // reading moves it. Method: chart 15 minutes of readings that differ from second to second in
+    // a card 900 pixels wide, one pixel a second and one pixel a percent, and compare its points
+    // with the readings.
     let span = 900_u16;
     let first = 2000;
     let newest = first + u64::from(span) - 1;
@@ -109,5 +110,6 @@ fn sliding_geometry(first: u64, span: u16, card_width: f32, positions: &[f32]) -
         segments: None,
         lower: 0,
         clock: Some(ReadingClock::of(window, None, TICK_SECONDS)),
+        partial_spans: &[],
     }
 }

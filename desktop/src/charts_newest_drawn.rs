@@ -80,6 +80,7 @@ fn draw_a_cpu_point_at(value: f32) {
         segments: None,
         lower: 0,
         clock: None,
+        partial_spans: &[],
     };
     let points = [10.0, value].map(|reading| RunPoint {
         top: geometry.point(0, reading),
