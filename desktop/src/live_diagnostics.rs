@@ -177,7 +177,7 @@ impl LiveDashboard {
 
     fn self_charts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let heading = crate::live_views::heading("Collection and overhead");
-        let Some(window) = self_window(self.self_reports.started) else {
+        let Some(now) = wall_second() else {
             return div()
                 .child(heading)
                 .child(caption(
@@ -186,17 +186,18 @@ impl LiveDashboard {
                 .into_any_element();
         };
         let reports = &self.self_reports;
+        let window = self_monitoring::chart_window(reports.started, now);
         let inspected = self_monitoring::inspected(reports, self.self_inspected);
         let second = inspected.map(|tick| tick.second);
         let started = reports.started.unwrap_or(window.first);
-        let span = self_monitoring::elapsed(window.first, window.first + window.span);
+        let range = self_monitoring::run_range(started, window);
         let (run, report) = match second {
             Some(second) => (
-                format!("Run 0:00–{span} · inspecting report ending"),
+                format!("Run {range} · inspecting report ending"),
                 self_monitoring::elapsed(started, second),
             ),
             None => (
-                format!("Run 0:00–{span} · no ten-second report yet"),
+                format!("Run {range} · no ten-second report yet"),
                 String::new(),
             ),
         };
@@ -208,7 +209,7 @@ impl LiveDashboard {
         };
         let mut grid = div().grid().grid_cols(columns).gap(px(8.0));
         for chart in self_monitoring::charts(reports, window, second) {
-            grid = grid.child(Self::self_chart(&chart, window, cursor, cx));
+            grid = grid.child(Self::self_chart(&chart, window, started, cursor, cx));
         }
 
         div()
@@ -263,6 +264,7 @@ impl LiveDashboard {
     fn self_chart(
         chart: &Chart,
         window: TimeWindow,
+        started: u64,
         cursor: Option<f32>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -314,7 +316,8 @@ impl LiveDashboard {
                     .pt(px(TIME_LABELS_DROP))
                     .h(px(TIME_LABELS_HEIGHT))
                     .child(elapsed_labels(
-                        window.span,
+                        window,
+                        started,
                         charts::PLOT_INSETS.left,
                         px(PLOT_RIGHT),
                     )),
@@ -991,17 +994,6 @@ fn budget_label(budget: f32) -> impl IntoElement {
         .line_height(px(15.0))
         .text_color(rgb(TEXT))
         .child("5% budget")
-}
-
-/// The run so far, from the second the collector started to the current wall second, at least
-/// ten seconds so the first report has a place on the axis.
-fn self_window(started: Option<u64>) -> Option<TimeWindow> {
-    let now = wall_second()?;
-    let first = started.map_or(now, |started| started.min(now));
-    Some(TimeWindow {
-        first,
-        span: (now - first).max(10),
-    })
 }
 
 fn fraction(window: TimeWindow, second: u64) -> f32 {

@@ -186,17 +186,23 @@ pub fn time_labels_between(
     .size_full()
 }
 
-/// Elapsed-time labels at five equal steps across a run of `span` seconds, the last one ending
-/// at the plot's right edge, for a plot that starts `left` pixels in from the labels' left edge
-/// and ends `right` pixels before their right edge.
+/// Labels at five equal steps across `time`, each the time elapsed since the wall second
+/// `started`, the last one ending at the plot's right edge, for a plot that starts `left` pixels
+/// in from the labels' left edge and ends `right` pixels before their right edge.
 #[must_use]
-pub fn elapsed_labels(span: u64, left: Pixels, right: Pixels) -> impl IntoElement {
+pub fn elapsed_labels(
+    time: TimeWindow,
+    started: u64,
+    left: Pixels,
+    right: Pixels,
+) -> impl IntoElement {
+    let offset = time.first.saturating_sub(started);
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
             let plot_width = bounds.size.width - left - right;
             for step in 0..=5_u64 {
-                let seconds = span * step / 5;
+                let seconds = offset + time.span * step / 5;
                 let x = bounds.origin.x + left + plot_width * (number_u64(step) / 5.0);
                 let label = format!("{}:{:02}", seconds / 60, seconds % 60);
                 let anchor = (step == 5).then_some(LabelAnchor::End);

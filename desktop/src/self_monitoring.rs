@@ -10,7 +10,7 @@ use crate::charts::{BLUE, ORANGE, PURPLE, RED, TEXT, YELLOW};
 use crate::data::{Line, Panel};
 use crate::live_projection::fixed_text;
 use crate::live_views::summary::Card;
-use crate::self_reports::{MinuteReport, SelfReports, TickReport};
+use crate::self_reports::{KEPT_SECONDS, MinuteReport, SelfReports, TickReport};
 
 /// The recorder, collector and persister CPU budget together, in percent of one core.
 pub const BUDGET_PERCENT: f32 = 5.0;
@@ -306,6 +306,33 @@ pub fn nearest(reports: &SelfReports, second: u64) -> Option<u64> {
         .iter()
         .min_by_key(|tick| tick.second.abs_diff(second))
         .map(|tick| tick.second)
+}
+
+/// The seconds the charts span at the wall second `now`: the run so far from the second the
+/// collector started, or the reports kept once the run outlasts them, and at least ten seconds
+/// so the first report has a place on the axis.
+#[must_use]
+pub fn chart_window(started: Option<u64>, now: u64) -> TimeWindow {
+    let first = started.map_or(now, |started| {
+        started.min(now).max(now.saturating_sub(KEPT_SECONDS))
+    });
+
+    TimeWindow {
+        first,
+        span: (now - first).max(10),
+    }
+}
+
+/// The seconds of the run started at `started` that `window` spans, as the prototype writes
+/// them.
+#[must_use]
+pub fn run_range(started: u64, window: TimeWindow) -> String {
+    let end = window.first + window.span;
+    format!(
+        "{}–{}",
+        elapsed(started, window.first),
+        elapsed(started, end)
+    )
 }
 
 #[must_use]

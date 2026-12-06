@@ -1,5 +1,6 @@
 use super::{
-    axis, cards, charts, minute_rows, nearest, report_rows, run_status, seal_rows, sources,
+    axis, cards, chart_window, charts, minute_rows, nearest, report_rows, run_range, run_status,
+    seal_rows, sources,
 };
 use crate::chart_axes::TimeWindow;
 use crate::self_reports::{MinuteReport, Seal, SealTotals, SelfReports, TickReport};
@@ -470,4 +471,84 @@ fn a_self_chart_says_what_its_points_stand_for_and_names_no_table_it_lacks() {
     let help = charts[0].panel.help.as_ref().unwrap();
     assert!(help.contains("one point at their mean"), "{help}");
     assert!(!help.contains("Data table"), "{help}");
+}
+
+#[test]
+fn the_charts_span_the_run_while_it_is_shorter_than_the_reports_kept() {
+    // Goal: a run younger than the fifteen minutes of reports the app keeps draws on an axis from
+    // its start. Method: the window of a run started 300 seconds ago.
+    assert_eq!(
+        chart_window(Some(1_000), 1_300),
+        TimeWindow {
+            first: 1_000,
+            span: 300,
+        }
+    );
+}
+
+#[test]
+fn the_charts_span_the_newest_reports_kept_once_the_run_outlasts_them() {
+    // Goal: a run of hours draws its reports across the whole plot, since the app keeps only
+    // fifteen minutes of them and a run-long axis would leave all of them in its last pixels.
+    // Method: the window of a run started ten hours ago.
+    assert_eq!(
+        chart_window(Some(1_000), 37_000),
+        TimeWindow {
+            first: 36_100,
+            span: 900,
+        }
+    );
+}
+
+#[test]
+fn a_new_run_spans_ten_seconds_so_its_first_report_has_a_place() {
+    // Goal: the first report of a run, or of a run whose start is unknown, falls inside the axis.
+    // Method: the window of a run started three seconds ago, and of one with no start.
+    assert_eq!(
+        chart_window(Some(1_000), 1_003),
+        TimeWindow {
+            first: 1_000,
+            span: 10,
+        }
+    );
+    assert_eq!(
+        chart_window(None, 1_003),
+        TimeWindow {
+            first: 1_003,
+            span: 10,
+        }
+    );
+}
+
+#[test]
+fn a_window_late_in_a_run_reads_in_the_run_s_own_time() {
+    // Goal: the range above the charts names the seconds of the run they show, so a run of hours
+    // does not read as if the charts began at its start. Method: the range of the newest fifteen
+    // minutes of a ten-hour run.
+    let window = TimeWindow {
+        first: 36_100,
+        span: 900,
+    };
+
+    assert_eq!(run_range(1_000, window), "585:00–600:00");
+}
+
+#[test]
+fn the_reports_of_a_long_run_spread_across_the_plot() {
+    // Goal: the reports the app keeps of a run of hours fill the chart, the oldest at its left
+    // edge. Method: chart the ninety ten-second reports of the newest fifteen minutes of a
+    // ten-hour run and read where its oldest and newest reports sit across the plot.
+    let mut reports = started();
+    for second in (36_110..=37_000).step_by(10) {
+        reports.ticks.push_back(tick(second));
+    }
+
+    let charts = charts(&reports, chart_window(Some(1_000), 37_000), None);
+
+    let collector = &charts[1].panel;
+    assert_eq!(collector.id, "self-collector");
+    let positions = collector.positions.as_ref().unwrap();
+    assert_eq!(positions.len(), 90);
+    assert_eq!(positions.first().copied(), Some(10.0 / 900.0));
+    assert_eq!(positions.last().copied(), Some(1.0));
 }

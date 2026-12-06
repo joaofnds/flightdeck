@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 
-/// Fifteen minutes of ten-second reports, as long as every chart of the app spans.
+/// The seconds of reports this app keeps, fifteen minutes, as long as every chart of the app
+/// spans.
+pub const KEPT_SECONDS: u64 = 900;
 pub const TICK_REPORTS_MAX: usize = 90;
 pub const MINUTE_REPORTS_MAX: usize = 15;
 pub const SEALS_MAX: usize = 16;
@@ -24,6 +26,9 @@ pub enum OutputStream {
 const _: () = {
     assert!(TICK_REPORTS_MAX * 10 == 900);
     assert!(MINUTE_REPORTS_MAX * 60 == 900);
+    assert!(KEPT_SECONDS == 900);
+    assert!(TICK_REPORT_SECONDS == 10);
+    assert!(MINUTE_REPORT_SECONDS == 60);
     assert!(MINUTE_REPORT_SECONDS.is_multiple_of(TICK_REPORT_SECONDS));
 };
 
