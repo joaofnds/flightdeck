@@ -1027,11 +1027,27 @@ impl ReadingClock {
         Some(self.window.first + seconds)
     }
 
+    /// The stretch of seconds the reading taken in `second` covers, from its first second to the
+    /// end of its last, a thinned reading's cut at the first full-detail second as `end` cuts it.
+    fn covered(&self, second: u64) -> std::ops::Range<u64> {
+        match self.spacing {
+            Spacing::Reports { seconds } => {
+                let Some(start) = second.checked_sub(seconds) else {
+                    panic!("a report names a second past the clock's zero by what it covers");
+                };
+
+                start..second
+            }
+            Spacing::Ticks => second..self.end(second),
+        }
+    }
+
     /// Whether a curve runs on from the reading taken in `left` to the next, taken in `right`:
-    /// the next starts within the stretch `left` covers, so no tick between them was missed.
+    /// the seconds the next covers start where those `left` covers end or before, so no tick
+    /// between them was missed.
     fn joins(&self, left: u64, right: u64) -> bool {
         assert!(left <= right);
-        right - left <= self.stride(left)
+        self.covered(right).start <= self.covered(left).end
     }
 }
 
@@ -2695,6 +2711,26 @@ mod live_tests {
         // Method: in the 30-minute window from 1000 with the join at 1905, leave out the reading
         // of the ten seconds from 1500, and count the curves.
         assert_eq!(half_hour_curves(1905, Some(1500)).len(), 2);
+    }
+
+    #[test]
+    fn a_missed_first_full_detail_tick_breaks_the_curve_after_the_last_thinned_reading() {
+        // Goal: the last older reading covers only the seconds up to the join, so a tick missed
+        // at the join breaks the line as any missed tick does. Method: in a 30-minute window from
+        // 1000 with the join at 1905, read one reading in each ten seconds before it and one in
+        // each second after it but 1905, and count the curves.
+        let positions = tick_positions(1800);
+        let geometry = spanned_geometry(1000, 1800, Some(1905), &positions);
+        let values: Vec<_> = (1000..2800_u64)
+            .map(|second| {
+                let held = second > 1905 || second % 10 == 0;
+                held.then(|| (varying_reading(second), 0.0))
+            })
+            .collect();
+
+        let curves = run_curves(&values, 0..1800, &geometry);
+
+        assert_eq!(curves.len(), 2, "{curves:?}");
     }
 
     #[test]
