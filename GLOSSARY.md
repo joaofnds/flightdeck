@@ -108,21 +108,21 @@ processes. macOS keeps CPU time, energy, disk bytes and GPU time per coalition, 
 process's CPU time stays in those totals after it exits. A coalition and an App are
 separate groupings, so a coalition's totals are not an App's totals.
 
-**Point**: one place on a line chart, where the time it stands for ends. A reading of a tick
-stands at the end of the second it was taken in, and a report the collector writes every few
-ticks stands at the second Flightdeck read it, the end of the seconds it covers. Where a chart's
-range holds more seconds than its plot has room for, a point every four points of the plot, it
-splits its time into spans of a few seconds, so a wider plot draws shorter spans. Each span the
-chart shows whole draws as one point at the mean of its readings, each counted for the seconds it
-covers, and a span the chart's edge cuts draws nothing, so the line ends at the newest span the
-chart shows whole. A reading that covers more than one span is a point of its own, and so is each
-reading of a span where an App starts or stops on a stacked chart. While the charts follow the
-newest second, a span's point appears at the right edge once its last second arrives, and leaves
-at the left edge whole. A chart breaks its line where a reading is missing, such as at a missed
-tick, and no mean reaches across the break, so each side of it draws the mean of its own readings
-in the span. The older readings of a chart that reaches back more than sixteen minutes stand ten
-seconds apart, and each covers its ten seconds. Each older reading of a chart by App is the App's
-mean over the seconds of its ten that the recording holds, while a chart of the whole Mac keeps
-the first reading of those ten seconds and the highest reading of the ten, so a peak stays
-findable as it ages. A chart of states fills each second a reading covers, and the cell of an
-older reading shows the highest state of its ten seconds.
+**Point**: one place on a line chart, where the time it stands for ends. A reading of a tick stands
+at the end of the second it was taken in, and a report the collector writes every few ticks stands
+at the second Flightdeck read it, the end of the seconds it covers. Where a chart's range holds
+more seconds than its plot has room to draw apart, it splits its time into spans of a few seconds,
+so a wider plot draws shorter spans. Each span the chart shows whole draws as one point at the mean
+of its readings, each counted for the seconds it covers, and a span the chart's edge cuts draws
+nothing, so the line ends at the newest span the chart shows whole. A reading that covers more than
+one span is a point of its own, and so is each reading of a span where an App starts or stops on a
+stacked chart. While the charts follow the newest second, a span's point appears at the right edge
+once its last second arrives, and leaves once the chart's first second passes the span's first, up
+to a span before it would reach the left edge. A chart breaks its line where a reading is missing,
+such as at a missed tick, and no mean reaches across the break, so each side of it draws the mean
+of its own readings in the span. The older readings of a chart that reaches back more than sixteen
+minutes stand ten seconds apart, and each covers its ten seconds. Each older reading of a chart by
+App is the App's mean over the seconds of its ten that the recording holds, while a chart of the
+whole Mac keeps the first reading of those ten seconds and the highest reading of the ten, so a
+peak stays findable as it ages. A chart of states fills each second a reading covers, and the cell
+of an older reading shows the highest state of its ten seconds.

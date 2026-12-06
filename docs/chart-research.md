@@ -35,11 +35,11 @@ legend's values, a hover, the Data table, a Peak and a Hold keep the exact readi
 
 The product has been here before. Commit 316fea1f replaced a drawing that averaged each pixel's
 readings into one point, because a CPU burst reached the line two to six publications after its
-first 100% reading. The drawing of Decision 1 accepts that lateness again, on the owner's word.
-[desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs) times the
-app's part of it on the release build: a steady 10% then bursts of 100%, from the publication that
-completes the span whose mean passes 70% to the frame that draws it, at the 5 and 15 minute
-ranges.
+first 100% reading. The drawing of Decision 1 accepts more of that lateness, on the owner's word.
+[desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs) checks the
+app's part of it on the release build, at the 5 and 15 minute ranges: a steady 10% then bursts of
+100% starting at five places in a span, failing where the line passes 70% before the publication
+that completes the first span whose mean passes it, or not within a tick of the page after it.
 
 ## What the evidence supports
 
@@ -87,8 +87,10 @@ Each principle says how strong its support is. The sections after it give the de
    minutes. At the 30 and 60 minute ranges, a reading that ages past sixteen minutes leaves the
    line and its ten seconds become one point, their first reading (`EARLIER_STRIDE_SECONDS` in
    [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
-   seam every ten seconds. The drawing of Decision 1 keeps the promise away from that seam, since
-   a span draws only once the window holds it whole and leaves the plot whole.
+   seam every ten seconds. The drawing of Decision 1 keeps a point's value from the frame it
+   appears in to the frame it leaves, away from that seam, but a point does not leave by scrolling
+   off: the oldest point goes once the window's first second passes its span's first, while it
+   still stands up to a span inside the left edge (Decision 1, its costs).
 5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
    should do so smoothly without distracting or objectionable jitter, jerkiness, or ratcheting
    effects" (AC 25-11B, 5.9). The chart jumps one reading to the left each second. At 15
@@ -165,16 +167,17 @@ screenshots).
   is sampled, not averaged, so by inference from the range-query model a peak between steps is
   skipped.
 
-Fed a reading a second, these tools draw the block of colour too. Grafana 13.3.2, run locally on
+Fed a reading a second, Grafana draws the block of colour too. Grafana 13.3.2, run locally on
 2026-12-06 and given the owner's 900 readings a line over 15 minutes, drew the block in its linear
-and smooth styles and on a panel twice as wide, and uPlot's own benchmark of 55,550 rows on 1,920
-pixels draws one. The calm look of a dashboard comes from coarse stored data. The same Grafana
-given what each tool would have stored drew a Prometheus scrape of 1 s as spiky as the
-every-reading drawing, the Datadog agent's 15 s means calm, with both bursts of 100% and the trend
-kept and a short spike of 70% lost, and a 60 s scrape under a 4-minute mean with both bursts
-flattened to about 40%. The images and the dashboard are on the backlog board, under
-`evidence/TASK-228-tools-2026-12-06/`. None of the tools read draws its newest seconds unlike its
-older ones. Netdata was checked, and Grafana's and Datadog's newest points were not.
+and smooth styles and on a panel twice as wide. The calm look of a dashboard comes from coarse
+stored data. The same Grafana given what each tool would have stored drew a Prometheus scrape of
+1 s at its default step, a 6 s mean every 5 s and 180 points, still spiky, which is the evidence
+against spans as short as 5 s on the Overview card. It drew the Datadog agent's 15 s means calm,
+with both bursts of 100% and the trend kept and a short spike of 70% lost, and a 60 s scrape under
+a 4-minute mean with both bursts flattened to about 40%. The images and the dashboard are on the
+backlog board, under `evidence/TASK-228-tools-2026-12-06/`. Netdata, the one dashboard whose
+newest points were checked, draws only complete groups. Grafana's and Datadog's newest points
+were not checked, and desktop monitors such as GNOME's glide the newest reading in instead.
 
 ### TMOG's squeezed time axis
 
@@ -330,11 +333,13 @@ every-reading drawing over 1 minute is smooth with no filter.
 Each of these was tried in the lab or weighed against the sources. Don't try them again without
 new evidence against what ruled them out.
 
-- **Smoothing filters as the main line** (exponential, trailing, centred, gaussian): 3 to 10
-  publications late on a burst, the lag the FAA rule warns against, and they lower peaks. The
-  centred and gaussian filters also change their newest points every second. The exponential
-  mean needs its whole history: cutting its lookback at six time constants moved 353 drawn points
-  a second.
+- **Smoothing filters as the main line** (exponential, trailing, centred, gaussian): they lower
+  peaks, the centred and gaussian filters change their newest points every second, and the
+  exponential mean needs its whole history: cutting its lookback at six time constants moved 353
+  drawn points a second. They were also ruled out for being 3 to 10 publications late on a burst,
+  a reason the drawing of Decision 1 no longer has over them, since it is later still. What
+  separates them now is that the dashboards the owner holds up, Grafana, Datadog and Netdata, draw
+  clock-aligned means, and a trailing filter's points change every second.
 - **Rolling median:** removes one-second spikes entirely ("if, on the other hand, those peaks
   represent important data, they will be lost with a MEDIAN filter", LineSmooth).
 - **LTTB:** unstable when peaks are many, and it changed points in every second here, up to 57.
@@ -345,8 +350,8 @@ new evidence against what ruled them out.
   gradual change, the kind people miss.
 - **The newest span drawn as every reading, beside older spans drawn as their means**, which
   release 0.3.48 drew: the owner on 2026-12-06: "the latest points are really flaky and it gets
-  smooth to the left, which is just weird". No tool read draws its newest seconds that way (What
-  other tools do).
+  smooth to the left, which is just weird". Netdata, the one dashboard whose newest points were
+  checked, does not draw its newest seconds that way (What other tools do).
 - **A squeezed time axis**, both as TMOG draws it and with the older quarters averaged. As TMOG
   draws it, the older quarters are denser and the block returns. Averaged, it looks clean, but
   points change at the quarter edges where no reading arrived, the evidence favours an even
@@ -419,7 +424,8 @@ things follow, the last two by inference:
    `desktop/src/charts.rs` draws now. Each chart draws one line per measure, in the card's look
    and with no band. Time splits into clock-aligned spans, the shortest of 1, 2, 5, 10, 15, 20,
    30 or 60 seconds and on up to an hour that leaves each point at least 4 points of the plot
-   (`POINT_SPACING_PIXELS_MIN`) and holds whole readings. The span follows the plot's width, not
+   (`POINT_SPACING_PIXELS_MIN`) and holds whole readings, either lying inside one reading or
+   holding several whole. The span follows the plot's width, not
    a fixed count of points, on the owner's direction: "we should have a amount of points per
    pixel and define based on that like a resolution ... as soon as the window grows, like we
    full-screen the app ... it will look too smooth". On the owner's Overview card, about 270
@@ -429,8 +435,8 @@ things follow, the last two by inference:
 
    Each span the window holds whole draws as one point at the mean of its readings, each counted
    for the seconds it covers, at the span's end, from the frame after its last reading arrives. A
-   span the window cuts at either edge draws nothing, so the line ends at the newest whole span
-   and starts at the oldest, as Netdata's does. A missed tick breaks the line, no mean reaches
+   span the window cuts at either edge draws nothing, so the line ends at the newest whole span,
+   as Netdata's does, and starts at the oldest. A missed tick breaks the line, no mean reaches
    across it, and each side of the break draws the mean of its own readings in the span. A
    reading that covers more than one span, such as a ten-second reading older than sixteen
    minutes, draws as it is. On a stacked chart, a span where an App starts or stops draws each
@@ -438,16 +444,25 @@ things follow, the last two by inference:
    clock draws this way, since they share one drawing. No filter and no squeezed axis.
 
    Its costs:
-   - A burst reaches the line only once a span it fills ends. On a 15 s span, a burst of 100%
-     over 10% passes 70% on the line up to 25 publications after its first reading: one that
-     starts 5 s into a span lifts that span's mean to 70% exactly, so the line waits for the
-     next span. The owner agreed to give up the burst on the line in the publication that
+   - A burst reaches the line only once a span it fills ends. By arithmetic, not measured: on a
+     15 s span, a burst of 100% over 10% that starts 6 s into a span lifts that span's mean to
+     64%, so the line reaches 70% only at the end of the next span, 23 publications after the
+     burst's first reading by the count of the Measurements table, against the 2 to 6 that commit
+     316fea1f removed. The owner agreed to give up the burst on the line in the publication that
      brought it.
    - A burst shorter than a span draws lower than it reached. On a 15 s span, a 3 s burst of
      100% over 20% draws at 36% at most, with its exact reading in the Data table (GLOSSARY.md,
      Peak).
-   - The value axis still spans every reading, so it holds still, and above such a burst the
-     line leaves the headroom of the reading it no longer reaches.
+   - The value axis still spans every reading in view, drawn or not. On a chart that scales to
+     its readings, a new high in the newest span raises the axis before the line shows it, and
+     above a burst shorter than a span the line leaves the headroom of the reading it no longer
+     reaches.
+   - The line's ends move a span at a time. The newest point appears at the right edge once a
+     span, and the oldest leaves once the window's first second passes its span's first, while
+     it still stands up to a span inside the left edge. On the owner's card at 15 minutes each
+     step is a 15 s span, about 4.5 points, the ratcheting principle 5 names.
+   - A span a missed tick splits draws each side's mean, so a reading alone between two missed
+     ticks in one span draws as a curve of one point.
    - At the 30 and 60 minute ranges, a span that crosses the sixteen-minute seam changes value
      as its readings thin to each ten seconds' first (principle 4).
 
