@@ -9,7 +9,9 @@ draw. Open files, sockets, per-process network, devices, inventory and most even
 not recorded yet, and neither exploration nor that view exists. The design research is in
 [docs/recording-research.md](docs/recording-research.md). Running the collector without
 the app and reading it from Grafana are weighed in
-[docs/headless-collector-research.md](docs/headless-collector-research.md).
+[docs/headless-collector-research.md](docs/headless-collector-research.md). What is known
+about drawing dense readings readably, and the drawings already ruled out, is in
+[docs/chart-research.md](docs/chart-research.md).
 
 ## Collector
 

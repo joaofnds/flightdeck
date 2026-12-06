@@ -360,10 +360,12 @@ Live controls expose accessibility roles, labels, stable identifiers and chart-s
 actions through the macOS adapter. VoiceOver, native input and pixel verification
 still require an interactive check; API integration alone does not establish parity.
 Saved queries, every diagnostic detail and exact web chart smoothing remain outside
-this implementation. App histories merge retained live observations with committed
-recording data, preserving exact identities and showing gaps where source or
-retention limits prevent recovery. Missing sensors stay unavailable. Live Overview uses
-three chart columns from 1100 points wide, two from 640, and one below 640.
+this implementation; what is known about drawing dense readings readably, and the drawings
+already ruled out, is in [docs/chart-research.md](../docs/chart-research.md). App histories
+merge retained live observations with committed recording data, preserving exact identities
+and showing gaps where source or retention limits prevent recovery. Missing sensors stay
+unavailable. Live Overview uses three chart columns from 1100 points wide, two from 640, and
+one below 640.
 Memory starts with composition and pressure, followed by Swap and paging; that
 three-card band uses the same three/two/one breakpoints, keeping equal column
 widths in its incomplete row. Named-process histories also use three/two/one

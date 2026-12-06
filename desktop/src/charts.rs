@@ -1,3 +1,7 @@
+//! Draws each reading it is given as its own point, with no mean and no filter. Why, and the
+//! drawings weighed and ruled out, are in `docs/chart-research.md`; read it before changing how
+//! a chart draws its readings.
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 

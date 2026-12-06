@@ -1,0 +1,389 @@
+# Drawing dense readings on a line chart
+
+This document holds what is known about drawing Flightdeck's line charts so they stay readable.
+It covers how other monitors and dashboards draw, what visualization research and critical-system
+practice say, what was measured, which drawings were tried and ruled out, and which decisions are
+still open. Read it before you change how a chart draws its readings. Sources were read on
+2026-12-05 and 2026-12-06. A claim that is reasoning rather than a source or a measurement is
+labelled as inference.
+
+## The problem in numbers
+
+A chart draws one Point per reading (see [GLOSSARY.md](../GLOSSARY.md), Point). The collector
+reads the Mac once a second. Overview's default range is the last 15 minutes
+(`HISTORY_SECONDS = 900` in [desktop/src/time_range.rs](../desktop/src/time_range.rs)), and its
+CPU card's plot is about 270 points wide and 180 tall, so 900 readings per line fall on 270
+points: 3.3 readings per point, or about 1.7 per device pixel on a Retina display. With three
+CPU lines (All cores, Performance and Super) on one chart, the lines fill most of the plot as a
+block of colour. The owner's words on 2026-12-05: "Our charts are too full of edges, like it is
+hard to comprehend ... it feels like just a block of color".
+
+The curve is not the cause. [desktop/src/charts.rs](../desktop/src/charts.rs) (`smooth_stretches`)
+bends a stretch between two readings halfway across, as GNOME System Monitor does, but draws any
+stretch 2 points wide or less straight (`STRAIGHT_STRETCH_WIDTH_MAX`). At 0.3 points per reading
+every stretch on the card is straight, so the card draws no bends at all. GNOME looks smooth
+because it shows about 60 readings, each several pixels wide. Every 1 Hz reading that swings from
+5% to 100% and back draws a near-vertical stroke, and by inference from Cleveland's banking
+(below), no aspect ratio that fits a card makes those strokes readable.
+
+The owner set the frame on 2026-12-05: smoothing belongs only in how a chart draws ("that
+smoothing should only happen in the presentation layer, in the actual UI"). The recording, the
+legend's values, a hover, the Data table, a Peak and a Hold keep the exact readings.
+
+The product has been here before. Commit 316fea1f replaced a drawing that averaged each pixel's
+readings into one point, because a CPU burst reached the line two to six publications after its
+first 100% reading. [desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs)
+times that lateness on the release build: a steady 10% then bursts of 100%, until the line
+passes 70%, at the 5 and 15 minute ranges.
+
+## What the evidence supports
+
+Each principle says how strong its support is. The sections after it give the detail.
+
+1. **A chart names its job before it picks a drawing.** Several studies agree. No drawing serves
+   every task. A plain line is best for exact values and poor for averages, minimums and ranges,
+   where drawings that mark the mean or the extremes win (Albers, Correll and Gleicher 2014: "no
+   one encoding will dominate in every task"). Twelve smoothing methods scored on eight tasks give
+   the same answer (Rosen and Quadri, LineSmooth: "no single method is best for all visual
+   analytics tasks"). Monthly means of daily data "support more accurate trend recognition and
+   prediction" than every day drawn (Proma, Quadri and Rosen, preprint). The jobs a system
+   monitor's chart can have are to notice a spike now, read the trend over the last minutes, find
+   when something happened, and compare lines.
+2. **Smoothing filters add lag, and lag costs the "spike now" job.** A standard, a vendor and the
+   measurements here agree. The FAA's standard for flight displays says filtering "should not
+   introduce significant positioning errors or create system lag that makes it difficult to
+   perform the intended task" (AC 25-11B, 5.9.1). A patient monitor manual says "The longer the
+   averaging time configured, the longer the time needed until the numerical values reflect the
+   physiological event" (Philips IntelliVue MP5). Measured here, the filters show a burst 3 to 10
+   publications late (see Measurements). Smoothing does help the trend job: people found long-term
+   deviations 21.3% more accurately and 23.9% faster on smoothed lines (Rong and Bailis 2017), on
+   static charts 800 px wide.
+3. **Averages hide CPU peaks, so keep the highest reading.** Several practitioners agree. "Observing
+   CPU load over the time span of a minute won't reveal even quite long-lived spikes" (Google SRE
+   book). "Averages hide the presence of devices at 100% utilization" (Brendan Gregg). Datadog's
+   documentation says its default average "tends to smooth out graphs as you zoom out", and offers
+   `.rollup(max)`. A span's mean is below its highest reading whenever the span holds a lower one,
+   so a burst shorter than a span draws lower than it reached. The glossary's Point already keeps
+   the highest reading of each ten seconds for older readings of a whole-Mac chart. Any averaged
+   drawing keeps the highest reading visible beside the mean.
+4. **A drawn point changes only when its own data changes.** This is inference from three
+   findings, and no study tested it on a live chart. Motion and flicker are seen in under a
+   quarter of a second and in peripheral vision (Healey; Heer and Robertson 2007: motion "is easily
+   perceived in peripheral vision"), so a point that changes where no reading arrived draws the eye
+   to nothing. The FAA asks that display elements not "produce unintended dynamic effects" (AC
+   25-11B, 5.9.1). A gradual change is the kind people miss (Simons and Rensink 2005), so a point
+   that creeps up as its span fills hides the burst it stands for. Today's drawing keeps this
+   promise only within its newest sixteen minutes. At the 30 and 60 minute ranges, a reading that
+   ages past sixteen minutes leaves the line and its ten seconds become two points, the first and
+   the highest reading (GLOSSARY.md, Point; `EARLIER_STRIDE_SECONDS` in
+   [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
+   seam every ten seconds.
+5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
+   should do so smoothly without distracting or objectionable jitter, jerkiness, or ratcheting
+   effects" (AC 25-11B, 5.9). Today's chart jumps one reading to the left each second. At 15
+   minutes that jump is 0.3 points, under a device pixel. On a 2-minute chart it would be about 2
+   points a second, which is the ratcheting the rule names (inference). GNOME glides the newest
+   reading in instead (below). The moved-points measure below counts changes of value, not this
+   scroll, so it does not see ratcheting.
+6. **An even time axis over a squeezed one.** One study and two sets of authors' expectations.
+   In the closest study, a chart of uniform scale beat every two-scale chart, except a cut-out with
+   a clear break on some tasks (Isenberg et al. 2011, 15 participants, charts 1200 px wide, judging
+   positions, lengths and slopes, not reading time series). The authors of a compressed event
+   timeline expect compression to do "similar or worse" than a plain timeline when "the data is
+   uniformly sensed", as Flightdeck's readings are (Wong and Elmqvist, EventLines). A logarithmic
+   timeline that gives recent data more room has been proposed, but its authors left the user
+   study for later (Krstajic, Bertini and Keim, CloudLines). No study, and no critical-system
+   practice found, supports a continuously squeezed axis for a line chart.
+7. **A short, fast view apart from a long, coarse one.** Practice, not a study. Every smooth
+   desktop monitor shows about 60 readings (GNOME, Mission Center, Stats, Windows Task Manager,
+   bottom). Patient monitors draw fast "hi-res trend waves" on their own, and keep screen trends of
+   30 minutes to 12 hours, with older data stored at a coarser resolution (Philips). Dashboards
+   that show long ranges reduce to about one point per pixel or fewer (Grafana, Netdata, Datadog).
+8. **The current value stands beside the trend.** Practice and one small study. The FAA asks for
+   "a means to rapidly identify a change in airspeed (for example, speed trend vector or
+   acceleration cue)" (AC 25-11B, A.4.6). Ten anaesthetists watching readings updated every second
+   detected changes 10.9% faster when a rate indicator was added to the value and trend, and
+   their accuracy did not differ significantly (median 97% with it, 100% without, P = 0.8)
+   (Kennedy and Merry 2011). Process-control guidance says trends should "depict both the normal
+   and abnormal ranges" (Hollifield, High Performance HMI). Flightdeck's legend already shows
+   each line's current value. A rate cue and a normal range are not built.
+
+## What other tools do
+
+### Desktop monitors
+
+They show few readings, each with several pixels, and with one exception reduce nothing.
+
+| Tool | Readings shown | Smoothing | Curve |
+|---|---|---|---|
+| GNOME System Monitor | 60 by default (30 to 600), one a second | none | halfway bezier |
+| Mission Center | 60 by default (10 to 600) | none | halfway bezier, off by default |
+| Stats (macOS) | 60 | none | straight segments |
+| Windows Task Manager | 60 seconds | none known | straight with a fill (inferred from screenshots) |
+| bottom | 60 s at one a second | none | braille line |
+| KDE Plasma System Monitor | 60 s by default, sampled past 2000 points | none | monotone cubic |
+| KSysGuard | width / 6 px | (2 × newest + previous) / 3, on by default | cubic bezier |
+| btop | two readings per character cell | none | braille |
+
+GNOME redraws ten times per reading and slides the newest reading in from the right edge over one
+interval (`load-graph.cpp`: `x_offset += x_step * (1 - render_counter / double(frames_per_unit))`).
+The line glides instead of jumping, and by inference from that offset the newest reading is fully
+in view up to one interval late. iStat Menus 7 moved to stepped history graphs, and its users
+asked for the smooth lines back. Its developer said history values "are averages of time periods
+in question". macOS Activity Monitor draws columns at a 5 s update by default (inferred from
+screenshots).
+
+### Dashboards that show long ranges
+
+- **Grafana:** asks for at most as many points as the panel has pixels ("Max data points": "The
+  default value is the width (or number of pixels) of the graph"). The reduction is the query's,
+  usually a mean over the automatic interval. Its plotting library, uPlot, draws each pixel
+  column that holds several points as its entry, lowest, highest and exit values
+  (`src/paths/linear.js`), so peaks survive. "Smooth" is a monotone cubic.
+- **Datadog:** rolls every series up by average by default, at most 1,500 points per series and
+  about 300 intervals. A line graph over 15 minutes uses 5 s intervals, and over an hour 20 s,
+  about 180 points whatever the width. Smoothing functions (`autosmooth`, `ewma_1` to `ewma_20`,
+  `median_3` to `median_9`) apply only when the user adds them. Intervals align to Unix time.
+- **Netdata:** asks for as many points as pixels and averages each group by default, with min,
+  max, median and "extremes" (min and max per group) as options. Groups align to the clock: 10 s
+  groups start at a Unix time divisible by 10.
+- **Prometheus UI:** evaluates the query every `range / 250` seconds at medium density. A raw gauge
+  is sampled, not averaged, so by inference from the range-query model a peak between steps is
+  skipped.
+
+### TMOG's squeezed time axis
+
+TMOG, a macOS system monitor, splits each chart into four quarters of equal width. Each quarter
+holds r times the time of the quarter to its right, where 1 + r + r² + r³ = M. M is a setting
+from 4 to 63, 15 by default. At 15, r is 2 and the quarters hold 1, 2, 4 and 8 parts of the
+range. The setting's own text: "Older time is compressed smoothly. At 15, four equal-width
+regions contain 1, 2, 4 and 8 history; the live quarter tracks the grid 1:1". The binary names
+"decimation preserves left boundary topology", and nothing in it names a mean of history, so by
+inference older readings are thinned when they crowd, not averaged. The line is a monotone cubic
+throughout, and it ends at the third-newest reading, two behind the newest, so it scrolls at a
+constant speed. These facts come from reading TMOG's binary, settings strings and screenshots,
+which are not public.
+
+The consequence: TMOG's older quarters are denser than its newest, not smoother. In its own
+screenshots the left of each line wiggles more finely than the right. The look of "raw on the
+right, smoothed to the left" needs the older quarters averaged, which TMOG does not appear to do.
+
+### Critical-system practice
+
+- **Process control** (Hollifield and Perez, High Performance HMI, ISA): "The most glaring
+  deficiency in HMI today is the general lack of properly implemented trends." Trends are embedded
+  in the graphics, show "the normal and abnormal ranges", and are combined with an analog value
+  indicator. Bright colour is kept for abnormal situations. Show "no more than 3 or 4 traces on a
+  single trend", or more when the operator looks for the one trace that leaves the bunch. Embedded
+  trends in its examples span 1 to 2 hours. ISA-101, EEMUA 201 and the ASM Consortium guidelines
+  are paid or member-only and were not read.
+- **Aviation** (FAA AC 25-11B): the motion, filtering and lag rules quoted above, plus "Speed,
+  altitude, or vertical rate trend indicators should have appropriate hysteresis and damping to
+  be useful and non-distracting" (A.4.5), and a quick-glance sense of limits (A.4.4). A third-party
+  guide to the Garmin G1000 says its airspeed trend vector shows "the approximate airspeed that
+  will be reached in six seconds"; the FAA text names no horizon. By inference, flight displays
+  carry the value, its limits and a trend vector, and no history strip.
+- **Patient monitors** (Philips IntelliVue MP5 manual): trends are stored "as measured by the
+  monitor, they are not averaged values", with the newest at the highest resolution. A horizon
+  view shows the trend against a baseline, a deviation bar and a rate arrow over 2, 5 or 10
+  minutes. Related values such as systolic and diastolic pressure can be drawn as a filled band.
+  In a study of 32 ICU nurses, an integrated graphical display with trends found more abnormal
+  variables than a table (Anders et al. 2012).
+- **Operations** (Google SRE book; Brendan Gregg): record CPU each second into 5% buckets so brief
+  hotspots stay visible. Gregg draws per-CPU utilization as a heat map (time across, utilization
+  up, count of CPUs as shade) because "Averages hide the presence of devices at 100%
+  utilization", and "a total utilization of, say, 70% can hide short bursts of 100%".
+- **Situation awareness and ecological interface design:** Endsley's principles include "Use
+  information filtering carefully" (known secondhand, through a 2020 paper's table). Vicente and
+  Rasmussen ask for "a consistent one-to-one mapping between the work domain constraints and the
+  cues". By inference, a chart whose part shows one reading while new and the mean of ten seconds
+  after it ages has to make that change visible.
+
+### Perception studies, and how far they carry
+
+None of these studies tested a chart like the Overview card: 270 points wide, refreshed every
+second, read at a glance. Their pixel sizes are display pixels of their own setups, often not
+Retina. Each finding transfers by reasoning, and its setup is given so you can judge how far.
+
+| Study | Setup | Finding | Transfer to the card |
+|---|---|---|---|
+| Albers, Correll, Gleicher, CHI 2014 | 360 daily points, static, crowd workers, 20 s | Marking monthly means or extremes beats a plain line on average, minimum and range tasks | Fits "which minute was busiest". Says nothing about noticing a new reading |
+| Rong and Bailis, ASAP, VLDB 2017 | 800 px, static, 700 crowd workers | Smoothing found long-term deviations 21.3% more accurately, 23.9% faster. Authors suggest an exact layer under the smoothed line | Supports smoothing for the trend job, not for one-second spikes |
+| Proma, Quadri, Rosen (preprint) | 72 participants, about three years of daily data | Monthly means did as well as every day and better for trends | Supports means per span for the trend job |
+| Jugel et al., M4, VLDB 2014 | metrics only | Keeping each pixel's first, last, lowest and highest reading draws exactly the full chart | On this card the full chart is the block, so M4 keeps the block |
+| Van Der Donckt et al. (preprint) | metrics only | LTTB "exhibited high instability when numerous peaks are present". Bins aligned to the clock do not change as the view moves | Rules out LTTB for live CPU. Supports clock-aligned spans |
+| Moritz et al. (preprint) | 140 and 420 participants | "estimates of average value are biased toward areas of higher variability" | A flickering stretch looks busier than it was |
+| Proma, Correll, Quadri, Rosen (preprint) | 20 participants redrew noisy charts | "people struggle to distinguish between true extrema in the data and fluctuations caused by noise" | In the block, a real burst and a flicker look alike |
+| Javed, McDonnel, Elmqvist, InfoVis 2010 | 900 px wide, 48 to 192 px tall, 16 students | Superimposed lines win local tasks, one chart per line wins dispersed ones. Smaller charts cost correctness, not time | Together suits comparing clusters at a moment. Split suits following each line |
+| Heer, Kong, Agrawala, CHI 2009 | 500 px wide, 30 students | Value-reading error grows below 24 px of height | Three split charts in 180 points leave about 55 each, above that knee |
+| Isenberg et al., TVCG 2011 | 1200 px wide, 15 participants | Uniform scale beat all dual-scale charts except a clear cut-out | Weighs against a squeezed axis |
+| Robertson et al., TVCG 2008 | animated bubble charts | Animation was the least effective form for analysis | Weighs against motion as a carrier of meaning |
+| Talbot, Gerth, Hanrahan, TVCG 2012 | slope judgments | Errors are not minimized at 45°; flatter, wider charts read better | The card's aspect ratio is set by the layout |
+
+Heer and Agrawala's multi-scale banking notes that Cleveland's remedy for a noisy series is to
+smooth first and bank the trend. By inference, at a fixed 1.5 aspect ratio 1 Hz swings cannot be
+banked until the high frequencies are removed or given more pixels.
+
+## Measurements
+
+These numbers come from a browser lab outside the repository that draws CPU charts with the same
+rules as `charts.rs`, including the 2-point straight stretch. Its input was one M5 Pro Mac's 24
+hours of 1 Hz CPU readings (86,459 seconds with no gaps), exported from a recording on
+2026-12-05. They were measured on 2026-12-06 at a 900-second range and a 270-point plot, on the
+All cores line alone. The method below is precise enough to reimplement, and
+`live_launch_burst_tests.rs` measures burst lateness on the app itself.
+
+Definitions:
+
+- **Span:** the seconds one reduced point covers. The lab picks the smallest of 1, 2, 3, 5, 10,
+  15, 20, 30, 60, 120, 180, 300, 600, 900, 1800 or 3600 s that is at least
+  `ceil(range × points per point / plot width)`. At 900 s, 270 points and 3 points per point, a
+  span is 10 s. Spans align to the clock, so a span starts at a second divisible by its length.
+- **Burst lateness:** a synthetic line holds 10% and then steps to 100%. Starting at the first
+  100% reading, redraw the chart once per new reading (each redraw is a publication), and count
+  the publications until the newest drawn point is at or above 70%. Repeat with the step at each
+  offset within a span (up to 12 offsets), and keep the worst. On a chart that ends k readings
+  behind the newest, only points at least k seconds old count.
+- **Moved points:** draw the chart ending at second s and again ending at s + 1. Group each
+  drawing's points by the second they stand at. For each second of the first drawing that is
+  still on the chart, count its points when the second drawing's group differs. Points that
+  appear at a second that had none are not counted, and neither is the scroll. Over 300
+  consecutive seconds ending at the recording's newest, report the seconds in which any point
+  moved, and the most in one second.
+
+| Drawing | Burst lateness, publications | Seconds with a moved point, of 300 | Most in one second |
+|---|---|---|---|
+| Every reading (today) | 0 | 0 | 0 |
+| Highest per span, 3 points | 0 | 270 | 1 |
+| LTTB, 3 points | 0 | 300 | 57 |
+| Lowest and highest per column (Grafana, M4), 1 point | 0 | 240 | 4 |
+| Centred mean, 9 s | 3 | 300 | 4 |
+| Gaussian, 5 s | 5 | 300 | 15 |
+| Trailing mean, 10 s | 6 | 0 | 0 |
+| Exponential mean, 10 s | 10 | 0 | 0 |
+| Mean per span, 3 points, newest span as its mean so far | 6 | 270 | 1 |
+| Mean per span, 3 points, newest span drawn as every reading | 1 | 30 | 9 |
+| Squeezed (M 15), newest quarter every reading, older quarters' mean per 3 points | 0 | 40 | 14 |
+| Squeezed (M 63) over 1 h, same | 0 | 37 | 10 |
+| Squeezed (M 15) as TMOG draws it, every reading, ending 2 readings behind | 2 | 0 | 0 |
+
+Two notes on the table. The lab's per-column drawing rounds its column to a 5 s span, about 1.5
+points wide, rather than one device pixel. The lab's "Today" drawing at 900 s does not model the
+seam that today's 30 and 60 minute ranges have at sixteen minutes (principle 4).
+
+Seen at 270 × 180 points: TMOG's drawing is a block on its left, Grafana's columns look like
+today's block, the squeezed axis with older quarters averaged is clean, and today's drawing over
+1 minute is smooth with no filter.
+
+## Options ruled out
+
+Each of these was tried in the lab or weighed against the sources. Don't try them again without
+new evidence against what ruled them out.
+
+- **Smoothing filters as the main line** (exponential, trailing, centred, gaussian): 3 to 10
+  publications late on a burst, the lag the FAA rule warns against, and they lower peaks. The
+  centred and gaussian filters also change their newest points every second. The exponential
+  mean needs its whole history: cutting its lookback at six time constants moved 353 drawn points
+  a second.
+- **Rolling median:** removes one-second spikes entirely ("if, on the other hand, those peaks
+  represent important data, they will be lost with a MEDIAN filter", LineSmooth).
+- **LTTB:** unstable when peaks are many, and it changed points in every second here, up to 57.
+- **Lowest and highest per pixel (M4, Grafana's columns):** exact by design, so it draws the same
+  block, and its newest column changes in most seconds.
+- **The newest span drawn as its mean so far:** the newest point creeps up as the span fills, 6
+  publications late on a burst at a 10 s span, and it changes in nearly every second. That is a
+  gradual change, the kind people miss.
+- **A squeezed time axis**, both as TMOG draws it and with the older quarters averaged. As TMOG
+  draws it, the older quarters are denser and the block returns. Averaged, it looks clean, but
+  points change at the quarter edges where no reading arrived, the evidence favours an even
+  scale, and finding when something happened costs accuracy across a change of scale.
+- **Drawing preferences in the product:** declined by the owner on 2026-12-06. Flightdeck ships one
+  drawing chosen with evidence, and a click on a legend entry hides a line or shows it alone. A
+  study of people choosing their own simplification asks for "strong defaults" (Proma and Rosen,
+  preprint).
+
+## Open decisions
+
+These wait on the owner. Each carries the current recommendation.
+
+1. **The Overview CPU card's job.** Recommended: notice a spike now and see what just happened,
+   leaving the trend, finding when, and comparing to the CPU page.
+2. **A short raw card with the long range on its page.** Recommended: the Overview card always
+   shows the last 2 minutes, every reading, drawn as today, which gives each reading about 2
+   points. The CPU page keeps the range the user picks. At 2 points a reading, a one-reading jump
+   each second is the ratcheting of principle 5, so the card would glide its newest reading in as
+   GNOME does, a reading late at most. Whether the glide costs the "spike now" job is not
+   measured. The alternative is one shared range, which keeps the block on the card at 15
+   minutes. This changes how Range applies to the card, so the glossary's Range changes with it.
+3. **How a long range draws.** Two candidates, neither free of a cost:
+   - The mean of each clock-aligned span with the span's highest reading kept visible, as a faint
+     line or band, and the newest span drawn as every reading. When a span finishes, its readings
+     become one mean point at the right edge, which breaks principle 4 (measured: up to 9 points
+     at once, in 30 of 300 seconds). The change lands where a reading has just arrived, which may
+     be less of a false alarm than a change mid-chart (inference, not tested).
+   - Today's design extended: the newest minutes as every reading, and older readings as the
+     first and highest of each span. This already ships for readings older than sixteen minutes,
+     and its seam moves points as readings cross it (principle 4).
+
+   No filter and no squeezed axis either way. A band per line on three lines adds clutter (Albers
+   warns of it), so a band on the focused line alone is worth trying.
+4. **A timed task check before choosing.** Recommended: for each candidate drawing, the owner
+   answers four timed questions on recorded windows with known events (did a spike just happen,
+   when was the burst, which minute was busiest on average, which cluster is busier now). This
+   chooses by how well each drawing does the job rather than by how it looks.
+
+Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
+behind the trend, and a per-core utilization heat map.
+
+## Sources
+
+Read in full or in the cited section:
+
+- GNOME System Monitor, `src/load-graph.cpp`: https://gitlab.gnome.org/GNOME/gnome-system-monitor
+- KDE KQuickCharts, `src/LineChart.cpp`: https://github.com/KDE/kquickcharts
+- Mission Center: https://gitlab.com/mission-center-devs/mission-center
+- Stats, `Kit/plugins/Charts.swift`: https://github.com/exelban/stats
+- btop: https://github.com/aristocratos/btop
+- bottom: https://github.com/ClementTsang/bottom
+- uPlot, `src/paths/linear.js`: https://github.com/leeoniya/uPlot
+- Grafana query options: https://grafana.com/docs/grafana/latest/panels-visualizations/query-transform-data/
+- Datadog rollup: https://docs.datadoghq.com/dashboards/functions/rollup/
+- Datadog smoothing: https://docs.datadoghq.com/dashboards/functions/smoothing/
+- Datadog granularity guide: https://docs.datadoghq.com/metrics/guide/what-is-the-granularity-of-my-graphs-am-i-seeing-raw-data-or-aggregates-on-my-graph/
+- Netdata queries: https://learn.netdata.cloud/docs/developer-and-contributor-corner/rest-api/queries
+- Prometheus UI, `web/ui/mantine-ui/src/state/queryPageSlice.ts`: https://github.com/prometheus/prometheus
+- FAA AC 25-11B: https://www.faa.gov/documentlibrary/media/advisory_circular/ac_25-11b.pdf
+- Hollifield and Perez, High Performance HMI: https://www.isa.org/getmedia/06130a38-f7af-4b35-8c9c-2c34f25c1977/The-High-Performance-HMI-Overview-v2-01.pdf
+- Philips IntelliVue MP5 manual, a third-party copy: http://www.frankshospitalworkshop.com/equipment/documents/ecg/user_manuals/Philips%20IntelliVue%20MP5%20Patient%20Monitor%20-%20User%20manual.pdf
+- Kennedy and Merry 2011, DOI 10.1177/0310057X1103900513 (abstract)
+- Anders et al. 2012, https://pmc.ncbi.nlm.nih.gov/articles/PMC3414670/ (abstract)
+- Google SRE book: https://sre.google/sre-book/monitoring-distributed-systems/ (read as quotes and summaries)
+- Brendan Gregg: https://www.brendangregg.com/HeatMaps/utilization.html, https://www.brendangregg.com/usemethod.html
+- Vicente and Rasmussen 1992: https://backend.orbit.dtu.dk/ws/files/158017888/SMC.PDF
+- Albers, Correll, Gleicher 2014: https://pmc.ncbi.nlm.nih.gov/articles/PMC4204486/
+- Rong and Bailis 2017: https://www.vldb.org/pvldb/vol10/p1358-rong.pdf
+- Rosen and Quadri, LineSmooth: https://arxiv.org/abs/2007.13882
+- Van Der Donckt et al.: https://arxiv.org/abs/2304.00900
+- Moritz et al.: https://arxiv.org/abs/2308.03903
+- Proma, Quadri and Rosen: https://arxiv.org/abs/2510.11912
+- Proma, Correll, Quadri, Rosen: https://arxiv.org/abs/2510.11927
+- Proma and Rosen: https://arxiv.org/abs/2605.16661
+- Wong and Elmqvist, EventLines: https://arxiv.org/abs/2507.17320
+- Isenberg et al. 2011: https://petra.isenberg.cc/publications/papers/Isenberg_2011_ASO.pdf
+- Cited by title, full text read: Jugel et al., "M4: A Visualization-Oriented Time Series Data
+  Aggregation", VLDB 2014; Javed, McDonnel and Elmqvist, "Graphical Perception of Multiple Time
+  Series", TVCG 2010; Heer, Kong and Agrawala, "Sizing the Horizon", CHI 2009; Heer and Agrawala,
+  "Multi-Scale Banking to 45°", TVCG 2006; Talbot, Gerth and Hanrahan, "An Empirical Model of
+  Slope Ratio Comparisons", TVCG 2012; Heer and Robertson, "Animated Transitions in Statistical
+  Data Graphics", TVCG 2007; Robertson et al., "Effectiveness of Animation in Trend
+  Visualization", TVCG 2008; Simons and Rensink, "Change blindness: past, present, and future",
+  Trends in Cognitive Sciences 9(1), 2005; Krstajic, Bertini and Keim, "CloudLines", TVCG 2011.
+- Healey, "Perception in Visualization", NC State web survey, read through a page summary.
+
+Known only secondhand or not read: ISA-101, EEMUA 201 and the ASM Consortium guidelines (paid or
+member-only); Endsley's own papers (her principles through
+https://pmc.ncbi.nlm.nih.gov/articles/PMC7287818/); the Garmin G1000 trend vector, through a
+third-party guide; Steinarsson's LTTB thesis; Healey and Enns' TVCG paper; Fuchs et al. CHI 2013;
+Cleveland's books; the closed-source Windows Task Manager, Activity Monitor and iStat Menus, known
+through documentation, guides, developer posts and screenshots; TMOG, known through its binary and
+screenshots.
