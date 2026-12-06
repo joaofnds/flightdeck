@@ -64,9 +64,11 @@ Each principle says how strong its support is. The sections after it give the de
    book). "Averages hide the presence of devices at 100% utilization" (Brendan Gregg). Datadog's
    documentation says its default average "tends to smooth out graphs as you zoom out", and offers
    `.rollup(max)`. A span's mean is below its highest reading whenever the span holds a lower one,
-   so a burst shorter than a span draws lower than it reached. The glossary's Point already keeps
-   the highest reading of each ten seconds for older readings of a whole-Mac chart. Any averaged
-   drawing keeps the highest reading visible beside the mean.
+   so a burst shorter than a span draws lower than it reached. For a whole-Mac chart's readings
+   older than sixteen minutes, Flightdeck keeps each ten seconds' highest reading for the Data
+   table and the chart of states, but the line draws only the first reading of the ten
+   (`charts.rs` never reads the highest), so a short burst can leave the line as it ages
+   (measured below). Any averaged drawing keeps the highest reading visible beside the mean.
 4. **A drawn point changes only when its own data changes.** This is inference from three
    findings, and no study tested it on a live chart. Motion and flicker are seen in under a
    quarter of a second and in peripheral vision (Healey; Heer and Robertson 2007: motion "is easily
@@ -75,8 +77,8 @@ Each principle says how strong its support is. The sections after it give the de
    25-11B, 5.9.1). A gradual change is the kind people miss (Simons and Rensink 2005), so a point
    that creeps up as its span fills hides the burst it stands for. Today's drawing keeps this
    promise only within its newest sixteen minutes. At the 30 and 60 minute ranges, a reading that
-   ages past sixteen minutes leaves the line and its ten seconds become two points, the first and
-   the highest reading (GLOSSARY.md, Point; `EARLIER_STRIDE_SECONDS` in
+   ages past sixteen minutes leaves the line and its ten seconds become one point, their first
+   reading (`EARLIER_STRIDE_SECONDS` in
    [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
    seam every ten seconds.
 5. **A scrolling chart moves smoothly.** The FAA says "Graphic objects that translate or rotate
@@ -269,8 +271,14 @@ Definitions:
 | Squeezed (M 15) as TMOG draws it, every reading, ending 2 readings behind | 2 | 0 | 0 |
 
 Two notes on the table. The lab's per-column drawing rounds its column to a 5 s span, about 1.5
-points wide, rather than one device pixel. The lab's "Today" drawing at 900 s does not model the
-seam that today's 30 and 60 minute ranges have at sixteen minutes (principle 4).
+points wide, rather than one device pixel. At 900 s the "Today" drawing has no seam, since the
+seam that today's 30 and 60 minute ranges have is sixteen minutes back (principle 4).
+
+Short bursts older than the seam, measured over a 1-hour range at 270 points: a 5-second burst
+at 100% over a steady 20%, older than sixteen minutes, at each of the ten offsets within a
+ten-second stride. Drawn as Flightdeck draws it today, the first reading of each ten seconds,
+the line reaches 70% at 5 of the 10 offsets. Drawn through the first and the highest reading of
+each ten seconds, it reaches 70% at all 10.
 
 Seen at 270 × 180 points: TMOG's drawing is a block on its left, Grafana's columns look like
 today's block, the squeezed axis with older quarters averaged is clean, and today's drawing over
@@ -316,10 +324,17 @@ going on and be able to spot the problem". Trends matter too: "I want to be able
 something is trending up or down, or if the graphs have a clear pattern of spikes that I can
 identify".
 
+A pattern of spikes means spikes that keep coming back, not ones at a steady interval. The owner
+on 2026-12-06: "It is pretty rare that a system would have spikes at a regular interval ... if
+I'm noticing my fans going up all of the time, I want to know that probably it's that ... Rust
+compiler pegging my CPU, and even though it is not a regular interval, is not like a clock
+ticking. I want to be able to go back and see, yeah, the Rust compiler is kicking in quite
+frequently".
+
 So a chart's first job is to find when the spikes were over the last 5 to 15 minutes, without
-knowing beforehand when to look, and its second is to read the trend and see repeating spikes.
-Noticing a spike the second it happens matters less, since the owner is often away from the screen
-when it does. Two things follow, the second by inference:
+knowing beforehand when to look, and its second is to read the trend and see spikes that keep
+coming back. Noticing a spike the second it happens matters less, since the owner is often away
+from the screen when it does. Two things follow, the second by inference:
 
 - Every reading's highest value stays visible across the whole range, since a spike the drawing
   lowers or hides is a spike the owner cannot find later (principle 3).
@@ -337,28 +352,43 @@ These wait on the owner. Each carries the current recommendation.
      point at the right edge, which breaks principle 4 (measured: up to 9 points at once, in 30
      of 300 seconds). The change lands where a reading has just arrived, which may be less of a
      false alarm than a change mid-chart (inference, not tested).
-   - Today's design extended: the newest minutes as every reading, and older readings as the
-     first and highest of each span. This already ships for readings older than sixteen minutes,
-     and its seam moves points as readings cross it (principle 4).
+   - Today's design extended: the newest sixteen minutes as every reading, and each older ten
+     seconds drawn as its first and its highest reading. Today's line draws only the first, which
+     loses a 5-second burst older than sixteen minutes at half the places it can fall
+     (Measurements), so this candidate changes what ships. Its seam moves points as readings cross
+     it (principle 4).
 
    No filter and no squeezed axis either way. A band per line on three lines adds clutter (Albers
    warns of it), so a band on the focused line alone is worth trying.
 2. **A timed task check before choosing.** Agreed by the owner on 2026-12-06. For each candidate
-   drawing, the owner answers timed questions on recorded 15-minute windows with a known event
-   added: when a sustained burst began, whether use trends up, down or stays level, and whether
-   short spikes repeat at a steady interval. This chooses by how well each drawing does the job
-   rather than by how it looks.
+   drawing, the owner answers timed questions on recorded windows with a known event added. This
+   chooses by how well each drawing does the job rather than by how it looks.
 
-   The first round, on 2026-12-06, did not separate the drawings. It compared today's drawing,
-   the highest per span, the mean with a lowest-to-highest band and a mean curve over faint
-   readings, with three questions of each kind per drawing. Every drawing found every burst
-   within 15 seconds and read every trend, since each burst stood at 85 to 100% over use held
-   under 60% and each trend added 20 points, which none of them hid. The pattern answers measure
-   the question more than the drawings: the owner answered "steady" to 11 of 12, caught 1 of 5
-   irregular spacings, and today's drawing happened to draw only steady ones. Three questions per
-   drawing could show only a drawing failing outright, and none did. A second round needs events
-   close to what a drawing can still show, the same mix of answers for every drawing, and only
-   the two candidates under decision 1.
+   The first round, on 2026-12-06, did not separate the drawings. On 15-minute windows it asked
+   when a sustained burst began, whether use trended up, down or stayed level, and whether short
+   spikes repeated at a steady interval. It compared today's drawing, the highest per span, the
+   mean with a lowest-to-highest band and a mean curve over faint readings, with three questions of
+   each kind per drawing. Every drawing found every burst within 15 seconds and read every trend,
+   since each burst stood at 85 to 100% over use held under 60% and each trend added 20 points,
+   which none of them hid. The pattern answers measure the question more than the drawings: the
+   owner answered "steady" to 11 of 12, caught 1 of 5 irregular spacings, and today's drawing
+   happened to draw only steady ones. Three questions per drawing could show only a drawing failing
+   outright, and none did. The steady-interval question also asked about a pattern the owner does
+   not mean (the card's job, above). And decision 1 is about long ranges, while at 15 minutes the
+   second candidate is exactly today's drawing, its seam being sixteen minutes back.
+
+   The second round compares the two candidates under decision 1 on recorded hours at 270 points,
+   with the mean-and-band candidate drawing its newest span as every reading. Each question adds
+   one of three events to an hour scaled to stay under 60%: a burst of 3 to 20 seconds that rises
+   above every other reading of the hour, to click on; a rise or a fall across the hour; or such a
+   burst coming back eight times at uneven gaps of at least two minutes, against once. A burst's
+   strength is its margin above the hour's highest other reading, because a burst added on top of
+   the recording landed among the recording's own spikes, and at 40 points added it was not the
+   hour's highest reading in 78 of 200 tries. Each drawing and question has its own staircase. Two
+   right answers in a row weaken the next event and a wrong answer strengthens it, so the strength
+   settles where about 71% of answers are right, and the mean strength of the last six questions is
+   that drawing's threshold for that question. There are twelve questions per drawing and question,
+   with each answer given equally often.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
