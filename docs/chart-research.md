@@ -349,6 +349,17 @@ These wait on the owner. Each carries the current recommendation.
    short spikes repeat at a steady interval. This chooses by how well each drawing does the job
    rather than by how it looks.
 
+   The first round, on 2026-12-06, did not separate the drawings. It compared today's drawing,
+   the highest per span, the mean with a lowest-to-highest band and a mean curve over faint
+   readings, with three questions of each kind per drawing. Every drawing found every burst
+   within 15 seconds and read every trend, since each burst stood at 85 to 100% over use held
+   under 60% and each trend added 20 points, which none of them hid. The pattern answers measure
+   the question more than the drawings: the owner answered "steady" to 11 of 12, caught 1 of 5
+   irregular spacings, and today's drawing happened to draw only steady ones. Three questions per
+   drawing could show only a drawing failing outright, and none did. A second round needs events
+   close to what a drawing can still show, the same mix of answers for every drawing, and only
+   the two candidates under decision 1.
+
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
 
