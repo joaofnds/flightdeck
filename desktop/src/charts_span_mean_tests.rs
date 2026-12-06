@@ -272,7 +272,8 @@ mean_span_cases! {
     fifteen_minutes_on_an_overview_card_draw_a_point_for_every_five_seconds, 900, 360.0, 5;
     fifteen_minutes_across_the_whole_window_draw_each_reading, 900, 900.0, 1;
     half_an_hour_on_an_overview_card_draw_a_point_for_every_five_seconds, 1800, 360.0, 5;
-    half_an_hour_and_a_second_on_an_overview_card_draw_a_point_for_every_ten_seconds, 1801, 360.0, 10;
+    half_an_hour_and_a_second_on_an_overview_card_draw_a_point_for_every_ten_seconds,
+        1801, 360.0, 10;
     half_an_hour_on_a_narrow_card_draws_a_point_for_every_ten_seconds, 1800, 180.0, 10;
     an_hour_on_an_overview_card_draws_a_point_for_every_ten_seconds, 3600, 360.0, 10;
 }
