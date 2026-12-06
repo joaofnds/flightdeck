@@ -68,7 +68,9 @@ Each principle says how strong its support is. The sections after it give the de
    older than sixteen minutes, Flightdeck keeps each ten seconds' highest reading for the Data
    table and the chart of states, but the line draws only the first reading of the ten
    (`charts.rs` never reads the highest), so a short burst can leave the line as it ages
-   (measured below). Any averaged drawing keeps the highest reading visible beside the mean.
+   (measured below). An averaged line keeps each line's highest reading findable in its Data
+   table (GLOSSARY.md, Peak), since a band beside the mean confused the owner (Options ruled
+   out).
 4. **A drawn point changes only when its own data changes.** This is inference from three
    findings, and no study tested it on a live chart. Motion and flicker are seen in under a
    quarter of a second and in peripheral vision (Healey; Heer and Robertson 2007: motion "is easily
@@ -280,6 +282,25 @@ ten-second stride. Drawn as Flightdeck draws it today, the first reading of each
 the line reaches 70% at 5 of the 10 offsets. Drawn through the first and the highest reading of
 each ten seconds, it reaches 70% at all 10.
 
+Two timed checks with the owner, on 2026-12-06, compared drawings by the owner's answers to
+questions on recorded windows with a known event added. The first, on 15-minute windows, told
+none of four drawings apart. The second compared today's drawing with each older ten seconds
+drawn through its first and highest reading against the mean with a lowest-to-highest band, on
+recorded hours at 270 points, with a staircase per drawing and question. Each threshold is the
+margin in points above the hour's other readings at which about 71% of answers were right:
+
+| Question | First and highest | Mean and band |
+|---|---|---|
+| Click the burst | 17, 9 of 12 right, median 10 s off | 28, 8 of 12 right, median 22 s off |
+| Rise or fall | 3.3, 12 of 12 | 5.8, 10 of 12 |
+| Comes back or once | 35, 7 of 12 | 21.5, 9 of 12 |
+
+The mean and band missed bursts of 3 and 5 seconds at 18, 24 and 30 points, where the other
+drawing missed none at 18 or more, the cost principle 3 names. The comes-back answers leaned to
+"comes back" whatever the drawing, so they measured the question more than the drawings. One
+person answered twelve questions per drawing and question. The owner's fan profile answers to
+sustained loads as well as spikes, which neither check asked about (the card's job).
+
 Seen at 270 × 180 points: TMOG's drawing is a block on its left, Grafana's columns look like
 today's block, the squeezed axis with older quarters averaged is clean, and today's drawing over
 1 minute is smooth with no filter.
@@ -313,6 +334,19 @@ new evidence against what ruled them out.
   drawing chosen with evidence, and a click on a legend entry hides a line or shows it alone. A
   study of people choosing their own simplification asks for "strong defaults" (Proma and Rosen,
   preprint).
+- **A band or faint line of each span's highest readings beside the line:** the owner on
+  2026-12-06: "I don't like the ones that have the shadow that peaks only in the shadow. I don't
+  know what that means."
+- **Every reading as its own point where the readings outnumber the plot's points**, which the
+  card draws today at 15 minutes and within the newest sixteen minutes of a longer range: the owner
+  on 2026-12-06 finds it "really confusing". It is the block of colour of The problem in numbers.
+- **Timed checks of drawings with the owner answering:** two rounds (Measurements) asked the owner
+  up to 72 questions, on drawings that look unlike Flightdeck's charts, and assumed the fans follow
+  CPU spikes alone, which the owner's fan profile does not (the card's job). The owner on
+  2026-12-06 found the drawings "really hard to follow and understand, especially because some of
+  them are using designs that we don't use today", and asked: "you did an extensive thorough study
+  of data visualization and graphs, right? So, why are you asking me those questions?" Choose the
+  drawing from the evidence here, and let the owner judge it on the app itself.
 
 ## The CPU card's job
 
@@ -331,98 +365,45 @@ compiler pegging my CPU, and even though it is not a regular interval, is not li
 ticking. I want to be able to go back and see, yeah, the Rust compiler is kicking in quite
 frequently".
 
-So a chart's first job is to find when the spikes were over the last 5 to 15 minutes, without
-knowing beforehand when to look, and its second is to read the trend and see spikes that keep
-coming back. Noticing a spike the second it happens matters less, since the owner is often away
-from the screen when it does. Two things follow, the second by inference:
+The fans follow temperature, not CPU use alone. The owner on 2026-12-06: "I have a custom fan
+profile that spins up the fans based on the hottest sensor with no weighting. So if I have a
+spike, the [fans] will go up ... But also, if I have a sustained load, the temperature might go up
+as well, even if it's not 100% CPU utilization. So that could spin the [fans] up as well."
+Flightdeck's fan chart shows when the fans rose.
 
-- Every reading's highest value stays visible across the whole range, since a spike the drawing
-  lowers or hides is a spike the owner cannot find later (principle 3).
-- A filter's lag (principle 2) costs less here than a filter lowering or widening a peak, since
-  the job looks back at spikes minutes old. Filters stay ruled out for lowering peaks.
+So the CPU card's first job is to show the load over the last 5 to 15 minutes, without knowing
+beforehand when to look, so the owner can tell a spike from a sustained load before the fans
+rose. Its second is to read the trend and see spikes that keep coming back. Noticing a spike the
+second it happens matters less, since the owner is often away from the screen when it does. Three
+things follow, the last two by inference:
+
+- The line reads plainly at the card's size, since the owner could not follow the drawings that
+  kept every reading or a band (Options ruled out).
+- A spike stays a visible rise in the line wherever it falls in the range, though a mean draws a
+  spike shorter than its span lower than it reached. Its exact reading stays in the Data table
+  (principle 3).
+- The line draws a sustained load at the level it held. A line of each span's highest reading
+  would draw a load swinging between 10% and 40% at 40%.
 
 ## Open decisions
 
-These wait on the owner. Each carries the current recommendation.
+This waits on the owner and carries the current recommendation.
 
-1. **How a long range draws.** Two candidates, neither free of a cost:
-   - The mean of each clock-aligned span with the span's highest reading kept visible, as a faint
-     line or band, and the newest span drawn as every reading. The mean serves the trend and the
-     highest serves the spikes (inference). When a span finishes, its readings become one mean
-     point at the right edge, which breaks principle 4 (measured: up to 9 points at once, in 30
-     of 300 seconds). The change lands where a reading has just arrived, which may be less of a
-     false alarm than a change mid-chart (inference, not tested).
-   - Today's design extended: the newest sixteen minutes as every reading, and each older ten
-     seconds drawn as its first and its highest reading. Today's line draws only the first, which
-     loses a 5-second burst older than sixteen minutes at half the places it can fall
-     (Measurements), so this candidate changes what ships. Its seam moves points as readings cross
-     it (principle 4).
+1. **How the card draws when its readings outnumber its points.** Recommended on 2026-12-06: one
+   line per measure, in the card's look today and with no band, where each clock-aligned span of
+   about one to three plot points draws as the mean of its readings, and the newest span, still
+   filling, draws as every reading. That newest span keeps a burst from reaching the line late,
+   the cost that made commit 316fea1f drop the earlier per-pixel mean (measured at a 10 s span: 1
+   publication late, against 6 when the newest span draws as its mean so far). It replaces every reading
+   within the newest sixteen minutes and the first reading of each ten seconds beyond. No filter
+   and no squeezed axis.
 
-   No filter and no squeezed axis either way. A band per line on three lines adds clutter (Albers
-   warns of it), so a band on the focused line alone is worth trying.
-
-   Recommended since the second timed check (decision 2): today's design extended. It found bursts
-   at a smaller margin and missed no burst at 18 points or more, where the mean-and-band drawing
-   missed 3- and 5-second bursts at 18, 24 and 30 points. This rests on one person and twelve
-   questions per drawing and question.
-2. **A timed task check before choosing.** Agreed by the owner on 2026-12-06. For each candidate
-   drawing, the owner answers timed questions on recorded windows with a known event added. This
-   chooses by how well each drawing does the job rather than by how it looks.
-
-   The first round, on 2026-12-06, did not separate the drawings. On 15-minute windows it asked
-   when a sustained burst began, whether use trended up, down or stayed level, and whether short
-   spikes repeated at a steady interval. It compared today's drawing, the highest per span, the
-   mean with a lowest-to-highest band and a mean curve over faint readings, with three questions of
-   each kind per drawing. Every drawing found every burst within 15 seconds and read every trend,
-   since each burst stood at 85 to 100% over use held under 60% and each trend added 20 points,
-   which none of them hid. The pattern answers measure the question more than the drawings: the
-   owner answered "steady" to 11 of 12, caught 1 of 5 irregular spacings, and today's drawing
-   happened to draw only steady ones. Three questions per drawing could show only a drawing failing
-   outright, and none did. The steady-interval question also asked about a pattern the owner does
-   not mean (the card's job, above). And decision 1 is about long ranges, while at 15 minutes the
-   second candidate is exactly today's drawing, its seam being sixteen minutes back.
-
-   The second round compares the two candidates under decision 1 on recorded hours at 270 points,
-   with the mean-and-band candidate drawing its newest span as every reading. Each question adds
-   one of three events to an hour scaled to stay under 60%: a burst of 3 to 20 seconds that rises
-   above every other reading of the hour, to click on; a rise or a fall across the hour; or such a
-   burst coming back eight times at uneven gaps of at least two minutes, against once. A burst's
-   strength is its margin above the hour's highest other reading, because a burst added on top of
-   the recording landed among the recording's own spikes, and at 40 points added it was not the
-   hour's highest reading in 78 of 200 tries. Each drawing and question has its own staircase. Two
-   right answers in a row weaken the next event and a wrong answer strengthens it, so the strength
-   settles where about 71% of answers are right, and the mean strength of the last six questions is
-   that drawing's threshold for that question. There are twelve questions per drawing and question,
-   with each answer given equally often.
-
-   The owner took the second round on 2026-12-06. Thresholds, in points, today's design extended
-   against the mean and band:
-
-   | Question | Today extended | Mean and band |
-   |---|---|---|
-   | Click the burst | 17, 9 of 12 right, median 10 s off | 28, 8 of 12 right, median 22 s off |
-   | Rise or fall | 3.3, 12 of 12 | 5.8, 10 of 12 |
-   | Comes back or once | 35, 7 of 12 | 21.5, 9 of 12 |
-
-   Bursts separate the drawings, and how they fail says why. Today's design extended missed only at
-   12 and 15 points and found all eight bursts at 18 or 24. The mean and band missed bursts of 3
-   and 5 seconds at 18, 24 and 30 points, and found 3 of 7 bursts that short against 5 of 6 for
-   today's design extended, as principle 3 predicts for a mean that a short burst lowers. Both
-   drawings read a rise or fall of a few points over an hour, so trends do not separate them.
-
-   The comes-back thresholds do not measure the drawings. With both drawings the owner said "comes
-   back" to every burst that did. With today's design extended, the owner also said it to 5 of 6
-   lone bursts, including ones 34 and 36 points above every other reading, and with the mean and
-   band to 3 of 6. So most answers were "comes back" whatever the strength, which drove that
-   staircase to its ceiling. One reading, by inference: the recording's own spikes up to 60%, drawn
-   at full height by today's design extended and only as the faint band by the other, look like a
-   burst coming back. Whether the owner judged the highest burst or spikes in general is not known
-   from these answers.
-
-   Limits: one person, twelve questions per drawing and question, so a staircase moved only a few
-   steps and a difference of a few points is within its noise. The burst difference is larger than
-   that, about two of the staircase's larger steps, and the mean and band missed short bursts at 24
-   and 30 points, while today's design extended missed none at 18 or more.
+   Its costs: a burst shorter than a span draws lower than it reached, so at a 5 s span the
+   highest point of a 3 s burst of 100% over 20% draws at 52% to 68%, with its exact reading in
+   the Data table. When a span finishes, its readings become one point at the right edge, which
+   breaks principle 4 where a reading has just arrived (measured at a 10 s span: up to 9 points at
+   once, in 30 of 300 seconds). The span is picked on the app, with the owner judging the line,
+   before the change is called done. Building it changes what ships, so it waits on the owner.
 
 Ideas from the sources not yet tried: a rate cue beside the current value, a normal range drawn
 behind the trend, and a per-core utilization heat map.
