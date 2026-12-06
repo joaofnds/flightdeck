@@ -98,8 +98,11 @@ struct BurstHarness {
     window: VisualTestContext,
     dashboard: Entity<LiveDashboard>,
     clock: AppClock,
-    /// When the next publication is due on the test's clock.
-    due: Instant,
+    /// When the next publication is due on the test's clock, on the schedule the window opened
+    /// on.
+    scheduled: Instant,
+    /// How far behind that schedule the publications run, which each burst sets.
+    phase: Duration,
     /// The seconds each point of the CPU line stands for in this window and range.
     span_seconds: u64,
     collector: Collector,
@@ -118,7 +121,8 @@ impl BurstHarness {
             window,
             dashboard,
             clock,
-            due: Instant::now(),
+            scheduled: Instant::now(),
+            phase: Duration::ZERO,
             span_seconds: 0,
             collector,
         };
@@ -136,7 +140,7 @@ impl BurstHarness {
         assert!(drawn.is_some(), "the line never drew the steady reading");
         harness.span_seconds = newest_drawn::span_seconds(PANEL, LINE)
             .expect("the CPU line draws on a clock, whose points each stand for a span");
-        harness.due = Instant::now();
+        harness.scheduled = Instant::now();
         harness
     }
 
@@ -154,16 +158,16 @@ impl BurstHarness {
         drop(collector);
     }
 
-    /// Starts a burst `phase` after the next publication is due and publishes 100% a second until
-    /// a frame's line passes `PASS`, and answers how long that took from the newest publication,
-    /// and how many publications the burst took.
+    /// Starts a burst `phase` behind the schedule the window opened on and publishes 100% a
+    /// second until a frame's line passes `PASS`, and answers how long that took from the newest
+    /// publication, and how many publications the burst took.
     fn burst(&mut self, phase: Duration) -> (Duration, u64) {
-        self.due += phase;
+        self.phase = phase;
         let publications_max = BURST_SPANS_MAX * self.span_seconds;
 
         for publications in 1..=publications_max {
             let published = self.publish(BURST_PERCENT);
-            let due = self.due;
+            let due = self.due();
             let passed = self.run_until(INPUT_WAIT, |_| {
                 newest().is_some_and(|value| PASS < value) || due <= Instant::now()
             });
@@ -190,6 +194,11 @@ impl BurstHarness {
         }
     }
 
+    /// When the next publication is due on the test's clock.
+    fn due(&self) -> Instant {
+        self.scheduled + self.phase
+    }
+
     /// What the page has asked the store for so far, and the publications it could ask for.
     fn asked(&self) -> Asked {
         Asked {
@@ -204,13 +213,13 @@ impl BurstHarness {
     /// Plays the app until the next publication is due, publishes `percent` and answers when it
     /// did.
     fn publish(&mut self, percent: u32) -> Instant {
-        let due = self.due;
+        let due = self.due();
         let reached = self.run_until(INPUT_WAIT, |_| due <= Instant::now());
         assert!(reached.is_some(), "a publication never came due");
 
         self.collector.publish(percent);
         let published = Instant::now();
-        self.due = due + PUBLICATION_INTERVAL;
+        self.scheduled += PUBLICATION_INTERVAL;
         published
     }
 
