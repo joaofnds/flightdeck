@@ -1,7 +1,9 @@
 //! How long a CPU burst takes to reach Overview's CPU line, from the publication that completes
 //! the first span whose mean passes 70% to the first frame whose line does, timed with nothing on
 //! screen. The line ends at the newest span the window holds whole, so a burst draws only once
-//! a span it fills ends, and the time before that is the span's, not the app's. A GPUI test
+//! a span it fills ends, and the time before that is the span's, not the app's. The test works
+//! out which publication completes that span and fails where the line passes 70% before it, or
+//! not within a tick of the page after it. A GPUI test
 //! window opens a recording the test writes as a collector would, a steady 10% for the whole
 //! range and then bursts of 100%, a publication a second on the test's own clock, and plays
 //! the app's timers and a 120 Hz display as the latency cells do. Each figure leaves out the
@@ -38,8 +40,8 @@ const BURST_PERCENT: u32 = 100;
 /// The share of the chart a burst's line must pass.
 const PASS: f32 = 70.0;
 const PUBLICATION_INTERVAL: Duration = Duration::from_secs(1);
-/// The spans of publications a burst may take before it counts as never reaching the line: the
-/// span it starts in, which may hold too little of it to pass, and the next, which it fills.
+/// The spans a burst's mean may take to pass `PASS`: the span it starts in, which may hold too
+/// little of it to pass, and the next, which it fills.
 const BURST_SPANS_MAX: u64 = 2;
 /// Room in the ring for the steady range the window opens on, which the Store reads at its start.
 /// Later publications may overwrite it once the Store has read them, as a collector's do.
@@ -51,12 +53,12 @@ const AWAKE_FIRST_NS: u64 = 80_000_000_000;
 #[test]
 #[ignore = "opt-in latency of a fabricated burst; takes minutes in a release build"]
 fn a_cpu_burst_reaches_the_overview_line() {
-    // Goal: the time from the reading that completes the first span of a CPU burst whose mean
-    // passes 70% to the first frame whose CPU line does, at the 5 and 15 minute ranges. Method:
-    // steady 10% for the range, then five bursts of 100% a second, each starting a fifth of the
-    // page's tick later than the last, timing each from the publication after which the newest
-    // point first passes 70% to that frame, and letting a whole span settle back at 10% between
-    // them.
+    // Goal: the line passes 70% in the frames after the publication that completes the first span
+    // of a CPU burst whose mean passes 70%, and in none before, at the 5 and 15 minute ranges,
+    // and how long that takes. Method: steady 10% for the range, then five bursts of 100% a
+    // second, each starting a fifth of a span further into its span and a fifth of the page's
+    // tick later than the last, timing each from that publication to the frame whose newest
+    // point first passes 70%, and letting a whole span settle back at 10% between them.
     let _cell = super::CELLS.lock().unwrap_or_else(PoisonError::into_inner);
     super::assert_timed_as_shipped();
 
@@ -68,10 +70,12 @@ fn a_cpu_burst_reaches_the_overview_line() {
                 let before = harness.asked();
                 for burst in 0..BURSTS {
                     let phase = crate::live_timer::TICK_INTERVAL * burst / BURSTS;
-                    let (passed, publications) = harness.burst(phase);
+                    let offset = harness.span_seconds * u64::from(burst) / u64::from(BURSTS);
+                    let (passed, publications) = harness.burst(phase, offset);
                     let line = json!({"minutes": minutes, "burst": burst,
-                        "span_seconds": harness.span_seconds, "publications": publications,
-                        "phase_ms": phase.as_millis(), "passed_ms": passed.as_secs_f64() * 1e3});
+                        "span_seconds": harness.span_seconds, "offset_seconds": offset,
+                        "publications": publications, "phase_ms": phase.as_millis(),
+                        "passed_ms": passed.as_secs_f64() * 1e3});
                     println!("{line}");
                     assert!(
                         passed < crate::live_timer::TICK_INTERVAL,
@@ -158,25 +162,52 @@ impl BurstHarness {
         drop(collector);
     }
 
-    /// Starts a burst `phase` behind the schedule the window opened on and publishes 100% a
-    /// second until a frame's line passes `PASS`, and answers how long that took from the newest
-    /// publication, and how many publications the burst took.
-    fn burst(&mut self, phase: Duration) -> (Duration, u64) {
+    /// Publishes 100% a second `phase` behind the schedule the window opened on, from the reading
+    /// `offset` seconds into a span up to the one that completes the first span whose mean passes
+    /// `PASS`, and answers how long the line took to pass it from that publication, and how many
+    /// publications the burst took. The line stays below `PASS` until that publication.
+    fn burst(&mut self, phase: Duration, offset: u64) -> (Duration, u64) {
         self.phase = phase;
-        let publications_max = BURST_SPANS_MAX * self.span_seconds;
+        self.burst_align(offset);
+        let publications = burst_publications(offset, self.span_seconds);
 
-        for publications in 1..=publications_max {
-            let published = self.publish(BURST_PERCENT);
-            let due = self.due();
-            let passed = self.run_until(INPUT_WAIT, |_| {
-                newest().is_some_and(|value| PASS < value) || due <= Instant::now()
-            });
-            assert!(passed.is_some(), "the page stopped playing");
-            if newest().is_some_and(|value| PASS < value) {
-                return (passed.unwrap().duration_since(published), publications);
-            }
+        for publication in 1..publications {
+            let (_, passed) = self.burst_publish();
+            assert!(
+                passed.is_none(),
+                "the line passed {PASS} after publication {publication} of a burst whose mean \
+                 passes it only at publication {publications}"
+            );
         }
-        panic!("a burst never reached the line in {publications_max} publications");
+        let (published, passed) = self.burst_publish();
+
+        let Some(passed) = passed else {
+            panic!("the line did not pass {PASS} after publication {publications} of a burst");
+        };
+        (passed.duration_since(published), publications)
+    }
+
+    /// Publishes the steady reading until the next reading falls `offset` seconds into its span.
+    fn burst_align(&mut self, offset: u64) {
+        assert!(offset < self.span_seconds);
+        for _ in 0..self.span_seconds {
+            if self.collector.next_second() % self.span_seconds == offset {
+                return;
+            }
+            self.publish(STEADY_PERCENT);
+        }
+        assert_eq!(self.collector.next_second() % self.span_seconds, offset);
+    }
+
+    /// Publishes 100% and plays the app until the next publication is due, and answers when it
+    /// published and when a frame's line first passed `PASS`, if one did.
+    fn burst_publish(&mut self) -> (Instant, Option<Instant>) {
+        let published = self.publish(BURST_PERCENT);
+        let due = self.due();
+
+        let played = self.run_until(INPUT_WAIT, |_| passed() || due <= Instant::now());
+        assert!(played.is_some(), "the page stopped playing");
+        (published, played.filter(|_| passed()))
     }
 
     /// Publishes the steady reading until the line falls back below `PASS`, then a span more, so
@@ -184,7 +215,7 @@ impl BurstHarness {
     fn settle_steady(&mut self) {
         let publications_max = BURST_SPANS_MAX * self.span_seconds;
         let mut published = 0;
-        while newest().is_some_and(|value| PASS < value) {
+        while passed() {
             assert!(published < publications_max, "the line never fell back");
             self.publish(STEADY_PERCENT);
             published += 1;
@@ -259,6 +290,36 @@ fn newest() -> Option<f32> {
     newest_drawn::value(PANEL, LINE)
 }
 
+/// Whether the newest point Overview's CPU line drew passes `PASS`.
+fn passed() -> bool {
+    newest().is_some_and(|value| PASS < value)
+}
+
+/// The publications of a burst whose first reading falls `offset` seconds into a span of
+/// `span_seconds` after spans of the steady reading alone, up to the one that completes the first
+/// span whose mean passes `PASS`.
+fn burst_publications(offset: u64, span_seconds: u64) -> u64 {
+    assert!(offset < span_seconds);
+    let span = f64::from(u32::try_from(span_seconds).unwrap());
+    let mut publications = 0;
+    for index in 0..BURST_SPANS_MAX {
+        let steady_seconds = if index == 0 { offset } else { 0 };
+        publications += span_seconds - steady_seconds;
+        let steady = f64::from(u32::try_from(steady_seconds).unwrap());
+        let sum = f64::from(STEADY_PERCENT) * steady + f64::from(BURST_PERCENT) * (span - steady);
+        let mean = sum / span;
+        // The drawn value is read back from pixels, so a mean at the mark could read either side.
+        assert!(
+            (mean - f64::from(PASS)).abs() > 1.0,
+            "a burst {offset} seconds into a span of {span_seconds} draws a mean of {mean}"
+        );
+        if f64::from(PASS) < mean {
+            return publications;
+        }
+    }
+    panic!("a burst {offset} seconds into a span of {span_seconds} never passes {PASS}");
+}
+
 /// A collector run on one CPU, which publishes a reading of a share of that CPU busy at a time.
 /// Dropping it removes its ring and its recording.
 struct Collector {
@@ -309,6 +370,11 @@ impl Collector {
         collector
     }
 
+    /// The wall second the next reading is taken in.
+    fn next_second(&self) -> u64 {
+        self.wall_first + self.tick
+    }
+
     /// Publishes the next second's reading, with `percent` of the CPU busy since the last.
     fn publish(&mut self, percent: u32) {
         assert!(percent <= 100);
@@ -320,7 +386,7 @@ impl Collector {
             ..Memory::default()
         };
         let times = ObservationTimes {
-            wall_ns: (self.wall_first + self.tick) * 1_000_000_000,
+            wall_ns: self.next_second() * 1_000_000_000,
             continuous_ns: CONTINUOUS_FIRST_NS + self.tick * 1_000_000_000,
             awake_ns: AWAKE_FIRST_NS + self.tick * 1_000_000_000,
         };
@@ -383,4 +449,15 @@ fn register(root: &std::path::Path, identity: &collector::ring::RunIdentity, rin
         .unwrap();
     registry.write(root).unwrap();
     drop(lock);
+}
+
+#[test]
+fn a_burst_counts_its_publications_to_the_end_of_the_first_span_whose_mean_passes() {
+    // Goal: the burst test expects the line to pass in the publication that completes the first
+    // span whose mean passes 70%, the span a burst starts in when it fills more than two thirds
+    // of it and the next one otherwise. Method: the publications of bursts starting 0, 3, 6, 9
+    // and 12 seconds into a span of fifteen.
+    let publications = [0, 3, 6, 9, 12].map(|offset| burst_publications(offset, 15));
+
+    assert_eq!(publications, [15, 12, 24, 21, 18]);
 }
