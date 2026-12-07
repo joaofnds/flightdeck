@@ -402,6 +402,23 @@ fn each_fan_reads_its_speed_and_the_fans_line_their_mean() {
 }
 
 #[test]
+fn a_fan_reading_that_is_no_speed_is_left_out_of_its_line_and_the_mean() {
+    // Goal: a fan the SMC read as no number or a negative one draws a gap, and the mean leaves
+    // it out, as the viewer's fan_speed and fan_mean_rpm read them.
+    // Method: fans of NaN, -1 and 2,000 rpm.
+    let machine = vec![
+        float("fan_rpm", 0, f64::NAN),
+        float("fan_rpm", 1, -1.0),
+        float("fan_rpm", 2, 2_000.0),
+    ];
+
+    let fans = [0, 1].map(|fan| read(Line::FanSpeed(fan), machine.clone()));
+    let mean = read(Line::FanMean, machine);
+
+    assert_eq!((fans, mean), ([None, None], Some(2_000.0)));
+}
+
+#[test]
 fn the_open_files_share_is_the_open_files_over_their_limit() {
     // Goal: the open files chart's share is the open files over the limit, in percent, and
     // none where the limit is zero, as the viewer's open_files_percent reads it.

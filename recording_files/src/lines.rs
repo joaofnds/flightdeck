@@ -370,15 +370,15 @@ fn line_value_machine(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         Line::FanSpeed(fan) => {
             let fans = readings_of(machine, code("fan_rpm"));
             let index = fans.binary_search_by_key(&fan, |value| value.series.instance);
-            Some(number_of(Kind::Float, fans[index.ok()?].value))
+            fan_speed(&fans[index.ok()?])
         }
         Line::FanMean => {
-            let fans = readings_of(machine, code("fan_rpm"));
-            let sum: f64 = fans
+            let speeds = readings_of(machine, code("fan_rpm"))
                 .iter()
-                .map(|value| number_of(Kind::Float, value.value))
-                .sum();
-            let count = u32::try_from(fans.len()).ok()?;
+                .filter_map(fan_speed);
+            let (sum, count) = speeds.fold((0.0, 0_u32), |(sum, count), speed| {
+                (sum + speed, count.strict_add(1))
+            });
             (count > 0).then(|| sum / f64::from(count))
         }
         Line::OpenFilesShare => {
@@ -445,6 +445,13 @@ fn line_value_gpu_power(second: &SecondReadings<'_>) -> Option<f64> {
         .find(|value| value.series.instance == 0)?;
     let elapsed = second.tick.elapsed_ns.filter(|&elapsed| elapsed > 0)?;
     Some(f64_from_u64(change_of(energy)?) / f64_from_u64(elapsed))
+}
+
+/// The speed a fan read, none where the SMC gave no number or a negative one, which is no
+/// speed, as the viewer's `fan_speed` reads it.
+fn fan_speed(value: &MachineValue) -> Option<f64> {
+    let speed = number_of(Kind::Float, value.value);
+    (speed.is_finite() && speed >= 0.0).then_some(speed)
 }
 
 /// Anonymous memory less what macOS may purge, none where the purgeable passes the anonymous.
