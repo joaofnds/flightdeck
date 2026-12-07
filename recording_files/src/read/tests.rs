@@ -20,9 +20,10 @@ const MORNING: u64 = 1_796_119_200;
 fn the_newest_sixteen_minutes_read_each_second_each_run_held_and_break_at_a_restart() {
     // Goal: a chart of the newest sixteen minutes draws every second each run held, from its
     // minute files and its open files, and breaks its line at a restart (doc-154, First test).
-    // Method: record 150 seconds through the appender, seal the ended minutes, stop, start a
-    // second run five seconds later and record 30 seconds across a minute's end, then read the
-    // newest sixteen minutes' CPU busy share and compare it with the share of each second written.
+    // Method: record 150 seconds through the appender, seal the ended minutes, drop the process
+    // as a crash would, start a second run five seconds later and record 30 seconds across a
+    // minute's end, then read the newest sixteen minutes' CPU busy share and compare it with the
+    // share of each second written.
     let scratch = Scratch::new("read-restart");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
