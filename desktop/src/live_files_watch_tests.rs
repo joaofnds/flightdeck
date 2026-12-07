@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::Second;
@@ -34,6 +34,29 @@ fn an_append_to_a_file_the_recording_appends_to_signals() {
     append(&mut appender, 1);
 
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+}
+
+#[test]
+fn the_watch_tells_when_it_saw_the_files_change() {
+    // Goal: a timed run can tell how long a second took from its append to the chart, so the
+    // watch keeps the moment it saw the append.
+    // Method: append a second, watch the recording, note the clock, append the next second, and
+    // wait for the watch's signal.
+    let path = recording_path("watch-changed-at");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append(&mut appender, 0);
+    let (signal, signaled) = signal_channel();
+    let watch = FilesWatch::start(&path, signal).unwrap();
+    assert_eq!(watch.changed_ns(), None);
+    let before_ns = wall_ns_now();
+
+    append(&mut appender, 1);
+
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    let changed_ns = watch.changed_ns().unwrap();
+    assert!(changed_ns >= before_ns);
+    assert!(changed_ns <= wall_ns_now());
 }
 
 #[test]
@@ -162,6 +185,12 @@ fn runs_appended(recording: &Recording, count: u8) -> Vec<Appender> {
             appender
         })
         .collect()
+}
+
+/// The wall clock now, in nanoseconds since the epoch.
+fn wall_ns_now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    u64::try_from(now.as_nanos()).unwrap()
 }
 
 /// Appends tick `tick` of the run, at `tick` seconds past `MORNING`.

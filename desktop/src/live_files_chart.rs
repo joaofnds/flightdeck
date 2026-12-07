@@ -3,21 +3,27 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
 use recording_files::ReadError;
 use recording_files::read::{Points, Reader};
+use serde_json::Value;
 
 use super::{LiveDashboard, Presence, zoom_panel};
 use crate::data::Panel;
 use crate::live_projection::{FILES_LINES, overview_cpu_panel};
 use crate::time_range::Anchor;
+use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
+
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
+#[path = "live_files_timings.rs"]
+mod timings;
 #[path = "live_files_watch.rs"]
 mod watch;
 
@@ -64,6 +70,28 @@ impl LiveDashboard {
                 cx.notify();
             }
         }
+    }
+
+    /// Times the second the last changed read drew to this frame, which draws it.
+    pub(crate) fn files_chart_rendered(&mut self) {
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
+        let Some(drawn) = chart.drawn.take() else {
+            return;
+        };
+
+        match wall_ns_now() {
+            Ok(rendered_ns) => chart.timings.push(drawn.timing(rendered_ns)),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// How long each second the files' chart drew took to reach it, for a timed run's report.
+    pub(crate) fn files_chart_report(&self) -> Value {
+        self.files_chart
+            .as_ref()
+            .map_or(Value::Null, |chart| chart.timings.report())
     }
 
     /// Puts the chart the files drew in place of the page's own, over the range the page shows
@@ -117,6 +145,35 @@ pub(super) struct FilesChart {
     /// The watch on the files while the page draws the chart from them, none otherwise, and none
     /// before the recording process has made them.
     watch: Option<FilesWatch>,
+    /// The newest second of the last read that changed the chart, until a frame draws it.
+    drawn: Option<Drawn>,
+    timings: FilesTimings,
+}
+
+/// The newest second a read drew, and when the watch last saw the files change before it.
+struct Drawn {
+    wall_ns: u64,
+    /// None where no watch has seen the files change.
+    changed_ns: Option<u64>,
+}
+
+impl Drawn {
+    /// The timing of this second, drawn by a frame at `rendered_ns`. A change the watch saw
+    /// before the second's wall second began was another second's append, so the times are
+    /// none.
+    fn timing(&self, rendered_ns: u64) -> FilesTiming {
+        let second = self.wall_ns / NANOSECONDS_PER_SECOND;
+        let second_ns = second * NANOSECONDS_PER_SECOND;
+        let changed_ns = self
+            .changed_ns
+            .filter(|&changed_ns| changed_ns >= second_ns);
+        FilesTiming {
+            second,
+            append: changed_ns.map(|changed_ns| Duration::from_nanos(changed_ns - second_ns)),
+            draw: changed_ns
+                .map(|changed_ns| Duration::from_nanos(rendered_ns.saturating_sub(changed_ns))),
+        }
+    }
 }
 
 impl FilesChart {
@@ -128,6 +185,8 @@ impl FilesChart {
             panel: None,
             signal: None,
             watch: None,
+            drawn: None,
+            timings: FilesTimings::new(),
         }
     }
 
@@ -174,8 +233,22 @@ impl FilesChart {
         let panel = overview_cpu_panel(&self.points)?;
         let changed = self.panel.as_ref() != Some(&panel);
         self.panel = Some(panel);
+        if changed && let Some(newest) = self.points.count().checked_sub(1) {
+            self.drawn = Some(Drawn {
+                wall_ns: self.points.place(newest).wall_ns,
+                changed_ns: self.watch.as_ref().and_then(FilesWatch::changed_ns),
+            });
+        }
         Ok(changed)
     }
+}
+
+/// The wall clock now, in nanoseconds since the epoch.
+fn wall_ns_now() -> Result<u64, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("Clock unavailable: {error}"))?;
+    u64::try_from(now.as_nanos()).map_err(|error| format!("Clock unavailable: {error}"))
 }
 
 /// What the page shows of a watch on the files that failed.

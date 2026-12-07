@@ -6,6 +6,7 @@ use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
+use super::Drawn;
 use super::watch::tests::{WAIT, signal_channel};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{
@@ -134,6 +135,51 @@ fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     append_at(&mut appender, now_second - 1, 1);
 
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+}
+
+#[gpui::test]
+fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut TestAppContext) {
+    // Goal: a timed run reports, for each second the chart drew, how long after its wall second
+    // began it was appended and how long after the append a frame drew it (TASK-224 AC #3).
+    // Method: append a second, open Overview over the files, give it a wake, and tick it. Then
+    // append the next second, wait for the wake, tick it, and draw a frame.
+    let path = recording_path("files-chart-timed");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let now_second = now_second();
+    append_at(&mut appender, now_second - 2, 0);
+    let page = page_from_files(cx, "overview", path);
+    let (signal, signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+    append_at(&mut appender, now_second - 1, 1);
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    page.update(cx, LiveDashboard::tick);
+
+    page.update(cx, |page, _| page.files_chart_rendered());
+
+    let report = page.read_with(cx, |page, _| page.files_chart_report());
+    assert_eq!(report["count"], 1);
+    assert_eq!(report["latest"][0]["second"], now_second - 1);
+    assert!(report["latest"][0]["append_ms"].as_f64().unwrap() > 0.0);
+    assert!(report["latest"][0]["draw_ms"].as_f64().unwrap() >= 0.0);
+}
+
+#[test]
+fn a_second_read_before_the_watch_saw_it_appended_has_no_times() {
+    // Goal: a second the page's timer read before the watch saw its append is not timed against
+    // an earlier second's append, which would report a draw that came before the append.
+    // Method: time a second read at 100.3 s whose watch last saw the files change at 99.8 s.
+    let drawn = Drawn {
+        wall_ns: 100_300_000_000,
+        changed_ns: Some(99_800_000_000),
+    };
+
+    let timing = drawn.timing(100_400_000_000);
+
+    assert_eq!(timing.second, 100);
+    assert_eq!(timing.append, None);
+    assert_eq!(timing.draw, None);
 }
 
 #[gpui::test]

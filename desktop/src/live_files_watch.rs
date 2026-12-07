@@ -6,8 +6,10 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, ptr};
 
 use recording_files::lifecycle::OPEN_ENTRIES_MAX;
@@ -39,6 +41,9 @@ pub(super) struct FilesWatch {
     queue: Arc<OwnedFd>,
     /// Why the thread ended before the watch was let go of, set before it signals.
     failure: Arc<OnceLock<io::Error>>,
+    /// When the thread last saw the files change, in nanoseconds since the epoch, set before it
+    /// signals, and zero before it has.
+    changed_ns: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -54,8 +59,10 @@ impl FilesWatch {
         let files = files_watch(&queue, &open_path)?;
 
         let failure = Arc::new(OnceLock::new());
+        let changed_ns = Arc::new(AtomicU64::new(0));
         let thread_queue = Arc::clone(&queue);
         let thread_failure = Arc::clone(&failure);
+        let thread_changed_ns = Arc::clone(&changed_ns);
         let thread = thread::Builder::new()
             .name("files watch".into())
             .spawn(move || {
@@ -63,6 +70,7 @@ impl FilesWatch {
                     queue: &thread_queue,
                     open: &open,
                     open_path,
+                    changed_ns: &thread_changed_ns,
                 };
                 if let Err(error) = watch.run(files, &*signal) {
                     if thread_failure.set(error).is_err() {
@@ -74,8 +82,16 @@ impl FilesWatch {
         Ok(Self {
             queue,
             failure,
+            changed_ns,
             thread: Some(thread),
         })
+    }
+
+    /// When the watch last saw the files change, in nanoseconds since the epoch, none before it
+    /// has.
+    pub(super) fn changed_ns(&self) -> Option<u64> {
+        let changed_ns = self.changed_ns.load(Ordering::Acquire);
+        (changed_ns > 0).then_some(changed_ns)
     }
 
     /// Why the watch stopped following the files, none while it follows them.
@@ -106,6 +122,7 @@ struct Watch<'watch> {
     queue: &'watch OwnedFd,
     open: &'watch OwnedFd,
     open_path: PathBuf,
+    changed_ns: &'watch AtomicU64,
 }
 
 impl Watch<'_> {
@@ -127,9 +144,18 @@ impl Watch<'_> {
                 drop(files);
                 files = files_watch(self.queue, &self.open_path)?;
             }
+            self.changed_ns.store(wall_ns_now()?, Ordering::Release);
             signal();
         }
     }
+}
+
+/// The wall clock now, in nanoseconds since the epoch.
+fn wall_ns_now() -> io::Result<u64> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    u64::try_from(now.as_nanos()).map_err(io::Error::other)
 }
 
 /// Opens every open file of the directory at `open_path` for events alone, and adds each to

@@ -815,9 +815,12 @@ impl LiveDashboard {
         if let Some(seconds) = self.seconds {
             if self.started.elapsed() >= Duration::from_secs(u64::from(seconds)) {
                 self.seconds = None;
-                println!(
-                    "{}",
-                    serde_json::json!({"mode":"live", "route":self.request.route,
+                // A release build draws no chart from the files.
+                #[cfg(debug_assertions)]
+                let files_chart = self.files_chart_report();
+                #[cfg(not(debug_assertions))]
+                let files_chart = serde_json::Value::Null;
+                let report = serde_json::json!({"mode":"live", "route":self.request.route,
                     "elapsed_seconds":self.started.elapsed().as_secs_f64(),
                     "updates":self.updates,"renders":self.renders,
                     "store_view_builds":self.store_panels.builds(),
@@ -832,8 +835,8 @@ impl LiveDashboard {
                             "total":history.total(),"observations":history.observation_count()})),
                     "selected":self.snapshot.as_ref().map(|s| &s.selection["selected"]),
                     "hovers":self.hover_timings.report(),
-                    "error":self.error})
-                );
+                    "files_chart":files_chart,"error":self.error});
+                println!("{report}");
                 cx.quit();
             }
         }
@@ -1974,6 +1977,8 @@ impl Render for LiveDashboard {
         );
         self.plots.begin_frame();
         self.renders += 1;
+        #[cfg(debug_assertions)]
+        self.files_chart_rendered();
         if self.renders == 1 {
             window.on_next_frame(|window, _| {
                 eprintln!(
