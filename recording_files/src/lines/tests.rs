@@ -2,7 +2,7 @@ use super::{
     CpuLevel, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each, line_readings,
     line_value,
 };
-use crate::machine::{CORE_STATE_STRIDE, code};
+use crate::machine::{CORE_STATE_STRIDE, Kind, code};
 use crate::second::{Label, MachineValue, Series, Tick};
 
 /// A tick of its run that follows the tick before it.
@@ -163,24 +163,31 @@ fn the_logical_cpus_line_counts_the_cpus_a_second_holds_ticks_of() {
 
 #[test]
 fn a_tick_without_elapsed_time_reads_no_line_of_changes() {
-    // Goal: a run's first tick and a tick after a missed one break every line made of counter
-    // changes, since a rate needs the time since the tick before (docs/recording-format.md,
-    // What one second holds), and still read a gauge as read.
-    // Method: the three CPUs and the wired memory of a tick with no elapsed time.
-    let mut machine = three_cpus();
-    machine.push(value("memory_wired_bytes", 0, 4_096));
-    let machine = sorted(machine);
+    // Goal: a run's first tick and a tick after a missed one break every line that reads a
+    // counter, since its change needs the time since the tick before (docs/recording-format.md,
+    // What one second holds), and still read every other line as a tick that follows another.
+    // Method: each line of the full second, read from a tick with no elapsed time and from one
+    // that follows another, by whether its catalog names a counter.
+    let (machine, labels) = full_second();
     let first = Tick {
         elapsed_ns: None,
         ..FOLLOWING
     };
-    let readings = second(&first, &machine, Some([1, 2]));
+    let following = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
+    let unfollowing = SecondReadings::new(&first, &machine, Some([1, 1]), &labels);
 
-    let busy = line_value(Line::CpuBusy, &readings);
-    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &readings);
-    let wired = line_value(Line::MemoryWired, &readings);
+    for line in full_second_lines() {
+        let counts = line_readings(line).iter().any(|&reading| {
+            crate::machine::machine_reading(reading).unwrap().kind == Kind::Counter
+        });
+        let expected = if counts {
+            None
+        } else {
+            line_value(line, &following)
+        };
 
-    assert_eq!((busy, fastest, wired), (None, None, Some(4_096.0)));
+        assert_eq!(line_value(line, &unfollowing), expected, "{line:?}");
+    }
 }
 
 #[test]
@@ -309,6 +316,53 @@ fn each_level_reads_the_mean_clock_of_its_cores_weighted_by_their_time_in_each_s
     let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
 
     assert_eq!((fastest, slower), (Some(4.0), Some(1.25)));
+}
+
+#[test]
+fn a_level_whose_cores_give_one_state_two_clocks_reads_no_frequency() {
+    // Goal: a level whose cores name one frequency state by two clocks reads no frequency
+    // rather than weigh either, as the viewer refuses a state with no single clock, and the
+    // other level still reads its own.
+    // Method: two slower cores in state 0 at 1 and 2 GHz, and a fastest core at 4 GHz.
+    let machine = sorted(vec![
+        core_state(0, 0, 300),
+        core_state(1, 0, 100),
+        core_state(2, 0, 200),
+    ]);
+    let labels = [
+        clock(0, 0, 1_000_000),
+        clock(1, 0, 2_000_000),
+        clock(2, 0, 4_000_000),
+    ];
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 2]), &labels);
+
+    let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
+    let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
+
+    assert_eq!((fastest, slower), (Some(4.0), None));
+}
+
+#[test]
+fn a_core_past_the_levels_cores_withholds_every_level_s_frequency() {
+    // Goal: a core numbered past the cores the second's levels count belongs to no level the
+    // facts name, so neither level's frequency can count every core, and both read none.
+    // Method: one core of each level, and a third core in state 0.
+    let machine = sorted(vec![
+        core_state(0, 0, 300),
+        core_state(1, 0, 200),
+        core_state(2, 0, 100),
+    ]);
+    let labels = [
+        clock(0, 0, 1_000_000),
+        clock(1, 0, 4_000_000),
+        clock(2, 0, 4_000_000),
+    ];
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
+
+    let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
+    let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
+
+    assert_eq!((fastest, slower), (None, None));
 }
 
 #[test]
@@ -601,7 +655,8 @@ fn a_disk_line_needs_a_complete_scan_and_every_disk_s_change() {
     // Goal: a disk total is none where the scan was not complete, a disk failed or a disk lacks
     // its change, since the total of some disks is not the Mac's, as the viewer's point_totals
     // withholds it.
-    // Method: the two disks with a partial scan, with disk 1 failed, and without disk 1's change.
+    // Method: the two disks with a partial scan, with disk 1 failed, without disk 1's change,
+    // and with disk 1's change under a disk the scan did not name.
     let counters = [("disk_read_bytes", [1_000_000, 3_000_000])];
     let mut partial = disks(&counters);
     partial[0] = value("disks_scan_state", 0, 3);
@@ -609,10 +664,12 @@ fn a_disk_line_needs_a_complete_scan_and_every_disk_s_change() {
     failed[2] = value("disk_failed", 1, 1);
     let mut lacking = disks(&counters);
     lacking.pop();
+    let mut unnamed = disks(&counters);
+    unnamed[4] = value("disk_read_bytes", 2, 3_000_000);
 
-    let lines = [partial, failed, lacking].map(|machine| read(Line::DiskRead, machine));
+    let lines = [partial, failed, lacking, unnamed].map(|machine| read(Line::DiskRead, machine));
 
-    assert_eq!(lines, [None, None, None]);
+    assert_eq!(lines, [None, None, None, None]);
 }
 
 #[test]
@@ -689,7 +746,7 @@ pub(crate) fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
             for instance in 0..reading.instances.min(2) {
                 let raw = i64::from(reading.code) * 100 + i64::from(instance) + 1;
                 let one = match reading.kind {
-                    crate::machine::Kind::Float => float(reading.name, instance, 1.5),
+                    Kind::Float => float(reading.name, instance, 1.5),
                     _ => value(reading.name, instance, raw),
                 };
                 machine.push(one);
