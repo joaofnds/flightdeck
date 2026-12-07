@@ -10,7 +10,7 @@ pub mod data;
 pub mod live_inventory;
 #[path = "../live_projection.rs"]
 pub mod live_projection;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[path = "../live_routes.rs"]
 mod live_routes;
 #[cfg(test)]
