@@ -197,11 +197,17 @@ fn files_watch(queue: &OwnedFd, open_path: &Path) -> io::Result<Vec<OwnedFd>> {
 }
 
 /// The file or directory at `path`, opened only to watch its events, so the watch keeps no
-/// volume from unmounting.
+/// volume from unmounting, and without waiting, since opening a FIFO no writer holds open
+/// waits for one.
 fn event_only_open(path: &Path) -> io::Result<OwnedFd> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `path` is a NUL-terminated string that lives through the call.
-    let descriptor = unsafe { libc::open(path.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
+    let descriptor = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
     if descriptor < 0 {
         return Err(io::Error::last_os_error());
     }

@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::names::open_name;
 use recording_files::second::Second;
 
 use super::FilesWatch;
@@ -147,6 +148,30 @@ fn a_recording_with_more_open_files_than_the_watch_follows_cannot_be_watched() {
         watch.err().map(|error| error.kind()),
         Some(io::ErrorKind::Other)
     );
+}
+
+#[test]
+fn a_fifo_named_like_an_open_file_leaves_the_watch_beginning() {
+    // Goal: a FIFO where an open file belongs, which no writer holds open, does not keep the
+    // watch from beginning, since the page begins it on the window's thread, and a watch that
+    // waits there for a writer stops the window.
+    // Method: make a FIFO named like an open file, and begin the watch on a thread of its own.
+    let path = recording_path("watch-fifo");
+    let _recording = Recording::open(&path).unwrap();
+    let fifo = open_name(MORNING / 60, [1; 16], 0);
+    let made = std::process::Command::new("mkfifo")
+        .arg(path.join("open").join(fifo.as_str()))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (began, beginning) = mpsc::channel();
+
+    thread::spawn(move || {
+        let watch = FilesWatch::start(&path, signal_channel().0);
+        began.send(watch.is_ok()).unwrap();
+    });
+
+    assert!(beginning.recv_timeout(WAIT).is_ok());
 }
 
 #[test]
