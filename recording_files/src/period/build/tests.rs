@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use model::programs::Program;
@@ -19,7 +19,9 @@ use crate::second::{
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
-use crate::test_files::{CountingSource, columns_of, columns_written};
+use crate::test_files::{
+    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written,
+};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
 const DAY: u64 = 20_125;
@@ -100,14 +102,19 @@ fn minute_file_of(
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
 ) -> Vec<u8> {
-    minute_file_reading((run, 0, wall_minute), seconds, processes, |_, _| {})
+    minute_file_reading(
+        (run, 0, wall_minute, &FACTS_NONE),
+        seconds,
+        processes,
+        |_, _| {},
+    )
 }
 
-/// The minute file `minute_file_of` makes, of part `part` of the run, each second then changed by
-/// `second_change` from its offset, which adds whole-Mac readings and labels or sets the second's
-/// tick.
+/// The minute file `minute_file_of` makes, of part `part` of the run under facts `facts`, each
+/// second then changed by `second_change` from its offset, which adds whole-Mac readings and
+/// labels or sets the second's tick.
 fn minute_file_reading(
-    (run, part, wall_minute): (u8, u32, u64),
+    (run, part, wall_minute, facts): (u8, u32, u64, &[u8]),
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
     second_change: impl Fn(u64, &mut Second),
@@ -118,7 +125,7 @@ fn minute_file_reading(
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: &crate::test_files::FACTS_NONE,
+        facts,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();
@@ -182,9 +189,9 @@ fn minutes(hour: u64) -> Vec<Vec<u8>> {
     ]
 }
 
-/// The minutes of `minutes`, each second reading in place of CPU 0 every reading a line reads,
-/// the full second of `lines::tests`, so the hour holds every line a chart draws but the core
-/// levels', which the minutes' facts do not name.
+/// Three minutes of hour `hour`, each second reading in place of CPU 0 every reading a line reads,
+/// the full second of `lines::tests`, under facts of its two levels, so the hour holds every line
+/// a chart draws.
 fn minutes_of_every_line(hour: u64) -> Vec<Vec<u8>> {
     let every_line = |_, second: &mut Second| {
         let (machine, labels) = crate::lines::tests::full_second();
@@ -194,9 +201,24 @@ fn minutes_of_every_line(hour: u64) -> Vec<Vec<u8>> {
     };
     let tools = |count: u32| move |_| (0..count).map(|program| tool(program, 1, 1)).collect();
     vec![
-        minute_file_reading((1, 0, hour * 60 + 4), 0..30, tools(2), every_line),
-        minute_file_reading((2, 0, hour * 60 + 4), 30..60, tools(1), every_line),
-        minute_file_reading((1, 1, hour * 60 + 5), 0..60, tools(2), every_line),
+        minute_file_reading(
+            (1, 0, hour * 60 + 4, &FACTS_TWO_LEVELS),
+            0..30,
+            tools(2),
+            every_line,
+        ),
+        minute_file_reading(
+            (2, 0, hour * 60 + 4, &FACTS_TWO_LEVELS),
+            30..60,
+            tools(1),
+            every_line,
+        ),
+        minute_file_reading(
+            (1, 1, hour * 60 + 5, &FACTS_TWO_LEVELS),
+            0..60,
+            tools(2),
+            every_line,
+        ),
     ]
 }
 
@@ -408,8 +430,13 @@ fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
     };
     let restarted_tool_0 = |offset: u64| if offset == 44 { vec![] } else { tool_0(offset) };
     [
-        minute_file_reading((1, 0, HOUR * 60 + 4), 0..44, tool_0, core_1),
-        minute_file_reading((2, 0, HOUR * 60 + 4), 44..60, restarted_tool_0, core_1),
+        minute_file_reading((1, 0, HOUR * 60 + 4, &FACTS_NONE), 0..44, tool_0, core_1),
+        minute_file_reading(
+            (2, 0, HOUR * 60 + 4, &FACTS_NONE),
+            44..60,
+            restarted_tool_0,
+            core_1,
+        ),
     ]
 }
 
@@ -487,8 +514,8 @@ fn minutes_splitting_a_span_of_a_fan() -> [Vec<u8>; 2] {
         });
     };
     [
-        minute_file_reading((1, 0, HOUR * 60 + 4), 0..44, |_| vec![], fan),
-        minute_file_reading((2, 0, HOUR * 60 + 4), 44..60, |_| vec![], fan),
+        minute_file_reading((1, 0, HOUR * 60 + 4, &FACTS_NONE), 0..44, |_| vec![], fan),
+        minute_file_reading((2, 0, HOUR * 60 + 4, &FACTS_NONE), 44..60, |_| vec![], fan),
     ]
 }
 
@@ -865,7 +892,7 @@ fn run_minutes((run, identity): (&Vec<RunSecond>, u8)) -> Vec<Vec<u8>> {
                 .unwrap()
                 .part;
             minute_file_reading(
-                (identity, part, HOUR * 60 + minute),
+                (identity, part, HOUR * 60 + minute, &FACTS_NONE),
                 offsets,
                 |_| vec![],
                 read,
@@ -976,7 +1003,7 @@ fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
             }));
     };
     minute_file_reading(
-        (1, 0, hour * 60 + minute),
+        (1, 0, hour * 60 + minute, &FACTS_NONE),
         0..60,
         |_| vec![tool(0, 1, 1)],
         reading,
@@ -1127,6 +1154,40 @@ fn building_a_day_allocates_nothing() {
 
     assert_eq!(calls, 0);
     assert!(PeriodFile::read(bytes.as_slice(), Period::Day).is_ok());
+}
+
+#[test]
+fn an_hour_and_a_day_hold_every_line_a_chart_draws_at_every_level() {
+    // Goal: every whole-Mac line a chart draws keeps its summaries in the hour and the day
+    // files, at each of their levels (TASK-224 AC #1).
+    // Method: build an hour from minutes that read every reading a line reads, and its day,
+    // and compare the line codes each level's summaries name with every line the full second
+    // draws.
+    let (hour, _) = hour_built(HOUR, &minutes_of_every_line(HOUR));
+    let (day, _) = day_built(std::slice::from_ref(&hour));
+    let drawn: BTreeSet<u16> = crate::lines::tests::full_second_lines()
+        .iter()
+        .map(|line| line.code())
+        .collect();
+
+    let mut held = Vec::new();
+    for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
+        let file = PeriodFile::read(bytes.as_slice(), period).unwrap();
+        for &level in period.levels() {
+            let codes: BTreeSet<u16> = file
+                .summarized(level)
+                .filter(|summarized| summarized.is_line())
+                .map(Summarized::code)
+                .collect();
+            held.push(((period, level), codes));
+        }
+    }
+
+    let expected: Vec<_> = held
+        .iter()
+        .map(|&(file, _)| (file, drawn.clone()))
+        .collect();
+    assert_eq!(held, expected);
 }
 
 #[test]
