@@ -195,12 +195,12 @@ fn a_recording_that_has_made_no_files_cannot_be_watched() {
 }
 
 /// A signal for a watch, and what it says each time the watch signals. It holds one signal, as
-/// a wake does, since a test waits for one at a time.
+/// a wake does, since a test waits for one at a time. A signal after the test let go of what it
+/// says goes unheard, since the watch outlives it until the page or watch that owns it drops.
 pub(crate) fn signal_channel() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>) {
     let (sender, receiver) = mpsc::sync_channel(1);
     let signal = move || match sender.try_send(()) {
-        Ok(()) | Err(TrySendError::Full(())) => {}
-        Err(TrySendError::Disconnected(())) => unreachable!("the test waits for the signal"),
+        Ok(()) | Err(TrySendError::Full(()) | TrySendError::Disconnected(())) => {}
     };
     (Arc::new(signal), receiver)
 }
