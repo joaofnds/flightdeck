@@ -53,3 +53,13 @@ pub(crate) fn u32_from_u64(value: u64) -> u32 {
         Err(error) => unreachable!("{value} passes the format's bounds: {error}"),
     }
 }
+
+/// The float nearest `value`, rounded where it passes 2^53, as the viewer's `number` converts a
+/// count without a cast.
+#[must_use]
+pub(crate) fn f64_from_u64(value: u64) -> f64 {
+    let bytes = value.to_le_bytes();
+    let low = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let high = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    f64::from(high) * 4_294_967_296.0 + f64::from(low)
+}

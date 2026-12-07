@@ -24,6 +24,7 @@ mod hostile_tests;
 mod interner;
 pub mod level;
 pub mod lifecycle;
+pub mod lines;
 pub mod machine;
 pub mod minute;
 pub mod names;
