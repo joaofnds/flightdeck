@@ -53,6 +53,47 @@ fn the_newest_sixteen_minutes_read_each_second_each_run_held_and_break_at_a_rest
 }
 
 #[test]
+fn an_open_file_s_second_that_holds_a_series_twice_draws_the_first() {
+    // Goal: a second of an open file that holds a series twice draws its first value, as the
+    // minute file sealed from it keeps it, so a line does not change as its minute seals.
+    // Method: record two seconds and a third that also holds CPU 0's user ticks again, a
+    // million ticks higher, after its other readings, and read the CPU busy share of all three.
+    let scratch = Scratch::new("read-twice");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..2, &mut written);
+    let mut second = Second::new();
+    cpu_second_at(&mut second, &mac, 2);
+    let machine = machine_sorted(&second);
+    let readings = SecondReadings::new(&second.tick, &machine, None, &[]);
+    written.push((second.tick.wall_ns, line_value(Line::CpuBusy, &readings)));
+    let user = Series {
+        reading: code("cpu_user_ticks"),
+        instance: 0,
+    };
+    let first = *second
+        .machine
+        .iter()
+        .find(|one| one.series == user)
+        .unwrap();
+    second.machine.push(MachineValue {
+        value: first.value + 1_000_000,
+        ..first
+    });
+    assert_eq!(process.append(&second), Outcome::Written);
+    let newest = second.tick.wall_ns / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
 fn a_minute_file_and_the_open_file_it_replaces_give_each_second_once() {
     // Goal: a seal that renamed its minute file in but stopped before it deleted the open file
     // leaves both listed, and the chart still draws each second once (docs/recording-format.md,

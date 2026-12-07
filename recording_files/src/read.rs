@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use crate::ReadError;
-use crate::convert::usize_from_u32;
+use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level, facts_decode};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
@@ -481,13 +481,28 @@ fn regular_check(file: &File) -> Result<(), ReadError> {
 }
 
 /// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them
-/// in, as a minute file's columns give them. An open file holds them in the order the collector
-/// filled them.
+/// in, and keeps the first of a series a second holds twice, as a minute file's columns give
+/// them. An open file holds them in the order the collector filled them.
 fn read_opens_file_sort(file: &mut DecodedFile) {
-    for second in &file.seconds {
+    let mut kept = 0_usize;
+    for second in &mut file.seconds {
         let values = usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end);
-        file.machine[values].sort_unstable_by_key(|value| value.series);
+        // A file's seconds hold their values in turn, so none is moved over one not yet read.
+        assert!(kept <= values.start);
+        // A stable sort keeps a series' values in the file's order, so the first stays first.
+        file.machine[values.clone()].sort_by_key(|value| value.series);
+        let start = kept;
+        for index in values {
+            let value = file.machine[index];
+            if kept > start && file.machine[kept.strict_sub(1)].series == value.series {
+                continue;
+            }
+            file.machine[kept] = value;
+            kept = kept.strict_add(1);
+        }
+        second.machine = u32_from_usize(start)..u32_from_usize(kept);
     }
+    file.machine.truncate(kept);
 }
 
 /// The minute, run and part of the seconds of `file`.
