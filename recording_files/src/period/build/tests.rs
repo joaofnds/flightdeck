@@ -100,20 +100,21 @@ fn minute_file_of(
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
 ) -> Vec<u8> {
-    minute_file_reading((run, wall_minute), seconds, processes, |_, _| {})
+    minute_file_reading((run, 0, wall_minute), seconds, processes, |_, _| {})
 }
 
-/// The minute file `minute_file_of` makes, each second then changed by `second_change` from its
-/// offset, which adds whole-Mac readings and labels or sets the second's tick.
+/// The minute file `minute_file_of` makes, of part `part` of the run, each second then changed by
+/// `second_change` from its offset, which adds whole-Mac readings and labels or sets the second's
+/// tick.
 fn minute_file_reading(
-    (run, wall_minute): (u8, u64),
+    (run, part, wall_minute): (u8, u32, u64),
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
     second_change: impl Fn(u64, &mut Second),
 ) -> Vec<u8> {
     let header = OpenHeader {
         run: [run; 16],
-        part: 0,
+        part,
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
@@ -193,9 +194,9 @@ fn minutes_of_every_line(hour: u64) -> Vec<Vec<u8>> {
     };
     let tools = |count: u32| move |_| (0..count).map(|program| tool(program, 1, 1)).collect();
     vec![
-        minute_file_reading((1, hour * 60 + 4), 0..30, tools(2), every_line),
-        minute_file_reading((2, hour * 60 + 4), 30..60, tools(1), every_line),
-        minute_file_reading((1, hour * 60 + 5), 0..60, tools(2), every_line),
+        minute_file_reading((1, 0, hour * 60 + 4), 0..30, tools(2), every_line),
+        minute_file_reading((2, 0, hour * 60 + 4), 30..60, tools(1), every_line),
+        minute_file_reading((1, 1, hour * 60 + 5), 0..60, tools(2), every_line),
     ]
 }
 
@@ -407,8 +408,8 @@ fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
     };
     let restarted_tool_0 = |offset: u64| if offset == 44 { vec![] } else { tool_0(offset) };
     [
-        minute_file_reading((1, HOUR * 60 + 4), 0..44, tool_0, core_1),
-        minute_file_reading((2, HOUR * 60 + 4), 44..60, restarted_tool_0, core_1),
+        minute_file_reading((1, 0, HOUR * 60 + 4), 0..44, tool_0, core_1),
+        minute_file_reading((2, 0, HOUR * 60 + 4), 44..60, restarted_tool_0, core_1),
     ]
 }
 
@@ -486,8 +487,8 @@ fn minutes_splitting_a_span_of_a_fan() -> [Vec<u8>; 2] {
         });
     };
     [
-        minute_file_reading((1, HOUR * 60 + 4), 0..44, |_| vec![], fan),
-        minute_file_reading((2, HOUR * 60 + 4), 44..60, |_| vec![], fan),
+        minute_file_reading((1, 0, HOUR * 60 + 4), 0..44, |_| vec![], fan),
+        minute_file_reading((2, 0, HOUR * 60 + 4), 44..60, |_| vec![], fan),
     ]
 }
 
@@ -767,16 +768,18 @@ fn a_line_s_kept_spans_hold_the_first_and_the_highest_of_every_run_that_read_the
     }
 }
 
-/// One second a run of `run_random` read: its offset in `HOUR`, its tick, and its whole-Mac
-/// readings sorted by series, as a line reads them.
+/// One second a run of `run_random` read: its offset in `HOUR`, the part of the run whose file
+/// holds it, its tick, and its whole-Mac readings sorted by series, as a line reads them.
 struct RunSecond {
     offset: u64,
+    part: u32,
     tick: Tick,
     machine: Vec<MachineValue>,
 }
 
 /// A run of identity `identity` that reads up to 150 seconds from a random second of the first
-/// ten minutes of `HOUR`, missing about one tick in eight but its first.
+/// ten minutes of `HOUR`, missing about one tick in eight but its first, in a new part each wall
+/// minute.
 fn run_random(random: &mut Random, identity: u8) -> Vec<RunSecond> {
     let start = u64::try_from(random.below(600)).unwrap();
     let length = 1 + u64::try_from(random.below(150)).unwrap();
@@ -799,6 +802,7 @@ fn run_random(random: &mut Random, identity: u8) -> Vec<RunSecond> {
         };
         seconds.push(RunSecond {
             offset,
+            part: u32::try_from(offset / 60 - start / 60).unwrap(),
             tick,
             machine: machine_random(random),
         });
@@ -854,7 +858,17 @@ fn run_minutes((run, identity): (&Vec<RunSecond>, u8)) -> Vec<Vec<u8>> {
                 second.machine.clear();
                 second.machine.extend_from_slice(&one.machine);
             };
-            minute_file_reading((identity, HOUR * 60 + minute), offsets, |_| vec![], read)
+            let part = run
+                .iter()
+                .find(|second| second.offset / 60 == minute)
+                .unwrap()
+                .part;
+            minute_file_reading(
+                (identity, part, HOUR * 60 + minute),
+                offsets,
+                |_| vec![],
+                read,
+            )
         })
         .collect()
 }
@@ -901,7 +915,7 @@ fn line_spans_computed(
             let name = Name {
                 offset: u32::try_from(second.offset).unwrap(),
                 run,
-                part: 0,
+                part: second.part,
                 tick: second.tick.tick,
             };
             let span = usize::try_from(second.offset / level.span_seconds()).unwrap();
@@ -961,7 +975,7 @@ fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
             }));
     };
     minute_file_reading(
-        (1, hour * 60 + minute),
+        (1, 0, hour * 60 + minute),
         0..60,
         |_| vec![tool(0, 1, 1)],
         reading,
