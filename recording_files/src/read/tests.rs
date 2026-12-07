@@ -471,6 +471,17 @@ fn a_read_longer_than_the_longest_retention_period_stops_the_program() {
         .unwrap();
 }
 
+#[test]
+#[should_panic(expected = "the points hold the line")]
+fn asking_for_a_line_the_points_do_not_hold_stops_the_program() {
+    // Goal: a chart that asks for a line it never read stops at the bug, rather than draw the
+    // line as a gap.
+    // Method: ask points of the busy line for the fastest level's line.
+    let points = Points::new(&[Line::CpuBusy]);
+
+    std::hint::black_box(points.value(0, Line::CpuLevelBusy(CpuLevel::Fastest)));
+}
+
 /// The encoded facts of a Mac whose fastest level, named `fastest`, has one CPU and whose slower
 /// level, named `slower`, has two.
 fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {

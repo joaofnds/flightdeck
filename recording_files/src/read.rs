@@ -82,10 +82,12 @@ impl Points {
         &self.places[index]
     }
 
-    /// What `line` reads at point `index`, none where the points hold no such line.
+    /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
-        let position = self.lines.iter().position(|&each| each == line)?;
+        let Some(position) = self.lines.iter().position(|&each| each == line) else {
+            unreachable!("the points hold the line");
+        };
         self.values[index.strict_mul(self.lines.len()).strict_add(position)]
     }
 
