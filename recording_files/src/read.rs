@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::ReadError;
 use crate::convert::usize_from_u32;
 use crate::directory::{Directory, Listing};
-use crate::facts::facts_decode;
+use crate::facts::{Level, facts_decode};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_value};
 use crate::minute::MinuteFile;
@@ -36,7 +36,7 @@ pub struct Points {
 /// One performance level of the chip, as a file's facts name it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedLevel {
-    pub name: Vec<u8>,
+    pub name: String,
     pub logical_cpus: u32,
 }
 
@@ -440,13 +440,19 @@ impl Default for Reader {
 
 /// The performance levels, the fastest first, that `facts` name, none where they name none.
 fn levels_of(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
-    let facts = facts_decode(facts)?;
-    Ok(facts.levels.map(|levels| {
-        levels.map(|level| NamedLevel {
-            name: level.name.to_vec(),
-            logical_cpus: level.logical_cpus,
-        })
-    }))
+    let Some([fastest, slower]) = facts_decode(facts)?.levels else {
+        return Ok(None);
+    };
+    Ok(Some([levels_of_level(fastest)?, levels_of_level(slower)?]))
+}
+
+/// The level `level` names, refused where its name is not UTF-8, which macOS never gives.
+fn levels_of_level(level: Level<'_>) -> Result<NamedLevel, ReadError> {
+    let name = std::str::from_utf8(level.name).map_err(|_| ReadError::Refused)?;
+    Ok(NamedLevel {
+        name: name.to_owned(),
+        logical_cpus: level.logical_cpus,
+    })
 }
 
 /// Refuses `file` unless it is a regular file, since a reader never waits on a FIFO or reads a

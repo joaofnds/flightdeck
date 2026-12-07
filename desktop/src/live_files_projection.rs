@@ -28,9 +28,9 @@ pub const FILES_LINES: [Line; 3] = [
 /// that holds the newest point name them.
 pub fn overview_cpu_panel(points: &Points) -> Result<Rc<Panel>, String> {
     let levels = points.levels().map(|levels| {
-        levels.each_ref().map(|level| {
-            PerformanceLevel::named(&String::from_utf8_lossy(&level.name), level.logical_cpus)
-        })
+        levels
+            .each_ref()
+            .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus))
     });
     let specification = super::cpu(levels.as_ref(), super::cpu_level_name);
     let Some(newest) = points.count().checked_sub(1) else {

@@ -155,9 +155,9 @@ fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
         .arg(path.join("open").join(fifo.name().as_str()))
         .status()
         .unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert!(made.success());
@@ -185,9 +185,9 @@ fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
     };
     let day = path.join(date_name(MORNING / 86_400).as_str());
     std::fs::create_dir_all(day.join(minute.name().as_str())).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
@@ -208,9 +208,9 @@ fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks(
     for entry in 0..OPEN_ENTRIES_MAX {
         std::fs::File::create(path.join("open").join(format!("entry-{entry}"))).unwrap();
     }
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
@@ -229,9 +229,45 @@ fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
     let mut process =
         Process::start_with_facts(&path, &mac, [1; 16], b"Mac17,8", &mut no_steps).unwrap();
     record(&mut process, &mut mac, 0..1, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+
+    assert_eq!(read, Err(ReadError::Refused));
+}
+
+#[test]
+fn a_file_whose_level_names_are_not_text_fails_the_read_s_checks() {
+    // Goal: a level name that is not UTF-8, which macOS never gives, is refused rather than
+    // drawn with the bytes it could not read replaced.
+    // Method: record a second through a process whose files' facts name a level with bytes that
+    // are not UTF-8, and read the range.
+    let scratch = Scratch::new("read-level-name");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let facts = Facts {
+        levels: Some([
+            Level {
+                name: b"Super\xff",
+                logical_cpus: 1,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 2,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &encoded[..length], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
@@ -389,11 +425,11 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
         points.levels(),
         Some(&[
             NamedLevel {
-                name: b"Super".to_vec(),
+                name: "Super".to_owned(),
                 logical_cpus: 1,
             },
             NamedLevel {
-                name: b"Performance".to_vec(),
+                name: "Performance".to_owned(),
                 logical_cpus: 2,
             },
         ])
@@ -406,14 +442,14 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     // order the files were listed in.
     // Method: add the points of a newer file named one way, then those of an older file named
     // another way.
-    let named = |name: &[u8]| {
+    let named = |name: &str| {
         Some([
             NamedLevel {
-                name: name.to_vec(),
+                name: name.to_owned(),
                 logical_cpus: 1,
             },
             NamedLevel {
-                name: b"Slower".to_vec(),
+                name: "Slower".to_owned(),
                 logical_cpus: 2,
             },
         ])
@@ -434,10 +470,10 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     };
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    points.extend(&file(MORNING + 60, named(b"Newer")), &(0..u64::MAX));
-    points.extend(&file(MORNING, named(b"Older")), &(0..u64::MAX));
+    points.extend(&file(MORNING + 60, named("Newer")), &(0..u64::MAX));
+    points.extend(&file(MORNING, named("Older")), &(0..u64::MAX));
 
-    assert_eq!(points.levels(), named(b"Newer").as_ref());
+    assert_eq!(points.levels(), named("Newer").as_ref());
 }
 
 /// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's
