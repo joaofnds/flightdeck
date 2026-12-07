@@ -1092,6 +1092,10 @@ each column it merges, which keeps the build's room bounded.
   out and peaked at 24.1 MB, since the reader refused the column from its entry before reading it.
   Its other buffers reach their bounds only through columns as large as the format allows, which
   no generated input reached.
+- The runs above of 18,500 and 28,384 processes sealed and built minutes holding only their first
+  part's seconds, about 7 and 4 of 60, since the bench then wrote a minute's first part alone. On
+  minutes of every part, the builder process took 6.8 to 9.4 s and at most 42.7 MB, and the seal
+  33.4 MB (The lines' summaries).
 
 **Reads.** Each read is what an Overview needs at the app's default window, whose plots are 284
 points, 568 device pixels, wide, at the level the format's rule picks for it: a day at the minute
@@ -1403,6 +1407,122 @@ average with the reader against 3.4 and 5.4 ms without. The reads took 20.0 to 2
 Neither set measured the collector's missed processes against the reads, since the reader's own
 short-lived processes are the kind a collector misses. Both read a generated recording, not the one
 the collector was writing.
+
+### The lines' summaries
+
+The seal summarizes each line a chart draws of the whole Mac into the minute file, and the builds
+merge them into the hour and day files (docs/recording-format.md, The minute file). *Measured* on
+2026-12-07 on this Mac (MacBook Pro Mac17,8, M5 Pro, 18 cores, on AC power), the build of 0fcdadfe,
+which summarizes every line, against b52f398e, the build before the lines' summaries, both optimized with
+assertions on, each run of the collector's files mode with every source on (TASK-224.2's evidence
+`measure-2026-12-07/`).
+
+**An hour at rest.** Both builds recorded side by side from 20:58:30 to 22:04, so each built the
+wall hour 20Z whole from its own minute files. The one-minute load was 5.86 at the start, from
+other work that ended in the first minutes, and 1.77 at the end. Each forked about 39,840 times.
+
+| | b52f398e | 0fcdadfe |
+|---|---|---|
+| Minute file, mean | 402,760 B | 411,984 B |
+| Its header | 27,139 B | 28,738 B |
+| Its columns, mean | 840.7 | 890.6 |
+| Hour file 20Z | 20,751,048 B | 21,004,171 B |
+| Its header and columns | 11,502 B, 275 | 14,702 B, 375 |
+| A day file built from that hour | 1,552,992 B | 1,568,644 B |
+| Its header and columns | 9,294 B, 275 | 12,494 B, 375 |
+
+- A minute file holds 50 line columns, 7,719 B of them stored together a minute and 11,873 B
+  decompressed, and a directory 1,600 B longer, 50 entries of 32 B. That is about 9.3 KB a minute,
+  13.4 MB a day.
+- The hour file's line columns hold 327,530 B at the ten-second level and 68,031 B at the minute
+  level, and its directory 100 more entries, 3,200 B, about 0.40 MB an hour, 9.6 MB a day. The
+  other columns of the two hour files differ by about 150 KB the other way, since the two
+  collectors read different processes in different ticks.
+- The day file built from the one hour holds 15.7 KB more. Scaled to 24 hours, about 0.3 MB,
+  *computed*.
+- So the lines add about 23 MB to a day of about 1.08 GB at rest, *computed* from these files by
+  scaling a minute by 1,440 and the hour by 24.
+
+The collector's CPU, from `ps -o time=` once a minute over the 45 minutes sampled, and from
+`/usr/bin/time` over the whole run, counting its builder processes:
+
+| | b52f398e | 0fcdadfe |
+|---|---|---|
+| A minute, lowest and highest | 2.383 to 2.733% | 2.400 to 2.695% |
+| The whole run | 2.59% | 2.60% |
+| Sealing, ms of CPU a second | 1.03 | 1.07 |
+| The builder processes, ms a second | 0.22 | 0.24 |
+| Peak footprint | 38.1 MB | 38.6 MB |
+
+**At 1,000 forks a second**, one process forking 1,000 times a second, the minute the format's
+CPU budget of 5% of a core is gated on, 330 s a run, the two builds side by side beside one
+forker and then each alone, alternated:
+
+| Run | Load at start | A minute, lowest and highest | Whole run | Sealing, ms a second | Peak footprint |
+|---|---|---|---|---|---|
+| Side by side, b52f398e | 1.77 | 4.683 to 5.333% | 4.89% | 2.49 | 45.4 MB |
+| Side by side, 0fcdadfe | 1.77 | 4.667 to 5.300% | 4.88% | 2.51 | 45.8 MB |
+| Alone, b52f398e | 0.58 | 3.967 to 4.183% | 4.13% | 2.00 | 40.7 MB |
+| Alone, 0fcdadfe | 2.12 | 3.965 to 4.183% | 4.22% | 2.43 | 41.3 MB |
+| Alone, b52f398e | 3.02 | 3.875 to 4.117% | 4.12% | 2.39 | 40.6 MB |
+| Alone, 0fcdadfe | 2.28 | 4.117 to 4.250% | 4.23% | 2.43 | 46.4 MB |
+
+- The highest minutes side by side, 5.333% and 5.300%, are the minute the forker fell behind and
+  caught up at up to 1,601 forks a second, so both builds passed 5% of a core in it. Alone, every
+  minute of both builds stayed under 4.3%.
+- The lines add about 0.04 ms of sealing a second at rest and up to 0.4 ms under forks, within the
+  two base runs' own spread of 2.00 to 2.39 ms.
+- The forks split minutes into more parts, seven in six minutes side by side. A part of one second,
+  where a minute split late, held 47 line columns of 1,884 B and a header 1,504 B longer, about
+  3.4 KB, which each part carries again.
+- The first run alone, of 0fcdadfe, is left out under the benchmark rule, since other work took the
+  one-minute load to 14 during it.
+
+**Generated minutes.** `recording_bench seal` writes and seals generated minutes of a given count
+of processes, a quarter changing each second, through one writer, reader and encoder made at its
+start. Its minutes split into the parts the collector writes, 131,072 process rows each. Each run
+once, alternated:
+
+| Processes | Parts a minute | b52f398e | 0fcdadfe |
+|---|---|---|---|
+| 1,000 | 1 | 58 ms, 58 ms | 63 ms, 60 ms |
+| 18,500 | 9 | 1,600 ms, 1,579 ms | 1,651 ms, 1,626 ms |
+
+`recording_bench generate` builds an hour from those minutes and a day from 24 copies of the hour
+in its own process, once a run:
+
+| Processes | | b52f398e | 0fcdadfe |
+|---|---|---|---|
+| 1,000 | the hour | 520 ms, 559 ms | 584 ms, 558 ms |
+| 1,000 | the day | 1,584 ms, 1,657 ms | 1,677 ms, 1,644 ms |
+| 1,000 | minute, hour and day files | 790,955 B, 10,061,524 B, 1,088,837 B | 798,419 B, 10,344,063 B, 1,140,065 B |
+| 18,500 | the hour | 5,442 ms, 5,741 ms | 5,541 ms, 5,829 ms |
+| 18,500 | the day | 6,819 ms, 7,364 ms | 6,872 ms, 7,297 ms |
+| 18,500 | minute, hour and day files | 16,654,817 B, 29,594,855 B, 6,843,626 B | 16,685,660 B, 29,667,254 B, 6,870,252 B |
+
+At 18,500 processes a minute takes nine parts, so an hour holds about 531 and a build reads the
+first 120, the hour's bound, and counts the rest left out. The figures at 18,500 and 28,384
+processes under The recording's files measured came from minutes holding only their first part's
+seconds, about 7 and 4 of 60, since the bench then wrote a minute's first part alone.
+
+**The builder process** on the same generated recordings, `recording_build` as the recording
+process starts it: the hour from the first 120 of its minute parts with the rest counted as left
+out, and the day from yesterday's 24 hour files, each once, by `/usr/bin/time -l`, at a one-minute
+load of 3.1 to 3.9:
+
+| Processes | Build | b52f398e | 0fcdadfe |
+|---|---|---|---|
+| 18,500 | the hour, 120 of 531 parts | 7.04 s, 39.3 MB | 6.83 s, 39.3 MB |
+| 18,500 | the day | 7.34 s, 19.4 MB | 7.73 s, 19.4 MB |
+| 28,384, every one changing | the hour, 120 of 885 parts | not run | 9.39 s, 42.7 MB |
+| 28,384, every one changing | the day | not run | 7.26 s, 20.6 MB |
+
+At 18,500 processes the hour left out 1,845 App counts and 3,633 group counts past the 4,096 a
+file keeps, and at 28,384 3,182 and 6,046. The slowest build, 9.4 s, is under a twelfth of the
+120 s the recording process waits for a builder.
+
+`recording_bench seal` of 28,384 processes, a quarter changing, fifteen parts a minute, took 3,445
+and 3,395 ms a minute against 3,433 and 3,480 ms, and peaked at 33.3 to 33.4 MB on both builds.
 
 ### The recording process's footprint
 

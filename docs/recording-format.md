@@ -293,8 +293,8 @@ columns one page reads next to each other, so a reader merges them into one read
 **The columns:**
 - The seconds: each second's offset in the minute (0 to 59, never decreasing), tick number,
   clocks, elapsed time and sources read.
-- One column per whole-Mac reading and instance, such as CPU 7's user ticks. A core's frequency
-  states are one column for the core.
+- One column per whole-Mac reading and instance, such as CPU 7's user ticks. A core's time in each
+  frequency state is a column of its own, since the instance names both the core and the state.
 - The identity tables, each a column with its own CRC: processes, programs, coalitions,
   interfaces, disks, frequency states, and the App and process group tables sorted by key. The
   process table holds each process's pid, unique id, pid version and start as its change from
@@ -329,7 +329,9 @@ columns one page reads next to each other, so a reader merges them into one read
   together, such as every CPU; one column for each line a chart draws of the whole Mac that a
   second of the minute drew, holding every instance of it, such as each CPU's busy share; and one
   column for each App measure and each process group measure. A reader takes a reading or a line
-  with no column as one the minute never read, not as damage.
+  with no column as one the minute never read, not as damage. A minute file sealed by a build that
+  summarized no lines holds no line columns, so its lines are missing from its summaries and from
+  the hour and day files built from it, though its seconds still draw them.
 
 **Column order.** The App and process group tables come first, then every App measure's
 summaries, then every process group measure's, then the whole-Mac summaries, the readings' before
@@ -342,7 +344,7 @@ or one more, and never reads past them into the seconds it does not draw.
 *Measured* on 2026-12-07 on minute files the collector wrote on this Mac, of 18 CPUs and 36
 interfaces: 891 columns, 702 of them whole-Mac readings and 145 summaries, 75 of the readings, 50
 of the lines and 20 of the App and process group measures, in a header of 28.7 KB
-(`evidence/TASK-224.2/ab/` on the board, read with `recording_sizes`).
+(recording-research.md, The lines' summaries, read with `recording_sizes`).
 
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
@@ -447,10 +449,11 @@ table.
 1. the run table, then the App table and the process group table, which every level shares;
 2. each level, the coarsest first, so a chart of a day reads an hour file's minute columns, which
    lie nearest its header:
-   1. a column for each whole-Mac reading, holding every instance's summaries over the level's
-      spans, since a page draws a reading's instances together, such as every CPU, then a column
-      for each line a chart draws of the whole Mac, holding every instance's summaries the same
-      way;
+   1. the columns of each whole-Mac reading, holding its instances' summaries over the level's
+      spans, since a page draws a reading's instances together, such as every CPU, then the columns
+      of each line a chart draws of the whole Mac the same way. Each column holds a chunk of 256
+      instances, so a reading or a line of more instances takes a column for each chunk, next to
+      each other;
    2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
       ranking, its frames index and its frames;
    3. the same for process groups.
@@ -548,8 +551,8 @@ stamp is the largest of every input listed. The builder prints what it left out 
 the recording process reads through a pipe it made at its start and reports; a report that does
 not parse fails the build. A build never stalls the list: a failed build is retried at the next two
 seals, then reported, dropped from the list, and left to the files it would have read. The
-recording process waits for a builder at most 120 s, about ten times the slowest build measured,
-a day of 18,500 processes a second in 12.5 s, then kills it, and the build counts as a failed try,
+recording process waits for a builder at most 120 s, more than twelve times the slowest build
+measured, an hour of 28,384 processes a second in 9.4 s, then kills it, and the build counts as a failed try,
 so a builder that hangs holds no seal or retention for longer than that. A stop of the process
 kills a build under way at once and starts none, so a stop waits for no build and the next start
 builds it again.
@@ -576,9 +579,12 @@ its checks adds nothing to the period, while its spans' totals stay counted.
 *Measured* on generated files, 1,000 processes (recording-research.md, The recording's files
 measured): the builder process took about 1.5 s for an hour and 3.1 s for a day, which now also
 merges its hours, most of it reading each input's header again for each column. That is about
-0.05% of a core, against an estimate of 50 ms that left out the headers. At 18,500 processes, a
-day took 64 s while each chunk read every input's whole column again, and 12.5 s once it read only
-the chunk's rows.
+0.05% of a core, against an estimate of 50 ms that left out the headers. On generated minutes of
+18,500 processes, nine parts a minute, the hour took 6.8 to 7.0 s, reading the first 120 of the
+hour's 531 parts, and a day 7.3 to 7.7 s, and at 28,384, every one changing, the hour 9.4 s and the
+day 7.3 s (*measured* on 2026-12-07, recording-research.md, The lines' summaries). A chunk reads
+only its rows of each input. While each chunk read every input's whole column again, a day took
+five times as long, 64 s against 12.5 s on the same hours.
 
 ### The tables' rows are capped
 
@@ -606,6 +612,9 @@ share from its four tick counts, is its own summary series, a line. `recording_f
 lists every line a chart draws of the whole Mac, each with a code it keeps for good, and computes
 each line's value of a second in one function, `line_value`. The seal summarizes each line with that
 function and a chart draws each second with it, so a line's summary and its seconds cannot disagree.
+A second that holds a series twice, which only a hand or a fault writes, gives both the same value,
+since the series' column in a minute file, the seal's lines and a read of an open file all keep the
+first.
 A test fails on a chart key that maps to no line or App measure
 (`desktop/src/live_files_projection_tests.rs`).
 
@@ -660,7 +669,10 @@ minutes and boots.
 
 A new summary series or reading, such as each process's network bytes or its GPU time, gets a new
 column id, and a file without the column reads as a gap for it. So adding one changes no version.
-A format version changes only when an existing column changes meaning. It costs every earlier file,
+A line keeps its code for good, so a change to what a line computes makes a new line with a new
+code, and files already written keep the old code's values. A build that does not know a line's
+code reads the line as missing, not as damage. A format version changes only when an existing
+column changes meaning. It costs every earlier file,
 which readers then refuse as a gap, until those files age out of the retention period, since
 earlier recordings need not be read (owner, 2026-11-02).
 
@@ -783,6 +795,8 @@ It checks, before any value is used:
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
 - every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour, 0 to
   86,399 in a day), the file's seconds and its run table;
+- for a chart's read, the machine facts: they decode, and each performance level's name is UTF-8,
+  as macOS names its levels, so a chart never draws a name no Mac gave;
 - every float in a summary against NaN and infinity. The seal leaves such a reading out of its
   span's summaries, as it does a counter's second without elapsed time, so a valid file holds none;
 - a frames index's rows against their column: each row's lengths within their bounds, and the rows
@@ -822,12 +836,13 @@ the seal from step 5, so no hour or day file outlives a crash without a minute i
 rename keeps the open file, deletes the temporary file and reports the failure. A temporary file
 that does not delete is reported apart, as a failed deletion, and the next start deletes it, so the
 failure reported is always the step's own. A build that fails leaves its temporary file to the
-seal, which deletes it the same way. An open file whose machine facts fail their checks fails its
-seal too and is kept, since the seal reads the facts' performance levels to compute the lines a
-chart draws. Only a hand or a fault writes such facts. The open file is deleted only after the
-minute file and its directory are synced. The seal is tried again at the next two seals, then the
-open file is
-reported, to the app too, and left until the next start, which tries it once more as a recovery.
+seal, which deletes it the same way. An open file whose machine facts do not decode fails its seal
+too and is kept, since the seal takes the performance levels its lines need from the facts, and a
+chart's read refuses a file whose facts do not decode, so a minute file sealed without them would
+be refused whole. Only a hand or a fault writes such facts. The open file is deleted only after
+the minute file and its directory are synced. The seal is tried again at the next two seals, then
+the open file is reported, to the app too, and left until the next start, which tries it once more
+as a recovery.
 A recovery that fails leaves it until the start after, and is reported the same way. The app
 hears of every seal dropped so, since the process counts them apart from the reports it keeps
 until they are written, whose list has a bound.
@@ -928,6 +943,13 @@ for each megabyte of uncompressed seconds a pass.
   at 3,000 (*counted* on 2026-12-05 on 0280a286 as calls of `AppSecondsStaging::stage`, on minutes
   of 1,000 processes a tick, each process an App, whose processes changed partway), at a cost not
   measured.
+- The lines' summaries, alternated against the build before them, b52f398e against 0fcdadfe
+  (*measured* on 2026-12-07, recording-research.md, The lines' summaries): the collector's own
+  sealing took 1.03 and 1.07 ms of CPU a second over an hour at rest side by side, 2.49 and 2.51 ms
+  at 1,000 forks a second side by side, and 2.00 and 2.39 ms against 2.43 and 2.43 ms alone at
+  1,000 forks a second, about 0.04 ms more a second at rest and at most 0.4 ms more under forks.
+  `recording_bench seal` took 58 and 58 ms against 63 and 60 ms a minute of 1,000 processes, and
+  1,600 and 1,579 ms against 1,651 and 1,626 ms a minute of 18,500 processes in nine parts.
 - `F_FULLFSYNC` took 3 to 4 ms of wall time (*measured* on 2026-12-01). An hour build took about
   1.5 s and a day build about 3.1 s of the builder process at 1,000 processes on generated files
   (*measured*, under What the recording process allocates).
@@ -1150,12 +1172,16 @@ collector wrote beside other work, they take about 10% of a minute file, 73 MB a
 generated files of 1,000 processes, a quarter changing, 133 KB a minute, 0.19 GB a day
 (recording-research.md, A chart's 15-minute and 1-hour windows).
 
-The table also predates the lines' summaries. *Measured* on 2026-12-07 on files the collector
-wrote on this Mac (`evidence/TASK-224.2/` on the board), a full minute file holds 50 line columns
-of 7.5 to 8.1 KB and a header 0.7 KB longer, about 8.5 KB a minute, 12.2 MB a day. An hour file
-built from 5.4 minutes of them held 45.2 KB of line columns and header, which scales to about 0.50
-MB an hour and 12.0 MB a day, and a day file about 0.2 MB, both *computed* by scaling linearly,
-which overstates them, since longer columns compress better. The lines add about 24 MB a day.
+The table also predates the lines' summaries. *Measured* on 2026-12-07 over an hour the collector
+recorded at rest on this Mac, beside the build before them (recording-research.md, The lines'
+summaries), a minute file holds 7.7 KB of line columns, the 50 together, and a header 1.6 KB
+longer, about 9.3 KB a minute, 13.4 MB a day. The hour file built from that whole hour holds 0.40
+MB more, 9.6 MB a day. A day file built from that one hour held 16 KB more, which scales to about
+0.3 MB for a day of 24 hours, *computed*. The lines add about 23 MB a day. Each part of a minute
+carries the lines' columns and directory entries again, about 3.4 KB for a part of one second, so
+a minute split into more parts costs more: under 1 MB a day at 1,000 forks a second, where about
+one minute in six took a second part, and about 39 MB a day at 18,500 processes a second, nine
+parts a minute, both *computed*.
 
 *Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
 measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings
@@ -1174,8 +1200,8 @@ and an hour file of 21.8 MB, a day of 1.34 GB, once each row's absences were sto
 process table and events as changes. Over a quarter hour of clean release builds of a later
 commit, 105 forks a second, each App's seconds took 10.2% of a 508 KB minute file, *measured*, and
 with them that hour's day keeps about 1.41 to 1.43 GB, *estimated* (recording-research.md, A
-quarter hour of heavy builds with each App's seconds), and with the lines' 24 MB about 1.44 to 1.46
-GB, *estimated*, under the budget by 40 to 60 MB. Inside the format, the lever is a
+quarter hour of heavy builds with each App's seconds), and with the lines' 23 MB about 1.43 to 1.45
+GB, *estimated*, under the budget by about 45 to 65 MB. Inside the format, the lever is a
 longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
 the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
 changes the minute file, so it is the owner's decision if the measurement calls for it.
@@ -1228,14 +1254,14 @@ sized for a file's bounds, the open file's process, coalition, series and label 
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
 so a file of a thousand processes touches the pages of a thousand. The seal holds a chunk of a
 minute's readings, not the minute (How a seal transposes): 4 MiB of staged readings, the summaries
-of at most 16,385 Apps or groups, the six spans of each line a chart draws and one second's
-whole-Mac values to compute them from, a 128 KiB chunk of a column and a streaming context of zstd's
-window. What it keeps across passes is sized by the file: the tables it reads whole, the minute's
-programs, processes, coalitions and labels, each row's presence, absences and attribution, and every
-whole-Mac value. All are touched only as far as the largest file it has sealed. The second's fill
-keeps each process's state in entries by the processes alive, twice `kern.maxproc` and two ticks'
-events, never one for each pid, so forking across the pid space touches no more of it than the
-processes alive at once.
+of at most 16,385 Apps or groups, the six spans of each line a chart draws, and one second's
+whole-Mac values and the file's labels sorted by series to compute them from, a 128 KiB chunk of a
+column and a streaming context of zstd's window. What it keeps across passes is sized by the file:
+the tables it reads whole, the minute's programs, processes, coalitions and labels, each row's
+presence, absences and attribution, and every whole-Mac value. All are touched only as far as the
+largest file it has sealed. The second's fill keeps each process's state in entries by the
+processes alive, twice `kern.maxproc` and two ticks' events, never one for each pid, so forking
+across the pid space touches no more of it than the processes alive at once.
 
 *Measured* on 2026-12-01 on generated minutes (recording-research.md, The recording's files
 measured), the peak footprint of `recording_bench seal`, which writes and seals three minutes
@@ -1247,7 +1273,10 @@ the whole minute:
 | 1,000, about this Mac's load | 18.8 MB |
 | 28,384, the most a tick reads | 48.1 MB |
 
-Before the indexes and gauges were left untouched the same runs took 37.5 MB and 65.0 MB.
+Before the indexes and gauges were left untouched the same runs took 37.5 MB and 65.0 MB. With a
+seal taking a chunk of a part, sealing minutes of 28,384 processes in the parts the collector
+writes, fifteen a minute, peaked at 33.3 to 33.4 MB, before and after the lines' summaries
+(*measured* on 2026-12-07, recording-research.md, The lines' summaries).
 
 **The builder process.** *Measured* the same day, the peak footprint of `recording_build` over the
 current hour's 59 minute files, and over a day's 24 hour files:
@@ -1255,11 +1284,15 @@ current hour's 59 minute files, and over a day's 24 hour files:
 | Processes a second | Apps and groups | Hour build | Day build |
 |---|---|---|---|
 | 1,000 | about 220 Apps, 330 groups | 26.6 MB, 1.5 s | 13.6 MB, 3.1 s |
-| 18,500 | about 4,100 Apps, 6,200 groups | 35.2 MB, 6.8 s | 21.4 MB, 64 s |
+| 18,500 | past the 4,096 a file keeps | 39.3 MB, 6.8 to 7.0 s | 19.4 MB, 7.3 to 7.7 s |
+| 28,384, every one changing | past the 4,096 a file keeps | 42.7 MB, 9.4 s | 20.6 MB, 7.3 s |
 
-At 18,500 processes the hour names more groups than a file keeps, and the cut left out 1,820 App
-counts and 3,623 group counts. A day build at that load spends a minute of a core once a day, most
-of it reading each hour file's header again for each column. The builder's touched pages at the
+The rows of 18,500 and 28,384 processes are *measured* on 2026-12-07 (recording-research.md, The
+lines' summaries) on generated minutes split into the parts the collector writes, nine and fifteen
+a minute, so the hour reads the first 120 of them and counts the rest left out. At 18,500 the cut
+left out 1,845 App counts and 3,633 group counts, and at 28,384 3,182 and 6,046. A build at either
+load takes a few seconds of a core, most of it reading each input's header again for each
+column. The builder's touched pages at the
 format's own bounds, columns of 32 MiB in each of its five column buffers, are not measured, and
 would pass the cap. The cap binds each process alone, the recording process and the builder apart,
 so while a build runs the two together may pass 64 MiB (the owner's ruling of 2026-12-03).
@@ -1291,10 +1324,11 @@ rest in a run that another program's 60,000 forks joined, 9.7 MB under the cap a
 ships, c7d7156c, it peaked at 27.4 and 33.2 MB at rest, 34.8 and 44.5 MB at 100 forks a second, 42.2
 and 53.1 MB at 1,000 and 51.2 and 42.3 MB at 1,744, 14.0 MB under the cap at the highest (*measured*
 on 2026-12-04, recording-research.md, On the build that ships). Those runs listed about 550 to 590
-processes a tick. With the lines' summaries, the build of e13d6f49 peaked at 33.1 and 30.6 MB at
-rest and 41.3 and 42.6 MB at 1,000 forks a second, against 40.2 and 40.0 MB and 44.5 and 45.5 MB of
-the build before them in the same alternated runs, which listed 614 to 649 processes at their last
-tick (*measured* on 2026-12-07, `evidence/TASK-224.2/ab/` on the board). At `kern.maxproc`
+processes a tick. With the lines' summaries, the build of 0fcdadfe peaked at 38.6 MB over an hour at
+rest and 45.8 MB at 1,000 forks a second, each beside the build before them, b52f398e, which
+peaked at 38.1 and 45.4 MB, and at 41.3 and 46.4 MB alone at 1,000 forks a second, against 40.7
+and 40.6 MB of the build before them (*measured* on 2026-12-07, recording-research.md, The lines'
+summaries). At `kern.maxproc`
 processes, 12,000, which no run as this user can hold, the cap is not shown: the buffers that grow
 with the processes, their rows and their events are sized by the format's bounds and by every pid,
 and their reservations alone come to 115.8 MiB, so the footprint there is bounded at about 124.5
@@ -1355,8 +1389,9 @@ desktop both link it.
   container and its loads, `compression`, `varint`, `level` for the rule a chart reads by, `names`
   for the files' names, `directory` for the descriptors and listings, `retention` for the clock and
   the period, `lifecycle`, `summary`, `lines` for the lines a chart draws of the whole Mac and the
-  function that computes each, `read` for a chart's read of the files, `apps` and `bounds`, and
-  for tests, `parts` and `full_disk`.
+  function that computes each, `read` for a chart's read of the files, `apps` and `bounds`; within
+  the crate, `crc`, `interner` for the tables' keys, `read_at` for reads at an offset and `convert`
+  for integer conversions; and for tests, `parts` and `full_disk`.
 - It does no I/O beyond `open`, `mkdir`, `flock`, `getdirentries`, `pread`, `write`,
   `ftruncate`, `rename`, `unlink`, the syncs, and `posix_spawn` and `waitpid` of the builder
   process, on paths its caller gives, so the collector decides when to seal and the desktop
