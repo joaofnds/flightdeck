@@ -284,9 +284,13 @@ impl Reader {
         name: &FileName,
         points: &Points,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
-        let file = open
-            .open_file(&name.name())
-            .map_err(|error| ReadError::of(&error))?;
+        let file = match open.open_file(&name.name()) {
+            Ok(file) => file,
+            // A seal deleted the file after the listing, once it had renamed in the minute file
+            // the read finds when it lists the days.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ReadError::of(&error)),
+        };
         self.files_read = self.files_read.strict_add(1);
         let recovered = self.open.read(&file, &mut self.decoded);
         if let Some(kind) = recovered.unreadable {

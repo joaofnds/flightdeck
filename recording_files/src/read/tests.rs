@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use super::{NamedLevel, Place, Points, Reader};
 use crate::bounds::FACTS_BYTES_MAX;
+use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::facts::{Facts, Level, facts_encode};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
@@ -105,6 +106,30 @@ fn an_open_file_the_appender_has_made_but_not_begun_holds_no_second() {
 
     assert_eq!(read, Ok(()));
     assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
+    // Goal: an open file a seal deletes between the read's listing of `open/` and its opening
+    // of the file is skipped rather than failing the read, since the seal renamed its minute
+    // file in first and the read lists the days after it (docs/recording-format.md, Which file
+    // a reader takes).
+    // Method: a read cannot be stopped between its listing and its opening, so open a file
+    // `open/` does not hold, as the read would after the seal.
+    let scratch = Scratch::new("read-gone");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let _process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let open = Directory::open(&path.join("open")).unwrap();
+    let gone = FileName::Open {
+        minute_of_day: MORNING / 60 % 1_440,
+        run: [1; 16],
+        part: 0,
+    };
+
+    let read = Reader::new().read_open_file(&open, &gone, &Points::new(&[Line::CpuBusy]));
+
+    assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }
 
 #[test]
