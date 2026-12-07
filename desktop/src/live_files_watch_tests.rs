@@ -126,8 +126,9 @@ fn a_recording_with_as_many_open_files_as_the_watch_follows_is_watched() {
     let path = recording_path("watch-sixteen");
     let recording = Recording::open(&path).unwrap();
     let _appenders = runs_appended(&recording, 16);
+    let (signal, _signaled) = signal_channel();
 
-    let watch = FilesWatch::start(&path, signal_channel().0);
+    let watch = FilesWatch::start(&path, signal);
 
     assert!(watch.is_ok());
 }
@@ -141,8 +142,9 @@ fn a_recording_with_more_open_files_than_the_watch_follows_cannot_be_watched() {
     let path = recording_path("watch-seventeen");
     let recording = Recording::open(&path).unwrap();
     let _appenders = runs_appended(&recording, 17);
+    let (signal, _signaled) = signal_channel();
 
-    let watch = FilesWatch::start(&path, signal_channel().0);
+    let watch = FilesWatch::start(&path, signal);
 
     assert_eq!(
         watch.err().map(|error| error.kind()),
@@ -167,7 +169,8 @@ fn a_fifo_named_like_an_open_file_leaves_the_watch_beginning() {
     let (began, beginning) = mpsc::channel();
 
     thread::spawn(move || {
-        let watch = FilesWatch::start(&path, signal_channel().0);
+        let (signal, _signaled) = signal_channel();
+        let watch = FilesWatch::start(&path, signal);
         began.send(watch.is_ok()).unwrap();
     });
 

@@ -194,7 +194,8 @@ fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppC
     // wake, and tick it, which begins the watch and reads the files. Then tick it again.
     let recording = recording_ending_now("files-chart-watched-tick");
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
     page.update(cx, LiveDashboard::tick);
     let read = files_read(cx, &page);
 
@@ -325,7 +326,8 @@ fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
     // it again.
     let recording = recording_ending_now("files-chart-watch-hidden");
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
     page.update(cx, LiveDashboard::tick);
     assert!(watching(cx, &page));
     page.update(cx, |page, _| page.presence = Presence::Hidden);
@@ -343,7 +345,8 @@ fn a_wake_that_lands_once_macos_hid_the_window_reads_no_file(cx: &mut TestAppCon
     // the wake as the app does.
     let recording = recording_ending_now("files-chart-wake-hidden");
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
     page.update(cx, LiveDashboard::tick);
     let read = files_read(cx, &page);
     page.update(cx, |page, _| page.presence = Presence::Hidden);
@@ -363,7 +366,8 @@ fn a_wake_that_lands_before_the_tick_after_macos_hid_the_window_reads_no_file(
     // hidden as macOS does, and run the wake as the app does before the next tick.
     let recording = recording_ending_now("files-chart-wake-hiding");
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
     page.update(cx, LiveDashboard::tick);
     let read = files_read(cx, &page);
     page.update(cx, |page, cx| page.observe_visibility_callback(false, cx));
@@ -381,7 +385,8 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
     // shows the read's error alone. Then make the recording, and tick it again.
     let path = recording_path("files-chart-watch-later");
     let page = page_from_files(cx, "overview", path.clone());
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
     page.update(cx, LiveDashboard::tick);
     assert!(!watching(cx, &page));
     assert_eq!(
@@ -436,7 +441,8 @@ fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
         std::fs::File::create(recording.join("open").join(unbegun.as_str())).unwrap();
     }
     let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
 
     page.update(cx, LiveDashboard::tick);
 
