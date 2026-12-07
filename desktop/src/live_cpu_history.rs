@@ -104,7 +104,7 @@ struct CPUInterval {
 }
 
 pub const PAGE_CPUS: u32 = 32;
-const CPUS_MAX: u32 = 1024;
+pub(crate) const CPUS_MAX: u32 = 1024;
 const OBSERVATIONS_MAX: usize = 4096;
 const NS: u64 = 1_000_000_000;
 /// The seconds of a CPU history's context, which the selection names too.

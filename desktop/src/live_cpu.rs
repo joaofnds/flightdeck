@@ -101,7 +101,7 @@ fn core_group_headings(groups: &[CoreGroup]) -> impl IntoElement {
     row
 }
 
-const CPUS_MAX: usize = 1024;
+pub(crate) const CPUS_MAX: usize = 1024;
 const COLUMNS_MAX: usize = 18;
 const ACTIVITY_UNAVAILABLE: &str = "Logical CPU readings unavailable.";
 const SEGMENTS: u8 = 20;
