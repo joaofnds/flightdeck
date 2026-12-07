@@ -138,6 +138,27 @@ fn levels_that_do_not_cover_the_cpus_read_no_level() {
 }
 
 #[test]
+fn cpus_not_numbered_from_zero_read_no_level() {
+    // Goal: a second whose CPUs do not start at CPU 0 reads no level, since a CPU's level comes
+    // from its number, and still reads every CPU's share.
+    // Method: the three CPUs named 1, 2 and 3, against levels that count three CPUs.
+    let mut machine = three_cpus();
+    for value in &mut machine {
+        value.series.instance += 1;
+    }
+    let second = SecondReadings {
+        tick: &FOLLOWING,
+        machine: &machine,
+        levels: Some([1, 2]),
+    };
+
+    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &second);
+    let busy = line_value(Line::CpuBusy, &second);
+
+    assert_eq!((fastest, busy), (None, Some(50.0)));
+}
+
+#[test]
 fn readings_naming_different_cpus_withhold_the_cpu_lines() {
     // Goal: a second whose tick readings name different CPUs, which only damage gives, reads no
     // share rather than add one CPU's busy ticks to another's idle ones.
