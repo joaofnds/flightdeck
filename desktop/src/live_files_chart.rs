@@ -39,7 +39,7 @@ impl LiveDashboard {
     /// lands rather than at the page's next tick.
     pub(crate) fn files_chart_wake_with(&mut self, signal: Signal) {
         if let Some(chart) = &mut self.files_chart {
-            chart.signal = Some(signal);
+            chart.wake_with(signal);
         }
     }
 
@@ -52,9 +52,7 @@ impl LiveDashboard {
             return;
         };
         if !drawn {
-            // A page that draws no chart from the files keeps no watch on them, so their appends
-            // wake nothing.
-            chart.watch = None;
+            chart.watch_let_go();
             return;
         }
         if chart.watch_follows() {
@@ -100,16 +98,8 @@ impl LiveDashboard {
 
     /// Times the second the last changed read drew to this frame, which draws it at `rendered`.
     pub(crate) fn files_chart_rendered(&mut self, rendered: SystemTime) {
-        let Some(chart) = &mut self.files_chart else {
-            return;
-        };
-        let Some(drawn) = chart.drawn.take() else {
-            return;
-        };
-
-        match files_chart_rendered_ns(rendered) {
-            Ok(rendered_ns) => chart.timings.push(drawn.timing(rendered_ns)),
-            Err(error) => chart.error = Some(error),
+        if let Some(chart) = &mut self.files_chart {
+            chart.rendered(rendered);
         }
     }
 
@@ -121,11 +111,9 @@ impl LiveDashboard {
     /// How long each second the files' chart drew took to reach it, and why the chart may not be
     /// current, for a timed run's report.
     pub(crate) fn files_chart_report(&self) -> Value {
-        self.files_chart.as_ref().map_or(Value::Null, |chart| {
-            let mut report = chart.timings.report();
-            report["error"] = chart.error.as_ref().map(ToString::to_string).into();
-            report
-        })
+        self.files_chart
+            .as_ref()
+            .map_or(Value::Null, FilesChart::report)
     }
 
     /// Puts the chart the files drew in place of the page's own, over the range the page shows
@@ -259,6 +247,17 @@ impl FilesChart {
         }
     }
 
+    /// Takes what wakes the page when the files change.
+    fn wake_with(&mut self, signal: Signal) {
+        self.signal = Some(signal);
+    }
+
+    /// Lets go of the watch on the files, so their appends wake nothing, since a page that draws
+    /// no chart from them keeps no watch on them.
+    fn watch_let_go(&mut self) {
+        self.watch = None;
+    }
+
     /// Whether a watch follows the files, so its wake reads them as they change.
     fn watch_follows(&self) -> bool {
         self.watch
@@ -329,10 +328,30 @@ impl FilesChart {
         let newest = self.points.count().checked_sub(1)?;
         Some(self.points.place(newest).wall_ns)
     }
+
+    /// Times the second the last changed read drew to the frame that draws it at `rendered`.
+    fn rendered(&mut self, rendered: SystemTime) {
+        let Some(drawn) = self.drawn.take() else {
+            return;
+        };
+
+        match rendered_ns(rendered) {
+            Ok(rendered_ns) => self.timings.push(drawn.timing(rendered_ns)),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// How long each second the chart drew took to reach it, and why the chart may not be
+    /// current.
+    fn report(&self) -> Value {
+        let mut report = self.timings.report();
+        report["error"] = self.error.as_ref().map(ToString::to_string).into();
+        report
+    }
 }
 
 /// When a frame drew the chart, in nanoseconds since the epoch.
-fn files_chart_rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
+fn rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
     let rendered = rendered
         .duration_since(UNIX_EPOCH)
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?;
