@@ -599,16 +599,7 @@ fn coordinates(
     for (index, point) in points.iter().enumerate() {
         let observation = if app { &point["observation"] } else { point };
         let wall_ns = integer(&observation["wall_ns"])?;
-        if !points.older.is_empty() {
-            // The older tail stops before the first full-detail second, where the chart points
-            // start, so every second lies in exactly one point.
-            let before_recent = wall_ns / NANOSECONDS_PER_SECOND < domain.recent_first;
-            if index < points.older.len() {
-                assert!(before_recent, "An older point stands before the seam");
-            } else {
-                assert!(!before_recent, "A chart point stands at or after the seam");
-            }
-        }
+        coordinates_on_their_side_of_the_seam(points, domain, index, wall_ns);
         positions.push(domain.position(wall_ns)?);
         let stamp = if app {
             &observation["stamp"]
@@ -650,6 +641,26 @@ fn coordinates(
         places: places.into(),
         selected_index,
     })
+}
+
+/// Asserts that the point at `index` of `points`, standing at `wall_ns`, lies on its side of the
+/// seam: the older tail stops before the first full-detail second, where the chart points start,
+/// so every second lies in exactly one point.
+fn coordinates_on_their_side_of_the_seam(
+    points: &JoinedPoints<'_>,
+    domain: &Domain,
+    index: usize,
+    wall_ns: u64,
+) {
+    if points.older.is_empty() {
+        return;
+    }
+    let before_recent = wall_ns / NANOSECONDS_PER_SECOND < domain.recent_first;
+    if index < points.older.len() {
+        assert!(before_recent, "An older point stands before the seam");
+    } else {
+        assert!(!before_recent, "A chart point stands at or after the seam");
+    }
 }
 
 fn observation_signature(value: &Value) -> Result<([u64; 2], [u64; 2], u64), String> {
