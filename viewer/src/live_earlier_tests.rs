@@ -1,5 +1,6 @@
 use crate::store::tests::highest_kept;
 use crate::store::PointRate;
+use crate::{LEAD_IN_SECONDS, LOADED_SECONDS};
 
 /// The wall second of the first reading the fixture publishes.
 const EARLIER_BASE: u64 = 10_000;
@@ -802,27 +803,68 @@ fn a_minute_whose_clock_runs_backwards_refuses_the_tail_and_does_not_abort() {
 }
 
 #[test]
-fn the_last_point_says_what_the_seconds_at_the_join_reached() {
-    // Goal: the seconds between the tail's limit and the first full-detail second lie in no point,
-    // so a peak there stays findable until it ages into a stretch of the tail.
-    // Method: a context whose first charted second lies inside a stretch, and read what the tail's
-    // last point says of that stretch.
-    let mut fixture = RingFixture::new_following();
-    earlier_publish_minutes(&mut fixture, 0..2, |tick| EARLIER_BASE + tick);
-    let limit = EARLIER_BASE + 60;
-    fixture.seal_held();
-    let mut session = LiveSession::open(&fixture.root).unwrap();
+fn the_tail_holds_the_stretch_its_contexts_first_charted_second_lies_in() {
+    // Goal: every second the recording holds lies in a point, so a context whose first charted
+    // second lies one second into a stretch takes that whole stretch into its tail, and the
+    // full-detail readings start at the next stretch. Method: read the tail of that context and
+    // the second its last point stands at.
+    let tail = earlier_tail_of_a_context_charted_from(EARLIER_BASE + 61);
 
-    let tail = session
-        .earlier_context(earlier_context_last(limit + 4))
-        .unwrap();
+    let last = tail["earlier_trends"].as_array().unwrap().last().unwrap();
+
+    assert_eq!(last["wall_ns"], json!((EARLIER_BASE + 60) * NANOSECONDS_PER_SECOND));
+}
+
+#[test]
+fn the_tail_holds_the_stretch_whose_last_second_its_context_charts_first() {
+    // Goal: as above, at the other end of a stretch, where the first charted second is its last.
+    // Method: read the tail of a context charted from the ninth second of a stretch.
+    let tail = earlier_tail_of_a_context_charted_from(EARLIER_BASE + 69);
+
+    let last = tail["earlier_trends"].as_array().unwrap().last().unwrap();
+
+    assert_eq!(last["wall_ns"], json!((EARLIER_BASE + 60) * NANOSECONDS_PER_SECOND));
+}
+
+#[test]
+fn the_tail_leaves_the_stretch_its_contexts_first_charted_second_starts() {
+    // Goal: a context charted from a stretch's first second draws that stretch a second apart, so
+    // the tail ends before it. Method: read the tail of a context charted from a stretch's first
+    // second.
+    let tail = earlier_tail_of_a_context_charted_from(EARLIER_BASE + 60);
+
+    let last = tail["earlier_trends"].as_array().unwrap().last().unwrap();
+
+    assert_eq!(last["wall_ns"], json!((EARLIER_BASE + 50) * NANOSECONDS_PER_SECOND));
+}
+
+#[test]
+fn the_tails_last_point_reaches_what_its_whole_stretch_read() {
+    // Goal: the point of the stretch that holds the first charted second stands for all ten of
+    // its seconds, so a peak there stays findable. Method: a context charted from the fifth
+    // second of a stretch, and what the tail's last point says of the active memory, which
+    // reads one MiB more each second.
+    let tail = earlier_tail_of_a_context_charted_from(EARLIER_BASE + 64);
 
     let last = tail["earlier_trends"].as_array().unwrap().last().unwrap();
     let mib = 1024.0 * 1024.0;
     assert_eq!(
-        last["reach_after"]["leaves"]["memory_active_bytes"].as_array().unwrap()[..2],
-        [serde_json::json!(60.0 * mib), serde_json::json!(69.0 * mib)]
+        last["reach"]["leaves"]["memory_active_bytes"].as_array().unwrap()[..2],
+        [json!(60.0 * mib), json!(69.0 * mib)]
     );
+}
+
+/// The older tail of the context whose first charted second is `charted_first`, over a run of
+/// two sealed minutes that read every second from `EARLIER_BASE` plus one.
+fn earlier_tail_of_a_context_charted_from(charted_first: u64) -> EarlierTail {
+    let mut fixture = RingFixture::new_following();
+    earlier_publish_minutes(&mut fixture, 0..2, |tick| EARLIER_BASE + tick);
+    fixture.seal_held();
+
+    LiveSession::open(&fixture.root)
+        .unwrap()
+        .earlier_context(charted_first + CHARTED_SECONDS - 1)
+        .unwrap()
 }
 
 #[test]
@@ -850,8 +892,7 @@ fn an_older_point_that_reads_no_cpu_rate_reaches_what_the_rest_of_its_stretch_re
 #[test]
 fn an_older_point_names_no_reach_for_a_number_it_reads_as_its_stretch_does() {
     // Goal: a number the older point reads at the value every reading of its stretch read says
-    // nothing the point does not, so its reach leaves it out, which it would not if the tail made
-    // its points' reach as it makes the reach after the join. Method: a run whose first reading
+    // nothing the point does not, so its reach leaves it out. Method: a run whose first reading
     // falls on a stretch's first second, and the reach of that stretch's point for the total
     // memory, which all ten read alike.
     let tail = earlier_tail_of_a_run_from_a_stretchs_first_second();
@@ -892,35 +933,6 @@ fn earlier_place_after(point: &Value, readings: u64) -> crate::store::MachinePla
         publication: point["publication"].as_u64().unwrap() + readings,
         wall_ns: point["wall_ns"].as_u64().unwrap() + readings * NANOSECONDS_PER_SECOND,
     }
-}
-
-#[test]
-fn the_last_point_keeps_what_the_seconds_at_the_join_read_alike() {
-    // Goal: the reach of the seconds at the join stands for a point that lies outside the tail,
-    // the first full-detail point after it, so it keeps even a number that did not move, which
-    // that point may not read. Method: a context whose first charted second lies inside a
-    // stretch, and what the tail's last point says of the total memory, which every reading
-    // reads alike, at the join stretch's first second.
-    let mut fixture = RingFixture::new_following();
-    earlier_publish_minutes(&mut fixture, 0..2, |tick| EARLIER_BASE + tick);
-    let limit = EARLIER_BASE + 60;
-    fixture.seal_held();
-    let mut session = LiveSession::open(&fixture.root).unwrap();
-
-    let tail = session
-        .earlier_context(earlier_context_last(limit + 4))
-        .unwrap();
-
-    let last = tail["earlier_trends"].as_array().unwrap().last().unwrap();
-    let total_bytes = 48.0 * 1024.0 * 1024.0 * 1024.0;
-    assert_eq!(
-        crate::number_reach(&last["reach_after"], "memory_total_bytes").unwrap(),
-        Some(crate::NumberReach {
-            low: total_bytes,
-            high: total_bytes,
-            peak: earlier_place_after(last, 10),
-        })
-    );
 }
 
 #[test]
@@ -1008,16 +1020,18 @@ fn answers_a_kept_tail_after_its_read_is_canceled() {
 
 #[test]
 fn reads_in_one_stretch_share_one_tail_and_the_read_that_crosses_it_moves() {
-    // Goal: a page reading each second gets the tail of the second before until its context
-    // crosses into the next stretch, and each tail is the one a newly opened session reads.
-    // Method: read the tail at eleven context last seconds in a row, the first ten in one
-    // stretch whose first second holds no point, the eleventh in the next, whose limit adds
-    // minute 13's first reading, and compare each with the one before and a reopened session's.
+    // Goal: a page reading each second gets the tail of the second before until its first
+    // charted second passes the first second of a stretch, and each tail is the one a newly
+    // opened session reads. Method: read the tail at eleven context last seconds in a row, the
+    // first ten charted from the second second of a stretch through the first second of the
+    // next, which starts at minute 13's first reading, and the eleventh charted from one second
+    // later, whose limit adds that reading, and compare each with the one before and a reopened
+    // session's.
     let mut fixture = RingFixture::new_following();
     earlier_publish(&mut fixture);
     fixture.seal_held();
     let mut session = LiveSession::open(&fixture.root).unwrap();
-    let first_last = earlier_context_last(earlier_wall(13 * 60 + 1));
+    let first_last = earlier_context_last(earlier_wall(13 * 60 + 1)) - (EARLIER_STRIDE_SECONDS - 1);
 
     let tails: Vec<EarlierTail> = (0..=EARLIER_STRIDE_SECONDS)
         .map(|step| session.earlier_context(first_last + step).unwrap())
@@ -1047,33 +1061,28 @@ fn reads_in_one_stretch_share_one_tail_and_the_read_that_crosses_it_moves() {
 }
 
 #[test]
-fn a_tail_whose_first_second_passes_a_point_and_returns_gives_it_again() {
-    // Goal: the first point of the tail leaves once the context's first second passes it and
-    // comes back when a read returns before it, within one stretch, as a page that steps back a
-    // second does. Method: read the tail from a first second at minute 2's first reading, a
-    // second later, and at it again, and compare each with a newly opened session's.
+fn a_tail_starts_at_the_first_stretch_its_context_holds_whole() {
+    // Goal: the tail's first point stands at the first stretch that starts within the context,
+    // so it leaves once the context's first second passes it, and the seconds before that
+    // stretch lie in no point, as a chart's edge cuts a span. Method: read the tail of the
+    // context that starts at minute 2's first reading and of the context a second later, and
+    // compare each with a newly opened session's.
     let mut fixture = RingFixture::new_following();
     earlier_publish(&mut fixture);
     fixture.seal_held();
     let mut session = LiveSession::open(&fixture.root).unwrap();
     let at_point = earlier_wall(2 * 60 + 1) + LOADED_SECONDS + LEAD_IN_SECONDS - 1;
-    assert_eq!(
-        TailRange::of_context(at_point),
-        TailRange::of_context(at_point + 1)
-    );
 
     let held = session.earlier_context(at_point).unwrap();
     let passed = session.earlier_context(at_point + 1).unwrap();
-    let returned = session.earlier_context(at_point).unwrap();
 
     let first_wall = |tail: &EarlierTail| {
         tail["earlier_trends"][0]["wall_ns"].as_u64().unwrap() / NANOSECONDS_PER_SECOND
     };
     assert_eq!(first_wall(&held), earlier_wall(2 * 60 + 1));
     assert_eq!(first_wall(&passed), earlier_wall(2 * 60 + 11));
-    assert_eq!(returned, held);
+    assert_eq!(held, earlier_reopened(&fixture.root, at_point));
     assert_eq!(passed, earlier_reopened(&fixture.root, at_point + 1));
-    assert_eq!(returned, earlier_reopened(&fixture.root, at_point));
 }
 
 #[test]
@@ -1153,7 +1162,6 @@ fn earlier_unsegmented(point: &Value) -> Value {
     fields.remove("segment");
     // What the tail adds of the other readings of a stretch, which a point of one reading lacks.
     fields.remove("reach");
-    fields.remove("reach_after");
     point
 }
 

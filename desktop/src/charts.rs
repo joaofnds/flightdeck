@@ -451,6 +451,19 @@ fn paint_line_runs(
     mut frame: Option<&mut CurveFrame<'_>>,
     window: &mut Window,
 ) {
+    paint_line_runs_curves(values, geometry, |curve| {
+        #[cfg(test)]
+        newest_drawn::remember(panel, line, &curve.points, geometry);
+        paint_curve(line, panel, curve, geometry, frame.as_deref_mut(), window);
+    });
+}
+
+/// Hands `visit` each unbroken curve a line of `values` draws, in time order.
+fn paint_line_runs_curves(
+    values: &[Option<(f32, f32)>],
+    geometry: &Geometry<'_>,
+    mut visit: impl FnMut(Curve),
+) {
     // With a clock, the curves of a run break where a stretch of the clock holds no reading,
     // which `run_curves` finds, so only a change of segment ends a run. Without one, a missing
     // reading breaks the line.
@@ -463,9 +476,7 @@ fn paint_line_runs(
         present,
         |run| {
             for curve in run_curves(values, run, geometry) {
-                #[cfg(test)]
-                newest_drawn::remember(panel, line, &curve.points, geometry);
-                paint_curve(line, panel, curve, geometry, frame.as_deref_mut(), window);
+                visit(curve);
             }
         },
     );
@@ -1816,6 +1827,10 @@ mod span_mean_tests;
 #[cfg(test)]
 #[path = "charts_newest_drawn.rs"]
 pub(crate) mod newest_drawn;
+
+#[cfg(test)]
+#[path = "charts_drawn_curves.rs"]
+pub(crate) mod drawn_curves;
 
 #[cfg(test)]
 mod live_tests {

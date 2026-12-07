@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{AppContext, TestAppContext};
 use serde_json::Value;
-use viewer::store::{AppsSecond, AppsStretch, MachineSecond};
+use viewer::store::{AppsSecond, AppsStretch, MachineSecond, View};
 
 use super::super::super::{LiveDashboard, Presence};
 use super::{followed_page_settled, memory_seconds, opening_on, rested_on, worker_reading};
@@ -14,7 +14,7 @@ use crate::live_hover::{Origin, Target};
 use crate::live_source::tests::rankings::kept_window_ranks;
 use crate::live_source::{PointsKeeping, Snapshot, Update, identity_signature};
 use crate::live_store_app_fixtures::{HOUR_NEWEST, apps_at, hour};
-use crate::live_store_fixtures::{reading_at, trend_point, view};
+use crate::live_store_fixtures::{older_tail_and_chart_seconds, reading_at, trend_point, view};
 
 /// The first second of the older tail of `hour()`, whose stretch the View draws one point for.
 const OLDER: u64 = HOUR_NEWEST - 1_000;
@@ -845,17 +845,7 @@ fn rested_over_the_ranked_hour(route: &str) -> LiveDashboard {
         .collect();
     view.earlier[0] = Arc::new(ranked);
     view.stretches[0] = Arc::new(AppsStretch::of_seconds(OLDER / 10, &older));
-    let live: Vec<MachineSecond> = view
-        .seconds
-        .iter()
-        .map(|second| (**second).clone())
-        .collect();
-    let mut reading = worker_reading(&live);
-    reading.selection.legacy_mut().unwrap()["earlier_trends"] = view
-        .earlier
-        .iter()
-        .map(|second| trend_point(second))
-        .collect();
+    let mut reading = reading_over_the_hour(&view);
     reading.app_ranks = Some(kept_window_ranks());
     let mut dashboard = opening_on(route);
     reading.generation = dashboard.generation;
@@ -887,17 +877,7 @@ fn rested_over_the_hour(route: &str) -> LiveDashboard {
 /// points of its charts.
 fn over_the_hour(route: &str) -> LiveDashboard {
     let (view, _) = hour();
-    let live: Vec<MachineSecond> = view
-        .seconds
-        .iter()
-        .map(|second| (**second).clone())
-        .collect();
-    let mut reading = worker_reading(&live);
-    reading.selection.legacy_mut().unwrap()["earlier_trends"] = view
-        .earlier
-        .iter()
-        .map(|second| trend_point(second))
-        .collect();
+    let mut reading = reading_over_the_hour(&view);
     let mut dashboard = opening_on(route);
     reading.generation = dashboard.generation;
     assert!(dashboard.receive(Update::Ready(reading)));
@@ -908,6 +888,23 @@ fn over_the_hour(route: &str) -> LiveDashboard {
     );
 
     dashboard
+}
+
+/// The worker's reading of the seconds `view` holds, its older tail and its live span, as the
+/// session writes it over the loaded hour.
+fn reading_over_the_hour(view: &View) -> Box<Snapshot> {
+    let seconds: Vec<MachineSecond> = view
+        .earlier
+        .iter()
+        .chain(&view.seconds)
+        .map(|second| (**second).clone())
+        .collect();
+    let (older, recent) = older_tail_and_chart_seconds(&seconds);
+
+    let mut reading = worker_reading(&recent);
+    reading.selection.legacy_mut().unwrap()["earlier_trends"] =
+        older.iter().map(trend_point).collect();
+    reading
 }
 
 /// A page on `route` that draws from the View of `hour()` and then took the reader's next

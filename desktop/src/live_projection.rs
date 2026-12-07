@@ -280,15 +280,8 @@ impl<'a> JoinedPoints<'a> {
         }
     }
 
-    /// What the point at `index` reached over the seconds it stands for. The seconds at the join
-    /// lie in no point of their own, so the first point after it shows what their stretch reached.
+    /// What the point at `index` reached over the seconds it stands for.
     fn point_reach(&self, index: usize) -> &'a Value {
-        if index == self.older.len() {
-            if let Some(last_older) = self.older.last() {
-                return &last_older["reach_after"];
-            }
-        }
-
         &self.point(index)["reach"]
     }
 
@@ -543,9 +536,17 @@ impl Domain {
 
     /// The seconds the charts of a context that ends at `last` hold: the full-detail ones, or
     /// the loaded hour and its lead-in where older readings stand `older_stride` seconds apart.
+    /// The older readings then cover every second before the first full-detail one, the second
+    /// the older tail stops before.
     fn ending_at(last: u64, older_stride: Option<u64>) -> Result<Self, String> {
         let longer = older_stride.is_some();
-        let recent_first = first_held_second(last, false);
+        let recent_first = match older_stride {
+            Some(stride) => {
+                assert_eq!(stride, viewer::EARLIER_STRIDE_SECONDS);
+                viewer::tail_limit_second(last)
+            }
+            None => first_held_second(last, false),
+        };
         let first = first_held_second(last, longer);
         let end = last.checked_add(1).ok_or("Live chart time overflow")?;
         let span = u16::try_from(end - first).map_err(|error| error.to_string())?;
@@ -598,6 +599,16 @@ fn coordinates(
     for (index, point) in points.iter().enumerate() {
         let observation = if app { &point["observation"] } else { point };
         let wall_ns = integer(&observation["wall_ns"])?;
+        if !points.older.is_empty() {
+            // The older tail stops before the first full-detail second, where the chart points
+            // start, so every second lies in exactly one point.
+            let before_recent = wall_ns / NANOSECONDS_PER_SECOND < domain.recent_first;
+            if index < points.older.len() {
+                assert!(before_recent, "An older point stands before the seam");
+            } else {
+                assert!(!before_recent, "A chart point stands at or after the seam");
+            }
+        }
         positions.push(domain.position(wall_ns)?);
         let stamp = if app {
             &observation["stamp"]
@@ -1957,6 +1968,10 @@ fn app_specifications() -> Vec<Specification> {
 #[cfg(test)]
 #[path = "live_projection_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "live_projection_seam_tests.rs"]
+mod seam_tests;
 
 #[cfg(test)]
 #[path = "live_resource_projection_tests.rs"]

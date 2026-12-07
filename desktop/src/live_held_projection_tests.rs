@@ -161,8 +161,8 @@ fn a_view_draws_the_overview_the_trend_points_of_its_seconds_draw() {
     let earlier = [reading_at(6_345, 0), reading_at(7_001, 2)];
     let older = [reading_at(9_020, 3), reading_at(9_030, 3)];
     let mut detail = [
-        reading_at(9_041, 3),
-        reading_at(9_042, 3),
+        reading_at(9_050, 3),
+        reading_at(9_051, 3),
         reading_at(9_500, 4),
         reading_at(10_000, 4),
     ];
@@ -193,7 +193,7 @@ struct Page {
     with_reading: fn(MachineSecond) -> MachineSecond,
     /// How many charts the page draws.
     chart_count: usize,
-    /// An hour of the page's complete readings, with peaks at 7,013 and 9,040.
+    /// An hour of the page's complete readings, with peaks at 7,013 and 9,045.
     hour: fn() -> Vec<MachineSecond>,
     /// The lines whose reaches the hour's peaks reach, by chart and line index.
     peak_lines: &'static [(&'static str, usize)],
@@ -428,8 +428,8 @@ fn assert_seconds_drawn_as_the_readings_draw_them(
     let earlier = [read(6_345, 0), read(7_001, 2)];
     let older = [read(9_020, 3), read(9_030, 3)];
     let detail = [
-        read(9_041, 3),
-        read(9_042, 3),
+        read(9_050, 3),
+        read(9_051, 3),
         read(9_500, 4),
         read(10_000, 4),
     ];
@@ -489,7 +489,8 @@ battery_drawn_as_the_readings_draw_it_cases! {
 /// that reach draws nothing different: `chart_data_highest` takes it over the
 /// point's own reading only through `chart_data_higher`, which keeps a reach that ties, with the
 /// same value and place, and `timeline_cells` names a reach only where its state differs from
-/// the point's. A stacked line's reach is its stack's and not its own, so it stays.
+/// the point's. A line left with no reach names none, as `panel_extremes` writes such a line. A
+/// stacked line's reach is its stack's and not its own, so it stays.
 fn without_own_reaches(panels: Vec<std::rc::Rc<Panel>>) -> Vec<std::rc::Rc<Panel>> {
     panels
         .into_iter()
@@ -516,6 +517,9 @@ fn without_own_reaches(panels: Vec<std::rc::Rc<Panel>>) -> Vec<std::rc::Rc<Panel
                     if own {
                         *reach = None;
                     }
+                }
+                if extremes.iter().all(Option::is_none) {
+                    line.extremes = None;
                 }
             }
             std::rc::Rc::new(panel)
@@ -652,15 +656,15 @@ fn the_view_refuses_a_power_remainder_that_is_not_finite() {
 }
 
 /// The first second that a page drawn from a View whose newest second is 10,000 draws in full
-/// detail.
-const HOUR_DETAIL_FIRST: u64 = 9_041;
+/// detail, where the ten seconds after the older tail's last stretch start.
+const HOUR_DETAIL_FIRST: u64 = 9_050;
 
 /// What a second of `hour` is, which a page's readings of it follow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HourSecond {
     /// A second like those beside it.
     Ordinary,
-    /// One of the hour's two peaks, at 7,013 and 9,040.
+    /// One of the hour's two peaks, at 7,013 and 9,045.
     Peak,
     /// The first second after the gap or the restart, 7,600 and 8,000, which has no rates.
     AfterBreak,
@@ -668,8 +672,8 @@ pub(crate) enum HourSecond {
 
 /// An hour of seconds that ends at 10,000, each with the complete reading `each` writes for a
 /// page given its wall second and what the second is: a gap from 7,500 to 7,599, a collector
-/// restart at 8,000, a peak at 7,013 in an older stretch, and one at 9,040, which lies at the
-/// join of the older tail and the full-detail seconds.
+/// restart at 8,000, a peak at 7,013 in an older stretch, and one at 9,045, past the charts' first
+/// second, 9,041, in the older tail's last stretch.
 fn hour(each: impl Fn(MachineSecond, u64, HourSecond) -> MachineSecond) -> Vec<MachineSecond> {
     (6_400..=10_000)
         .filter(|wall_second| !(7_500..7_600).contains(wall_second))
@@ -684,7 +688,7 @@ fn hour(each: impl Fn(MachineSecond, u64, HourSecond) -> MachineSecond) -> Vec<M
                 second.run = [5, 6];
             }
             let moment = match wall_second {
-                7_013 | 9_040 => HourSecond::Peak,
+                7_013 | 9_045 => HourSecond::Peak,
                 7_600 | 8_000 => HourSecond::AfterBreak,
                 _ => HourSecond::Ordinary,
             };
@@ -898,12 +902,12 @@ fn seconds_by_stretch(
 }
 
 /// The View of `seconds`, which end at 10,000: its seconds from 9,000 on, the seconds before
-/// them as its older tail, and the stretches the store reduced them to, up to the one
-/// `HOUR_DETAIL_FIRST` lies in.
+/// them as its older tail, and the stretches the store reduced them to, every one but the
+/// newest second's, which is still open.
 pub(crate) fn view_of_hour(seconds: &[MachineSecond]) -> View {
     assert_eq!(seconds.last().unwrap().wall_ns / 1_000_000_000, 10_000);
     let stretches = seconds_by_stretch(seconds);
-    let join = HOUR_DETAIL_FIRST / viewer::EARLIER_STRIDE_SECONDS;
+    let newest = 10_000 / viewer::EARLIER_STRIDE_SECONDS;
     let (earlier, live) = seconds.split_at(
         seconds
             .iter()
@@ -912,7 +916,7 @@ pub(crate) fn view_of_hour(seconds: &[MachineSecond]) -> View {
     );
     let mut view = view(1, earlier, live);
     view.stretches = stretches
-        .range(..=join)
+        .range(..newest)
         .map(|(stretch, held)| reduced_stretch(*stretch, held))
         .collect();
 
@@ -946,7 +950,7 @@ fn older_tail_point(second: &MachineSecond) -> serde_json::Value {
 }
 
 /// The reach the older tail writes for `seconds`, the readings of one stretch, on `point`.
-fn older_tail_reach(seconds: &[&MachineSecond], point: viewer::ReachPoint) -> serde_json::Value {
+fn older_tail_reach(seconds: &[&MachineSecond], point: &serde_json::Value) -> serde_json::Value {
     let readings: Vec<_> = seconds
         .iter()
         .map(|second| {
@@ -970,10 +974,10 @@ macro_rules! hour_drawn_as_the_readings_draw_it_cases {
             // Goal: over the loaded hour the page draws the same charts, peaks included, from
             // the seconds and stretches the store holds as from the trend points and reach the
             // viewer writes of the same readings. Method: an hour with a peak in an older
-            // stretch, a gap, a collector restart and a peak at the join, drawn both ways, the
-            // tail written as the session writes it: the first reading of each stretch before
-            // the join with the reach of the whole stretch, and the reach of the join's stretch
-            // on its last point.
+            // stretch, a gap, a collector restart and a peak in the stretch of the charts' first
+            // second, drawn both ways, the tail written as the session writes it: the first
+            // reading of each stretch before the first full-detail second with the reach of the
+            // whole stretch.
             assert_hour_drawn_as_the_readings_draw_it(
                 &$page,
                 &($page.hour)(),
@@ -1094,12 +1098,12 @@ fn assert_hour_drawn_as_the_readings_draw_it(
             .iter()
             .flatten()
             .map(|reach| reach.peak.second())
-            .filter(|second| matches!(second, 7_013 | 9_040))
+            .filter(|second| matches!(second, 7_013 | 9_045))
             .collect();
-        assert_eq!(peaks, [7_013, 9_040], "{id} {line_index}");
+        assert_eq!(peaks, [7_013, 9_045], "{id} {line_index}");
         assert_eq!(
-            extremes[older].unwrap().peak.second(),
-            9_040,
+            extremes[older - 1].unwrap().peak.second(),
+            9_045,
             "{id} {line_index}"
         );
     }
@@ -1112,24 +1116,18 @@ pub(crate) fn hour_read(route: &str, seconds: &[MachineSecond]) -> Vec<std::rc::
 }
 
 /// The older tail the viewer writes of the hour of `seconds`: the first reading of each stretch
-/// before the join with the reach of the whole stretch, and the reach of the join's stretch on
-/// its last point.
+/// before the first full-detail second with the reach of the whole stretch.
 fn hour_tail(seconds: &[MachineSecond]) -> Vec<serde_json::Value> {
-    let stretches = seconds_by_stretch(seconds);
-    let join = HOUR_DETAIL_FIRST / viewer::EARLIER_STRIDE_SECONDS;
-    let mut tail: Vec<serde_json::Value> = stretches
-        .range(..join)
+    let detail_stretch = HOUR_DETAIL_FIRST / viewer::EARLIER_STRIDE_SECONDS;
+
+    seconds_by_stretch(seconds)
+        .range(..detail_stretch)
         .map(|(_, held)| {
             let mut point = older_tail_point(held[0]);
-            point["reach"] = older_tail_reach(held, viewer::ReachPoint::TailPoint(&point));
+            point["reach"] = older_tail_reach(held, &point);
             point
         })
-        .collect();
-    // The point after the join, which this reach stands for, lies outside the tail.
-    tail.last_mut().unwrap()["reach_after"] =
-        older_tail_reach(&stretches[&join], viewer::ReachPoint::AfterJoin);
-
-    tail
+        .collect()
 }
 
 /// The charts of `route` the reader draws of `tail`, the older tail of the hour of `seconds`, and
@@ -1288,7 +1286,7 @@ mod when_seconds_are_older_than_the_full_detail_ones {
             reading_at(9_025, 3),
             reading_at(9_030, 3),
             reading_at(9_031, 3),
-            reading_at(9_041, 3),
+            reading_at(9_050, 3),
             reading_at(10_000, 3),
         ];
         let view = view(1, &earlier, &live);
@@ -1305,21 +1303,23 @@ mod when_seconds_are_older_than_the_full_detail_ones {
     }
 
     #[test]
-    fn a_second_of_the_stretch_of_the_first_full_detail_second_is_left_out() {
-        // Goal: the older tail ends where the stretch that holds the first full-detail second
-        // starts, so that stretch draws its full-detail seconds and nothing before them.
-        // Method: a live second in that stretch one second before the first full-detail
-        // second, which is 9,041.
+    fn the_stretch_of_the_charts_first_second_draws_one_older_point() {
+        // Goal: the older tail runs up to the first full-detail second, which starts a stretch,
+        // so the stretch that holds the charts' first second draws one older point, as every
+        // stretch before it does, and no second lies in no point. Method: live seconds of the
+        // stretch from 9,040 on both sides of the charts' first second, 9,041, then 9,050, the
+        // first full-detail second.
         let live = [
             reading_at(9_030, 3),
             reading_at(9_040, 3),
-            reading_at(9_041, 3),
+            reading_at(9_043, 3),
+            reading_at(9_050, 3),
             reading_at(10_000, 3),
         ];
         let view = view(1, &[], &live);
         let expected = panels(
             "overview",
-            &crate::live_store_fixtures::selection_of_json(&selection(&live[..1], &live[2..])),
+            &crate::live_store_fixtures::selection_of_json(&selection(&live[..2], &live[3..])),
             None,
         );
 
@@ -1334,7 +1334,7 @@ mod when_seconds_are_older_than_the_full_detail_ones {
         // still holds from before them draws nothing. Method: an older second one second
         // before the first second the charts hold, which is 3,659 seconds before the newest.
         let earlier = [reading_at(6_340, 0), reading_at(6_345, 0)];
-        let live = [reading_at(9_041, 1), reading_at(10_000, 1)];
+        let live = [reading_at(9_050, 1), reading_at(10_000, 1)];
         let view = view(1, &earlier, &live);
         let expected = panels(
             "overview",
@@ -1364,7 +1364,7 @@ mod when_the_store_holds_no_second {
 }
 
 /// The point a hover of a second stands on, in a View whose newest second is 10,005, so its
-/// charts draw the seconds from 9,046 on in full detail.
+/// charts start at 9,046 and draw the seconds from 9,050 on in full detail.
 mod point_second {
     use super::*;
 
@@ -1382,12 +1382,12 @@ mod point_second {
     #[test]
     fn the_first_second_of_full_detail_stands_on_its_own_point() {
         // Goal: the first second the charts draw in full detail is not read as part of the older
-        // stretch before it. Method: the View holds 9,046, where full detail starts.
-        let view = view(1, &[], &held(&[9_041, 9_046, 10_005]));
+        // stretch before it. Method: the View holds 9,050, where full detail starts.
+        let view = view(1, &[], &held(&[9_041, 9_050, 10_005]));
 
-        let shown = overview_point_second(&view, 9_046);
+        let shown = overview_point_second(&view, 9_050);
 
-        assert_eq!(shown, Ok(Some(9_046)));
+        assert_eq!(shown, Ok(Some(9_050)));
     }
 
     #[test]
@@ -1426,15 +1426,16 @@ mod point_second {
     }
 
     #[test]
-    fn a_second_before_full_detail_in_its_first_stretch_stands_on_no_point() {
-        // Goal: the seconds before full detail in the stretch where it starts, which the charts
-        // draw no point for, stand on no later point. Method: the View holds 9,043 and 9,046 of
-        // the stretch from 9,040, and the hover is on 9,043.
-        let view = view(1, &[], &held(&[9_043, 9_046, 10_005]));
+    fn a_second_of_the_stretch_of_the_charts_first_second_stands_on_the_point_of_its_stretch() {
+        // Goal: a second of the stretch that holds the charts' first second, before full detail
+        // starts, stands on the older point of that stretch rather than on none. Method: the View
+        // holds 9,043 and 9,046 of the stretch from 9,040, and the hover is on 9,046, the charts'
+        // first second.
+        let view = view(1, &[], &held(&[9_043, 9_046, 9_050, 10_005]));
 
-        let shown = overview_point_second(&view, 9_043);
+        let shown = overview_point_second(&view, 9_046);
 
-        assert_eq!(shown, Ok(None));
+        assert_eq!(shown, Ok(Some(9_043)));
     }
 
     fn held(seconds: &[u64]) -> Vec<viewer::store::MachineSecond> {
@@ -1682,16 +1683,18 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
     }
 
     #[test]
-    fn only_the_first_full_detail_second_stands_for_the_stretch_at_the_join() {
-        // Goal: a full-detail second stands for itself, and the first of them also for the seconds
-        // before it that lie in no point, whichever stretch it reads in itself.
-        // Method: a gap across the join, so the first full-detail second reads in a later stretch
-        // than the one at the join, and read the reach of the first two.
-        let joined = reading_at(9_040, 3);
+    fn the_first_full_detail_second_after_a_gap_stands_for_itself_alone() {
+        // Goal: the stretch before the first full-detail second draws an older point that names
+        // what the stretch reached, and the full-detail second the View holds after a gap takes
+        // none of it. Method: a gap from 9,041 to 9,051 across the first full-detail second,
+        // 9,050, a peak in the stretch from 9,040, and read the reach of the first two points.
+        let stretch_first = reading_at(9_040, 3);
         let later = (9_052..=10_000).map(|wall_second| reading_at(wall_second, 3));
-        let seconds: Vec<_> = std::iter::once(joined.clone()).chain(later).collect();
+        let seconds: Vec<_> = std::iter::once(stretch_first.clone())
+            .chain(later)
+            .collect();
         let mut view = view(1, &[], &seconds);
-        let mut peak = joined;
+        let mut peak = stretch_first;
         peak.cpu_percent = Some(95.0);
         view.stretches = vec![stretch_of(904, &[peak])];
 
@@ -1847,30 +1850,32 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
         assert_eq!(peak.second(), 9_024);
         assert_eq!(expected_line.extremes, line.extremes);
     }
+
     #[test]
-    fn a_peak_in_the_seconds_at_the_join_stays_on_the_chart() {
-        // Goal: the seconds of the stretch that holds the first full-detail second, before that
-        // second, lie in no point, so a peak there stays on the chart until it ages into a stretch
-        // of the tail. Method: a peak in the second before the first full-detail second, with the
-        // view at each offset of a stretch, and read what the first full-detail point reaches.
+    fn a_peak_in_the_stretch_of_the_charts_first_second_stays_on_the_chart() {
+        // Goal: the stretch that holds the charts' first second draws one older point over all
+        // its seconds, so a peak in it stays on the chart wherever the charts start in it.
+        // Method: a peak in the second before the charts' first second, with the View at each
+        // offset of a stretch where that peak shares the charts' first stretch, and read what the
+        // chart's first point reaches.
         for offset in 0..9 {
             let last = 10_000 + offset;
-            let recent_first = last - 959;
-            let seconds: Vec<_> = ((recent_first - 1)..=last)
+            let charted_first = last - (viewer::CHARTED_SECONDS - 1);
+            let seconds: Vec<_> = ((charted_first - 1)..=last)
                 .map(|wall_second| {
                     let mut second = reading_at(wall_second, 3);
-                    let peak = wall_second == recent_first - 1;
+                    let peak = wall_second == charted_first - 1;
                     second.cpu_percent = Some(if peak { 95.0 } else { 10.0 });
                     second
                 })
                 .collect();
-            let joined: Vec<_> = seconds
+            let first_stretch: Vec<_> = seconds
                 .iter()
-                .filter(|second| second.wall_ns / 1_000_000_000 / 10 == (recent_first / 10))
+                .filter(|second| second.wall_ns / 1_000_000_000 / 10 == (charted_first / 10))
                 .cloned()
                 .collect();
             let mut view = view(1, &[], &seconds);
-            view.stretches = vec![stretch_of(recent_first / 10, &joined)];
+            view.stretches = vec![stretch_of(charted_first / 10, &first_stretch)];
 
             let panels = overview_panels(&view, levels().as_ref()).unwrap();
 
@@ -1881,38 +1886,5 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
                 "offset {offset}"
             );
         }
-    }
-
-    #[test]
-    fn the_first_point_after_the_tail_takes_what_the_seconds_at_the_join_reached() {
-        // Goal: the trend route shows the join's peak as the store route does.
-        // Method: a tail whose last point names what the join reached, and read the first
-        // full-detail point of the chart.
-        let mut older = trend_point(&reading_at(9_020, 3));
-        let joined = crate::data::MachinePlace {
-            run: [1, 2],
-            boot: [3, 4],
-            publication: 7,
-            wall_ns: 9_031_000_000_000,
-        };
-        older["reach_after"] = serde_json::json!({"leaves": {"cpu_percent": [10.0, 95.0, 0]},
-            "places": [reach_place(&joined)]});
-        let newest = reading_at(10_000, 3);
-        let mut selected = selection(&[], std::slice::from_ref(&newest));
-        selected["earlier_trends"] = serde_json::json!([older]);
-
-        let drawn = panels(
-            "overview",
-            &crate::live_store_fixtures::selection_of_json(&selected),
-            None,
-        )
-        .unwrap();
-
-        let line = &panel_named(&drawn, "live-cpu").lines[0];
-        let reach = line.extremes.as_ref().unwrap()[1].unwrap();
-        assert_eq!(Some(reach.high), Some(95.0));
-        let peak = reach.peak;
-        assert_eq!((peak.run, peak.boot, peak.publication), ([1, 2], [3, 4], 7));
-        assert_eq!(peak.second(), 9_031);
     }
 }

@@ -150,10 +150,9 @@ fn view_panels_points<'a>(view: &'a View, domain: &Domain) -> Vec<&'a MachineSec
 /// Where each second `view_panels_points` gives sits among the seconds of `view`'s older
 /// tail and then its live span.
 fn view_panels_indices(view: &View, domain: &Domain) -> Vec<usize> {
-    // The older tail ends where the stretch that holds the first full-detail second starts, so
-    // that stretch draws only its full-detail seconds. The divisions floor, as the store's and
-    // the older tail's stretches do.
-    let tail_stretch_end = domain.recent_first / domain.stride;
+    // The first full-detail second starts a stretch, as the older tail stops before it, so
+    // every stretch before it is whole.
+    assert_eq!(domain.recent_first % domain.stride, 0);
 
     let mut indices = Vec::with_capacity(view.earlier.len() + view.seconds.len());
     let mut stretch = None;
@@ -163,10 +162,8 @@ fn view_panels_indices(view: &View, domain: &Domain) -> Vec<usize> {
             continue;
         }
         if wall_second < domain.recent_first {
+            // Floors, as the store's and the older tail's stretches do.
             let current = wall_second / domain.stride;
-            if current >= tail_stretch_end {
-                continue;
-            }
             if stretch == Some(current) {
                 continue;
             }
@@ -181,8 +178,7 @@ fn view_panels_indices(view: &View, domain: &Domain) -> Vec<usize> {
 }
 
 /// What each of the seconds the charts of `domain` draw stands for: the stretch of a point older
-/// than the full-detail seconds, where the store holds it, and only itself after them. The first
-/// of those also stands for the seconds before it that lie in no point, which are of its stretch.
+/// than the full-detail seconds, where the store holds it, and only itself after them.
 fn view_panels_stretches<'view>(
     view: &'view View,
     seconds: &[&MachineSecond],
@@ -193,10 +189,13 @@ fn view_panels_stretches<'view>(
     let mut stretches = view.stretches.iter().peekable();
     let mut held = Vec::with_capacity(seconds.len());
     for second in seconds {
-        // Each full-detail second asks for the stretch at the join, which only the first finds.
-        let wall_second = (second.wall_ns / NANOSECONDS_PER_SECOND).min(domain.recent_first);
-        let stretch = overview_stretch(&mut stretches, wall_second);
-        held.push(stretch.map(|stretch| &*stretch.machine));
+        let wall_second = second.wall_ns / NANOSECONDS_PER_SECOND;
+        if wall_second < domain.recent_first {
+            let stretch = overview_stretch(&mut stretches, wall_second);
+            held.push(stretch.map(|stretch| &*stretch.machine));
+        } else {
+            held.push(None);
+        }
     }
 
     held

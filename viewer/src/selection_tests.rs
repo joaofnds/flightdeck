@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::{Selection, Trends};
+use super::{NANOSECONDS_PER_SECOND, Selection, Trends};
 use crate::allocation_tests::observe;
 
 fn selection_json() -> Value {
@@ -185,7 +185,11 @@ fn taking_a_shared_older_tail_copies_none_of_its_points() {
     selection
         .fields_mut()
         .unwrap()
-        .insert_earlier_tail(super::EarlierTail::of(std::sync::Arc::clone(&points), 10));
+        .insert_earlier_tail(super::EarlierTail::of(
+            std::sync::Arc::clone(&points),
+            10,
+            1,
+        ));
 
     let (taken, requests) = observe(|| selection.take_earlier_trends());
 
@@ -196,6 +200,55 @@ fn taking_a_shared_older_tail_copies_none_of_its_points() {
 }
 
 #[test]
+fn a_selection_that_takes_an_older_tail_charts_no_point_before_its_limit() {
+    // Goal: the older tail and the chart points meet at the tail's limit, so each second lies in
+    // one point and a page reads the same point for it as its charts draw. Method: give a
+    // selection whose chart points stand at seconds 999 and 1000 a tail that stops before 1000,
+    // and read which chart points it keeps.
+    let mut selection = Selection::from_json(selection_json());
+    let tail = super::EarlierTail::of(std::sync::Arc::new(json!([])), 10, 1000);
+
+    selection.fields_mut().unwrap().insert_earlier_tail(tail);
+
+    let trends = selection.trends().unwrap();
+    assert_eq!(trends.len(), 1);
+    assert_eq!(trends[0].point()["publication"], 3);
+    assert_eq!(trends[0].segment(), Some(2));
+}
+
+#[test]
+fn a_selection_that_takes_an_older_tail_keeps_every_reading_it_read() {
+    // Goal: a page that looks up a reading by its second, as an App chart's machine line does,
+    // still finds the readings the older tail's last point stands for. Method: give a selection
+    // whose chart points stand at seconds 999 and 1000 a tail that stops before 1000, and read
+    // the publications of every reading it holds.
+    let mut selection = Selection::from_json(selection_json());
+    let tail = super::EarlierTail::of(std::sync::Arc::new(json!([])), 10, 1000);
+
+    selection.fields_mut().unwrap().insert_earlier_tail(tail);
+
+    let publications: Vec<&Value> = selection
+        .trends()
+        .unwrap()
+        .readings()
+        .iter()
+        .map(|reading| &reading.point()["publication"])
+        .collect();
+    assert_eq!(publications, [&json!(2), &json!(3)]);
+}
+
+#[test]
+#[should_panic(expected = "An older tail stops before its limit")]
+fn an_older_tail_with_a_point_at_its_limit_stops_the_program() {
+    // Goal: a tail whose last point stands at its limit, where the chart points start, stops the
+    // program, since that second would lie in two points. Method: make a tail whose only point
+    // stands at the second it says it stops before.
+    let points = std::sync::Arc::new(json!([{"wall_ns": 1_000 * NANOSECONDS_PER_SECOND}]));
+
+    drop(super::EarlierTail::of(points, 10, 1_000));
+}
+
+#[test]
 #[should_panic(expected = "the older tail leaves by take_earlier_trends")]
 fn removing_the_older_tail_as_a_field_is_refused() {
     // Goal: no edit copies the older tail out of the list the session shares by removing it as
@@ -203,7 +256,7 @@ fn removing_the_older_tail_as_a_field_is_refused() {
     let points = std::sync::Arc::new(json!([{"wall_ns": 1}]));
     let mut selection = Selection::from_json(selection_json());
     let mut fields = selection.fields_mut().unwrap();
-    fields.insert_earlier_tail(super::EarlierTail::of(points, 10));
+    fields.insert_earlier_tail(super::EarlierTail::of(points, 10, 1));
 
     drop(fields.remove("earlier_trends"));
 }

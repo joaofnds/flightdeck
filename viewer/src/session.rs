@@ -1297,9 +1297,9 @@ mod committed_apps;
 mod context_tests;
 mod earlier;
 mod earlier_reach;
-pub use earlier_reach::{NumberReach, number_path, number_reach};
 #[cfg(any(test, feature = "fixtures"))]
-pub use earlier_reach::{ReachPoint, reach_of_readings};
+pub use earlier_reach::reach_of_readings;
+pub use earlier_reach::{NumberReach, number_path, number_reach};
 pub(crate) mod registered;
 #[cfg(test)]
 mod registered_tests;
@@ -1313,6 +1313,7 @@ mod typed_tests;
 #[cfg(test)]
 pub(crate) use earlier::JOIN_SECONDS;
 pub use earlier::{
-    CHARTED_SECONDS, CONTEXT_AFTER_SECONDS, EARLIER_STRIDE_SECONDS, LEAD_IN_SECONDS, LOADED_SECONDS,
+    CHARTED_SECONDS, CONTEXT_AFTER_SECONDS, EARLIER_STRIDE_SECONDS, LEAD_IN_SECONDS,
+    LOADED_SECONDS, tail_limit_second,
 };
 pub(crate) use earlier::{DETAIL_SECONDS, KeptTail, TailRange};

@@ -332,12 +332,14 @@ fn hover_and_hold_the_older_tail(cx: &mut TestAppContext, tail: OlderTail) -> Ho
 fn hovering_the_older_tail_reads_its_top_apps(cx: &mut TestAppContext) {
     // Goal: a hover over the older tail, whose Apps the store's View does not hold, has the
     // worker read the hovered second's top Apps. Method: the View and the worker's readings both
-    // hold 9,500 in their older tail, the pointer rests on it, then the hover's tick runs.
+    // hold 9,000 in their older tail, the pointer rests on it over the last hour, then the
+    // hover's tick runs.
     let mut harness = InputHarness::open_route(cx, "overview");
+    harness.driver.show_range(Range::Last(3_600));
     harness
         .driver
-        .show_held_view_after(&[reading_at(9_500, 0)], &held_seconds());
-    harness.driver.hover_held_second(9_500);
+        .show_held_view_after(&[reading_at(9_000, 0)], &held_seconds());
+    harness.driver.hover_held_second(9_000);
 
     harness.driver.tick_hover();
 

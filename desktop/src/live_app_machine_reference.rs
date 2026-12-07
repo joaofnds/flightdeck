@@ -190,12 +190,17 @@ fn attach_reference_index<'a>(
     index: &mut BTreeMap<Key, &'a Value>,
 ) -> Result<(), String> {
     assert!(index.is_empty());
-    let trends = selection.trends().ok_or("Missing scalar context")?;
-    if trends.len() > crate::data::LIVE_SAMPLE_LIMIT {
+    // The readings the older tail's last point stands for are App seconds too, so the look-up
+    // reads every reading of the context, not only the chart points.
+    let readings = selection
+        .trends()
+        .ok_or("Missing scalar context")?
+        .readings();
+    if readings.len() > crate::data::LIVE_SAMPLE_LIMIT {
         return Err("Scalar context exceeds 4096 points".into());
     }
 
-    for point in trends.iter().map(viewer::TrendPoint::point) {
+    for point in readings.iter().map(viewer::TrendPoint::point) {
         let key = (
             identity(&point["run"])?,
             identity(&point["boot"])?,

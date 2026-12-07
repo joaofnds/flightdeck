@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{AppAttributionHistory, Metric};
+use crate::charts::drawn_curves;
 use crate::live_hover::Target;
 
 #[test]
@@ -521,4 +522,21 @@ fn disk_attribution_small_nonzero_rates_keep_human_units() {
     assert_eq!(history.panel().unwrap().lines[1].values[1], Some(0.000_01));
     assert_eq!(history.reading(1, Some(1)), "10 B/s");
     assert_eq!(history.headline(Some(1)), "10 B/s captured");
+}
+
+#[test]
+fn a_chart_by_app_runs_on_across_the_seam() {
+    // Goal: a chart by App runs on across the seam as the Mac's charts do. Method: the store's
+    // hour up to 10,000, whose charts start nine seconds before the seam at 9,050, and the curve
+    // of App A that holds the older stretch twenty seconds before the seam.
+    let (view, cohorts) = crate::live_store_app_fixtures::hour();
+    let seam = viewer::tail_limit_second(crate::live_store_app_fixtures::HOUR_NEWEST);
+    assert_eq!(seam, 9_050);
+
+    let panel = AppAttributionHistory::from_view(Metric::Cpu, &view, &cohorts)
+        .panel()
+        .unwrap();
+
+    let curves = drawn_curves::seconds(&panel, "A", drawn_curves::TEN_SECOND_POINTS_WIDTH);
+    assert!(drawn_curves::run_on_across(&curves, seam), "{curves:?}");
 }

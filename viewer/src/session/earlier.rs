@@ -10,7 +10,7 @@ use persistence::retention::Retained;
 use persistence::{Error, Manifest, Result, TimeBounds};
 use serde_json::Value;
 
-use super::earlier_reach::{Reach, ReachPoint};
+use super::earlier_reach::Reach;
 use super::{CONTEXT_READERS, NS, OBSERVATIONS_MAX, Observation, Session};
 use crate::metric_view::Sources;
 use crate::metrics;
@@ -25,7 +25,8 @@ pub const LEAD_IN_SECONDS: u64 = 60;
 /// The seconds of full detail the context holds, the 15 minutes of the shortest range.
 pub(crate) const DETAIL_SECONDS: u64 = 900;
 /// The seconds of full-detail readings a selection's charts hold: the context and the lead-in
-/// before it. The older tail ends before them.
+/// before it. The older tail ends at the first stretch that starts among them, as
+/// `tail_limit_second` says.
 pub const CHARTED_SECONDS: u64 = DETAIL_SECONDS + LEAD_IN_SECONDS;
 /// The seconds after a selected second its context holds, where the recording has them, so a
 /// step to a later second shows readings the page already holds. The context still holds
@@ -47,15 +48,35 @@ const _: () = {
     assert!(CHARTED_SECONDS < LOADED_SECONDS);
     assert!(CONTEXT_AFTER_SECONDS < DETAIL_SECONDS);
     assert!(EARLIER_STRIDE_SECONDS > 0);
-    assert!(JOIN_SECONDS < CHARTED_SECONDS);
     // A session's span for `TailRange::context_last_second` reaches `LOADED_SECONDS` and the
     // lead-in back from that second, which then holds the tail's first second.
-    assert!(CHARTED_SECONDS - 1 + EARLIER_SECONDS <= LOADED_SECONDS + LEAD_IN_SECONDS);
+    assert!(
+        CHARTED_SECONDS - EARLIER_STRIDE_SECONDS + EARLIER_SECONDS
+            <= LOADED_SECONDS + LEAD_IN_SECONDS
+    );
     assert!(LOADED_SECONDS + LEAD_IN_SECONDS <= 65_535);
+    // A tail starts `EARLIER_SECONDS` before its limit, which is no earlier than the context's
+    // first charted second, so the tail starts within the context's loaded hour and lead-in.
+    assert!(CHARTED_SECONDS + EARLIER_SECONDS <= LOADED_SECONDS + LEAD_IN_SECONDS);
     // A tail's first second is then a stretch's first, as its limit is, so the first reading of
     // a stretch inside a minute does not depend on where the tail starts.
     assert!(EARLIER_SECONDS.is_multiple_of(EARLIER_STRIDE_SECONDS));
+    // The span of a tail's oldest context holds the seconds after its limit that decide its
+    // last segment.
+    assert!(JOIN_SECONDS < CHARTED_SECONDS - EARLIER_STRIDE_SECONDS);
 };
+
+/// The second the older tail of the context that ends at `context_last_second` stops before,
+/// from which the charts of a longer range draw every reading: the first second of the stretch at
+/// or after the context's first charted second. The tail then holds each of its stretches whole,
+/// including the one that charted second lies in, so every second the recording holds lies in
+/// a point.
+#[must_use]
+pub fn tail_limit_second(context_last_second: u64) -> u64 {
+    let charted_first = context_last_second.saturating_sub(CHARTED_SECONDS - 1);
+
+    charted_first.next_multiple_of(EARLIER_STRIDE_SECONDS)
+}
 
 /// The seconds an older tail holds, from `first_second` up to but not including `limit_second`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,24 +86,28 @@ pub(crate) struct TailRange {
 }
 
 impl TailRange {
-    /// The tail of the context that ends at `context_last_second`. It ends at the first second
-    /// of the stretch that holds the first of the full-detail seconds the context's charts
-    /// hold. The division floors.
+    /// The tail of the context that ends at `context_last_second`, which ends at the context's
+    /// `tail_limit_second` and starts at the first stretch the context holds whole, so every
+    /// point of the tail lies within the context.
     pub(crate) fn of_context(context_last_second: u64) -> Self {
-        let charted_first = context_last_second.saturating_sub(CHARTED_SECONDS - 1);
-        let limit_second = charted_first / EARLIER_STRIDE_SECONDS * EARLIER_STRIDE_SECONDS;
+        let limit_second = tail_limit_second(context_last_second);
+        let first_second = limit_second.saturating_sub(EARLIER_SECONDS);
 
         Self {
-            first_second: limit_second.saturating_sub(EARLIER_SECONDS),
+            first_second,
             limit_second,
         }
     }
 
-    /// The last second of the oldest context whose tail this is, as `of_context` floors to a
-    /// stretch. A session's span for that context reaches back over the whole tail, and its
-    /// charted seconds begin at the limit, so the span holds the join as well.
+    /// The last second of the oldest context whose tail this is, whose charted seconds begin a
+    /// stretch before the limit, as `tail_limit_second` rounds up to a stretch. Every other
+    /// context of the tail ends later, so a session that holds the span of any of them holds
+    /// this one, and a page that follows the newest second loads no span past it. That span
+    /// reaches back over the whole tail and on past the seconds after the limit that decide the
+    /// tail's last segment.
     pub(crate) fn context_last_second(self) -> u64 {
-        self.limit_second.saturating_add(CHARTED_SECONDS - 1)
+        self.limit_second
+            .saturating_add(CHARTED_SECONDS - EARLIER_STRIDE_SECONDS)
     }
 
     /// Whether a minute whose readings lie within `bounds` holds a reading of the tail or of
@@ -117,13 +142,11 @@ impl TailRange {
     }
 }
 
-/// The older tail last assembled for a range, in time order, split where the last answer began,
-/// so a read whose first second leaves the split where it is shares that answer's list.
+/// The older tail last assembled for a range, in time order, so every read of that range shares
+/// one list.
 pub(crate) struct AssembledTail {
     range: TailRange,
-    /// The points before the first the last answer held.
-    before: Vec<Value>,
-    /// The points from the first the last answer held, as the JSON list it shares.
+    /// The points of the tail, as the JSON list every answer shares.
     answer: Arc<Value>,
     /// Whether `answer` is known to pass the bound.
     bounded: bool,
@@ -131,20 +154,19 @@ pub(crate) struct AssembledTail {
 
 impl AssembledTail {
     /// The tail of `points`, which `context_points_order` sorted, so their wall seconds never
-    /// fall, as the split of `answer` needs.
+    /// fall, as `EarlierTail::of` needs to find the newest point last.
     fn new(range: TailRange, points: Vec<Value>) -> Self {
         Self::new_in_wall_order(&points);
 
         Self {
             range,
-            before: Vec::new(),
             answer: Arc::new(Value::Array(points)),
             bounded: false,
         }
     }
 
     /// Asserts that each point stands no earlier than the point before it. A point with no wall
-    /// time stands first, as `context_points_order` puts it, and is never held.
+    /// time stands first, as `context_points_order` puts it.
     fn new_in_wall_order(points: &[Value]) {
         for pair in points.windows(2) {
             assert!(
@@ -154,32 +176,10 @@ impl AssembledTail {
         }
     }
 
-    /// The points from `first_second` on, as a JSON list a context can carry. The split moves
-    /// only where a point crosses `first_second`, which copies the list once where a page still
-    /// holds the last answer. The points are in time order, so the points held are those after
-    /// the split. The bound is `context_bytes_of` alone, which no caller replaces, and it is
-    /// checked again only after points came back into the answer.
-    fn answer(&mut self, first_second: u64) -> Result<Arc<Value>> {
-        let held = |point: &Value| {
-            point["wall_ns"]
-                .as_u64()
-                .is_some_and(|wall| wall / NS >= first_second)
-        };
-        let points = assembled_points(&self.answer);
-        if points.first().is_some_and(|point| !held(point)) {
-            // A cut leaves fewer points and fewer bytes of the list, so a list that passed the
-            // bound passes it still, and one that failed is checked again.
-            let count = points.partition_point(|point| !held(point));
-            let points = assembled_points_mut(&mut self.answer);
-            self.before.extend(points.drain(..count));
-        } else if self.before.last().is_some_and(held) {
-            let index = self.before.partition_point(|point| !held(point));
-            let moved = self.before.split_off(index);
-            let points = assembled_points_mut(&mut self.answer);
-            drop(points.splice(..0, moved));
-            self.bounded = false;
-        }
-
+    /// The points of the tail, as a JSON list a context can carry. The bound is
+    /// `context_bytes_of` alone, which no caller replaces, so a list that passed it once passes
+    /// it on every read.
+    fn answer(&mut self) -> Result<Arc<Value>> {
         if !self.bounded {
             context_bytes_of(assembled_points(&self.answer))?;
             self.bounded = true;
@@ -208,15 +208,6 @@ fn context_bytes_of(points: &[Value]) -> Result<()> {
 
 fn assembled_points(answer: &Value) -> &[Value] {
     let Some(points) = answer.as_array() else {
-        unreachable!("An older tail is a JSON list");
-    };
-
-    points
-}
-
-/// The points of `answer`, copied first where a page still holds them.
-fn assembled_points_mut(answer: &mut Arc<Value>) -> &mut Vec<Value> {
-    let Some(points) = Arc::make_mut(answer).as_array_mut() else {
         unreachable!("An older tail is a JSON list");
     };
 
@@ -456,15 +447,10 @@ impl KeptTail {
         assert!(self.minutes.len() <= history.windows.len());
     }
 
-    /// The points of the tail of `range` from `first_second` on, as a JSON list a context can
-    /// carry, where answering reads no saved history, and `None` where it would. A read that
-    /// finds the range and the first point of the read before shares that read's list.
-    pub(crate) fn answer(
-        &self,
-        history: &Session,
-        range: TailRange,
-        first_second: u64,
-    ) -> Result<Option<Arc<Value>>> {
+    /// The points of the tail of `range`, as a JSON list a context can carry, where answering
+    /// reads no saved history, and `None` where it would. A read that finds the range of the
+    /// read before shares that read's list.
+    pub(crate) fn answer(&self, history: &Session, range: TailRange) -> Result<Option<Arc<Value>>> {
         if !history.span_holds(range.context_last_second())? {
             return Ok(None);
         }
@@ -490,7 +476,7 @@ impl KeptTail {
             unreachable!("The older tail was assembled above");
         };
 
-        tail.answer(first_second).map(Some)
+        tail.answer().map(Some)
     }
 
     /// The first read the tail needs, in the session's order of minutes, so a minute is read
@@ -582,7 +568,7 @@ impl KeptTail {
             let mut point = point.clone();
             point["segment"] = (SEGMENT_BASE + segments[index]).into();
             if let Some(reach) = reaches.get(&stretch_of_wall_second(observation.wall / NS)) {
-                point["reach"] = reach.json(ReachPoint::TailPoint(&point));
+                point["reach"] = reach.json(&point);
             }
             points.push(point);
         }
@@ -600,13 +586,6 @@ impl KeptTail {
             }
         }
         super::context_points_order(&mut points);
-        // The seconds between the tail's limit and the first full-detail second lie in no point,
-        // so the point after the join takes what their stretch reached. That point lies outside
-        // the tail, so the reach keeps even a number that did not move.
-        let joined = reaches.get(&stretch_of_wall_second(range.limit_second));
-        if let Some((last, reach)) = points.last_mut().zip(joined) {
-            last["reach_after"] = reach.json(ReachPoint::AfterJoin);
-        }
 
         Ok(points)
     }
@@ -1058,47 +1037,58 @@ mod tests {
     }
 
     #[test]
-    fn an_assembled_tail_checks_its_bound_only_once_its_answer_changes() {
-        // Goal: a read whose first second leaves the kept answer as it was shares that answer
-        // and checks no bound, and a read that moves its first point, forward or back, gives
-        // the points from its first second. Method: assemble four points ten seconds apart,
-        // answer from first seconds that move forward and back across them, and count what each
-        // read allocates, since the bound writes the points out and a read that shares its
-        // answer allocates nothing.
+    fn every_context_of_a_tail_reaches_the_span_the_tail_reads() {
+        // Goal: the span a tail reads ends no later than any context whose tail it is, so a page
+        // that follows the newest second answers its tail from the span it holds rather than
+        // loading one past the newest second. Method: the ten contexts whose first charted
+        // seconds share one tail limit, and the last second of the span that tail reads.
+        let limit = 10_000;
+        for charted_first in limit - (EARLIER_STRIDE_SECONDS - 1)..=limit {
+            let context_last = charted_first + CHARTED_SECONDS - 1;
+            let range = TailRange::of_context(context_last);
+
+            assert_eq!(range.limit_second, limit, "charted from {charted_first}");
+            assert!(
+                range.context_last_second() <= context_last,
+                "charted from {charted_first}"
+            );
+            assert_eq!(
+                TailRange::of_context(range.context_last_second()),
+                range,
+                "charted from {charted_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_assembled_tail_checks_its_bound_only_on_its_first_read() {
+        // Goal: every read of an assembled tail shares one list, and only the first checks the
+        // bound. Method: assemble four points ten seconds apart, read them three times, and
+        // count what each read allocates, since the bound writes the points out and a read that
+        // shares its answer allocates nothing.
         let points = (0..4)
             .map(|stretch| serde_json::json!({ "wall_ns": (100 + stretch * 10) * NS }))
             .collect();
         let mut tail = AssembledTail::new(TailRange::of_context(10_000), points);
 
-        let (answers, allocated): (Vec<Arc<Value>>, Vec<bool>) =
-            [100, 101, 105, 110, 115, 100, 100]
-                .into_iter()
-                .map(|first_second| {
-                    let (answer, allocations) =
-                        crate::allocation_tests::observe(|| tail.answer(first_second));
-                    (answer.unwrap(), allocations > 0)
-                })
-                .unzip();
+        let (answers, allocated): (Vec<Arc<Value>>, Vec<bool>) = (0..3)
+            .map(|_| {
+                let (answer, allocations) = crate::allocation_tests::observe(|| tail.answer());
+                (answer.unwrap(), allocations > 0)
+            })
+            .unzip();
 
-        let lengths: Vec<usize> = answers
-            .iter()
-            .map(|answer| assembled_points(answer).len())
-            .collect();
-        assert_eq!(lengths, [4, 3, 3, 3, 2, 4, 4]);
-        assert_eq!(allocated, [true, true, false, false, true, true, false]);
-        assert!(Arc::ptr_eq(&answers[1], &answers[2]));
-        assert!(Arc::ptr_eq(&answers[1], &answers[3]));
-        assert!(Arc::ptr_eq(&answers[5], &answers[6]));
-        assert_eq!(answers[5], answers[0]);
+        assert_eq!(assembled_points(&answers[0]).len(), 4);
+        assert_eq!(allocated, [true, false, false]);
+        assert!(Arc::ptr_eq(&answers[0], &answers[1]));
+        assert!(Arc::ptr_eq(&answers[0], &answers[2]));
     }
 
     #[test]
     fn an_assembled_tail_whose_answer_fails_its_bound_fails_every_read_of_it() {
-        // Goal: a tail too large for a context never reaches a page, however often it is read,
-        // and a read that brings a left point back checks the bound again. Method: assemble one
-        // point more than a context carries, one second apart, and answer from its first second
-        // twice, from the second after, which leaves the first point out, and from its first
-        // second again.
+        // Goal: a tail too large for a context never reaches a page, however often it is read.
+        // Method: assemble one point more than a context carries, one second apart, and read it
+        // twice.
         let points = (0..=OBSERVATIONS_MAX)
             .map(|index| {
                 let second = 100 + u64::try_from(index).unwrap();
@@ -1107,32 +1097,11 @@ mod tests {
             .collect();
         let mut tail = AssembledTail::new(TailRange::of_context(10_000), points);
 
-        let first = tail.answer(100);
-        let second = tail.answer(100);
-        let cut = tail.answer(101);
-        let returned = tail.answer(100);
+        let first = tail.answer();
+        let second = tail.answer();
 
         assert!(matches!(first, Err(Error::Bound("context observations"))));
         assert!(matches!(second, Err(Error::Bound("context observations"))));
-        assert_eq!(assembled_points(&cut.unwrap()).len(), OBSERVATIONS_MAX);
-        assert!(matches!(
-            returned,
-            Err(Error::Bound("context observations"))
-        ));
-    }
-
-    #[test]
-    #[should_panic(expected = "An older tail's points are in time order")]
-    fn an_assembled_tail_whose_points_are_out_of_time_order_stops_the_program() {
-        // Goal: a tail whose points come out of time order stops the program, since its split
-        // would hold other points than those from a read's first second. Method: assemble two
-        // points, the later first.
-        let points = vec![
-            serde_json::json!({ "wall_ns": 110 * NS }),
-            serde_json::json!({ "wall_ns": 100 * NS }),
-        ];
-
-        drop(AssembledTail::new(TailRange::of_context(10_000), points));
     }
 
     #[test]

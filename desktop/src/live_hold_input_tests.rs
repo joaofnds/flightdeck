@@ -28,8 +28,9 @@ use crate::time_range::Range;
 const HELD: u64 = HOUR_NEWEST - 800;
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// A second of the older tail of the View `show_held_view_after` shows, which holds no Apps
-/// there.
-const TAIL: u64 = 9_500;
+/// there, before 9,050, where the full-detail seconds of a context that ends at 10,000 or 10,005
+/// start.
+const TAIL: u64 = 9_000;
 /// The newest second of the View `show_view_over_tail` shows, the last of `held_seconds`, which
 /// the worker's readings lack.
 const TAIL_VIEW_NEWEST: u64 = 10_005;
@@ -50,9 +51,11 @@ const DRAWN: TimeWindow = TimeWindow {
 fn recording_peaking_in_its_older_tail() -> Box<Snapshot> {
     let run = identity_text(collector::ring::Identity([1, 2])).to_string();
     let boot = identity_text(collector::ring::Identity([3, 4])).to_string();
-    let mut older: Vec<serde_json::Value> = (0..300_u64)
-        .map(|index| {
-            let second = OLDER_STRETCH - 1_500 + index * 10;
+    // The older tail stops before the first full-detail second, as the session writes it.
+    let mut older: Vec<serde_json::Value> = (OLDER_STRETCH - 1_500
+        ..viewer::tail_limit_second(HOUR_NEWEST))
+        .step_by(10)
+        .map(|second| {
             serde_json::json!({"run": run, "boot": boot, "segment": 0, "publication": second,
                 "wall_ns": second * NANOSECONDS_PER_SECOND, "cpu_percent": 10.0})
         })
@@ -508,7 +511,7 @@ fn the_reader_keeps_reading_a_second_held_on_overview_until_it_answers(cx: &mut 
     // Goal: the page leaves the reader reading a held second whose top Apps the store's View
     // lacks until the read answers, rather than resting it as it does while it draws Overview
     // from the View, which would drop the read. Method: Overview over a View whose older tail
-    // holds 9,500 without its Apps, a hover there that reads its second, a click there, the
+    // holds 9,000 without its Apps, a hover there that reads its second, a click there, the
     // page's step that rests the reader before the read answers, then whether the reader rests.
     let mut harness = InputHarness::open_route(cx, "overview");
     harness.driver.show_view_over_tail();
@@ -526,7 +529,7 @@ fn the_reader_keeps_reading_a_second_held_on_overview_until_it_answers(cx: &mut 
 fn the_reader_rests_once_the_read_of_a_second_held_on_overview_answers(cx: &mut TestAppContext) {
     // Goal: once the read of a held second whose top Apps the store's View lacks answers, the
     // page rests the reader, as it does while it draws Overview from the View, since the hold
-    // needs nothing more from it. Method: Overview over a View whose older tail holds 9,500
+    // needs nothing more from it. Method: Overview over a View whose older tail holds 9,000
     // without its Apps, a hover there that reads its second, a click there, the answer to that
     // read, the page's step that rests the reader, then whether the reader rests.
     let mut harness = InputHarness::open_route(cx, "overview");
@@ -549,7 +552,7 @@ fn a_click_over_a_rested_reader_on_a_second_the_view_lacks_reads_the_page_first(
     // Goal: a click on Overview over a rested reader, on a second whose top Apps the store's
     // View lacks, asks the reader for the page before the held second, since a rested reader
     // reads a second's own read as a newly opened page. Method: Overview over a View whose older
-    // tail holds 9,500 without its Apps, the reader rested, a hover and a click there, the
+    // tail holds 9,000 without its Apps, the reader rested, a hover and a click there, the
     // hold's step, which leaves the page's read out, then the second the reader was last asked
     // for, which the page's read names 450 seconds before the held window's last second.
     let mut harness = InputHarness::open_route(cx, "overview");
@@ -590,7 +593,7 @@ fn pause_over_a_rested_reader_asks_it_for_nothing_the_view_holds(cx: &mut TestAp
 fn a_second_held_over_a_rested_reader_is_read_once_the_page_answers(cx: &mut TestAppContext) {
     // Goal: the held second's own read follows the page's reply that a click over a rested
     // reader asked for first, so the held second's top Apps arrive. Method: Overview over a View
-    // whose older tail holds 9,500 without its Apps, the reader rested, a hover and a click
+    // whose older tail holds 9,000 without its Apps, the reader rested, a hover and a click
     // there, the reply to the page's read, the hold's step, then the second the reader was last
     // asked for.
     let mut harness = InputHarness::open_route(cx, "overview");
@@ -1649,7 +1652,7 @@ fn closing_and_opening_the_window_over_a_hold_still_reading_asks_for_the_page_it
     // Goal: a window closed and opened again while the reader still reads the held second asks
     // for the page whose context ends where the charts were drawn, which the held second's own
     // read follows, rather than for the held second, whose context would move the window.
-    // Method: Overview over a View whose older tail holds 9,500 without its Apps, a hover there
+    // Method: Overview over a View whose older tail holds 9,000 without its Apps, a hover there
     // on the CPU chart and its read, a click, which keeps that read, the window closed and opened
     // from what the app keeps of it, then the second the reader was last asked for.
     let mut harness = InputHarness::open_route(cx, "overview");
@@ -3447,11 +3450,11 @@ macro_rules! held_second_the_view_lacks_cases {
         fn $name(cx: &mut TestAppContext) {
             // Goal: a second held on a followed page in the View's older tail, of which the View
             // keeps no record the page shows, shows the worker's reading of that second. Method:
-            // the page over a View whose older tail holds 9,500 without a complete reading, over
-            // the worker's readings that hold 9,500 in their older tail, a hover on the row's plot
+            // the page over a View whose older tail holds 9,000 without a complete reading, over
+            // the worker's readings that hold 9,000 in their older tail, a hover on the row's plot
             // there that reads its second, a click there and the answer to that read, then the
             // second the readings show, and the readings, cards, the row's quantities and chart
-            // legends against the summary the worker's reading of 9,500 carries.
+            // legends against the summary the worker's reading of 9,000 carries.
             assert_held_second_the_view_lacks_reads_the_worker(cx, &$page);
         }
     )*};
@@ -3501,7 +3504,8 @@ fn legend_reading(panel: &crate::data::Panel, line: usize, value: Option<f32>) -
 }
 
 impl InputDriver {
-    /// Shows `page` over the View of its seconds 9,999 to 10,005, each with its Apps, whose older
+    /// Shows the last hour of `page` over the View of its seconds 9,999 to 10,005, each with its
+    /// Apps, whose older
     /// tail holds `TAIL` without a complete reading, and over the worker's reply to the page's
     /// request, the readings of 9,999 and 10,000 with `TAIL` in their older tail.
     fn show_page_view_over_tail(&mut self, page: &Page) -> Arc<viewer::store::View> {
@@ -3511,9 +3515,9 @@ impl InputDriver {
         self.show_view_of_over_tail(&seconds)
     }
 
-    /// Shows the page over the View of `seconds`, each with its Apps, whose older tail holds
-    /// `TAIL` without a complete reading, and over the worker's reply to the page's request, the
-    /// readings of the first two of `seconds` with `TAIL` in their older tail.
+    /// Shows the last hour of the page over the View of `seconds`, each with its Apps, whose older
+    /// tail holds `TAIL` without a complete reading, and over the worker's reply to the page's
+    /// request, the readings of the first two of `seconds` with `TAIL` in their older tail.
     fn show_view_of_over_tail(
         &mut self,
         seconds: &[viewer::store::MachineSecond],
@@ -3529,7 +3533,7 @@ impl InputDriver {
         let mut reply = readings(&seconds[..2]);
         reply.selection.legacy_mut().unwrap()["summary"] = trend_point(&seconds[1]);
         reply.selection.legacy_mut().unwrap()["earlier_trends"] = vec![trend_point(&tail)].into();
-        self.show_reply_at_fifteen_minutes(reply);
+        self.show_reply_at_the_hour(reply);
         self.view.update(&mut self.context, |dashboard, cx| {
             assert!(dashboard.take_view(Arc::clone(&store_view)));
             cx.notify();
@@ -3896,9 +3900,10 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    /// Shows Overview over a View whose older tail holds `TAIL` without its Apps, and the worker's
-    /// reply to the page's request, which reads `TAIL` in its older tail too.
+    /// Shows the last hour of Overview over a View whose older tail holds `TAIL` without its Apps,
+    /// and the worker's reply to the page's request, which reads `TAIL` in its older tail too.
     fn show_view_over_tail(&mut self) {
+        self.show_range(Range::Last(3_600));
         self.show_held_view_after(&[reading_at(TAIL, 0)], &held_seconds());
         self.answer_page_read_over_tail();
     }

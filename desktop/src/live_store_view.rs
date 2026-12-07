@@ -158,7 +158,9 @@ pub(super) fn take_store_view(cx: &App) -> Option<Arc<View>> {
 
 /// How many of `seconds`, the View's live span oldest first, the charts draw a second apart:
 /// those of the newest `CHARTED_SECONDS` seconds, since the older seconds the span holds stand
-/// before the charts' window.
+/// before the charts' window. A range longer than those seconds draws up to nine of the oldest
+/// of them as part of an older point, as `viewer::tail_limit_second` says, which this count, an
+/// estimate of the charts' work for the tick's deadline, still counts.
 pub(super) fn tick_deadline_scalar_points_charted(seconds: &[Arc<MachineSecond>]) -> usize {
     let Some(newest) = seconds.last() else {
         return 0;

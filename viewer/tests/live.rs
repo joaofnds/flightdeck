@@ -247,10 +247,14 @@ mod tests {
             .iter()
             .map(|point| point["wall_ns"].as_u64().unwrap() / 1_000_000_000)
             .collect();
-        let expected: Vec<u64> = (9..53).map(|minute| base + minute * 60).collect();
+        let expected: Vec<u64> = (9..54).map(|minute| base + minute * 60).collect();
         assert_eq!(seconds, expected);
         assert!(seconds.iter().all(|kept| *kept >= second - 3659));
-        assert!(seconds.iter().all(|kept| *kept < second - 959));
+        assert!(
+            seconds
+                .iter()
+                .all(|kept| *kept < viewer::tail_limit_second(second))
+        );
         let segments: std::collections::BTreeSet<u64> = tail["earlier_trends"]
             .as_array()
             .unwrap()
@@ -261,13 +265,17 @@ mod tests {
     }
 
     #[test]
-    fn draws_one_line_from_the_older_tail_into_the_full_detail_context_when_readings_are_unbroken()
-    {
-        // Goal: the tail and the context share a segment where no reading is missing between
-        // them, so a chart has no notch at the join. Method: seal consecutive seconds across the
-        // limit of the tail, then again with a gap at the limit, and read the tail's segment.
+    fn draws_one_line_from_the_older_tail_into_the_chart_points_when_readings_are_unbroken() {
+        // Goal: the selection a page reads has its older tail stop where its chart points start,
+        // with one segment across that seam where no reading is missing, so a chart has no notch
+        // there though the context's first charted second lies inside a stretch.
+        // Method: seal consecutive seconds across a stretch's first second, then again with a
+        // missed tick there, select the newest second of a context whose first charted second is
+        // five seconds earlier, give the selection the session's older tail, and read the tail's
+        // last point and the first chart point.
         let limit = 200_000;
-        let newest = limit + viewer::CHARTED_SECONDS - 1 + 5;
+        let newest = limit + viewer::CHARTED_SECONDS - 1 - 5;
+        assert_eq!(viewer::tail_limit_second(newest), limit);
         for gap in [false, true] {
             let mut recording = Recording::new();
             for second in limit - 4..limit {
@@ -280,24 +288,34 @@ mod tests {
                 recording.publish(second);
             }
             recording.seal_window(0);
+            recording.elapsed += newest - (limit + 4);
+            recording.publish(newest);
+            recording.seal_window(recording.elapsed / 60);
             let mut session = LiveSession::open(&recording.root).unwrap();
+            let mut selection = viewer::Selection::from_json(session.select(newest, 0).unwrap());
 
             let tail = session.earlier_context(newest).unwrap();
+            selection.fields_mut().unwrap().insert_earlier_tail(tail);
 
-            let points = tail["earlier_trends"].as_array().unwrap();
-            assert_eq!(points.len(), 1);
-            assert_eq!(points[0]["wall_ns"], (limit - 4) * 1_000_000_000);
-            assert_eq!(points[0]["segment"] == 1, !gap);
+            let older = selection.get("earlier_trends").unwrap().as_array().unwrap();
+            let first_chart_point = selection.trends().unwrap().first().unwrap();
+            assert_eq!(older.len(), 1);
+            assert_eq!(older[0]["wall_ns"], (limit - 4) * 1_000_000_000);
+            assert_eq!(first_chart_point.point()["wall_ns"], limit * 1_000_000_000);
+            assert_eq!(
+                older[0]["segment"].as_u64() == first_chart_point.segment(),
+                !gap
+            );
         }
     }
 
     #[test]
     fn answers_later_strides_from_the_minutes_it_kept() {
         // Goal: following the newest second does not read a sealed minute again at each stride.
-        // Method: read the tail, remove the saved data, and read it for later seconds inside the
-        // stride and at the next one.
+        // Method: read the tail of the first context whose tail stops before `limit`, remove the
+        // saved data, and read it for later seconds inside the stride and at the next one.
         let limit = 200_000;
-        let newest = limit + viewer::CHARTED_SECONDS - 1;
+        let newest = limit + viewer::CHARTED_SECONDS - viewer::EARLIER_STRIDE_SECONDS;
         let mut recording = Recording::new();
         for second in limit - 4..limit {
             recording.publish(second);
@@ -309,7 +327,10 @@ mod tests {
         std::fs::remove_dir_all(recording.root.join("data")).unwrap();
 
         assert_eq!(session.earlier_context(newest + 9).unwrap(), tail);
-        assert_eq!(session.earlier_context(newest + 10).unwrap(), tail);
+        assert_eq!(
+            session.earlier_context(newest + 10).unwrap()["earlier_trends"],
+            tail["earlier_trends"]
+        );
     }
 
     #[test]
@@ -319,7 +340,7 @@ mod tests {
         // it, then for a later stride inside the minute it read, and for one that needs the
         // next minute.
         let limit = 200_000;
-        let newest = limit + viewer::CHARTED_SECONDS - 1;
+        let newest = limit + viewer::CHARTED_SECONDS - viewer::EARLIER_STRIDE_SECONDS;
         let mut recording = Recording::new();
         for second in limit - 4..limit {
             recording.publish(second);
@@ -336,8 +357,8 @@ mod tests {
         let tail = session.earlier_context(newest).unwrap();
 
         assert_eq!(
-            session.earlier_context_kept(newest + 10).unwrap(),
-            Some(tail)
+            session.earlier_context_kept(newest + 10).unwrap().unwrap()["earlier_trends"],
+            tail["earlier_trends"]
         );
         assert_eq!(session.earlier_context_kept(newest + 90).unwrap(), None);
     }

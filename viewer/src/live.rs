@@ -9,8 +9,7 @@ use crate::cancellation::Operation;
 use crate::live_app_history::{GroupTarget, History, Selection, Target};
 use crate::live_app_response::{Detail, KeyKind, Page, Sample};
 use crate::session::{
-    ContextRange, ContextSelection, EARLIER_STRIDE_SECONDS, KeptTail, LEAD_IN_SECONDS,
-    LOADED_SECONDS, TailRange, Verified,
+    ContextRange, ContextSelection, EARLIER_STRIDE_SECONDS, KeptTail, TailRange, Verified,
 };
 use crate::{Cancellation, EarlierTail, Session};
 
@@ -297,19 +296,18 @@ impl LiveSession {
     /// The older tail `earlier_context` gives for `context_last_second`, when the minutes it
     /// keeps answer it, and `None` when answering would read saved history. It takes `&self`,
     /// yet a read changes the session: it assembles the tail the session keeps where the range
-    /// changed, and moves that tail's split to the read's first second, so the next read starts
-    /// from there.
+    /// changed, so the next read of that range shares its list.
     pub fn earlier_context_kept(&self, context_last_second: u64) -> Result<Option<EarlierTail>> {
-        let first_second = context_last_second.saturating_sub(LOADED_SECONDS + LEAD_IN_SECONDS - 1);
         let trends = match &self.history {
             Some(history) => {
                 let range = TailRange::of_context(context_last_second);
-                self.earlier.answer(history, range, first_second)?
+                self.earlier.answer(history, range)?
             }
             None => Some(Arc::new(Value::Array(Vec::new()))),
         };
 
-        Ok(trends.map(|trends| EarlierTail::of(trends, EARLIER_STRIDE_SECONDS)))
+        let limit_second = crate::session::tail_limit_second(context_last_second);
+        Ok(trends.map(|trends| EarlierTail::of(trends, EARLIER_STRIDE_SECONDS, limit_second)))
     }
 
     pub fn cpu_detail(&self) -> Result<Value> {

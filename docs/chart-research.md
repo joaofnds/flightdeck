@@ -84,8 +84,9 @@ Each principle says how strong its support is. The sections after it give the de
    25-11B, 5.9.1). A gradual change is the kind people miss (Simons and Rensink 2005), so a point
    that creeps up as its span fills hides the burst it stands for. The every-reading drawing,
    which the charts used until 2026-12-06, kept this promise only within its newest sixteen
-   minutes. At the 30 and 60 minute ranges, a reading that ages past sixteen minutes leaves the
-   line and its ten seconds become one point, their first reading (`EARLIER_STRIDE_SECONDS` in
+   minutes. At the 30 and 60 minute ranges, ten seconds leave the line together once the first of
+   them ages past sixteen minutes, and become one point, their first reading
+   (`EARLIER_STRIDE_SECONDS` in
    [viewer/src/session/earlier.rs](../viewer/src/session/earlier.rs)), so points change at that
    seam every ten seconds. The drawing of Decision 1 keeps a point's value from the frame it
    appears in to the frame it leaves, away from that seam, but a point does not leave by scrolling

@@ -161,6 +161,33 @@ pub fn selection_of_json(value: &Value) -> viewer::Selection {
     viewer::Selection::from_json(value.clone())
 }
 
+/// The readings of `seconds`, in time order up to the newest second of a context, that the
+/// selection the session writes over the loaded hour holds: the first reading of each ten seconds
+/// before its first full-detail second as its older tail, and the readings from that second on
+/// as its chart points.
+pub fn older_tail_and_chart_seconds(
+    seconds: &[MachineSecond],
+) -> (Vec<MachineSecond>, Vec<MachineSecond>) {
+    let last = seconds.last().unwrap().wall_ns / NANOSECONDS_PER_SECOND;
+    let limit = viewer::tail_limit_second(last);
+    let wall_second = |second: &MachineSecond| second.wall_ns / NANOSECONDS_PER_SECOND;
+    let split = seconds.partition_point(|second| wall_second(second) < limit);
+    let (older, recent) = seconds.split_at(split);
+
+    let mut tail: Vec<MachineSecond> = Vec::with_capacity(older.len());
+    for second in older {
+        let stretch = wall_second(second) / viewer::EARLIER_STRIDE_SECONDS;
+        let last_stretch = tail
+            .last()
+            .map(|kept| wall_second(kept) / viewer::EARLIER_STRIDE_SECONDS);
+        if last_stretch != Some(stretch) {
+            tail.push(second.clone());
+        }
+    }
+
+    (tail, recent.to_vec())
+}
+
 /// `second` with a complete reading of the memory it holds and of memory's rates, as the store
 /// holds a second it read. Each rate differs from the other rates and from the rates of every
 /// other second.

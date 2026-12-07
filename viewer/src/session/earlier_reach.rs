@@ -86,24 +86,13 @@ fn number_reach_identity(text: &Value) -> Result<[u64; 2]> {
 /// points the tail writes.
 #[cfg(any(test, feature = "fixtures"))]
 #[must_use]
-pub fn reach_of_readings(readings: &[(Value, MachinePlace)], point: ReachPoint) -> Value {
+pub fn reach_of_readings(readings: &[(Value, MachinePlace)], point: &Value) -> Value {
     let mut reach = Reach::default();
     for (reading, place) in readings {
         reach.add(reading, place);
     }
 
     reach.json(point)
-}
-
-/// The point a reach rides on, which says what a number that did not move over the stretch reads
-/// there, so the reach can leave that number out.
-#[derive(Clone, Copy, Debug)]
-pub enum ReachPoint<'point> {
-    /// A point of the older tail, before its reach is attached.
-    TailPoint(&'point Value),
-    /// The first full-detail point after the join, which lies outside the older tail, so the reach
-    /// cannot know its readings and keeps every number.
-    AfterJoin,
 }
 
 /// The readings of each number, by its path through the point.
@@ -196,7 +185,7 @@ impl Reach {
     /// which of the places read that highest. A number that did not move and that `point` reads
     /// at the same value says nothing the point does not, so it stays out, and so does a reading
     /// no number peaked at.
-    pub(super) fn json(&self, point: ReachPoint) -> Value {
+    pub(super) fn json(&self, point: &Value) -> Value {
         let point_reading = Self::json_point_reading(point);
 
         let mut leaves = Map::new();
@@ -207,9 +196,7 @@ impl Reach {
             };
 
             let moved = measured.minimum.value < measured.maximum.value;
-            let read_there = point_reading
-                .as_ref()
-                .is_some_and(|reading| reading.json_reads(path, measured.maximum.value));
+            let read_there = point_reading.json_reads(path, measured.maximum.value);
             if moved || !read_there {
                 let peak = measured.maximum.place;
                 let at = places.iter().position(|place| *place == peak);
@@ -237,22 +224,15 @@ impl Reach {
         json!({"leaves": leaves, "places": places})
     }
 
-    /// What `point` itself reads, its derived numbers included, as the reach of that one reading,
-    /// and `None` after the join, where the reach cannot know the point's readings.
-    fn json_point_reading(point: ReachPoint) -> Option<Self> {
-        match point {
-            ReachPoint::TailPoint(point) => {
-                // A reach walked with the point would grow the walk toward `NODES_MAX`, whose
-                // panic aborts a release build.
-                assert!(point.get("reach").is_none());
-                assert!(point.get("reach_after").is_none());
-                let mut reading = Self::default();
-                reading.add(point, &MachinePlace::default());
+    /// What `point` itself reads, its derived numbers included, as the reach of that one reading.
+    fn json_point_reading(point: &Value) -> Self {
+        // A reach walked with the point would grow the walk toward `NODES_MAX`, whose panic aborts
+        // a release build.
+        assert!(point.get("reach").is_none());
+        let mut reading = Self::default();
+        reading.add(point, &MachinePlace::default());
 
-                Some(reading)
-            }
-            ReachPoint::AfterJoin => None,
-        }
+        reading
     }
 
     /// Whether the one reading this reach took in read exactly `value` at `path`.
@@ -294,7 +274,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use super::{MachinePlace, NumberReach, Reach, ReachPoint, number_path, number_reach};
+    use super::{MachinePlace, NumberReach, Reach, number_path, number_reach};
 
     /// The place of the reading at `index` of a test's readings.
     fn place_of(index: usize) -> MachinePlace {
@@ -312,7 +292,7 @@ mod tests {
             reach.add(point, &place_of(index));
         }
 
-        reach.json(ReachPoint::TailPoint(&points[0]))
+        reach.json(&points[0])
     }
 
     /// The low, the high and the index of the reading that read the high of the number at `path`.
@@ -394,7 +374,7 @@ mod tests {
         reach.add(&json!({"gpu_active_percent": 5.0}), &place_of(1));
         let point = json!({"gpu_active_percent": 6.0});
 
-        let reach = reach.json(ReachPoint::TailPoint(&point));
+        let reach = reach.json(&point);
 
         assert_eq!(
             number_reach(&reach, "gpu_active_percent").unwrap(),
@@ -443,7 +423,7 @@ mod tests {
                 "storage": {"read_bps": 13.0, "queue": [14.0, 15.0]}}),
             &peak,
         );
-        let reach = reach.json(ReachPoint::TailPoint(&point));
+        let reach = reach.json(&point);
         let number = |path: String| number_reach(&reach, &path).unwrap();
         let reached = |low, high| Some(NumberReach { low, high, peak });
 
@@ -563,7 +543,7 @@ mod tests {
 
             left.merge(&right);
 
-            let merged = left.json(ReachPoint::TailPoint(&points[0]));
+            let merged = left.json(&points[0]);
             assert_eq!(merged, reach_of(&points), "cut {cut}");
         }
     }

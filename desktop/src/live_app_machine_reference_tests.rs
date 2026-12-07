@@ -44,6 +44,28 @@ fn cpu_reference_is_independent_unstacked_and_excluded_from_captured_totals() {
 }
 
 #[test]
+fn a_reading_the_older_tail_stands_for_still_gives_its_second_a_machine_line() {
+    // Goal: the machine line of a chart by App reaches every second the App chart draws, though
+    // the machine charts draw the first of them as part of an older point. Method: give the
+    // selection an older tail that stops before its newest second, so its chart points start
+    // there, and read the machine line at both of the App chart's seconds.
+    let mut selection = crate::live_store_fixtures::selection_of_json(&scalar_selection());
+    selection
+        .fields_mut()
+        .unwrap()
+        .insert_earlier_tail(viewer::EarlierTail::of_json(json!([]), 1000));
+
+    let history =
+        AppAttributionHistory::prepare(Metric::Cpu, &tests::fixture(Metric::Cpu), &selection);
+
+    assert_eq!(selection.trends().unwrap().len(), 1);
+    assert_eq!(
+        history.panel().unwrap().lines[2].values,
+        [Some(150.0), Some(450.0)]
+    );
+}
+
+#[test]
 fn disk_reference_keeps_whole_device_scope_and_exact_app_bytes() {
     // Keep the reference outside App byte accounting even above f32 integer precision.
     let mut apps = tests::disk_fixture();

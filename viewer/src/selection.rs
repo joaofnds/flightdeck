@@ -15,6 +15,7 @@ const SEGMENT_KEY: &str = "segment";
 const EARLIER_TRENDS_KEY: &str = "earlier_trends";
 /// The key of the seconds one point of the older tail stands for.
 const EARLIER_STRIDE_KEY: &str = "earlier_stride_seconds";
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// What a selection reads for a field it does not have.
 static NULL: Value = Value::Null;
 
@@ -147,13 +148,14 @@ impl Selection {
         self.fields.is_null()
     }
 
-    /// The selection's fields other than its chart points, where the selection is a JSON
-    /// object, for an edit that adds or removes fields.
+    /// The selection's fields, where the selection is a JSON object, for an edit that adds or
+    /// removes fields, or that adds an older tail, which moves where the chart points start.
     pub fn fields_mut(&mut self) -> Option<SelectionFields<'_>> {
         let fields = self.fields.as_object_mut()?;
 
         Some(SelectionFields {
             fields,
+            trends: &mut self.trends,
             earlier_trends: &mut self.earlier_trends,
         })
     }
@@ -181,9 +183,12 @@ impl Selection {
 
 /// The fields of a selection, which refuse `"trends"` as a key, since a selection holds its
 /// chart points apart from its fields, so reading or writing them here would miss them. They
-/// refuse `"earlier_trends"` too, whose points come and go only as the list they share.
+/// refuse `"earlier_trends"` too, whose points come and go only as the list they share, and
+/// whose coming in moves where the chart points start.
 pub struct SelectionFields<'selection> {
     fields: &'selection mut Map<String, Value>,
+    /// The chart points, where only an older tail's coming in moves the first.
+    trends: &'selection mut Option<Trends>,
     earlier_trends: &'selection mut Option<Arc<Value>>,
 }
 
@@ -215,8 +220,20 @@ impl SelectionFields<'_> {
     }
 
     /// Adds the older tail `tail`, whose points the selection shares with every other holder of
-    /// them.
+    /// them, and starts the chart points at the tail's limit, since the tail's last point stands
+    /// for the seconds before it, so each second lies in one point. The readings of those seconds
+    /// stay in `Trends::readings`.
     pub fn insert_earlier_tail(&mut self, tail: EarlierTail) {
+        if let Some(second) = self.fields.get("second").and_then(Value::as_u64) {
+            assert!(
+                tail.limit_second <= second,
+                "an older tail stops before the selected second"
+            );
+        }
+
+        if let Some(trends) = self.trends.as_mut() {
+            trends.start_charts_at(tail.limit_second);
+        }
         drop(
             self.fields
                 .insert(EARLIER_STRIDE_KEY.to_owned(), tail.stride_seconds),
@@ -292,17 +309,43 @@ impl std::ops::IndexMut<&str> for Selection {
 pub struct EarlierTail {
     trends: Arc<Value>,
     stride_seconds: Value,
+    /// The second the tail stops before, from which the charts draw every reading.
+    limit_second: u64,
 }
 
 impl EarlierTail {
-    /// The tail of the JSON list `trends`, each of whose points stands for `stride_seconds`.
-    pub(crate) fn of(trends: Arc<Value>, stride_seconds: u64) -> Self {
+    /// The tail of the JSON list `trends`, each of whose points stands for `stride_seconds`,
+    /// which stops before `limit_second`. The points are in time order, so the last stands
+    /// newest.
+    pub(crate) fn of(trends: Arc<Value>, stride_seconds: u64, limit_second: u64) -> Self {
         assert!(trends.is_array(), "An older tail's points are a JSON list");
+        if let Some(last) = trends.as_array().and_then(|points| points.last()) {
+            let Some(wall_ns) = last["wall_ns"].as_u64() else {
+                panic!("An older tail's points stand at a wall time");
+            };
+            assert!(
+                wall_ns / NANOSECONDS_PER_SECOND < limit_second,
+                "An older tail stops before its limit"
+            );
+        }
 
         Self {
             trends,
             stride_seconds: Value::from(stride_seconds),
+            limit_second,
         }
+    }
+
+    /// The tail of the JSON list `points`, a stretch of seconds apart, which stops before
+    /// `limit_second`, as a fixture gives a selection the tail a session would.
+    #[cfg(any(test, feature = "fixtures"))]
+    #[must_use]
+    pub fn of_json(points: Value, limit_second: u64) -> Self {
+        Self::of(
+            Arc::new(points),
+            crate::EARLIER_STRIDE_SECONDS,
+            limit_second,
+        )
     }
 
     /// Whether the tail and `other` share one list of points, as two reads of an unchanged
@@ -335,10 +378,14 @@ impl PartialEq<Value> for Selection {
 }
 
 /// A selection's chart points in time order, each shared behind an `Arc` with its segment
-/// beside it.
+/// beside it, after the readings of the seconds an older tail's last point stands for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Trends {
+    /// Every reading of the context, in time order.
     points: Vec<TrendPoint>,
+    /// The count of readings before the first chart point, whose seconds the older tail's last
+    /// point stands for, so the charts draw them as that point.
+    tail_readings_count: usize,
 }
 
 impl Trends {
@@ -351,18 +398,49 @@ impl Trends {
 
         Self {
             points: points.into_iter().map(TrendPoint::from_json).collect(),
+            tail_readings_count: 0,
         }
     }
 
     /// The chart points `points`, in time order, as the Store builds them.
     pub(crate) fn of(points: Vec<TrendPoint>) -> Self {
-        Self { points }
+        Self {
+            points,
+            tail_readings_count: 0,
+        }
     }
 
-    /// The JSON list of the points, each with its segment back where it stood.
+    /// The JSON list of the chart points, each with its segment back where it stood.
     #[must_use]
     pub fn json(&self) -> Value {
-        Value::Array(self.points.iter().map(TrendPoint::json).collect())
+        Value::Array(self.iter().map(TrendPoint::json).collect())
+    }
+
+    /// Starts the chart points at the wall second `first_second`, where an older tail stops, and
+    /// keeps the readings before it, which only a look-up by reading reads. The search for that
+    /// second needs the readings in time order, as a selection holds them.
+    fn start_charts_at(&mut self, first_second: u64) {
+        let wall_second = |point: &TrendPoint| {
+            point.point()["wall_ns"]
+                .as_u64()
+                .map(|wall| wall / NANOSECONDS_PER_SECOND)
+        };
+        assert!(
+            self.points.is_sorted_by_key(wall_second),
+            "A selection's readings are in time order"
+        );
+
+        self.tail_readings_count = self
+            .points
+            .partition_point(|point| wall_second(point).is_some_and(|wall| wall < first_second));
+    }
+
+    /// Every reading of the context, the chart points and the readings before them that the older
+    /// tail's last point stands for, for a look-up of a second's own reading, as an App chart's
+    /// machine line makes.
+    #[must_use]
+    pub fn readings(&self) -> &[TrendPoint] {
+        &self.points
     }
 
     /// The bytes the list of points takes, apart from the points it shares.
@@ -372,31 +450,32 @@ impl Trends {
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.points.len()
+        self.as_slice().len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty()
+        self.as_slice().is_empty()
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, TrendPoint> {
-        self.points.iter()
+        self.as_slice().iter()
     }
 
     #[must_use]
     pub fn first(&self) -> Option<&TrendPoint> {
-        self.points.first()
+        self.as_slice().first()
     }
 
     #[must_use]
     pub fn last(&self) -> Option<&TrendPoint> {
-        self.points.last()
+        self.as_slice().last()
     }
 
+    /// The chart points.
     #[must_use]
     pub fn as_slice(&self) -> &[TrendPoint] {
-        &self.points
+        &self.points[self.tail_readings_count..]
     }
 }
 
@@ -406,7 +485,7 @@ impl<'trends> IntoIterator for &'trends Trends {
     type IntoIter = std::slice::Iter<'trends, TrendPoint>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.points.iter()
+        self.iter()
     }
 }
 
@@ -414,7 +493,7 @@ impl Index<usize> for Trends {
     type Output = TrendPoint;
 
     fn index(&self, index: usize) -> &TrendPoint {
-        &self.points[index]
+        &self.as_slice()[index]
     }
 }
 
