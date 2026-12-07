@@ -446,7 +446,7 @@ fn every_page_drawn_from_the_view_draws_its_machine_charts_from_it() {
     // against whether the page is drawn from the View.
     let view = view(1, &[], &memory_seconds(&[9_999, 10_000]));
 
-    for (route, _) in crate::live_dashboard::ROUTES {
+    for (route, _) in crate::live_routes::ROUTES {
         let panels = crate::live_projection::view_panels(route, &view, levels().as_ref());
 
         let drawn = panels.is_ok_and(|panels| !panels.is_empty());
@@ -461,7 +461,7 @@ fn every_page_given_a_chart_by_app_from_the_view_draws_its_machine_charts_from_i
     // machine charts would draw that chart from the worker's reading alone. Method: each route
     // that shows any chart by App, against whether the page draws its machine charts from the
     // View.
-    let given_apps = crate::live_dashboard::ROUTES
+    let given_apps = crate::live_routes::ROUTES
         .iter()
         .filter(|(route, _)| super::AppCharts::of(route).any());
 

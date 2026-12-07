@@ -5,24 +5,11 @@ use crate::charts::TEXT;
 use crate::data::Panel;
 use crate::hardware_motion::{HardwareState, reduce_motion};
 use crate::live_hover::Origin;
+use crate::live_routes::ROUTES;
 use crate::live_source::{BUDGET_REFUSED, PointsKeeping, Request, Snapshot, Update, Worker};
 use gpui::{
     Context, ListAlignment, ListOffset, ListState, Render, Window, div, list, prelude::*, px, rgb,
 };
-
-pub const ROUTES: [(&str, &str); 11] = [
-    ("overview", "Overview"),
-    ("cpu", "CPU & Processes"),
-    ("apps", "Apps"),
-    ("memory", "Memory"),
-    ("gpu", "GPU"),
-    ("storage", "Storage"),
-    ("energy", "Energy"),
-    ("network", "Network"),
-    ("battery", "Battery"),
-    ("computer", "Computer"),
-    ("self", "Self-monitoring"),
-];
 
 /// The sidebar's groups, in the approved prototype's order.
 pub const NAVIGATION: [&[&str]; 3] = [

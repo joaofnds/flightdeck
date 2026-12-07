@@ -18,7 +18,8 @@ use objc2_app_kit::NSApplication;
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
-use crate::live_dashboard::{LiveDashboard, ROUTES};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_routes::ROUTES;
 
 /// The longest command line the socket reads, which bounds each read.
 const LINE_LIMIT: u64 = 4096;

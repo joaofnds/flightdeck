@@ -6,7 +6,7 @@ use persistence::work::ingestion::{Event, Kind, Producer};
 use serde_json::{Value, json};
 
 use super::{Harness, Input, SourceLayout, count, request, source};
-use crate::live_dashboard::ROUTES;
+use crate::live_routes::ROUTES;
 use crate::live_source::tests::exact_inspection_of;
 use crate::live_source::{Request, Snapshot, Update, Worker};
 

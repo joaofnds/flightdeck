@@ -13,7 +13,8 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::live_dashboard::{LiveDashboard, ROUTES};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_routes::ROUTES;
 use crate::performance::DEFAULT_PAGE;
 use crate::time_range::Range;
 

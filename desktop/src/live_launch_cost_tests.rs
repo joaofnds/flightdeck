@@ -36,8 +36,8 @@ use serde_json::{Value, json};
 use super::{CELLS, INPUT_WAIT, Opening, Protocol, REPLAY_REVEALS, ReferenceHarness};
 use crate::data::Panel;
 use crate::live_chart_view::{ChartLook, PLOT_HEIGHT};
-use crate::live_dashboard::ROUTES;
 use crate::live_plot::{Plots, Shown};
+use crate::live_routes::ROUTES;
 
 /// Five pairs of runs, the pages in their order in the first run of a pair and in reverse in
 /// the second, so the spread over the pairs is the variation a cut on one build must beat.

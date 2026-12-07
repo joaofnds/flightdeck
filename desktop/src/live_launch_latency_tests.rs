@@ -62,7 +62,7 @@ const RETURNS: usize = 10;
 /// P00's 100 inputs.
 const NAVIGATION_SESSIONS: usize = 10;
 const NAVIGATION_LAPS: usize = 10;
-const _: () = assert!(NAVIGATION_LAPS * crate::live_dashboard::ROUTES.len() <= REPLAY_REVEALS);
+const _: () = assert!(NAVIGATION_LAPS * crate::live_routes::ROUTES.len() <= REPLAY_REVEALS);
 /// The pointer's places on each hovered chart, 4 points apart along the row the app sessions
 /// swept, at its height.
 const HOVER_FIRST_X: f32 = 260.0;
@@ -228,7 +228,7 @@ fn a_warm_page_draws_the_newest_second_within_the_target_on_every_route() {
     // a second older than the newest the app held at the input.
     let _cell = CELLS.lock().unwrap_or_else(PoisonError::into_inner);
     let protocol = Protocol::read();
-    let mut samples = crate::live_dashboard::ROUTES
+    let mut samples = crate::live_routes::ROUTES
         .map(|(route, _)| Samples::new(&protocol, format!("navigate-{route}")));
 
     for _ in 0..NAVIGATION_SESSIONS {
@@ -243,7 +243,7 @@ fn a_warm_page_draws_the_newest_second_within_the_target_on_every_route() {
                 let mut shown = Vec::with_capacity(NAVIGATION_LAPS);
 
                 for _ in 0..NAVIGATION_LAPS {
-                    let lap = crate::live_dashboard::ROUTES
+                    let lap = crate::live_routes::ROUTES
                         .map(|(route, _)| harness.navigate_after_revealing(route));
                     shown.push(lap);
                 }
@@ -483,7 +483,7 @@ impl ReferenceHarness {
     /// Opens every page and sweeps Overview's charts with the pointer, as the app sessions did
     /// before they timed anything, so each page's first reading is behind it.
     fn warm(&mut self) {
-        for (route, _) in crate::live_dashboard::ROUTES {
+        for (route, _) in crate::live_routes::ROUTES {
             self.open_page(route);
         }
         self.open_page("overview");

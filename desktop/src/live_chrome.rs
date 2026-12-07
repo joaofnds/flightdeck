@@ -5,7 +5,8 @@ use gpui::{
 use std::rc::Rc;
 
 use crate::charts::{self, BLUE, GREEN, MUTED, ORANGE, PANEL, TEXT};
-use crate::live_dashboard::{LiveDashboard, NAVIGATION, ROUTES};
+use crate::live_dashboard::{LiveDashboard, NAVIGATION};
+use crate::live_routes::ROUTES;
 use crate::live_source::BUDGET_REFUSED;
 use crate::live_source_mode::SourceMode;
 

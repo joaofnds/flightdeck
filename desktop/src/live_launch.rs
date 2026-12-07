@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use gpui::{App, WindowOptions, px, size};
 use viewer::store::Store;
 
-use crate::live_dashboard::{LiveDashboard, ROUTES};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_routes::ROUTES;
 use crate::live_source::Worker;
 use crate::performance::Options;
 use crate::time_range::Range;

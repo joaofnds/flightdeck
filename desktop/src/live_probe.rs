@@ -50,13 +50,13 @@ const WAIT_STEPS_MAX: u32 = 1200;
 const WAIT_INTERVAL: Duration = Duration::from_millis(250);
 const _: () = {
     assert!(WAIT_STEPS_MAX == 300 * 4);
-    assert!(crate::live_dashboard::ROUTES.len() == 11);
+    assert!(crate::live_routes::ROUTES.len() == 11);
 };
 
 fn probe_routes(probe: &mut Probe) -> Result<Value, String> {
     let mut routes = BTreeMap::new();
     let mut initial = None;
-    for (route, _) in crate::live_dashboard::ROUTES {
+    for (route, _) in crate::live_routes::ROUTES {
         let request = probe_request(route);
         let snapshot = probe_read(probe, &request)?;
         probe_validate(&snapshot, route)?;
