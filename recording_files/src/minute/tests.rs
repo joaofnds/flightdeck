@@ -561,6 +561,36 @@ fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
 }
 
 #[test]
+fn a_line_this_build_does_not_know_reads_as_missing() {
+    // Goal: a minute file a later build sealed may summarize a line this build does not know, and
+    // this build reads the file and every line it knows, with the unknown line read as missing.
+    // Method: rename the ten-second column of the minute's last line to a code no line has, CRCs
+    // made to match, and read what the file summarizes and the renamed line's summaries.
+    use super::ids;
+    use crate::test_files::{columns_of, columns_written};
+    let valid = sealed(&open_minute_of_lines());
+    let held: Vec<Summarized> = MinuteFile::read(valid.as_slice())
+        .unwrap()
+        .summarized()
+        .collect();
+    let renamed = *held.last().unwrap();
+    assert!(renamed.is_line());
+    assert_eq!(Summarized::line(u16::MAX), None);
+    let (mut columns, fields) = columns_of(&valid, super::MINUTE_MAGIC);
+    let id = ids::line_summary(ids::TEN_SECONDS, renamed.code());
+    let column = columns.iter_mut().find(|column| column.id == id).unwrap();
+    column.id = ids::line_summary(ids::TEN_SECONDS, u16::MAX);
+    let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
+
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let summarized: Vec<Summarized> = minute.summarized().collect();
+    let summaries = minute.summaries(bytes.as_slice(), renamed);
+
+    assert_eq!(summarized, held[..held.len() - 1]);
+    assert_eq!(summaries, Ok(Vec::new()));
+}
+
+#[test]
 fn a_seal_of_a_minute_whose_facts_fail_their_checks_fails() {
     // Goal: the levels a line reads come from the facts, and a reader refuses a file whose facts
     // fail their checks, so the seal refuses them rather than write a file no reader takes.
@@ -571,7 +601,7 @@ fn a_seal_of_a_minute_whose_facts_fail_their_checks_fails() {
 
     let sealed = MinuteEncoder::new().encode(&open, 1_234, &mut bytes);
 
-    assert!(sealed.is_err());
+    assert_eq!(sealed.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 }
 
 #[test]
@@ -1398,8 +1428,9 @@ fn processes_and_events_out_of_order_read_back() {
 }
 
 /// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
-/// pinned when the seal began writing each App's seconds. Before those columns, the seal that
-/// decoded the whole minute wrote each to the byte but the minute of 2,000 processes: its CPU
+/// pinned when the seal began summarizing the lines a chart draws. Before the seal was chunked,
+/// the seal that decoded the whole minute wrote each to the byte but the minute of 2,000
+/// processes: its CPU
 /// column, 632,750 bytes decompressed, goes to zstd in five chunks, whose block splitter then cuts
 /// a block otherwise, and took 89 bytes more (docs/recording-format.md, Encodings).
 const SEALED: [(&str, usize, u32); 5] = [
@@ -1476,7 +1507,8 @@ fn each_column_id_names_the_column_it_was_made_for() {
     // Goal: a tool that reads a minute file's directory names each column by the id the encoder
     // gave it, so a change to how ids are laid out cannot name a column wrongly.
     // Method: make the id of every kind of column, each reading and measure, a summary of each
-    // resolution and a whole-Mac series, read each back, and read an id no column has.
+    // resolution, a line's included, and a whole-Mac series, read each back, and read an id no
+    // column has.
     use super::ids::{self, Column};
     let mut made = vec![
         (ids::APPS, Column::Apps),
@@ -1522,8 +1554,8 @@ fn each_column_id_names_the_column_it_was_made_for() {
     assert_eq!(ids::column_of(42 << 56), None);
 }
 
-/// The id and column of every summary: of each App and each group under each measure, and of
-/// the whole Mac, at each resolution.
+/// The id and column of every summary: of each App and each group under each measure, of a
+/// whole-Mac reading and of a line, at each resolution.
 fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, super::ids::Column)> {
     use super::ids::{self, Column};
     let mut made = Vec::new();
@@ -1549,6 +1581,13 @@ fn each_column_id_names_the_column_it_was_made_for_summaries() -> Vec<(u64, supe
             Column::MachineSummary {
                 resolution,
                 reading: CPU_USER.reading,
+            },
+        ));
+        made.push((
+            ids::line_summary(resolution, Line::Power.code()),
+            Column::LineSummary {
+                resolution,
+                code: Line::Power.code(),
             },
         ));
     }
