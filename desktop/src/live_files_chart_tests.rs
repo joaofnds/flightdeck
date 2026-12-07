@@ -300,6 +300,26 @@ fn a_wake_that_lands_once_macos_hid_the_window_reads_no_file(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_wake_that_lands_before_the_tick_after_macos_hid_the_window_reads_no_file(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window reads none of the files from the moment macOS reports it hidden, not only
+    // from the tick that rests its reader (TASK-224 AC #3).
+    // Method: open Overview over the files, give it a wake, and tick it. Then report the window
+    // hidden as macOS does, and run the wake as the app does before the next tick.
+    let recording = recording_ending_now("files-chart-wake-hiding");
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    page.update(cx, LiveDashboard::tick);
+    let read = files_read(cx, &page);
+    page.update(cx, |page, cx| page.observe_visibility_callback(false, cx));
+
+    page.update(cx, LiveDashboard::files_chart_wake);
+
+    assert_eq!(files_read(cx, &page), read);
+}
+
+#[gpui::test]
 fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppContext) {
     // Goal: a window that opens before the recording process makes its files watches them once
     // they exist.

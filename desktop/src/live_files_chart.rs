@@ -10,7 +10,7 @@ use recording_files::ReadError;
 use recording_files::read::{Points, Reader};
 use serde_json::Value;
 
-use super::{LiveDashboard, Presence, zoom_panel};
+use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
 use crate::live_projection::{FILES_LINES, overview_cpu_panel};
 use crate::time_range::Anchor;
@@ -149,14 +149,13 @@ impl LiveDashboard {
     }
 
     /// Whether the page draws its CPU chart from the files: Overview in a window macOS shows,
-    /// while it names no second, since the files' chart follows their newest second alone. A
-    /// held second is a second the page names, so a page that holds one draws its own. The
-    /// files are the live Mac of a test build given `--files`, whatever its reader of the
-    /// recording `--recording` names, which that build opens read-only, reads.
+    /// from the moment macOS reports it shown until it reports it hidden, while it names no
+    /// second, since the files' chart follows their newest second alone. A held second is a
+    /// second the page names, so a page that holds one draws its own. The files are the live
+    /// Mac of a test build given `--files`, whatever its reader of the recording `--recording`
+    /// names, which that build opens read-only, reads.
     fn files_chart_drawn(&self) -> bool {
-        self.request.route == "overview"
-            && self.presence != Presence::Hidden
-            && self.request.second.is_none()
+        self.request.route == "overview" && self.presence.visible() && self.request.second.is_none()
     }
 }
 

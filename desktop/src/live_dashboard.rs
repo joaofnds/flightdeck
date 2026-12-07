@@ -248,6 +248,11 @@ enum Presence {
 }
 
 impl Presence {
+    /// Whether macOS presents the window.
+    fn visible(self) -> bool {
+        matches!(self, Presence::Shown | Presence::Showing | Presence::Rested)
+    }
+
     /// The presence once macOS reports whether it presents the window.
     fn reported(self, visible: bool) -> Self {
         if visible {
@@ -859,10 +864,7 @@ impl LiveDashboard {
 
     /// Rests the reader of a window macOS hides, or asks for the page of a window it shows again.
     fn tick_presence(&mut self, cx: &mut Context<Self>) {
-        let visible = matches!(
-            self.presence,
-            Presence::Shown | Presence::Showing | Presence::Rested
-        );
+        let visible = self.presence.visible();
         if !self.follows_live_mac() && self.hold.is_none() {
             self.store_view_drop();
         }
