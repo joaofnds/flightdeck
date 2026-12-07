@@ -5,6 +5,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::live_routes::ROUTES;
+
 pub struct Replay {
     plan: Plan,
     next: usize,
@@ -48,10 +50,6 @@ const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
 const ACTIONS_MAX: usize = 10_000;
 const ACTIONS_PER_STEP_MAX: usize = 64;
 const COMPLETION_GRACE_MS: u64 = 15_000;
-const ROUTES: [&str; 11] = [
-    "overview", "cpu", "apps", "gpu", "memory", "energy", "storage", "network", "battery",
-    "computer", "self",
-];
 const _: () = {
     assert!(ACTIONS_PER_STEP_MAX <= ACTIONS_MAX);
     assert!(FILE_BYTES_MAX > 4096);
@@ -195,7 +193,7 @@ impl Action {
         if self.at_ms > duration_ms {
             return Err("Replay action exceeds duration".into());
         }
-        if !ROUTES.contains(&self.route.as_str()) {
+        if !ROUTES.iter().any(|(route, _)| *route == self.route) {
             return Err(format!("Unknown replay route {}", self.route));
         }
         if let Some(sample) = self.sample {
@@ -435,6 +433,21 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn accepts_the_route_of_every_page_and_refuses_any_other() {
+        // A workload can visit each page the window shows, and a misspelled page fails the load.
+        let plan = |route: &str| {
+            let plan = json!({"schema":1,"duration_ms":100,
+                "actions":[{"at_ms":0,"route":route}]});
+            serde_json::to_vec(&plan).unwrap()
+        };
+
+        for (route, _) in crate::live_routes::ROUTES {
+            assert!(Replay::from_json(&plan(route)).is_ok(), "{route}");
+        }
+        assert!(Replay::from_json(&plan("cpus")).is_err());
     }
 
     #[test]
