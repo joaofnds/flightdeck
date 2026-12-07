@@ -3,7 +3,7 @@ use std::ops::Range;
 use super::{Points, Reader};
 use crate::directory::tests::Scratch;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
-use crate::lifecycle::{Outcome, no_steps};
+use crate::lifecycle::{Crash, Outcome, Step, no_steps};
 use crate::lines::{Line, SecondReadings, line_value};
 use crate::machine::code;
 use crate::second::{MachineValue, Second, Series};
@@ -41,6 +41,38 @@ fn the_newest_sixteen_minutes_read_each_second_each_run_held_and_break_at_a_rest
         .read(&path, newest - 960..newest, &mut points)
         .unwrap();
 
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn a_minute_file_and_the_open_file_it_replaces_give_each_second_once() {
+    // Goal: a seal that renamed its minute file in but stopped before it deleted the open file
+    // leaves both listed, and the chart still draws each second once (docs/recording-format.md,
+    // Which file a reader takes).
+    // Method: record 90 seconds, crash the pass right after it renames the first minute's file
+    // in, and read the range.
+    let scratch = Scratch::new("read-both");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..90, &mut written);
+    let mut crashing = |step: Step| {
+        if step == Step::MinuteRenamed {
+            Err(Crash)
+        } else {
+            Ok(())
+        }
+    };
+    let crashed = process.sealer.pass(&mac.reading(), &mut crashing);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    assert_eq!(crashed, Err(Crash));
     assert_eq!(drawn(&points, Line::CpuBusy), written);
 }
 
