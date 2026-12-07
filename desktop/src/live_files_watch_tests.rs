@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::names::open_name;
@@ -66,18 +66,20 @@ fn an_append_to_a_file_opened_after_the_watch_began_signals() {
     // after the watch began.
     // Method: watch a recording with no open file, append a second, which opens one, and wait
     // for the watch to see it. Then append the next second of the same minute, and wait for
-    // the watch's signal.
+    // the watch's signal of a change it saw from then on, since the first append may have left
+    // a signal behind.
     let path = recording_path("watch-new-file");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let (signal, signaled) = signal_channel();
-    let _watch = FilesWatch::start(&path, signal).unwrap();
+    let watch = FilesWatch::start(&path, signal).unwrap();
     append(&mut appender, 0);
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    let before_ns = wall_ns_now();
 
     append(&mut appender, 1);
 
-    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    assert!(signaled_since(&signaled, &watch, before_ns));
 }
 
 #[test]
@@ -201,6 +203,27 @@ pub(crate) fn signal_channel() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>) {
         Err(TrySendError::Disconnected(())) => unreachable!("the test waits for the signal"),
     };
     (Arc::new(signal), receiver)
+}
+
+/// Whether the watch signals, within the wait, that it saw the files change at `since_ns` or
+/// later, passing over the signals of earlier changes.
+fn signaled_since(signaled: &Receiver<()>, watch: &FilesWatch, since_ns: u64) -> bool {
+    let deadline = Instant::now() + WAIT;
+    // Each pass takes a signal or ends the wait, which the deadline bounds.
+    loop {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if signaled.recv_timeout(left).is_err() {
+            return false;
+        }
+        if watch
+            .changed_ns()
+            .is_some_and(|changed_ns| changed_ns >= since_ns)
+        {
+            return true;
+        }
+    }
 }
 
 /// The appenders of `count` runs, each of which has appended its first second, so each holds
