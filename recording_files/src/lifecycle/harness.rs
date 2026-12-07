@@ -19,11 +19,11 @@ use crate::second::{
     Tick, Usage,
 };
 
-pub(super) const SECOND_NS: u64 = 1_000_000_000;
+pub(crate) const SECOND_NS: u64 = 1_000_000_000;
 
 /// The Mac's clocks, which a test steps.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Mac {
+pub(crate) struct Mac {
     pub boot: u128,
     pub continuous_ns: u64,
     pub wall_ns: u64,
@@ -31,7 +31,7 @@ pub(super) struct Mac {
 
 impl Mac {
     /// A Mac booted at `wall_seconds`, a minute ago.
-    pub(super) fn booted_at(wall_seconds: u64) -> Self {
+    pub(crate) fn booted_at(wall_seconds: u64) -> Self {
         Self {
             boot: 1,
             continuous_ns: 60 * SECOND_NS,
@@ -39,7 +39,7 @@ impl Mac {
         }
     }
 
-    pub(super) fn reading(&self) -> ClockReading {
+    pub(crate) fn reading(&self) -> ClockReading {
         ClockReading {
             boot: self.boot,
             continuous_ns: self.continuous_ns,
@@ -48,13 +48,13 @@ impl Mac {
     }
 
     /// Lets `seconds` pass.
-    pub(super) fn wait(&mut self, seconds: u64) {
+    pub(crate) fn wait(&mut self, seconds: u64) {
         self.continuous_ns += seconds * SECOND_NS;
         self.wall_ns += seconds * SECOND_NS;
     }
 
     /// Sets the wall clock `seconds` ahead, or back where negative, as a user or NTP would.
-    pub(super) fn step_wall(&mut self, seconds: i64) {
+    pub(crate) fn step_wall(&mut self, seconds: i64) {
         self.wall_ns = self
             .wall_ns
             .checked_add_signed(seconds * i64::try_from(SECOND_NS).unwrap())
@@ -62,7 +62,7 @@ impl Mac {
     }
 
     /// Restarts the Mac after it was off for `off_seconds`.
-    pub(super) fn reboot(&mut self, off_seconds: u64) {
+    pub(crate) fn reboot(&mut self, off_seconds: u64) {
         self.wall_ns += off_seconds * SECOND_NS;
         // Each boot has a session of its own, whatever the wall clock reads.
         self.boot += 1;
@@ -72,7 +72,7 @@ impl Mac {
 }
 
 /// The program every test process runs.
-pub(super) fn programs(_: u32) -> Program<'static> {
+pub(crate) fn programs(_: u32) -> Program<'static> {
     Program {
         executable_name: b"tool",
         app_path: Some(b"/Applications/Tool.app"),
@@ -80,7 +80,7 @@ pub(super) fn programs(_: u32) -> Program<'static> {
 }
 
 /// The second of tick `tick` read at the Mac's clocks, of `processes` processes.
-pub(super) fn second_at(second: &mut Second, mac: &Mac, tick: u64, processes: i32) {
+pub(crate) fn second_at(second: &mut Second, mac: &Mac, tick: u64, processes: i32) {
     second.clear();
     second.tick = Tick {
         tick,
@@ -117,7 +117,7 @@ pub(super) fn second_at(second: &mut Second, mac: &Mac, tick: u64, processes: i3
 }
 
 /// A recording process: the recording's lock, the appender and the sealer of one run.
-pub(super) struct Process {
+pub(crate) struct Process {
     pub recording: Recording,
     pub appender: Appender,
     pub sealer: Sealer<InProcessBuild>,
@@ -127,7 +127,7 @@ pub(super) struct Process {
 impl Process {
     /// Starts a recording process of run `run` at `path` on `mac`, whose recovery `steps`
     /// watches.
-    pub(super) fn start(
+    pub(crate) fn start(
         path: &Path,
         mac: &Mac,
         run: [u8; 16],
@@ -159,22 +159,22 @@ impl Process {
         })
     }
 
-    pub(super) fn append(&mut self, second: &Second) -> Outcome {
+    pub(crate) fn append(&mut self, second: &Second) -> Outcome {
         self.appender.append(second, programs)
     }
 }
 
 /// A reading as a reader names it: its run, part and tick number.
-pub(super) type Named = ([u8; 16], u32, u64);
+pub(crate) type Named = ([u8; 16], u32, u64);
 
 /// The open files a reader listed in `open/`, each its name, minute of the day, run and part.
-pub(super) type OpenListing = Vec<(String, u64, [u8; 16], u32)>;
+pub(crate) type OpenListing = Vec<(String, u64, [u8; 16], u32)>;
 
 /// The seconds a reader takes from the recording at `path`, each with how many times it took
 /// it, reading `open/` first and the day directories after, a minute file in place of the open
 /// file of its minute, run and part, and no minute file `expired` says the period no longer
 /// keeps.
-pub(super) fn read_seconds(path: &Path, expired: &dyn Fn(u64) -> bool) -> BTreeMap<Named, u32> {
+pub(crate) fn read_seconds(path: &Path, expired: &dyn Fn(u64) -> bool) -> BTreeMap<Named, u32> {
     for _attempt in 0..3 {
         let opens = open_listing(path);
         if let Some(seconds) = read_after(path, &opens, expired) {
@@ -185,7 +185,7 @@ pub(super) fn read_seconds(path: &Path, expired: &dyn Fn(u64) -> bool) -> BTreeM
 }
 
 /// A reader's listing of `open/`, its first step.
-pub(super) fn open_listing(path: &Path) -> OpenListing {
+pub(crate) fn open_listing(path: &Path) -> OpenListing {
     names(&path.join("open"))
         .into_iter()
         .filter_map(|name| match name_parse("open", &name) {
@@ -201,7 +201,7 @@ pub(super) fn open_listing(path: &Path) -> OpenListing {
 
 /// A reader's second step after it listed `opens`: the day directories, then the open files,
 /// `None` where an open file listed is gone, so the reader lists again.
-pub(super) fn read_after(
+pub(crate) fn read_after(
     path: &Path,
     opens: &OpenListing,
     expired: &dyn Fn(u64) -> bool,
@@ -262,7 +262,7 @@ fn add(seconds: &mut BTreeMap<Named, u32>, decoded: &DecodedFile) {
 }
 
 /// The names in the directory at `path`, none where it is gone.
-pub(super) fn names(path: &Path) -> Vec<String> {
+pub(crate) fn names(path: &Path) -> Vec<String> {
     match std::fs::read_dir(path) {
         Ok(entries) => entries
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -273,7 +273,7 @@ pub(super) fn names(path: &Path) -> Vec<String> {
 }
 
 /// The files of the recording at `path` in its day directories, each its directory and name.
-pub(super) fn files(path: &Path) -> Vec<(String, String)> {
+pub(crate) fn files(path: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     for date in names(path) {
         if crate::names::day_of_date(&date).is_ok() {
@@ -287,12 +287,12 @@ pub(super) fn files(path: &Path) -> Vec<(String, String)> {
 }
 
 /// The part of a file's name after its last dot, such as `minute` or `hour`.
-pub(super) fn extension(name: &str) -> &str {
+pub(crate) fn extension(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or("")
 }
 
 /// The retention period a test's recording keeps.
-pub(super) fn period_set(path: &Path, seconds: u64) {
+pub(crate) fn period_set(path: &Path, seconds: u64) {
     let root = crate::directory::Directory::open(path).unwrap();
     RetentionPeriod::from_seconds(seconds)
         .unwrap()
@@ -301,6 +301,6 @@ pub(super) fn period_set(path: &Path, seconds: u64) {
 }
 
 /// The path of a recording inside a scratch directory.
-pub(super) fn recording_path(scratch: &Path) -> PathBuf {
+pub(crate) fn recording_path(scratch: &Path) -> PathBuf {
     scratch.join("recording")
 }

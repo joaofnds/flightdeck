@@ -46,6 +46,14 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
     }
 }
 
+/// The whole-Mac readings `line` reads of a second.
+#[must_use]
+pub fn line_readings(line: Line) -> &'static [u16] {
+    match line {
+        Line::CpuBusy | Line::CpuLevelBusy(_) => &CPU_TICKS,
+    }
+}
+
 /// The four tick readings of a CPU, user, system, nice and idle, busy first.
 const CPU_TICKS: [u16; 4] = [
     code("cpu_user_ticks"),

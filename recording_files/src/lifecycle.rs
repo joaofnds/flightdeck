@@ -26,7 +26,7 @@ mod child;
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 #[cfg(test)]
 mod model_tests;
 mod seal;

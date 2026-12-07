@@ -29,6 +29,35 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
+        self.header_and_seconds_read(source, file)?;
+        self.programs_read(source, file)?;
+        self.processes_read(source, file)?;
+        self.coalitions_and_labels_read(source, file)?;
+        self.machine_read(source, file, |_| true)?;
+        let process_rows = self.owner_rows::<PROCESS_READINGS>(source, file, false)?;
+        let coalition_rows = self.owner_rows::<COALITION_READINGS>(source, file, true)?;
+        let events = self.events_read(source, file)?;
+        rows_into_seconds(file, process_rows, coalition_rows, &events).map_err(ReadError::from)
+    }
+
+    /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each
+    /// second, into `file`, which it clears first, for a chart that draws only those readings.
+    pub fn decode_machine(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        readings: &[u16],
+    ) -> Result<(), ReadError> {
+        self.header_and_seconds_read(source, file)?;
+        self.machine_read(source, file, |reading| readings.contains(&reading))
+    }
+
+    /// Clears `file` and reads the file's header and seconds into it.
+    fn header_and_seconds_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
         file.clear();
         file.tables.run = self.header.run;
         file.tables.part = self.header.part;
@@ -36,15 +65,7 @@ impl MinuteFile {
         file.tables.boot = self.header.boot;
         file.tables.retention_offset_ns = self.header.retention_offset_ns;
         file.tables.facts.extend_from_slice(&self.header.facts);
-        self.seconds_read(source, file)?;
-        self.programs_read(source, file)?;
-        self.processes_read(source, file)?;
-        self.coalitions_and_labels_read(source, file)?;
-        self.machine_read(source, file)?;
-        let process_rows = self.owner_rows::<PROCESS_READINGS>(source, file, false)?;
-        let coalition_rows = self.owner_rows::<COALITION_READINGS>(source, file, true)?;
-        let events = self.events_read(source, file)?;
-        rows_into_seconds(file, process_rows, coalition_rows, &events).map_err(ReadError::from)
+        self.seconds_read(source, file)
     }
 
     fn seconds_read(
@@ -258,10 +279,12 @@ struct OwnerRow<const READINGS: usize> {
 }
 
 impl MinuteFile {
+    /// Reads the whole-Mac values of each reading `wanted` keeps into `file`'s seconds.
     fn machine_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
+        wanted: impl Fn(u16) -> bool,
     ) -> Result<(), ReadError> {
         let seconds = file.seconds.len();
         let entries: Vec<u64> = self
@@ -277,6 +300,9 @@ impl MinuteFile {
                 reading: u16::try_from((id >> 32) & 0xFFFF).map_err(|_| Refusal)?,
                 instance: u32::try_from(id & 0xFFFF_FFFF).map_err(|_| Refusal)?,
             };
+            if !wanted(series.reading) {
+                continue;
+            }
             let (entry, bytes) = self.column(source, id)?;
             let mut cursor = Cursor::new(bytes);
             let bitmap = bitmap_read(&mut cursor, seconds)?;

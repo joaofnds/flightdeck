@@ -34,6 +34,7 @@ pub mod parts;
 pub mod period;
 #[cfg(test)]
 mod property_tests;
+pub mod read;
 mod read_at;
 pub mod retention;
 pub mod second;
