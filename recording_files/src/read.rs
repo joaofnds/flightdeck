@@ -376,7 +376,8 @@ impl Reader {
         seconds: &Range<u64>,
     ) -> Result<Vec<FileName>, ReadError> {
         let mut names = Vec::new();
-        self.listing
+        let listed = self
+            .listing
             .list(open, OPEN_ENTRIES_MAX, |name| {
                 if let Ok(parsed @ FileName::Open { minute_of_day, .. }) = name_parse("open", name)
                 {
@@ -386,6 +387,11 @@ impl Reader {
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
+        if listed.past_bound {
+            // The listing stopped at its bound, so it may have left out a file of the range, and
+            // a recording never holds that many entries.
+            return Err(ReadError::Refused);
+        }
         Ok(names)
     }
 
@@ -399,7 +405,8 @@ impl Reader {
     ) -> Result<Vec<(FileName, Minute)>, ReadError> {
         let date = date_name(wall_day);
         let mut names = Vec::new();
-        self.listing
+        let listed = self
+            .listing
             .list(day, DAY_ENTRIES_MAX, |name| {
                 if let Ok(
                     parsed @ FileName::Minute {
@@ -416,6 +423,11 @@ impl Reader {
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
+        if listed.past_bound {
+            // The listing stopped at its bound, so it may have left out a file of the range, and
+            // a recording never holds that many entries.
+            return Err(ReadError::Refused);
+        }
         Ok(names)
     }
 }
