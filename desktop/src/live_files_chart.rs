@@ -74,25 +74,26 @@ impl LiveDashboard {
     }
 
     /// Watches the files where the app gave the page a wake, reads them, and draws the chart
-    /// again where they hold a new second.
+    /// again where they hold a new second. Keeps why the last read failed, and lets go of it
+    /// once a read succeeds.
     fn files_chart_read(&mut self, cx: &mut Context<Self>) {
         let Some(chart) = &mut self.files_chart else {
             return;
         };
 
-        match chart
+        let read = chart
             .watch_keep()
-            .and_then(|()| chart.read(SystemTime::now()))
-        {
-            Ok(false) => {}
-            Ok(true) => {
-                self.rebuild();
-                cx.notify();
-            }
-            Err(error) => {
-                chart.error = Some(error);
-                cx.notify();
-            }
+            .and_then(|()| chart.read(SystemTime::now()));
+        let drawn_changed = read == Ok(true);
+        let error = read.err();
+        let error_changed = chart.error != error;
+        chart.error = error;
+
+        if drawn_changed {
+            self.rebuild();
+        }
+        if drawn_changed || error_changed {
+            cx.notify();
         }
     }
 

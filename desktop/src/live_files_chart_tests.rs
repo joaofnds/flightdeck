@@ -103,6 +103,24 @@ fn files_the_page_cannot_read_show_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn why_the_files_could_not_be_read_goes_once_they_read(cx: &mut TestAppContext) {
+    // Goal: the error of a read of the files that failed goes once a read of them succeeds,
+    // rather than stay over a chart that is current again.
+    // Method: open Overview over files that do not exist yet, and tick it. Then make the
+    // recording with a run of three seconds, and tick it again.
+    let path = recording_path("files-chart-error-goes");
+    let page = page_from_files(cx, "overview", path.clone());
+    page.update(cx, LiveDashboard::tick);
+    assert!(files_error(cx, &page).is_some());
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], now_second() - 3);
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert_eq!(files_error(cx, &page), None);
+}
+
+#[gpui::test]
 fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
     // Goal: a window macOS hides reads none of the files, since nobody sees the chart they
     // would draw (TASK-224 AC #3).
