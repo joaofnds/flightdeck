@@ -526,6 +526,20 @@ fn a_line_reads_the_first_value_of_a_series_a_second_holds_twice() {
 }
 
 #[test]
+fn a_line_reads_the_clocks_of_a_label_table_out_of_series_order() {
+    // Goal: an open file lists its labels in the order its seconds first named them, so a line
+    // finds a core's clock whatever that order is.
+    // Method: seal the minute of lines with each second naming its clocks from the last core to
+    // the first, and compare its lines with those of the minute naming them in order.
+    let in_order = line_summaries_read(&sealed(&open_minute_of_lines()));
+    let open = open_minute_of_lines_then(|_, second| second.labels.reverse());
+
+    let read = line_summaries_read(&sealed(&open));
+
+    assert_eq!(read, in_order);
+}
+
+#[test]
 fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
     // Goal: a line whose readings no second of the minute read is a gap to a page, not damage,
     // as a whole-Mac reading's summaries are.

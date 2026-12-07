@@ -10,10 +10,10 @@ use crate::facts::{Facts, Level, facts_encode};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Crash, OPEN_ENTRIES_MAX, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
-use crate::machine::code;
+use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::names::{FileName, date_name};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
-use crate::second::{MachineValue, Second, Series};
+use crate::second::{Label, MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
@@ -491,6 +491,49 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
 }
 
 #[test]
+fn each_level_s_frequency_reads_the_clocks_its_seconds_name_out_of_series_order() {
+    // Goal: an open file lists its labels in the order its seconds first named them, so the
+    // Overview's frequency lines find each core's clock whatever that order is.
+    // Method: record 20 seconds of three cores in two states each, every second naming the
+    // clocks from the last core's last state to the first core's first, and read both levels'
+    // frequency against what each second's lines read with the clocks in order.
+    let scratch = Scratch::new("read-clocks");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    let lines = [
+        Line::CpuLevelFrequency(CpuLevel::Fastest),
+        Line::CpuLevelFrequency(CpuLevel::Slower),
+    ];
+    let mut written = Vec::new();
+    let mut second = Second::new();
+    for tick in 0..20 {
+        clocks_second_at(&mut second, &mac, tick);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let machine = machine_sorted(&second);
+        let mut labels = second.labels.clone();
+        labels.sort_by_key(|label| label.series);
+        let readings = SecondReadings::new(&second.tick, &machine, Some([1, 2]), &labels);
+        written.push(lines.map(|line| line_value(line, &readings)));
+        mac.wait(1);
+    }
+    let newest = second.tick.wall_ns / SECOND_NS + 1;
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    let drawn: Vec<_> = (0..points.count())
+        .map(|index| lines.map(|line| points.value(index, line)))
+        .collect();
+    assert!(written[1].iter().all(Option::is_some));
+    assert_eq!(drawn, written);
+}
+
+#[test]
 fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     // Goal: the chart names the levels of the Mac as it recorded its newest second, even where
     // the read takes a file of older seconds after it.
@@ -619,6 +662,35 @@ fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
                     instance: u32::try_from(cpu).unwrap(),
                 },
                 value: i64::try_from(ticks[index]).unwrap(),
+            });
+        }
+    }
+}
+
+/// The second of tick `tick` read at the Mac's clocks: three cores, each gaining time in two
+/// frequency states, the time changing with the tick, the two slower cores' states at 1 and 2
+/// GHz and the fastest core's at 3 and 4 GHz, since a level's cores share each state's clock.
+/// The clocks' labels come from the last core's last state to the first core's first, against
+/// the order of their series.
+fn clocks_second_at(second: &mut Second, mac: &Mac, tick: u64) {
+    second_at(second, mac, tick, 0);
+    second.machine.clear();
+    second.labels.clear();
+    for core in (0..3_u32).rev() {
+        for state in (0..2_u32).rev() {
+            let series = Series {
+                reading: code("core_state_active_ns"),
+                instance: core * CORE_STATE_STRIDE + state,
+            };
+            let gained = (tick * 11 + u64::from(core * 3 + state)) % 50 + 10;
+            second.machine.push(MachineValue {
+                series,
+                value: i64::try_from(gained).unwrap(),
+            });
+            second.labels.push(Label {
+                series,
+                number: u64::from(if core < 2 { state + 1 } else { state + 3 }) * 1_000_000,
+                text: 0..0,
             });
         }
     }
