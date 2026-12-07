@@ -24,19 +24,18 @@ struct Collection {
     /// window's timer takes over.
     #[cfg(debug_assertions)]
     recording_ticks: Option<RecordingTicks>,
-    /// Marks the View the store hands the page, and runs the page's tick to take it where no
-    /// reading of its second is on its way, so a View reaches the charts as it arrives. The timer
-    /// goes on ticking for the page's animation, its notices and the collector, and takes any
-    /// update or View that no wake brought.
-    wake: Option<Wake>,
-    /// Runs the page's tick as the worker leaves it an update, or ends a keyed question with no
-    /// reading, so a reading the Store answered, and the View it came with, reach the page as they
-    /// land rather than at the timer's next tick.
-    worker_wake: Option<Wake>,
-    /// In a test build, reads the files the page draws its CPU chart from as they change, so a
-    /// second the recording appends reaches the chart as it lands.
-    #[cfg(debug_assertions)]
-    files_wake: Option<Wake>,
+    /// What wakes the page from another thread, let go of together at quit, which takes every
+    /// source off the run loop, so none is left behind to tick the page:
+    /// - the Store's, which marks the View the store hands the page and runs the page's tick to
+    ///   take it where no reading of its second is on its way, so a View reaches the charts as
+    ///   it arrives. The timer goes on ticking for the page's animation, its notices and the
+    ///   collector, and takes any update or View that no wake brought;
+    /// - the worker's, which runs the page's tick as the worker leaves it an update, or ends a
+    ///   keyed question with no reading, so a reading the Store answered, and the View it came
+    ///   with, reach the page as they land rather than at the timer's next tick;
+    /// - in a test build, the files', which reads the files the page draws its CPU chart from as
+    ///   they change, so a second the recording appends reaches the chart as it lands.
+    wakes: Vec<Wake>,
 }
 
 impl Global for Collection {}
@@ -109,10 +108,7 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         quick_timer: None,
         #[cfg(debug_assertions)]
         recording_ticks: None,
-        wake: None,
-        worker_wake: None,
-        #[cfg(debug_assertions)]
-        files_wake: None,
+        wakes: Vec::new(),
     });
     cx.on_app_quit(|cx| {
         let collection = cx.global_mut::<Collection>();
@@ -124,10 +120,9 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
             timer.set_running(false);
         }
         recording_ticks_end(collection);
-        // Dropping the wakes takes their sources off the run loop, so no publication of the Store
-        // or the worker ticks the page once the session is detached.
-        drop(collection.wake.take());
-        drop(collection.worker_wake.take());
+        // Dropping the wakes takes their sources off the run loop, so nothing they wake on ticks
+        // the page once the session is detached.
+        collection.wakes.clear();
         if let Err(error) = collection.session.quit() {
             eprintln!("Flightdeck's recording did not end cleanly at quit: {error}");
         }
@@ -226,12 +221,12 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     collection.timer = Some(timer);
     collection.quick_timer = Some(quick_timer);
     recording_ticks_end(collection);
-    collection.wake = Some(wake);
-    collection.worker_wake = Some(worker_wake);
-    #[cfg(debug_assertions)]
-    {
-        collection.files_wake = Some(files_wake);
-    }
+    collection.wakes = vec![
+        wake,
+        worker_wake,
+        #[cfg(debug_assertions)]
+        files_wake,
+    ];
     // Every change that sends the worker a request notifies the page, so watching the page here
     // takes each answer within a frame, whichever change sent its request.
     cx.observe(entity, |dashboard, cx| {
