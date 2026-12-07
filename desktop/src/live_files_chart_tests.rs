@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{AppContext, Entity, TestAppContext};
 use recording_files::ReadError;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::names::open_name;
 use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
@@ -370,7 +371,8 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     // Goal: a page whose watch on the files stopped says why, rather than drawing a chart that
     // has quietly stopped following the appends.
     // Method: open Overview over the files, give it a wake, and tick it. Then remove the
-    // recording, wait for the wake, and tick it again.
+    // recording, wait for the wake, make the recording again, so the files read, and tick it
+    // again.
     let path = recording_path("files-chart-watch-gone");
     let recording = Recording::open(&path).unwrap();
     let page = page_from_files(cx, "overview", path.clone());
@@ -380,12 +382,41 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
     drop(recording);
     std::fs::remove_dir_all(&path).unwrap();
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    let _recording = Recording::open(&path).unwrap();
 
     page.update(cx, LiveDashboard::tick);
 
     assert_eq!(
         files_error(cx, &page),
         Some(FilesError::Watch(io::ErrorKind::NotFound))
+    );
+}
+
+#[gpui::test]
+fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
+    // Goal: a page whose watch on the files cannot begin still draws what the files hold, and
+    // says why it may not be current, rather than draw nothing at every tick.
+    // Method: append three seconds ending a second ago, and add sixteen open files not yet
+    // begun, more than a watch follows and no more than a read reads. Open Overview over the
+    // files, give it a wake, and tick it.
+    let recording = recording_ending_now("files-chart-watch-refused");
+    for run in 2..18 {
+        let unbegun = open_name(now_second() / 60, [run; 16], 0);
+        std::fs::File::create(recording.join("open").join(unbegun.as_str())).unwrap();
+    }
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+
+    page.update(cx, LiveDashboard::tick);
+
+    let all_cores = page.read_with(cx, |page, _| {
+        let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
+        cpu.map(|cpu| cpu.lines[0].values.clone())
+    });
+    assert_eq!(all_cores, Some(vec![None, Some(15.0), Some(30.0)]));
+    assert_eq!(
+        files_error(cx, &page),
+        Some(FilesError::Watch(io::ErrorKind::Other))
     );
 }
 
