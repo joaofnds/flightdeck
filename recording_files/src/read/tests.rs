@@ -453,6 +453,24 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     );
 }
 
+#[test]
+#[should_panic(expected = "a read covers at most the longest retention period")]
+fn a_read_longer_than_the_longest_retention_period_stops_the_program() {
+    // Goal: a read's work has a bound, since a recording keeps no reading longer than its
+    // retention period and a longer range is a caller's bug.
+    // Method: read a range one second longer than ten years' retention.
+    let scratch = Scratch::new("read-past-retention");
+    let path = recording_path(&scratch.0);
+
+    Reader::new()
+        .read(
+            &path,
+            MORNING..MORNING + 10 * 366 * 86_400 + 1,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+}
+
 /// The encoded facts of a Mac whose fastest level, named `fastest`, has one CPU and whose slower
 /// level, named `slower`, has two.
 fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {

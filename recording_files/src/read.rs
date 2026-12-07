@@ -14,6 +14,7 @@ use crate::lines::{Line, SecondReadings, line_readings, line_value};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::retention::RetentionPeriod;
 
 #[cfg(test)]
 mod tests;
@@ -242,6 +243,12 @@ impl Reader {
         points: &mut Points,
     ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
+        // A recording keeps no reading longer than its retention period, so a longer range is a
+        // caller's bug, and the bound bounds the days the read lists.
+        assert!(
+            seconds.end.strict_sub(seconds.start) <= RetentionPeriod::SECONDS_MAX,
+            "a read covers at most the longest retention period"
+        );
         points.clear();
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
         // A seal renames a minute file in before it deletes its open file, so reading the open
