@@ -1,5 +1,6 @@
 //! Reads the lines a chart draws from the recording's files (docs/recording-format.md, Which file
 //! a reader takes).
+use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
@@ -291,6 +292,7 @@ impl Reader {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ReadError::of(&error)),
         };
+        regular_check(&file)?;
         self.files_read = self.files_read.strict_add(1);
         let recovered = self.open.read(&file, &mut self.decoded);
         if let Some(kind) = recovered.unreadable {
@@ -358,6 +360,7 @@ impl Reader {
         let file = day
             .open_file(&name.name())
             .map_err(|error| ReadError::of(&error))?;
+        regular_check(&file)?;
         self.files_read = self.files_read.strict_add(1);
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
@@ -431,6 +434,18 @@ fn levels_of(facts: &[u8]) -> Option<[NamedLevel; 2]> {
         name: level.name.to_vec(),
         logical_cpus: level.logical_cpus,
     }))
+}
+
+/// Refuses `file` unless it is a regular file, since a reader never waits on a FIFO or reads a
+/// device a crafted recording names (docs/recording-format.md, Every read checks its bytes and
+/// bounds).
+fn regular_check(file: &File) -> Result<(), ReadError> {
+    let metadata = file.metadata().map_err(|error| ReadError::of(&error))?;
+    if metadata.file_type().is_file() {
+        Ok(())
+    } else {
+        Err(ReadError::Refused)
+    }
 }
 
 /// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them

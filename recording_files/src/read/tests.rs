@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use super::{NamedLevel, Place, Points, Reader};
+use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
@@ -9,7 +10,7 @@ use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, 
 use crate::lifecycle::{Crash, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::code;
-use crate::names::FileName;
+use crate::names::{FileName, date_name};
 use crate::second::{MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
@@ -130,6 +131,64 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
     let read = Reader::new().read_open_file(&open, &gone, &Points::new(&[Line::CpuBusy]));
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
+}
+
+#[test]
+fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
+    // Goal: a FIFO in a crafted recording, named like an open file, is refused rather than read
+    // as a file that holds nothing (docs/recording-format.md, Every read checks its bytes and
+    // bounds).
+    // Method: record a second, make a FIFO named as an open file of its minute for another run,
+    // and read the range.
+    let scratch = Scratch::new("read-fifo");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let fifo = FileName::Open {
+        minute_of_day: MORNING / 60 % 1_440,
+        run: [2; 16],
+        part: 0,
+    };
+    let made = std::process::Command::new("mkfifo")
+        .arg(path.join("open").join(fifo.name().as_str()))
+        .status()
+        .unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read(&path, MORNING..MORNING + 60, &mut points);
+
+    assert!(made.success());
+    assert_eq!(read, Err(ReadError::Refused));
+}
+
+#[test]
+fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
+    // Goal: a directory in a crafted recording, named like a minute file, is refused as bytes
+    // that fail their checks rather than reported as a file the reader could not read
+    // (docs/recording-format.md, Every read checks its bytes and bounds).
+    // Method: record a second, make a directory named as a minute file of its minute for another
+    // run, and read the range.
+    let scratch = Scratch::new("read-directory");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let minute = FileName::Minute {
+        wall_minute: MORNING / 60,
+        run: [2; 16],
+        part: 0,
+        stamp: MORNING,
+    };
+    let day = path.join(date_name(MORNING / 86_400).as_str());
+    std::fs::create_dir_all(day.join(minute.name().as_str())).unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read(&path, MORNING..MORNING + 60, &mut points);
+
+    assert_eq!(read, Err(ReadError::Refused));
 }
 
 #[test]
