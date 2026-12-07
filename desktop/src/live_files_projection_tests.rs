@@ -232,6 +232,9 @@ fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
     run.iter().chain(&run).copied().collect()
 }
 
+/// The route whose charts are an App's, which draw the measures the files keep for each App.
+const APP_ROUTE: &str = "apps";
+
 /// The keys of the charts of an App or a process group, which the files keep as the measures of
 /// `recording_files::summary::MEASURES`, so they draw no whole-Mac line.
 const APP_MEASURE_KEYS: [&str; 10] = [
@@ -248,12 +251,12 @@ const APP_MEASURE_KEYS: [&str; 10] = [
 ];
 
 #[test]
-fn every_key_a_page_draws_is_a_line_of_the_files_or_an_app_measure() {
+fn every_key_a_page_draws_is_a_line_the_files_summarize() {
     // Goal: a chart key that no whole-Mac line of the files draws fails, so no line a page draws
     // goes without its summary series (TASK-224 AC #1).
-    // Method: the charts of every route, and of a process group, on a reading of both
-    // performance levels and two fans, each line's key and the key its peaks stand for mapped to
-    // a line of the files or named as an App measure.
+    // Method: the charts of every route but the App's, on a reading of both performance levels
+    // and two fans, each line's key and the key its peaks stand for mapped to a line of the
+    // files, which must be a line the files name by its code and instance.
     let reading = serde_json::json!({
         "performance_levels": [
             {"name": "Super", "logical_cpus": 6},
@@ -265,8 +268,8 @@ fn every_key_a_page_draws_is_a_line_of_the_files_or_an_app_measure() {
         older: &[],
         recent: RecentPoints::Readings(std::slice::from_ref(&reading)),
     };
-    let mut charts = process_specifications();
-    for (route, _) in ROUTES {
+    let mut charts = Vec::new();
+    for (route, _) in ROUTES.into_iter().filter(|&(route, _)| route != APP_ROUTE) {
         charts.extend(specifications(route, &points).unwrap());
     }
 
@@ -276,11 +279,36 @@ fn every_key_a_page_draws_is_a_line_of_the_files_or_an_app_measure() {
         .flat_map(|line| [Some(line.key), line.reach].map(|key| (line, key)))
         .filter_map(|(line, key)| Some((line.resource, key?, line.channel)))
         .filter(|&(resource, key, channel)| {
-            line_of(resource, key, channel).is_none() && !APP_MEASURE_KEYS.contains(&key)
+            line_of(resource, key, channel)
+                .is_none_or(|line| Line::of(line.code(), line.instance()) != Some(line))
         })
         .collect();
 
     assert_eq!(unmapped, []);
+}
+
+#[test]
+fn every_key_an_app_s_charts_draw_is_a_measure_the_files_keep() {
+    // Goal: the charts of an App or a process group draw only the measures the files keep for
+    // each App, since no whole-Mac line holds them.
+    // Method: each line's key and the key its peaks stand for, of the App route's charts and of
+    // a process group's.
+    let points = JoinedPoints {
+        older: &[],
+        recent: RecentPoints::Readings(&[]),
+    };
+    let mut charts = specifications(APP_ROUTE, &points).unwrap();
+    charts.extend(process_specifications());
+
+    let unkept: Vec<_> = charts
+        .iter()
+        .flat_map(|chart| &chart.lines)
+        .flat_map(|line| [Some(line.key), line.reach])
+        .flatten()
+        .filter(|key| !APP_MEASURE_KEYS.contains(key))
+        .collect();
+
+    assert_eq!(unkept, Vec::<&str>::new());
 }
 
 #[test]
