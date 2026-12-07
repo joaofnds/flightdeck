@@ -184,9 +184,9 @@ fn opens_the_window_at_the_range_the_launch_named() {
 
 #[cfg(debug_assertions)]
 #[test]
-fn a_window_over_recording_files_draws_its_cpu_chart_from_them() {
-    // Goal: the files `--files` names reach the window, which draws Overview's CPU chart from
-    // them (TASK-224 AC #2).
+fn a_launch_that_names_recording_files_hands_them_to_its_window() {
+    // Goal: the files `--files` names reach the start of the window, which hands them to its
+    // page. The page's own tests show it draws Overview's CPU chart from them (TASK-224 AC #2).
     // Method: read the start of a launch that names files and of one that names none.
     let files = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);
     let ring = options_of(&["--recording", "/tmp/ring"]);
