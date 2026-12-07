@@ -64,6 +64,9 @@ const CPU_TICKS: [u16; 4] = [
     code("cpu_nice_ticks"),
     code("cpu_idle_ticks"),
 ];
+/// How many of `CPU_TICKS`, from the first, count a CPU busy, so idle alone does not.
+const CPU_TICKS_BUSY_COUNT: usize = 3;
+const _: () = assert!(CPU_TICKS_BUSY_COUNT + 1 == CPU_TICKS.len());
 
 /// Each CPU's four tick changes in `machine`, by the CPUs the second names, none where a CPU
 /// lacks one of them.
@@ -112,7 +115,7 @@ impl CpusTicks<'_> {
             for value in &values[cpus.clone()] {
                 let ticks = u64::try_from(value.value).ok()?;
                 total = total.checked_add(ticks)?;
-                if index < 3 {
+                if index < CPU_TICKS_BUSY_COUNT {
                     busy = busy.checked_add(ticks)?;
                 }
             }
