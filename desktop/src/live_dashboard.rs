@@ -1989,7 +1989,7 @@ impl Render for LiveDashboard {
         self.plots.begin_frame();
         self.renders += 1;
         #[cfg(debug_assertions)]
-        self.files_chart_rendered();
+        self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {
             window.on_next_frame(|window, _| {
                 eprintln!(

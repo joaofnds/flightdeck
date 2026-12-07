@@ -9,6 +9,7 @@ use recording_files::names::open_name;
 use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
+use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
@@ -207,7 +208,8 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
     // Goal: a timed run reports, for each second the chart drew, how long after its tick it was
     // appended and how long after the append a frame drew it (TASK-224 AC #3).
     // Method: append a second, open Overview over the files, give it a wake, and tick it. Then
-    // append the next second, wait for the wake, run it as the app does, and draw a frame.
+    // append the next second, wait for the wake, run it as the app does, and draw a frame 7 ms
+    // after the watch saw the append.
     let path = recording_path("files-chart-timed");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -220,14 +222,26 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
     append_at(&mut appender, now_second - 1, 1);
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
     page.update(cx, LiveDashboard::files_chart_wake);
+    let changed_ns = page.read_with(cx, |page, _| {
+        let watch = page
+            .files_chart
+            .as_ref()
+            .and_then(|chart| chart.watch.as_ref());
+        watch.and_then(FilesWatch::changed_ns).unwrap()
+    });
+    let rendered = UNIX_EPOCH + Duration::from_nanos(changed_ns + 7_000_000);
 
-    page.update(cx, |page, _| page.files_chart_rendered());
+    page.update(cx, |page, _| page.files_chart_rendered(rendered));
 
     let report = page.read_with(cx, |page, _| page.files_chart_report());
+    let milliseconds = |nanoseconds| Duration::from_nanos(nanoseconds).as_secs_f64() * 1000.0;
     assert_eq!(report["count"], 1);
     assert_eq!(report["latest"][0]["second"], now_second - 1);
-    assert!(report["latest"][0]["append_ms"].as_f64().unwrap() > 0.0);
-    assert!(report["latest"][0]["draw_ms"].as_f64().unwrap() >= 0.0);
+    assert_eq!(
+        report["latest"][0]["append_ms"],
+        milliseconds(changed_ns - (now_second - 1) * 1_000_000_000)
+    );
+    assert_eq!(report["latest"][0]["draw_ms"], milliseconds(7_000_000));
     assert!(report["error"].is_null());
 }
 

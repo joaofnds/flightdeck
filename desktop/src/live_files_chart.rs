@@ -98,8 +98,8 @@ impl LiveDashboard {
         }
     }
 
-    /// Times the second the last changed read drew to this frame, which draws it.
-    pub(crate) fn files_chart_rendered(&mut self) {
+    /// Times the second the last changed read drew to this frame, which draws it at `rendered`.
+    pub(crate) fn files_chart_rendered(&mut self, rendered: SystemTime) {
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -107,7 +107,7 @@ impl LiveDashboard {
             return;
         };
 
-        match wall_ns_now() {
+        match files_chart_rendered_ns(rendered) {
             Ok(rendered_ns) => chart.timings.push(drawn.timing(rendered_ns)),
             Err(error) => chart.error = Some(error),
         }
@@ -328,11 +328,11 @@ impl FilesChart {
     }
 }
 
-/// The wall clock now, in nanoseconds since the epoch.
-fn wall_ns_now() -> Result<u64, FilesError> {
-    let now = SystemTime::now()
+/// When a frame drew the chart, in nanoseconds since the epoch.
+fn files_chart_rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
+    let rendered = rendered
         .duration_since(UNIX_EPOCH)
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?;
-    u64::try_from(now.as_nanos())
+    u64::try_from(rendered.as_nanos())
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
 }
