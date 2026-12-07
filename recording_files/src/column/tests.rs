@@ -180,6 +180,7 @@ mod when_the_file_is_damaged {
 
 mod open_checked {
     use super::*;
+    use crate::directory::tests::fifo_make;
 
     fn directory() -> std::path::PathBuf {
         let directory = scratch::directory().join(format!(
@@ -197,10 +198,7 @@ mod open_checked {
         // Method: make a FIFO and open it; a blocking open would never return.
         let directory = directory();
         let path = directory.join("13-04Z-run-0-1.minute");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap();
+        fifo_make(&path);
 
         let (sender, receiver) = std::sync::mpsc::channel();
         let opening = path.clone();
@@ -208,7 +206,6 @@ mod open_checked {
         let refused = receiver.recv_timeout(std::time::Duration::from_secs(5));
         std::fs::remove_dir_all(&directory).unwrap();
 
-        assert!(made.success());
         assert_eq!(refused, Ok(true));
     }
 

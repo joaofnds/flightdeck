@@ -4,7 +4,7 @@ use super::{NamedLevel, Place, Points, Reader};
 use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
-use crate::directory::tests::Scratch;
+use crate::directory::tests::{Scratch, fifo_make};
 use crate::facts::{Facts, Level, facts_encode};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Crash, OPEN_ENTRIES_MAX, Outcome, Step, no_steps};
@@ -151,16 +151,12 @@ fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
         run: [2; 16],
         part: 0,
     };
-    let made = std::process::Command::new("mkfifo")
-        .arg(path.join("open").join(fifo.name().as_str()))
-        .status()
-        .unwrap();
+    fifo_make(&path.join("open").join(fifo.name().as_str()));
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
-    assert!(made.success());
     assert_eq!(read, Err(ReadError::Refused));
 }
 

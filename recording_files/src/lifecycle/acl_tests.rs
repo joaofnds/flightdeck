@@ -2,39 +2,79 @@
 //! 700 says nothing of an ACL, which can let another user list and read what the mode keeps
 //! private, so the process clears the entries a new directory inherits and refuses a recording
 //! that carries any.
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::io;
 use std::path::Path;
-use std::process::Command;
 
 use super::harness::recording_path;
 use super::{Recording, StartRefusal};
-use crate::directory::tests::Scratch;
+use crate::directory::tests::{Scratch, path_name};
+
+// <sys/acl.h> and <errno.h> of the macOS 27.2 SDK.
+const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+const ACL_FIRST_ENTRY: c_int = 0;
+const ACL_NEXT_ENTRY: c_int = -1;
+const ACL_MAX_ENTRIES: usize = 128;
+const ENOENT: i32 = 2;
+
+unsafe extern "C" {
+    fn acl_from_text(text: *const c_char) -> *mut c_void;
+    fn acl_get_file(path: *const c_char, acl_type: c_int) -> *mut c_void;
+    fn acl_set_file(path: *const c_char, acl_type: c_int, acl: *mut c_void) -> c_int;
+    fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
+    fn acl_free(object: *mut c_void) -> c_int;
+}
 
 /// Gives `path` an entry letting the group `staff` list and read it, inherited by what is made
 /// inside where `inherited`, as `chmod +a` does for any user on their own files.
 fn acl_add(path: &Path, inherited: bool) {
-    let rights = if inherited {
-        "group:staff allow list,search,read,readattr,readextattr,file_inherit,directory_inherit"
+    let flags = if inherited {
+        "allow,file_inherit,directory_inherit"
     } else {
-        "group:staff allow list,search,read,readattr,readextattr"
+        "allow"
     };
-    let status = Command::new("/bin/chmod")
-        .arg("+a")
-        .arg(rights)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    // `acl_to_text` writes the entry `chmod +a` makes so: the group's UUID, which macOS forms
+    // from gid 20, its name and gid, and `read` and `execute` for `list` and `search`.
+    let text = CString::new(format!(
+        "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014:staff:20:{flags}:\
+         read,execute,readattr,readextattr\n"
+    ))
+    .unwrap();
+    let path = path_name(path);
+
+    // SAFETY: the text is a C string that outlives the call.
+    let acl = unsafe { acl_from_text(text.as_ptr()) };
+    assert!(!acl.is_null(), "{}", io::Error::last_os_error());
+    // SAFETY: the path is a C string, and the ACL is live.
+    let set = unsafe { acl_set_file(path.as_ptr(), ACL_TYPE_EXTENDED, acl) };
+    let error = io::Error::last_os_error();
+    // SAFETY: the ACL came from `acl_from_text` and is freed once.
+    assert_eq!(unsafe { acl_free(acl) }, 0);
+    assert_eq!(set, 0, "{error}");
 }
 
-/// The ACL entries `ls -lde` lists for `path`: every line after its first.
+/// The ACL entries `path` carries.
 fn acl_entries(path: &Path) -> usize {
-    let output = Command::new("/bin/ls")
-        .arg("-lde")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().lines().count() - 1
+    let path = path_name(path);
+    // SAFETY: the path is a C string that outlives the call.
+    let acl = unsafe { acl_get_file(path.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = io::Error::last_os_error();
+        assert_eq!(error.raw_os_error(), Some(ENOENT), "{error}");
+        return 0;
+    }
+
+    let mut entry = std::ptr::null_mut();
+    let mut entry_id = ACL_FIRST_ENTRY;
+    let mut count = 0;
+    // SAFETY: the ACL is live, and `entry` is ours to write.
+    while count < ACL_MAX_ENTRIES && unsafe { acl_get_entry(acl, entry_id, &raw mut entry) } == 0 {
+        count += 1;
+        entry_id = ACL_NEXT_ENTRY;
+    }
+    // SAFETY: the ACL came from `acl_get_file` and is freed once.
+    assert_eq!(unsafe { acl_free(acl) }, 0);
+    count
 }
 
 /// A recording made and closed at `path`, so a test can change it before the next open.

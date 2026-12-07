@@ -36,6 +36,10 @@ const PARQUET_WRITE: &str = concat!("polars", "_parquet::write");
 /// `file_input`'s tests).
 const UNCHECKED_READS: usize = 22;
 const UNCHECKED_READ: &str = concat!("FileCRC::", "attempt(");
+/// The calls that start a process, which the `recording_files` library makes only in its
+/// binaries, its disk image and its builder process, since its tests drop a recording and open it
+/// again, and a child holds the dropped recording's lock until its exec.
+const RECORDING_FILES_PROCESS_STARTS: [&str; 3] = ["Command::new(", "posix_spawn(", "fork("];
 
 #[test]
 fn repository_is_tidy() {
@@ -253,6 +257,11 @@ fn file_findings(path: &str, bytes: &[u8]) -> Vec<String> {
                     for number in engine_reads(path, text) {
                         findings.push(format!(
                             "{path}:{number}: reads Parquet or runs SQL outside the engine"
+                        ));
+                    }
+                    for number in recording_files_process_starts(path, text) {
+                        findings.push(format!(
+                            "{path}:{number}: starts a process beside the recording_files tests"
                         ));
                     }
                     for number in discards(text) {
@@ -1478,6 +1487,27 @@ fn engine_reads(path: &str, text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The line numbers of `text`, the file at `path`, that start a process in the `recording_files`
+/// library outside the code that starts one on purpose, which no test of the library calls.
+fn recording_files_process_starts(path: &str, text: &str) -> Vec<usize> {
+    let library = path.starts_with("recording_files/src/");
+    let on_purpose = path.starts_with("recording_files/src/bin/")
+        || path == "recording_files/src/full_disk.rs"
+        || path == "recording_files/src/lifecycle/child.rs";
+    if !library || on_purpose {
+        return Vec::new();
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            RECORDING_FILES_PROCESS_STARTS
+                .iter()
+                .any(|call| line.contains(call))
+        })
+        .map(|(index, _)| index + 1)
+        .collect()
+}
+
 /// The unchecked reads of saved bytes `text` makes.
 fn unchecked_reads(text: &str) -> usize {
     text.matches(UNCHECKED_READ).count()
@@ -1493,4 +1523,41 @@ fn test_file(path: &str) -> bool {
     name.contains("tests")
         || name.contains("fixture")
         || path.split('/').any(|part| part == "tests")
+}
+
+#[test]
+fn recording_files_process_starts_reports_a_start_in_a_test_of_the_library() {
+    // Goal: no test of the recording_files library starts a process, since the child holds a
+    // recording's lock that a test dropped until its exec, and a test that opens the recording
+    // again then meets a lock nobody should hold.
+    // Method: apply the rule to each call that starts a process in a file of the library's tests.
+    for call in RECORDING_FILES_PROCESS_STARTS {
+        let text = format!("let made = {call}path);\n");
+
+        assert_eq!(
+            recording_files_process_starts("recording_files/src/read/tests.rs", &text),
+            vec![1],
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn recording_files_process_starts_passes_the_code_that_starts_one_on_purpose() {
+    // Goal: the library's binaries, its disk image and its builder process, which no test of the
+    // library calls, and the other crates may start processes.
+    // Method: apply the rule to a start in each of those files.
+    let text = format!("let made = {}path);\n", RECORDING_FILES_PROCESS_STARTS[0]);
+    for path in [
+        "recording_files/src/bin/recording_bench.rs",
+        "recording_files/src/full_disk.rs",
+        "recording_files/src/lifecycle/child.rs",
+        "recording_files/tests/full_disk.rs",
+        "collector/src/processes.rs",
+    ] {
+        assert!(
+            recording_files_process_starts(path, &text).is_empty(),
+            "{path}"
+        );
+    }
 }

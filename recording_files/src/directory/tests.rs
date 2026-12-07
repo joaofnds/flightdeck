@@ -1,5 +1,7 @@
+use std::ffi::{CString, c_char, c_int};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{Directory, Listed, Listing, entry_decode};
 use crate::names::{Name, date_name};
@@ -27,6 +29,17 @@ impl Drop for Scratch {
         let _mode_set = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+/// Makes a FIFO at `path`.
+pub(crate) fn fifo_make(path: &Path) {
+    unsafe extern "C" {
+        fn mkfifo(path: *const c_char, mode: u16) -> c_int;
+    }
+    let path = path_name(path);
+    // SAFETY: the path is a C string that outlives the call.
+    let status = unsafe { mkfifo(path.as_ptr(), 0o600) };
+    assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
 }
 
 fn getentropy_fill(bytes: &mut [u8]) {
@@ -226,7 +239,7 @@ fn a_directory_whose_path_names_a_link_to_it_is_no_longer_at_it() {
     assert!(!directory.is_at(&path_name(&path)).unwrap());
 }
 
-fn path_name(path: &std::path::Path) -> std::ffi::CString {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap()
+/// `path` as a C string.
+pub(crate) fn path_name(path: &Path) -> CString {
+    CString::new(path.as_os_str().as_bytes()).unwrap()
 }
