@@ -12,6 +12,7 @@ use model::programs::Program;
 use super::{Recording, Run, Shared};
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
+use crate::facts::facts_decode;
 use crate::names::open_name;
 use crate::open_file::{Appended, OpenFileWriter, OpenHeader};
 use crate::retention::NANOSECONDS_PER_SECOND;
@@ -68,6 +69,11 @@ pub struct Appender {
 
 impl Appender {
     /// An appender for `run`, the run its sealer seals, over `recording`'s `open/`.
+    ///
+    /// # Panics
+    ///
+    /// Where `start`'s facts are not facts the facts encoder wrote, since a seal refuses a
+    /// minute whose facts fail their checks, so none of the run's minutes would seal.
     pub fn new(recording: &Recording, run: Run, start: &AppenderStart<'_>) -> io::Result<Self> {
         let Run {
             identity: run,
@@ -75,6 +81,7 @@ impl Appender {
             shared,
         } = run;
         assert!(start.facts.len() <= FACTS_BYTES_MAX);
+        assert!(facts_decode(start.facts).is_ok());
         let mut facts = Vec::with_capacity(FACTS_BYTES_MAX);
         facts.extend_from_slice(start.facts);
         Ok(Self {

@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::path::Path;
 
 use super::{NamedLevel, Points, Reader};
 use crate::ReadError;
@@ -11,6 +12,7 @@ use crate::lifecycle::{Crash, OPEN_ENTRIES_MAX, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::code;
 use crate::names::{FileName, date_name};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::second::{MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
@@ -217,21 +219,53 @@ fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks(
 fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
     // Goal: a file whose facts fail their checks is refused, as any bytes that fail their checks
     // are, rather than drawn as a chip of no named levels.
-    // Method: record a second through a process whose files hold bytes that are not encoded
-    // facts, and read the range.
+    // Method: record a second, write its open file again with bytes that are not encoded facts
+    // in its header, which no appender writes, and read the range.
     let scratch = Scratch::new("read-facts-refused");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let mut written = Vec::new();
-    let mut process =
-        Process::start_with_facts(&path, &mac, [1; 16], b"Mac17,8", &mut no_steps).unwrap();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record(&mut process, &mut mac, 0..1, &mut written);
+    open_file_facts_replaced(&path, b"Mac17,8");
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
     let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
+}
+
+/// Writes the one open file of the recording at `path` again with the facts `facts` in its
+/// header and its records after the header as they were.
+fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
+    let mut entries = std::fs::read_dir(path.join("open")).unwrap();
+    let file = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
+    let bytes = std::fs::read(&file).unwrap();
+    let mut decoded = DecodedFile::new();
+    let recovered = OpenFileReader::new().read(bytes.as_slice(), &mut decoded);
+    assert!(recovered.header);
+    let tables = &decoded.tables;
+    let header = OpenHeader {
+        run: tables.run,
+        part: tables.part,
+        wall_minute: tables.wall_minute,
+        boot: tables.boot,
+        retention_offset_ns: tables.retention_offset_ns,
+        facts: &tables.facts,
+    };
+    let mut header_written = Vec::new();
+    OpenFileWriter::new()
+        .begin(&header, &mut header_written)
+        .unwrap();
+    assert!(bytes.starts_with(&header_written));
+    let mut replaced = Vec::new();
+    OpenFileWriter::new()
+        .begin(&OpenHeader { facts, ..header }, &mut replaced)
+        .unwrap();
+    replaced.extend_from_slice(&bytes[header_written.len()..]);
+    std::fs::write(&file, replaced).unwrap();
 }
 
 #[test]

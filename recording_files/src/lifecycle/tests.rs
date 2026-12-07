@@ -1123,6 +1123,29 @@ fn a_seal_whose_temporary_file_does_not_delete_reports_its_own_failure() {
 }
 
 #[test]
+#[should_panic(expected = "facts_decode")]
+fn an_appender_given_bytes_that_are_not_encoded_facts_fails_to_start() {
+    // Goal: a seal refuses a minute whose facts fail their checks, so an appender given such
+    // bytes would leave every minute of its run unsealed, and it stops as it starts instead.
+    // Method: make an appender whose facts are bytes no facts encoder writes.
+    let scratch = Scratch::new("appender-facts");
+    let path = recording_path(&scratch.0);
+    let mac = Mac::booted_at(MORNING);
+    let process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
+    let start = super::AppenderStart {
+        retention_offset_ns: 0,
+        facts: b"Mac17,8",
+    };
+    let run_other = super::Run {
+        identity: run(2),
+        boot: mac.boot,
+        shared: super::Shared::new(),
+    };
+
+    let _appender = super::Appender::new(&process.recording, run_other, &start);
+}
+
+#[test]
 fn an_open_file_whose_seconds_lie_past_the_clock_s_range_is_left_and_reported() {
     // Goal: an open file whose header places its seconds past the stamps a name holds is never
     // sealed under a name no reader or retention pass takes, and never stops the process
