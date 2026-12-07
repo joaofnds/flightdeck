@@ -133,6 +133,17 @@ impl Process {
         run: [u8; 16],
         steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
     ) -> Result<Self, Failure> {
+        Self::start_with_facts(path, mac, run, b"Mac17,8", steps)
+    }
+
+    /// Starts a recording process as `start` does, whose files hold the machine's facts `facts`.
+    pub(crate) fn start_with_facts(
+        path: &Path,
+        mac: &Mac,
+        run: [u8; 16],
+        facts: &[u8],
+        steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
+    ) -> Result<Self, Failure> {
         let recording = Recording::open(path).unwrap();
         let run_of = Run {
             identity: run,
@@ -148,7 +159,7 @@ impl Process {
         )?;
         let start = AppenderStart {
             retention_offset_ns: sealer.clock().offset_ns(),
-            facts: b"Mac17,8",
+            facts,
         };
         let appender = Appender::new(&recording, run_of, &start).unwrap();
         Ok(Self {

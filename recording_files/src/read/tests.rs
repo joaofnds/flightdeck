@@ -1,10 +1,12 @@
 use std::ops::Range;
 
 use super::{Points, Reader};
+use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::tests::Scratch;
+use crate::facts::{Facts, Level, facts_encode};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Crash, Outcome, Step, no_steps};
-use crate::lines::{Line, SecondReadings, line_value};
+use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::code;
 use crate::second::{MachineValue, Second, Series};
 
@@ -105,6 +107,124 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
     assert_eq!(before, 3);
     assert_eq!(reader.files_read() - before, 1);
     assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn a_read_of_other_lines_reads_the_sealed_minutes_again() {
+    // Goal: a reader asked for other lines draws them from every minute, rather than take the
+    // points it kept of the lines it read before.
+    // Method: record 150 seconds and seal the two ended minutes, read the CPU busy line, then
+    // read the busy line and the fastest level's on the same reader.
+    let scratch = Scratch::new("read-other-lines");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..150, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut reader = Reader::new();
+    reader
+        .read(
+            &path,
+            newest - 960..newest,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+    let before = reader.files_read();
+    let mut points = Points::new(&[Line::CpuBusy, Line::CpuLevelBusy(CpuLevel::Fastest)]);
+
+    reader
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read() - before, 3);
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn a_read_across_midnight_opens_only_the_files_of_its_minutes() {
+    // Goal: a read opens no file of a minute outside its range, so a chart's cost follows the
+    // seconds it shows, on both sides of a day's end.
+    // Method: record from 23:58 to 00:01:30, seal the ended minutes into both days' directories,
+    // and read from 23:59:30 to 00:00:30, which the files of 23:59 and 00:00 hold.
+    let scratch = Scratch::new("read-midnight");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING + 14 * 3_600 - 180);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..210, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let start = MORNING + 14 * 3_600 - 30;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    reader.read(&path, start..start + 60, &mut points).unwrap();
+
+    let within: Vec<_> = written
+        .into_iter()
+        .filter(|(wall_ns, _)| (start..start + 60).contains(&(wall_ns / SECOND_NS)))
+        .collect();
+    assert_eq!(reader.files_read(), 2);
+    assert_eq!(drawn(&points, Line::CpuBusy), within);
+}
+
+#[test]
+fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
+    // Goal: the Overview's CPU chart draws each performance level's busy share from the levels
+    // the recording's own facts name, so a recording opened on another Mac draws its own chip.
+    // Method: record 90 seconds of three CPUs on a chip whose fastest level has one CPU and
+    // slower level two, seal the first minute, and read both level lines.
+    let scratch = Scratch::new("read-levels");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let facts = Facts {
+        levels: Some([
+            Level {
+                name: b"Super",
+                logical_cpus: 1,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 2,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &encoded[..length], &mut no_steps).unwrap();
+    let lines = [
+        Line::CpuLevelBusy(CpuLevel::Fastest),
+        Line::CpuLevelBusy(CpuLevel::Slower),
+    ];
+    let mut written = Vec::new();
+    let mut second = Second::new();
+    for tick in 0..90 {
+        cpu_second_at(&mut second, &mac, tick);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let readings = SecondReadings {
+            tick: &second.tick,
+            machine: &second.machine,
+            levels: Some([1, 2]),
+        };
+        written.push(lines.map(|line| line_value(line, &readings)));
+        mac.wait(1);
+    }
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = second.tick.wall_ns / SECOND_NS + 1;
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    let drawn: Vec<_> = (0..points.count())
+        .map(|index| lines.map(|line| points.value(index, line)))
+        .collect();
+    assert!(written[1].iter().all(Option::is_some));
+    assert_eq!(drawn, written);
 }
 
 /// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's

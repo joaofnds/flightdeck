@@ -7,6 +7,7 @@ use std::path::Path;
 use crate::ReadError;
 use crate::convert::usize_from_u32;
 use crate::directory::{Directory, Listing};
+use crate::facts::facts_decode;
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_value};
 use crate::minute::MinuteFile;
@@ -93,8 +94,9 @@ impl Points {
     }
 
     /// The points of each second of `file`, of the lines of these points.
-    fn of_file(&self, file: &DecodedFile, levels: Option<[u32; 2]>) -> Self {
+    fn of_file(&self, file: &DecodedFile) -> Self {
         let mut points = Self::new(&self.lines);
+        let levels = levels_of(&file.tables.facts);
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
             let readings = SecondReadings {
                 tick,
@@ -247,7 +249,7 @@ impl Reader {
             let minute = minute_of(&self.decoded);
             let replaced = self.sealed.iter().any(|sealed| sealed.minute == minute);
             if !replaced {
-                points.extend(&points.of_file(&self.decoded, None), &seconds);
+                points.extend(&points.of_file(&self.decoded), &seconds);
             }
         }
 
@@ -271,7 +273,7 @@ impl Reader {
         name.minute_check(self.minute.header())?;
         self.minute
             .decode_machine(&file, &mut self.decoded, readings)?;
-        Ok(points.of_file(&self.decoded, None))
+        Ok(points.of_file(&self.decoded))
     }
 
     /// The open files of `open` whose minute of the day falls within `seconds`.
@@ -331,6 +333,14 @@ impl Default for Reader {
     }
 }
 
+/// The count of logical CPUs of each performance level, the fastest first, that `facts` name.
+/// Facts that fail their check name none, so the level lines draw a gap there, as a reader draws
+/// any bytes it refuses.
+fn levels_of(facts: &[u8]) -> Option<[u32; 2]> {
+    let levels = facts_decode(facts).ok()?.levels?;
+    Some(levels.map(|level| level.logical_cpus))
+}
+
 /// The minute, run and part of the seconds of `file`.
 fn minute_of(file: &DecodedFile) -> Minute {
     (file.tables.wall_minute, file.tables.run, file.tables.part)
@@ -351,9 +361,6 @@ fn minute_within(wall_minute: u64, seconds: &Range<u64>) -> bool {
 fn minute_of_day_within(minute_of_day: u64, seconds: &Range<u64>) -> bool {
     let first = seconds.start / MINUTE_SECONDS;
     let minutes = seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(first);
-    if minutes >= DAY_MINUTES {
-        return true;
-    }
     let since_first = minute_of_day
         .strict_add(DAY_MINUTES)
         .strict_sub(first % DAY_MINUTES)
