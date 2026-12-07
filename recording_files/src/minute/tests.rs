@@ -346,6 +346,11 @@ fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
 /// 3's, each integer times its offset's place in a week of seven and each float one and a half
 /// times it, and whose CPU 0 is busier at second 13.
 fn open_minute_of_lines() -> DecodedFile {
+    open_minute_of_lines_then(|_offset, _second| {})
+}
+
+/// `open_minute_of_lines`, each second then edited by `edit`.
+fn open_minute_of_lines_then(edit: impl Fn(u64, &mut Second)) -> DecodedFile {
     open_minute_with(60, 3, |offset, second| {
         let (machine, labels) = crate::lines::tests::full_second();
         let scale = u32::try_from(offset % 7 + 1).unwrap();
@@ -365,6 +370,7 @@ fn open_minute_of_lines() -> DecodedFile {
             second.machine.push(one);
         }
         second.labels.extend(labels);
+        edit(offset, second);
     })
 }
 
@@ -485,6 +491,31 @@ fn a_line_s_highest_names_its_second_and_tick() {
             tick: 53
         }
     );
+}
+
+#[test]
+fn a_line_reads_the_first_value_of_a_series_a_second_holds_twice() {
+    // Goal: a line reads the first value of a series a second holds twice, as the series' own
+    // column keeps it, so a line never disagrees with the readings it is made of.
+    // Method: seal the minute of lines with a second copy of CPU 0's user ticks at second 20, a
+    // million ticks higher, and compare its lines with those of the minute without it.
+    let once = line_summaries_read(&sealed(&open_minute_of_lines()));
+    let open = open_minute_of_lines_then(|offset, second| {
+        let user = second
+            .machine
+            .iter()
+            .find(|one| one.series.reading == code("cpu_user_ticks") && one.series.instance == 0);
+        if let (20, Some(&first)) = (offset, user) {
+            second.machine.push(MachineValue {
+                value: first.value + 1_000_000,
+                ..first
+            });
+        }
+    });
+
+    let read = line_summaries_read(&sealed(&open));
+
+    assert_eq!(read, once);
 }
 
 #[test]

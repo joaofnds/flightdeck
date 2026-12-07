@@ -2,10 +2,11 @@
 //! Summaries): each second's line values read by `crate::lines` from the whole-Mac values the
 //! first staging pass staged, kept as floats, the first and the highest of each span.
 use std::io;
+use std::ops::Range;
 
 use super::{MachineStaged, instance_spans_segment};
 use crate::Refusal;
-use crate::bounds::{LABELS_MAX, MACHINE_VALUES_PER_SECOND_MAX};
+use crate::bounds::{LABELS_MAX, MACHINE_SERIES_MAX, MACHINE_VALUES_PER_SECOND_MAX};
 use crate::column::Segments;
 use crate::convert::usize_from_u32;
 use crate::lines::{LINES_MAX, Line, SecondReadings, line_each, line_value};
@@ -22,9 +23,11 @@ pub(super) struct LineSpans {
     pub(super) spans: [SeriesSummary; SPANS],
 }
 
-/// The room a seal summarizes the lines in, taken at startup: one second's whole-Mac values, the
-/// file's labels sorted by series, and each line's spans in the order of its code and instance.
+/// The room a seal summarizes the lines in, taken at startup: where each staged series' values
+/// not yet gathered lie, one second's whole-Mac values, the file's labels sorted by series, and
+/// each line's spans in the order of its code and instance.
 pub(super) struct LinesRoom {
+    runs: Vec<Range<usize>>,
     second: Vec<MachineValue>,
     labels: Vec<Label>,
     pub(super) lines: Vec<LineSpans>,
@@ -33,6 +36,7 @@ pub(super) struct LinesRoom {
 impl LinesRoom {
     pub(super) fn new() -> Self {
         Self {
+            runs: Vec::with_capacity(MACHINE_SERIES_MAX),
             second: Vec::with_capacity(MACHINE_VALUES_PER_SECOND_MAX),
             labels: Vec::with_capacity(LABELS_MAX),
             lines: Vec::with_capacity(LINES_MAX),
@@ -51,16 +55,18 @@ impl LinesRoom {
         machine: &[MachineStaged],
     ) -> Result<(), Refusal> {
         let Self {
+            runs,
             second,
             labels,
             lines,
         } = self;
+        summarize_runs(machine, runs);
         labels.clear();
         labels.extend_from_slice(&tables.labels);
         labels.sort_unstable_by_key(|label| label.series);
         lines.clear();
         for (index, tick) in tables.ticks.iter().enumerate() {
-            summarize_gather(series, machine, index, second)?;
+            summarize_gather(series, machine, index, runs, second)?;
             let readings = SecondReadings {
                 tick,
                 machine: second,
@@ -90,28 +96,53 @@ impl LinesRoom {
     }
 }
 
-/// Gathers into `second` the whole-Mac values of second `index` from `machine`, in the order of
-/// their series as staged, keeping the first of a series a second holds twice, as the series'
-/// column does. Refuses a second of more values than an open file's second holds.
+/// Puts in `runs` the range of `machine` each series' staged values lie in, in the order of the
+/// series, so a seal reads each staged value once over all the seconds.
+fn summarize_runs(machine: &[MachineStaged], runs: &mut Vec<Range<usize>>) {
+    runs.clear();
+    let mut start = 0_usize;
+    for run in machine.chunk_by(|left, right| left.series() == right.series()) {
+        // Each run is a series the census listed, of at most MACHINE_SERIES_MAX.
+        assert!(runs.len() < MACHINE_SERIES_MAX);
+        let end = start.strict_add(run.len());
+        runs.push(start..end);
+        start = end;
+    }
+}
+
+/// Gathers into `second` the whole-Mac values of second `index` from the runs `runs` of
+/// `machine`, in the order of their series, keeping the first of a series a second holds twice,
+/// as the series' column does, and moves each run past the second. Refuses a second of more
+/// values than an open file's second holds.
 fn summarize_gather(
     series: &[Series],
     machine: &[MachineStaged],
     index: usize,
+    runs: &mut [Range<usize>],
     second: &mut Vec<MachineValue>,
 ) -> Result<(), Refusal> {
     second.clear();
-    for staged in machine.iter().filter(|staged| staged.second() == index) {
-        let one = series[staged.series()];
-        if second.last().is_some_and(|last| last.series == one) {
-            continue;
+    for run in runs {
+        let values = &machine[run.clone()];
+        let held = values
+            .iter()
+            .take_while(|staged| staged.second() == index)
+            .count();
+        if let Some(rest) = values.get(held) {
+            // A series' values lie in the order of their seconds, and each gather moves its
+            // run past its second, so no value of an earlier second is left.
+            assert!(rest.second() > index);
         }
-        if second.len() == second.capacity() {
-            return Err(Refusal);
+        if let Some(first) = values[..held].first() {
+            if second.len() == MACHINE_VALUES_PER_SECOND_MAX {
+                return Err(Refusal);
+            }
+            second.push(MachineValue {
+                series: series[first.series()],
+                value: first.value,
+            });
         }
-        second.push(MachineValue {
-            series: one,
-            value: staged.value,
-        });
+        run.start = run.start.strict_add(held);
     }
     Ok(())
 }
