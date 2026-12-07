@@ -7,6 +7,8 @@ use crate::allocator_count::allocator_calls_in;
 use crate::apps::KeyKind;
 use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
+use crate::lines::Line;
+use crate::machine::code;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, PeriodName, ids};
@@ -96,16 +98,16 @@ fn minute_file_of(
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
 ) -> Vec<u8> {
-    minute_file_reading((run, wall_minute), seconds, processes, |_| None)
+    minute_file_reading((run, wall_minute), seconds, processes, |_, _| {})
 }
 
-/// The minute file `minute_file_of` makes, each second also holding the whole-Mac reading
-/// `reading` makes from its offset, if any.
+/// The minute file `minute_file_of` makes, each second also holding the whole-Mac readings
+/// and labels `machine` adds to it from its offset.
 fn minute_file_reading(
     (run, wall_minute): (u8, u64),
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
-    reading: impl Fn(u64) -> Option<MachineValue>,
+    machine: impl Fn(u64, &mut Second),
 ) -> Vec<u8> {
     let header = OpenHeader {
         run: [run; 16],
@@ -134,7 +136,7 @@ fn minute_file_reading(
             series: CPU_USER,
             value: 10 + spike,
         });
-        second.machine.extend(reading(offset));
+        machine(offset, &mut second);
         second.processes.extend(processes(offset));
         writer.append(&second, programs, &mut open).unwrap();
     }
@@ -174,6 +176,24 @@ fn minutes(hour: u64) -> Vec<Vec<u8>> {
         minute_file((1, hour, 4), 0..30, 2, 0),
         minute_file((2, hour, 4), 30..60, 1, 50),
         minute_file((1, hour, 5), 0..60, 2, 0),
+    ]
+}
+
+/// The minutes of `minutes`, each second reading in place of CPU 0 every reading a line reads,
+/// the full second of `lines::tests`, so the hour holds every line a chart draws but the core
+/// levels', which the minutes' facts do not name.
+fn minutes_of_every_line(hour: u64) -> Vec<Vec<u8>> {
+    let every_line = |_, second: &mut Second| {
+        let (machine, labels) = crate::lines::tests::full_second();
+        second.machine.clear();
+        second.machine.extend(machine);
+        second.labels.extend(labels);
+    };
+    let tools = |count: u32| move |_| (0..count).map(|program| tool(program, 1, 1)).collect();
+    vec![
+        minute_file_reading((1, hour * 60 + 4), 0..30, tools(2), every_line),
+        minute_file_reading((2, hour * 60 + 4), 30..60, tools(1), every_line),
+        minute_file_reading((1, hour * 60 + 5), 0..60, tools(2), every_line),
     ]
 }
 
@@ -377,11 +397,11 @@ const SPLIT_SPAN: usize = 4 * 6 + 4;
 /// rate at the first tick after a restart.
 fn minutes_splitting_a_span() -> [Vec<u8>; 2] {
     let tool_0 = |offset: u64| vec![tool(0, if offset == 45 { 51 } else { 1 }, 1)];
-    let core_1 = |offset: u64| {
-        Some(MachineValue {
+    let core_1 = |offset: u64, second: &mut Second| {
+        second.machine.push(MachineValue {
             series: CPU_USER_CORE_1,
             value: if offset == 47 { 90 } else { 20 },
-        })
+        });
     };
     let restarted_tool_0 = |offset: u64| if offset == 44 { vec![] } else { tool_0(offset) };
     [
@@ -447,6 +467,71 @@ fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
             part: 0,
             tick: 1_045
         }
+    );
+}
+
+/// The two runs of `minutes_splitting_a_span`, fan 0 spinning at 1,000 rpm but for 2,500 at
+/// second 47, which the later run reads.
+fn minutes_splitting_a_span_of_a_fan() -> [Vec<u8>; 2] {
+    let fan = |offset: u64, second: &mut Second| {
+        let rpm: f64 = if offset == 47 { 2_500.0 } else { 1_000.0 };
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("fan_rpm"),
+                instance: 0,
+            },
+            value: rpm.to_bits().cast_signed(),
+        });
+    };
+    [
+        minute_file_reading((1, HOUR * 60 + 4), 0..44, |_| vec![], fan),
+        minute_file_reading((2, HOUR * 60 + 4), 44..60, |_| vec![], fan),
+    ]
+}
+
+#[test]
+fn a_line_s_ten_seconds_keep_the_earlier_run_s_first_and_the_later_run_s_highest() {
+    // Goal: an hour keeps each drawn line's summary over every run that read the span, its
+    // first from the earlier run and its highest from the later, each with its second, so a
+    // chart of an hour draws the line and finds its peak (TASK-224 AC #1).
+    // Method: build the hour from two runs that split the span 4:40 to 4:50, the later one
+    // reading fan 0's highest at 4:47, and read the fan's line of the span.
+    let (bytes, _) = hour_built(HOUR, &minutes_splitting_a_span_of_a_fan());
+    let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
+
+    let summaries = hour
+        .summaries(
+            bytes.as_slice(),
+            Level::TenSeconds,
+            Summarized::Line(Line::FanSpeed(0).code()),
+        )
+        .unwrap();
+
+    let span = summaries[0].1[SPLIT_SPAN];
+    let (first, high) = (span.first.unwrap(), span.high.unwrap());
+    assert_eq!(
+        (first.reading.value, first.name),
+        (
+            1_000_f64.to_bits().cast_signed(),
+            Name {
+                offset: 4 * 60 + 40,
+                run: 0,
+                part: 0,
+                tick: 1_040
+            }
+        )
+    );
+    assert_eq!(
+        (high.reading.value, high.name),
+        (
+            2_500_f64.to_bits().cast_signed(),
+            Name {
+                offset: 4 * 60 + 47,
+                run: 1,
+                part: 0,
+                tick: 1_047
+            }
+        )
     );
 }
 
@@ -603,6 +688,52 @@ fn a_day_merges_its_hours_into_hour_spans() {
     assert!(hours[row][1].is_none());
 }
 
+#[test]
+fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
+    // Goal: a day keeps each drawn line's hour summary from its hour files, so a chart of a
+    // month draws the line and still finds the second of its peak (TASK-224 AC #1).
+    // Method: build hour 0 of the day from two runs of fan 0, the later one reading its highest
+    // at 4:47, build the day from it, and read the fan's line of hour 0.
+    let (hour, _) = hour_built(HOUR, &minutes_splitting_a_span_of_a_fan());
+
+    let (bytes, _) = day_built(&[hour]);
+
+    let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
+    let summaries = day
+        .summaries(
+            bytes.as_slice(),
+            Level::Hour,
+            Summarized::Line(Line::FanSpeed(0).code()),
+        )
+        .unwrap();
+    let span = summaries[0].1[0];
+    let (first, high) = (span.first.unwrap(), span.high.unwrap());
+    assert_eq!(
+        (first.reading.value, first.name),
+        (
+            1_000_f64.to_bits().cast_signed(),
+            Name {
+                offset: 4 * 60,
+                run: 0,
+                part: 0,
+                tick: 1_000
+            }
+        )
+    );
+    assert_eq!(
+        (high.reading.value, high.name),
+        (
+            2_500_f64.to_bits().cast_signed(),
+            Name {
+                offset: 4 * 60 + 47,
+                run: 1,
+                part: 0,
+                tick: 1_047
+            }
+        )
+    );
+}
+
 /// The battery's charge, a whole-Mac reading the collector reads once a minute, so a minute
 /// file may hold none of it.
 const BATTERY_CHARGE: Series = Series {
@@ -613,11 +744,13 @@ const BATTERY_CHARGE: Series = Series {
 /// Minute `minute` of `hour`, read by run 1 from 0 to 59 s with one tool, holding the battery's
 /// charge of 80 at second 20 where `battery` says so.
 fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
-    let reading = |offset| {
-        (battery && offset == 20).then_some(MachineValue {
-            series: BATTERY_CHARGE,
-            value: 80,
-        })
+    let reading = |offset, second: &mut Second| {
+        second
+            .machine
+            .extend((battery && offset == 20).then_some(MachineValue {
+                series: BATTERY_CHARGE,
+                value: 80,
+            }));
     };
     minute_file_reading(
         (1, hour * 60 + minute),
@@ -714,8 +847,8 @@ fn building_an_hour_allocates_nothing() {
     // Goal: the collector's seal thread builds every ended hour, so a build may not allocate
     // (coding-style.md, Memory).
     // Method: make the builder and an output with room for the file, then count the allocator's
-    // calls over two builds of an hour of three minute files.
-    let minutes = minutes(HOUR);
+    // calls over two builds of an hour of three minute files that hold every line.
+    let minutes = minutes_of_every_line(HOUR);
     let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
     let mut builder = HourBuilder::hour();
     let mut bytes = Vec::with_capacity(8 << 20);
@@ -744,10 +877,10 @@ fn building_an_hour_allocates_nothing() {
 fn building_a_day_allocates_nothing() {
     // Goal: the seal thread builds every ended day too, so that build may not allocate either.
     // Method: make the builder and an output with room, then count the allocator's calls over
-    // two builds of a day of two hour files.
+    // two builds of a day of two hour files that hold every line.
     let hours: Vec<Vec<u8>> = [0, 1]
         .iter()
-        .map(|&hour| hour_built(HOUR + hour, &minutes(HOUR + hour)).0)
+        .map(|&hour| hour_built(HOUR + hour, &minutes_of_every_line(HOUR + hour)).0)
         .collect();
     let sources: Vec<&[u8]> = hours.iter().map(Vec::as_slice).collect();
     let mut builder = DayBuilder::day();

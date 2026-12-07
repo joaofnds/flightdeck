@@ -796,9 +796,7 @@ impl<I: Input> PeriodBuilder<I> {
             }
             let all = &mut self.summarized;
             self.input.summarized(|summarized| {
-                if let (Summarized::Reading(_), Err(at)) =
-                    (summarized, all.binary_search(&summarized))
-                {
+                if let Err(at) = all.binary_search(&summarized) {
                     all.insert(at, summarized);
                 }
             });
