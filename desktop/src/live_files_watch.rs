@@ -112,7 +112,13 @@ impl Drop for FilesWatch {
             return;
         }
         if let Err(panic) = thread.join() {
-            std::panic::resume_unwind(panic);
+            if thread::panicking() {
+                // A second panic while one unwinds aborts the process, so the thread's goes
+                // unraised behind the one already under way.
+                eprintln!("The watch on the recording's files panicked as another panic unwound");
+            } else {
+                std::panic::resume_unwind(panic);
+            }
         }
     }
 }
