@@ -194,7 +194,51 @@ impl Line {
             Self::CpuLevelBusy(level) | Self::CpuLevelFrequency(level) => level.instance(),
             Self::LoadAverage(window) => window.instance(),
             Self::LogicalCpuBusy(number) | Self::FanSpeed(number) => number,
-            _ => 0,
+            Self::CpuBusy
+            | Self::LogicalCpus
+            | Self::OpenFiles
+            | Self::OpenFilesShare
+            | Self::CpuCelsius
+            | Self::GpuActive
+            | Self::GpuPower
+            | Self::GpuMemoryInUse
+            | Self::GpuMemoryAllocated
+            | Self::GpuCelsius
+            | Self::MemoryApp
+            | Self::MemoryWired
+            | Self::MemoryCompressed
+            | Self::MemoryTotal
+            | Self::MemoryUsed
+            | Self::MemoryPressure
+            | Self::SwapUsed
+            | Self::SwapTotal
+            | Self::SwapIn
+            | Self::SwapOut
+            | Self::Pageins
+            | Self::Compressions
+            | Self::Decompressions
+            | Self::Power
+            | Self::PowerRemainder
+            | Self::SocCelsius
+            | Self::FanMean
+            | Self::ThermalPressure
+            | Self::NetworkReceived
+            | Self::NetworkSent
+            | Self::NetworkReceivedPackets
+            | Self::NetworkSentPackets
+            | Self::NetworkReceiveErrors
+            | Self::NetworkSendErrors
+            | Self::DiskRead
+            | Self::DiskWritten
+            | Self::DiskReads
+            | Self::DiskWrites
+            | Self::DiskReadLatency
+            | Self::DiskWriteLatency
+            | Self::DiskReadErrors
+            | Self::DiskWriteErrors
+            | Self::BatteryCharge
+            | Self::BatteryPower
+            | Self::BatteryCharging => 0,
         }
     }
 
@@ -334,93 +378,71 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
     // a gap rather than fail.
     assert!(second.machine.is_sorted_by_key(|value| value.series));
     assert!(second.labels.is_sorted_by_key(|label| label.series));
+    let machine = second.machine;
     let value = match line {
-        Line::CpuBusy
-        | Line::CpuLevelBusy(_)
-        | Line::CpuLevelFrequency(_)
-        | Line::LogicalCpus
-        | Line::LogicalCpuBusy(_) => cpu::line_value_cpu(line, second),
+        Line::CpuBusy => cpu::line_value_cpu_busy(second),
+        Line::CpuLevelBusy(level) => cpu::line_value_cpu_level_busy(second, level),
+        Line::CpuLevelFrequency(level) => cpu::line_value_cpu_frequency(second, level),
+        Line::LogicalCpus => cpu::line_value_logical_cpus(second),
+        Line::LogicalCpuBusy(cpu) => cpu::line_value_logical_cpu_busy(second, cpu),
+        Line::LoadAverage(_)
+        | Line::OpenFiles
+        | Line::CpuCelsius
+        | Line::GpuMemoryInUse
+        | Line::GpuMemoryAllocated
+        | Line::GpuCelsius
+        | Line::MemoryWired
+        | Line::MemoryCompressed
+        | Line::MemoryTotal
+        | Line::MemoryPressure
+        | Line::SwapUsed
+        | Line::SwapTotal
+        | Line::SwapIn
+        | Line::SwapOut
+        | Line::Pageins
+        | Line::Compressions
+        | Line::Decompressions
+        | Line::Power
+        | Line::SocCelsius
+        | Line::ThermalPressure
+        | Line::BatteryCharging => line_value_as_read(line_reading(line), second),
+        Line::NetworkReceived
+        | Line::NetworkSent
+        | Line::NetworkReceivedPackets
+        | Line::NetworkSentPackets
+        | Line::NetworkReceiveErrors
+        | Line::NetworkSendErrors => line_value_network(line_reading(line), second),
         Line::DiskRead
         | Line::DiskWritten
         | Line::DiskReads
         | Line::DiskWrites
-        | Line::DiskReadLatency
-        | Line::DiskWriteLatency
         | Line::DiskReadErrors
-        | Line::DiskWriteErrors => disks::line_value_disks(line, second),
-        _ => line_value_machine(line, second),
+        | Line::DiskWriteErrors => disks::line_value_disks_sum(line_readings(line), second),
+        Line::DiskReadLatency | Line::DiskWriteLatency => {
+            disks::line_value_disks_latency(line_readings(line), second)
+        }
+        Line::FanSpeed(fan) => line_value_fan_speed(machine, fan),
+        Line::FanMean => line_value_fan_mean(machine),
+        Line::OpenFilesShare => line_value_open_files_share(machine),
+        Line::GpuActive => line_value_gpu_active(second),
+        Line::GpuPower => line_value_gpu_power(second),
+        Line::MemoryApp => line_value_memory_app(machine),
+        Line::MemoryUsed => line_value_memory_used(machine),
+        Line::PowerRemainder => {
+            Some(as_read(machine, code("power_watts"))? - line_value_gpu_power(second)?)
+        }
+        Line::BatteryCharge => line_value_battery_charge(machine),
+        Line::BatteryPower => line_value_battery_power(machine),
     }?;
     value.is_finite().then_some(value)
 }
 
-/// What a line of neither the CPUs nor the disks reads of `second`.
-fn line_value_machine(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
-    let machine = second.machine;
-    if let Some(&(_, [reading])) = AS_READ.iter().find(|(raw, _)| *raw == line) {
-        return line_value_as_read(reading, second);
-    }
-    if let Some(&(_, [reading])) = NETWORK.iter().find(|(network, _)| *network == line) {
-        // No interface read at all reads none sent, as the viewer's point_traffic does.
-        let change = readings_of(machine, reading)
-            .iter()
-            .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
-        return rate(change, second);
-    }
-    match line {
-        Line::FanSpeed(fan) => {
-            let fans = readings_of(machine, code("fan_rpm"));
-            let index = fans.binary_search_by_key(&fan, |value| value.series.instance);
-            fan_speed(&fans[index.ok()?])
-        }
-        Line::FanMean => {
-            let speeds = readings_of(machine, code("fan_rpm"))
-                .iter()
-                .filter_map(fan_speed);
-            let (sum, count) = speeds.fold((0.0, 0_u32), |(sum, count), speed| {
-                (sum + speed, count.strict_add(1))
-            });
-            (count > 0).then(|| sum / f64::from(count))
-        }
-        Line::OpenFilesShare => {
-            let open = u64::try_from(reading_value(machine, code("open_files"))?).ok()?;
-            let limit = u64::try_from(reading_value(machine, code("open_files_limit"))?).ok()?;
-            share_percent(open, limit)
-        }
-        Line::GpuActive => {
-            let states = readings_of(machine, code("gpu_state_active_ns"));
-            let active = states
-                .iter()
-                .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
-            let elapsed = second.tick.elapsed_ns?;
-            // No state read is no activity read, as the viewer's point_gpu reads it.
-            if states.is_empty() {
-                None
-            } else {
-                share_percent(active, elapsed)
-            }
-        }
-        Line::GpuPower => line_value_gpu_power(second),
-        Line::MemoryApp => line_value_memory_app(machine),
-        Line::MemoryUsed => {
-            let wired = as_read(machine, code("memory_wired_bytes"))?;
-            let compressed = as_read(machine, code("memory_compressed_bytes"))?;
-            Some(line_value_memory_app(machine)? + wired + compressed)
-        }
-        Line::PowerRemainder => {
-            Some(as_read(machine, code("power_watts"))? - line_value_gpu_power(second)?)
-        }
-        Line::BatteryCharge => {
-            let charge = reading_value(machine, code("battery_charge_current"))?;
-            let maximum = reading_value(machine, code("battery_charge_maximum"))?;
-            share_percent(u64::try_from(charge).ok()?, u64::try_from(maximum).ok()?)
-        }
-        Line::BatteryPower => {
-            let current_ma = as_read(machine, code("battery_current_ma"))?;
-            let voltage_mv = as_read(machine, code("battery_voltage_mv"))?;
-            Some(current_ma * voltage_mv / 1e6)
-        }
-        _ => unreachable!("{line:?} is a line of the CPUs or the disks"),
-    }
+/// The one reading a line of one reading reads, as `line_readings` names it.
+fn line_reading(line: Line) -> u16 {
+    let &[reading] = line_readings(line) else {
+        unreachable!("{line:?} reads one reading");
+    };
+    reading
 }
 
 /// A gauge's or a float's value as read, or a counter's change per second.
@@ -435,6 +457,55 @@ fn line_value_as_read(reading: u16, second: &SecondReadings<'_>) -> Option<f64> 
         rate(change_of(value)?, second)
     } else {
         as_read(second.machine, reading)
+    }
+}
+
+/// The change per second of `counter` summed over every interface the second read.
+fn line_value_network(counter: u16, second: &SecondReadings<'_>) -> Option<f64> {
+    // No interface read at all reads none sent, as the viewer's point_traffic does.
+    let change = readings_of(second.machine, counter)
+        .iter()
+        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
+    rate(change, second)
+}
+
+/// The speed of the fan numbered `fan`.
+fn line_value_fan_speed(machine: &[MachineValue], fan: u32) -> Option<f64> {
+    let fans = readings_of(machine, code("fan_rpm"));
+    let index = fans.binary_search_by_key(&fan, |value| value.series.instance);
+    fan_speed(&fans[index.ok()?])
+}
+
+/// The open files as a share of their limit.
+fn line_value_open_files_share(machine: &[MachineValue]) -> Option<f64> {
+    let open = u64::try_from(reading_value(machine, code("open_files"))?).ok()?;
+    let limit = u64::try_from(reading_value(machine, code("open_files_limit"))?).ok()?;
+    share_percent(open, limit)
+}
+
+/// The mean speed of the fans that read one.
+fn line_value_fan_mean(machine: &[MachineValue]) -> Option<f64> {
+    let speeds = readings_of(machine, code("fan_rpm"))
+        .iter()
+        .filter_map(fan_speed);
+    let (sum, count) = speeds.fold((0.0, 0_u32), |(sum, count), speed| {
+        (sum + speed, count.strict_add(1))
+    });
+    (count > 0).then(|| sum / f64::from(count))
+}
+
+/// The time the GPU spent in its active states as a share of the time since the tick before.
+fn line_value_gpu_active(second: &SecondReadings<'_>) -> Option<f64> {
+    let states = readings_of(second.machine, code("gpu_state_active_ns"));
+    let active = states
+        .iter()
+        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
+    let elapsed = second.tick.elapsed_ns?;
+    // No state read is no activity read, as the viewer's point_gpu reads it.
+    if states.is_empty() {
+        None
+    } else {
+        share_percent(active, elapsed)
     }
 }
 
@@ -462,100 +533,85 @@ fn line_value_memory_app(machine: &[MachineValue]) -> Option<f64> {
     (app >= 0).then(|| f64_from_i64(app))
 }
 
+/// App, wired and compressed memory.
+fn line_value_memory_used(machine: &[MachineValue]) -> Option<f64> {
+    let wired = as_read(machine, code("memory_wired_bytes"))?;
+    let compressed = as_read(machine, code("memory_compressed_bytes"))?;
+    Some(line_value_memory_app(machine)? + wired + compressed)
+}
+
+/// The battery's charge as a share of its full charge.
+fn line_value_battery_charge(machine: &[MachineValue]) -> Option<f64> {
+    let charge = reading_value(machine, code("battery_charge_current"))?;
+    let maximum = reading_value(machine, code("battery_charge_maximum"))?;
+    share_percent(u64::try_from(charge).ok()?, u64::try_from(maximum).ok()?)
+}
+
+/// The battery's current times its voltage: milliamps by millivolts, in watts.
+fn line_value_battery_power(machine: &[MachineValue]) -> Option<f64> {
+    let current_ma = as_read(machine, code("battery_current_ma"))?;
+    let voltage_mv = as_read(machine, code("battery_voltage_mv"))?;
+    Some(current_ma * voltage_mv / 1e6)
+}
+
 /// The whole-Mac readings `line` reads of a second.
 #[must_use]
 pub fn line_readings(line: Line) -> &'static [u16] {
-    if let Some((_, readings)) = AS_READ.iter().find(|(raw, _)| *raw == line) {
-        return readings;
-    }
-    if let Some((_, readings)) = NETWORK.iter().find(|(network, _)| *network == line) {
-        return readings;
-    }
     match line {
         Line::CpuBusy | Line::CpuLevelBusy(_) | Line::LogicalCpus | Line::LogicalCpuBusy(_) => {
             &cpu::CPU_TICKS
         }
-        Line::CpuLevelFrequency(_) => &CORE_STATES,
-        Line::DiskRead
-        | Line::DiskWritten
-        | Line::DiskReads
-        | Line::DiskWrites
-        | Line::DiskReadLatency
-        | Line::DiskWriteLatency
-        | Line::DiskReadErrors
-        | Line::DiskWriteErrors => disks::line_readings_disks(line),
-        Line::FanSpeed(_) | Line::FanMean => &FANS,
-        Line::OpenFilesShare => &OPEN_FILES,
-        Line::GpuActive => &GPU_STATES,
-        Line::GpuPower => &GPU_ENERGY,
+        // The time each core spent in each of its frequency states.
+        Line::CpuLevelFrequency(_) => const { &[code("core_state_active_ns")] },
+        Line::LoadAverage(LoadWindow::One) => const { &[code("load_average_1")] },
+        Line::LoadAverage(LoadWindow::Five) => const { &[code("load_average_5")] },
+        Line::LoadAverage(LoadWindow::Fifteen) => const { &[code("load_average_15")] },
+        Line::OpenFiles => const { &[code("open_files")] },
+        Line::CpuCelsius => const { &[code("cpu_celsius")] },
+        Line::GpuMemoryInUse => const { &[code("gpu_memory_in_use_bytes")] },
+        Line::GpuMemoryAllocated => const { &[code("gpu_memory_allocated_bytes")] },
+        Line::GpuCelsius => const { &[code("gpu_celsius")] },
+        Line::MemoryWired => const { &[code("memory_wired_bytes")] },
+        Line::MemoryCompressed => const { &[code("memory_compressed_bytes")] },
+        Line::MemoryTotal => const { &[code("memory_total_bytes")] },
+        Line::MemoryPressure => const { &[code("memory_pressure")] },
+        Line::SwapUsed => const { &[code("swap_used_bytes")] },
+        Line::SwapTotal => const { &[code("swap_total_bytes")] },
+        Line::SwapIn => const { &[code("swapped_in_bytes")] },
+        Line::SwapOut => const { &[code("swapped_out_bytes")] },
+        Line::Pageins => const { &[code("memory_pageins")] },
+        Line::Compressions => const { &[code("memory_compressions")] },
+        Line::Decompressions => const { &[code("memory_decompressions")] },
+        Line::Power => const { &[code("power_watts")] },
+        Line::SocCelsius => const { &[code("soc_celsius")] },
+        Line::ThermalPressure => const { &[code("thermal_pressure")] },
+        Line::BatteryCharging => const { &[code("battery_charging")] },
+        Line::NetworkReceived => const { &[code("interface_received_bytes")] },
+        Line::NetworkSent => const { &[code("interface_sent_bytes")] },
+        Line::NetworkReceivedPackets => const { &[code("interface_received_packets")] },
+        Line::NetworkSentPackets => const { &[code("interface_sent_packets")] },
+        Line::NetworkReceiveErrors => const { &[code("interface_receive_errors")] },
+        Line::NetworkSendErrors => const { &[code("interface_send_errors")] },
+        Line::DiskRead => const { &disks::sum_readings("disk_read_bytes") },
+        Line::DiskWritten => const { &disks::sum_readings("disk_written_bytes") },
+        Line::DiskReads => const { &disks::sum_readings("disk_reads") },
+        Line::DiskWrites => const { &disks::sum_readings("disk_writes") },
+        Line::DiskReadErrors => const { &disks::sum_readings("disk_read_errors") },
+        Line::DiskWriteErrors => const { &disks::sum_readings("disk_write_errors") },
+        Line::DiskReadLatency => &disks::READ_LATENCY,
+        Line::DiskWriteLatency => &disks::WRITE_LATENCY,
+        Line::FanSpeed(_) | Line::FanMean => const { &[code("fan_rpm")] },
+        Line::OpenFilesShare => const { &[code("open_files"), code("open_files_limit")] },
+        Line::GpuActive => const { &[code("gpu_state_active_ns")] },
+        Line::GpuPower => const { &[code("gpu_energy_nj")] },
         Line::MemoryApp => &MEMORY_APP,
         Line::MemoryUsed => &MEMORY_USED,
-        Line::PowerRemainder => &POWER_REMAINDER,
+        Line::PowerRemainder => const { &[code("power_watts"), code("gpu_energy_nj")] },
         Line::BatteryCharge => &BATTERY_CHARGE,
-        Line::BatteryPower => &BATTERY_POWER,
-        _ => unreachable!("{line:?} reads one reading as read"),
+        Line::BatteryPower => const { &[code("battery_current_ma"), code("battery_voltage_mv")] },
     }
 }
 
-/// Each line that draws one reading of one series: a gauge or a float as read, a counter as its
-/// change per second.
-static AS_READ: [(Line, [u16; 1]); 23] = [
-    (Line::LoadAverage(LoadWindow::One), [code("load_average_1")]),
-    (
-        Line::LoadAverage(LoadWindow::Five),
-        [code("load_average_5")],
-    ),
-    (
-        Line::LoadAverage(LoadWindow::Fifteen),
-        [code("load_average_15")],
-    ),
-    (Line::OpenFiles, [code("open_files")]),
-    (Line::CpuCelsius, [code("cpu_celsius")]),
-    (Line::GpuMemoryInUse, [code("gpu_memory_in_use_bytes")]),
-    (
-        Line::GpuMemoryAllocated,
-        [code("gpu_memory_allocated_bytes")],
-    ),
-    (Line::GpuCelsius, [code("gpu_celsius")]),
-    (Line::MemoryWired, [code("memory_wired_bytes")]),
-    (Line::MemoryCompressed, [code("memory_compressed_bytes")]),
-    (Line::MemoryTotal, [code("memory_total_bytes")]),
-    (Line::MemoryPressure, [code("memory_pressure")]),
-    (Line::SwapUsed, [code("swap_used_bytes")]),
-    (Line::SwapTotal, [code("swap_total_bytes")]),
-    (Line::SwapIn, [code("swapped_in_bytes")]),
-    (Line::SwapOut, [code("swapped_out_bytes")]),
-    (Line::Pageins, [code("memory_pageins")]),
-    (Line::Compressions, [code("memory_compressions")]),
-    (Line::Decompressions, [code("memory_decompressions")]),
-    (Line::Power, [code("power_watts")]),
-    (Line::SocCelsius, [code("soc_celsius")]),
-    (Line::ThermalPressure, [code("thermal_pressure")]),
-    (Line::BatteryCharging, [code("battery_charging")]),
-];
-
-/// Each network line and the counter of every interface it sums.
-static NETWORK: [(Line, [u16; 1]); 6] = [
-    (Line::NetworkReceived, [code("interface_received_bytes")]),
-    (Line::NetworkSent, [code("interface_sent_bytes")]),
-    (
-        Line::NetworkReceivedPackets,
-        [code("interface_received_packets")],
-    ),
-    (Line::NetworkSentPackets, [code("interface_sent_packets")]),
-    (
-        Line::NetworkReceiveErrors,
-        [code("interface_receive_errors")],
-    ),
-    (Line::NetworkSendErrors, [code("interface_send_errors")]),
-];
-
-/// The time each core spent in each of its frequency states.
-static CORE_STATES: [u16; 1] = [code("core_state_active_ns")];
-static FANS: [u16; 1] = [code("fan_rpm")];
-static OPEN_FILES: [u16; 2] = [code("open_files"), code("open_files_limit")];
-static GPU_STATES: [u16; 1] = [code("gpu_state_active_ns")];
-static GPU_ENERGY: [u16; 1] = [code("gpu_energy_nj")];
 static MEMORY_APP: [u16; 2] = [
     code("memory_anonymous_bytes"),
     code("memory_purgeable_bytes"),
@@ -566,12 +622,10 @@ static MEMORY_USED: [u16; 4] = [
     code("memory_anonymous_bytes"),
     code("memory_purgeable_bytes"),
 ];
-static POWER_REMAINDER: [u16; 2] = [code("power_watts"), code("gpu_energy_nj")];
 static BATTERY_CHARGE: [u16; 2] = [
     code("battery_charge_current"),
     code("battery_charge_maximum"),
 ];
-static BATTERY_POWER: [u16; 2] = [code("battery_current_ma"), code("battery_voltage_mv")];
 
 /// The change a counter's value holds, none where it went back, which no counter's change does.
 fn change_of(value: &MachineValue) -> Option<u64> {

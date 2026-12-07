@@ -1,6 +1,6 @@
 //! The lines of the CPUs: their busy share, each level's, each CPU's and their count, from each
 //! CPU's tick counts, and each level's clock, from each core's time in each frequency state.
-use super::{CpuLevel, Line, SecondReadings, readings_of, share_percent};
+use super::{CpuLevel, SecondReadings, readings_of, share_percent};
 use crate::convert::{f64_from_u64, usize_from_u32};
 use crate::machine::{CORE_STATE_STRIDE, STATES_MAX, code};
 use crate::second::{Label, MachineValue, Series};
@@ -16,38 +16,38 @@ pub(super) const CPU_TICKS: [u16; 4] = [
 const CPU_TICKS_BUSY_COUNT: usize = 3;
 const _: () = assert!(CPU_TICKS_BUSY_COUNT + 1 == CPU_TICKS.len());
 
-/// What the CPU line `line` reads of `second`.
-pub(super) fn line_value_cpu(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
+/// The busy share of every CPU's ticks.
+pub(super) fn line_value_cpu_busy(second: &SecondReadings<'_>) -> Option<f64> {
+    let cpus = line_value_cpus(second)?;
+    let (busy, total) = cpus.busy_and_total(0..cpus.count())?;
+    share_percent(busy, total)
+}
+
+/// The busy share of the CPU numbered `cpu`.
+pub(super) fn line_value_logical_cpu_busy(second: &SecondReadings<'_>, cpu: u32) -> Option<f64> {
+    let cpus = line_value_cpus(second)?;
+    let index = cpus.readings[0]
+        .binary_search_by_key(&cpu, |value| value.series.instance)
+        .ok()?;
+    let (busy, total) = cpus.busy_and_total(index..index.strict_add(1))?;
+    share_percent(busy, total)
+}
+
+/// The count of CPUs the second read.
+pub(super) fn line_value_logical_cpus(second: &SecondReadings<'_>) -> Option<f64> {
+    let cpus = line_value_cpus(second)?;
+    // A second that read no CPU holds no count, since every Mac has one.
+    let count = u32::try_from(cpus.count()).ok()?;
+    (count > 0).then(|| f64::from(count))
+}
+
+/// Each CPU's four tick changes in `second`, by the CPUs the second names, none where a CPU
+/// lacks one of them or the tick has no elapsed time.
+fn line_value_cpus<'second>(second: &SecondReadings<'second>) -> Option<CpusTicks<'second>> {
     // A rate needs the elapsed time since the tick before, which a run's first tick and a tick
     // after a missed one lack, so the line breaks there.
     second.tick.elapsed_ns?;
-    if let Line::CpuLevelFrequency(level) = line {
-        return line_value_cpu_frequency(second, second.levels?, level);
-    }
-    let cpus = line_value_cpus(second.machine)?;
-    match line {
-        Line::CpuBusy => line_value_cpu_busy(&cpus),
-        Line::CpuLevelBusy(level) => line_value_cpu_level_busy(&cpus, second.levels?, level),
-        Line::LogicalCpuBusy(cpu) => {
-            let index = cpus.readings[0]
-                .binary_search_by_key(&cpu, |value| value.series.instance)
-                .ok()?;
-            let (busy, total) = cpus.busy_and_total(index..index.strict_add(1))?;
-            share_percent(busy, total)
-        }
-        Line::LogicalCpus => {
-            // A second that read no CPU holds no count, since every Mac has one.
-            let count = u32::try_from(cpus.count()).ok()?;
-            (count > 0).then(|| f64::from(count))
-        }
-        _ => unreachable!("{line:?} is no line of the CPUs' ticks"),
-    }
-}
-
-/// Each CPU's four tick changes in `machine`, by the CPUs the second names, none where a CPU
-/// lacks one of them.
-fn line_value_cpus(machine: &[MachineValue]) -> Option<CpusTicks<'_>> {
-    let readings = CPU_TICKS.map(|reading| readings_of(machine, reading));
+    let readings = CPU_TICKS.map(|reading| readings_of(second.machine, reading));
     let count = readings[0].len();
     for values in &readings {
         if values.len() != count {
@@ -100,19 +100,16 @@ impl CpusTicks<'_> {
     }
 }
 
-fn line_value_cpu_busy(cpus: &CpusTicks<'_>) -> Option<f64> {
-    let (busy, total) = cpus.busy_and_total(0..cpus.count())?;
-    share_percent(busy, total)
-}
-
-/// The mean busy share of the CPUs of `level`, where `levels` count each level's CPUs, the
-/// fastest first, and the slower level's CPUs take the lowest indices, as macOS numbers them.
-/// None where the levels do not cover the CPUs named, since no CPU can then be placed in a level.
-fn line_value_cpu_level_busy(
-    cpus: &CpusTicks<'_>,
-    levels: [u32; 2],
+/// The mean busy share of the CPUs of `level`, where the second's levels count each level's
+/// CPUs, the fastest first, and the slower level's CPUs take the lowest indices, as macOS numbers
+/// them. None where the levels do not cover the CPUs named, since no CPU can then be placed in a
+/// level.
+pub(super) fn line_value_cpu_level_busy(
+    second: &SecondReadings<'_>,
     level: CpuLevel,
 ) -> Option<f64> {
+    let cpus = line_value_cpus(second)?;
+    let levels = second.levels?;
     let [fastest, slower] = levels.map(usize_from_u32);
     let covered = fastest.checked_add(slower) == Some(cpus.count()) && cpus.numbered_from_zero();
     if covered {
@@ -135,15 +132,17 @@ fn line_value_cpu_level_busy(
 
 /// The mean clock of the active cores of `level`, in GHz: each frequency state's clock weighted
 /// by the time the level's cores gained in it, as the viewer's `level_ghz` reads it. A core takes
-/// the level its number falls in, the slower level's cores first, as `levels` count them. None
-/// where a state the level's cores spent time in has no clock or no single one, where a change
-/// is negative, or where the level gained no time.
-fn line_value_cpu_frequency(
+/// the level its number falls in, the slower level's cores first, as the second's levels count
+/// them. None where a state the level's cores spent time in has no clock or no single one, where
+/// a change is negative, or where the level gained no time.
+pub(super) fn line_value_cpu_frequency(
     second: &SecondReadings<'_>,
-    levels: [u32; 2],
     level: CpuLevel,
 ) -> Option<f64> {
-    let [fastest, slower] = levels;
+    // A clock is weighted by the time gained since the tick before, which a run's first tick and
+    // a tick after a missed one lack.
+    second.tick.elapsed_ns?;
+    let [fastest, slower] = second.levels?;
     let cores = fastest.checked_add(slower)?;
     let reading = code("core_state_active_ns");
     // Each state's time gained across the level's cores, and its clock in kHz.

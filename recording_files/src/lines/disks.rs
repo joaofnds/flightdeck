@@ -1,38 +1,18 @@
 //! The lines of the disks: each counter summed over every disk per second, and each direction's
 //! mean time per operation, all of them only where the second read every disk.
-use super::{Line, SecondReadings, change_of, rate, reading_value, readings_of};
+use super::{SecondReadings, change_of, rate, reading_value, readings_of};
 use crate::convert::f64_from_u64;
 use crate::machine::code;
 use crate::second::MachineValue;
 
-/// Each disk line that sums one counter of every disk, with the readings it reads: the scan's
-/// state, each disk's failure and the counter.
-static SUMS: [(Line, [u16; 3]); 6] = [
-    (Line::DiskRead, sum_readings("disk_read_bytes")),
-    (Line::DiskWritten, sum_readings("disk_written_bytes")),
-    (Line::DiskReads, sum_readings("disk_reads")),
-    (Line::DiskWrites, sum_readings("disk_writes")),
-    (Line::DiskReadErrors, sum_readings("disk_read_errors")),
-    (Line::DiskWriteErrors, sum_readings("disk_write_errors")),
-];
-
-/// Each latency line with the readings it reads: the scan's state, each disk's failure, its
-/// operations and their time.
-static LATENCIES: [(Line, [u16; 4]); 2] = [
-    (
-        Line::DiskReadLatency,
-        latency_readings("disk_reads", "disk_read_ns"),
-    ),
-    (
-        Line::DiskWriteLatency,
-        latency_readings("disk_writes", "disk_write_ns"),
-    ),
-];
-
-const fn sum_readings(counter: &str) -> [u16; 3] {
+/// The readings of a disk line that sums `counter` of every disk: the scan's state, each disk's
+/// failure and the counter.
+pub(super) const fn sum_readings(counter: &str) -> [u16; 3] {
     [code("disks_scan_state"), code("disk_failed"), code(counter)]
 }
 
+/// The readings of a latency line: the scan's state, each disk's failure, its `operations` and
+/// their `time`.
 const fn latency_readings(operations: &str, time: &str) -> [u16; 4] {
     [
         code("disks_scan_state"),
@@ -42,19 +22,31 @@ const fn latency_readings(operations: &str, time: &str) -> [u16; 4] {
     ]
 }
 
-/// What the disk line `line` reads of `second`.
-pub(super) fn line_value_disks(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
-    if let Some(&(_, [_, _, counter])) = SUMS.iter().find(|(sum, _)| *sum == line) {
-        let changes = line_value_disks_every(second.machine, counter)?;
-        let sum = changes
-            .iter()
-            .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
-        return rate(sum, second);
-    }
-    let Some(&(_, [_, _, operations, time])) =
-        LATENCIES.iter().find(|(latency, _)| *latency == line)
-    else {
-        unreachable!("{line:?} is no line of the disks");
+/// The readings of the read latency and the write latency.
+pub(super) const READ_LATENCY: [u16; 4] = latency_readings("disk_reads", "disk_read_ns");
+pub(super) const WRITE_LATENCY: [u16; 4] = latency_readings("disk_writes", "disk_write_ns");
+
+/// The change per second of a counter summed over every disk, where `readings` are the line's
+/// `sum_readings`.
+pub(super) fn line_value_disks_sum(readings: &[u16], second: &SecondReadings<'_>) -> Option<f64> {
+    let &[_, _, counter] = readings else {
+        unreachable!("a disk sum reads the scan, the failures and its counter");
+    };
+    let changes = line_value_disks_every(second.machine, counter)?;
+    let sum = changes
+        .iter()
+        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
+    rate(sum, second)
+}
+
+/// The mean time of the disks' operations of one direction, in milliseconds, where `readings` are
+/// the line's `latency_readings`.
+pub(super) fn line_value_disks_latency(
+    readings: &[u16],
+    second: &SecondReadings<'_>,
+) -> Option<f64> {
+    let &[_, _, operations, time] = readings else {
+        unreachable!("a latency reads the scan, the failures, the operations and their time");
     };
     // A latency is a ratio of changes, which only a tick that follows another holds.
     second.tick.elapsed_ns?;
@@ -100,15 +92,4 @@ fn line_value_disks_every(machine: &[MachineValue], counter: u16) -> Option<&[Ma
         }
     }
     Some(changes)
-}
-
-/// The whole-Mac readings the disk line `line` reads of a second.
-pub(super) fn line_readings_disks(line: Line) -> &'static [u16] {
-    if let Some((_, readings)) = SUMS.iter().find(|(sum, _)| *sum == line) {
-        return readings;
-    }
-    let Some((_, readings)) = LATENCIES.iter().find(|(latency, _)| *latency == line) else {
-        unreachable!("{line:?} is no line of the disks");
-    };
-    readings
 }
