@@ -20,7 +20,7 @@ use crate::second::{
 };
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 use crate::test_files::{
-    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written,
+    CountingSource, FACTS_NONE, FACTS_TWO_LEVELS, columns_of, columns_written, span_summary,
 };
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -969,19 +969,6 @@ fn line_spans_computed(
             )
         })
         .collect()
-}
-
-/// The summary of a span that read `named`.
-fn span_summary(named: &[Named]) -> SeriesSummary {
-    let value = |one: &Named| f64::from_bits(one.reading.value.cast_unsigned());
-    SeriesSummary {
-        first: named.iter().copied().min_by_key(|one| one.name),
-        high: named.iter().copied().max_by(|left, right| {
-            value(left)
-                .total_cmp(&value(right))
-                .then(right.name.cmp(&left.name))
-        }),
-    }
 }
 
 /// The battery's charge, a whole-Mac reading the collector reads once a minute, so a minute

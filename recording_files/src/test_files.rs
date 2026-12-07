@@ -7,6 +7,7 @@ use crate::bounds::FACTS_BYTES_MAX;
 use crate::column::{ColumnFile, ColumnFileWriter, FramesCounts, STORED_FRAMES};
 use crate::compression::Decompressor;
 use crate::facts::{Facts, Level, facts_encode};
+use crate::summary::{Named, SeriesSummary};
 use crate::varint::Writer;
 
 /// Facts that pass their checks and name no fact, for a test that needs a file's facts but none
@@ -35,6 +36,21 @@ pub(crate) static FACTS_TWO_LEVELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
     bytes.truncate(length);
     bytes
 });
+
+/// The summary of a span of a line that read `named`, computed apart from `SeriesSummary`'s own
+/// merge: its first is the reading of the earliest name, and its highest the highest value, of
+/// the earliest name among equals.
+pub(crate) fn span_summary(named: &[Named]) -> SeriesSummary {
+    let value = |one: &Named| f64::from_bits(one.reading.value.cast_unsigned());
+    SeriesSummary {
+        first: named.iter().copied().min_by_key(|one| one.name),
+        high: named.iter().copied().max_by(|left, right| {
+            value(left)
+                .total_cmp(&value(right))
+                .then(right.name.cmp(&left.name))
+        }),
+    }
+}
 
 /// One column of a file: its id, form, value count and decompressed bytes, or for a frames
 /// column its stored rows, which `frames` marks with their decompressed length.

@@ -14,7 +14,7 @@ use crate::second::{
     USER_NS, Usage,
 };
 use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary, Summarized};
-use crate::test_files::{FACTS_TWO_LEVELS, columns_of};
+use crate::test_files::{FACTS_TWO_LEVELS, columns_of, span_summary};
 
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
@@ -387,7 +387,8 @@ fn open_minute_of_lines_then(edit: impl Fn(u64, &mut Second)) -> DecodedFile {
 }
 
 /// The summaries of each line the seconds of `open` draw, by line: the first and the highest
-/// `line_value` reads of each span, each named by its second.
+/// `line_value` reads of each span, each named by its second, computed apart from the seal's
+/// own summaries.
 fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [SeriesSummary; SPANS])> {
     let facts = facts_decode(&open.tables.facts).unwrap();
     let levels = facts
@@ -395,7 +396,7 @@ fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [SeriesSummary; SPANS])> 
         .map(|levels| levels.map(|level| level.logical_cpus));
     let mut labels = open.tables.labels.clone();
     labels.sort_by_key(|label| label.series);
-    let mut summaries = std::collections::BTreeMap::new();
+    let mut read = std::collections::BTreeMap::new();
     for (tick, second) in open.tables.ticks.iter().zip(&open.seconds) {
         let range = crate::convert::usize_from_u32(second.machine.start)
             ..crate::convert::usize_from_u32(second.machine.end);
@@ -416,14 +417,16 @@ fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [SeriesSummary; SPANS])> 
                 value: value.to_bits().cast_signed(),
                 elapsed: 1,
             };
-            let spans = summaries
+            let spans = read
                 .entry((line.code(), line.instance()))
-                .or_insert((line, [SeriesSummary::default(); SPANS]));
+                .or_insert((line, [const { Vec::new() }; SPANS]));
             let span = usize::try_from(name.offset / 10).unwrap();
-            spans.1[span].add(Kind::Float, Named { reading, name });
+            spans.1[span].push(Named { reading, name });
         });
     }
-    summaries.into_values().collect()
+    read.into_values()
+        .map(|(line, spans)| (line, spans.map(|named| span_summary(&named))))
+        .collect()
 }
 
 /// The summaries of each line whose column the minute file `bytes` holds, by line.
