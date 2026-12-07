@@ -9,6 +9,7 @@ use super::super::{LiveDashboard, Presence};
 use super::Drawn;
 use super::watch::tests::{WAIT, signal_channel};
 use crate::chart_axes::TimeWindow;
+use crate::live_projection::empty_panels;
 use crate::live_projection::files_projection::tests::{
     append_run, appender_start, cpu_second_at, recording_path,
 };
@@ -31,6 +32,28 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
         cpu.map(|cpu| cpu.lines[0].values.clone())
     });
     assert_eq!(all_cores, Some(vec![None, Some(15.0), Some(30.0)]));
+}
+
+#[gpui::test]
+fn the_files_chart_takes_the_place_of_the_cpu_chart_the_page_drew(cx: &mut TestAppContext) {
+    // Goal: where the recording `--recording` names gave the page its own charts, the files'
+    // chart takes the place of its CPU chart, and the page keeps every other chart.
+    // Method: append three seconds ending a second ago, open Overview over the files with the
+    // charts a reading of the Overview draws, empty, and read the files. The page's own tick
+    // would read the recording `--recording` names, which holds nothing here, and clear them.
+    let recording = recording_ending_now("files-chart-in-place");
+    let page = page_from_files(cx, "overview", recording);
+    let drawn = empty_panels("overview").unwrap();
+    page.update(cx, |page, _| page.panels = drawn.clone());
+
+    page.update(cx, LiveDashboard::files_chart_tick);
+
+    let shown = page.read_with(cx, |page, _| {
+        let ids: Vec<_> = page.panels.iter().map(|panel| panel.id.clone()).collect();
+        (ids, page.panels[0].lines[0].values.clone())
+    });
+    let drawn_ids: Vec<_> = drawn.iter().map(|panel| panel.id.clone()).collect();
+    assert_eq!(shown, (drawn_ids, vec![None, Some(15.0), Some(30.0)]));
 }
 
 #[gpui::test]
@@ -277,14 +300,15 @@ fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
     assert_eq!(outcome, Outcome::Written);
 }
 
-/// A page `route` over a reader of no recording, which draws Overview's CPU chart from
-/// `recording`.
+/// A page `route` that draws Overview's CPU chart from `recording`, as a test build given
+/// `--files` opens it: over a reader of the recording `--recording` names, opened read-only,
+/// which here holds no reading.
 fn page_from_files(
     cx: &mut TestAppContext,
     route: &str,
     recording: PathBuf,
 ) -> Entity<LiveDashboard> {
-    let worker = Worker::start(recording.with_extension("no-ring")).unwrap();
+    let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
     cx.new(|_| {
         let mut page = LiveDashboard::new(worker, route.into(), None);
         page.draw_cpu_from_files(recording);

@@ -117,19 +117,23 @@ impl LiveDashboard {
             };
             zoom_panel(&mut panel, self.range.window(anchor));
         }
-        // A page draws no chart before its first reading or while it shows placeholders.
-        if let Some(place) = self.panels.iter_mut().find(|place| place.id == panel.id) {
-            *place = panel;
+        // The files' chart draws whether or not the recording `--recording` names gave the page
+        // a reading, and the CPU chart is the Overview's first.
+        match self.panels.iter_mut().find(|place| place.id == panel.id) {
+            Some(place) => *place = panel,
+            None => self.panels.insert(0, panel),
         }
     }
 
     /// Whether the page draws its CPU chart from the files: Overview in a window macOS shows,
-    /// while it follows the newest second, which is all the files' chart draws. A held second is
-    /// a second the page names, so a page that holds one draws its own.
+    /// while it names no second, since the files' chart follows their newest second alone. A
+    /// held second is a second the page names, so a page that holds one draws its own. The
+    /// files are the live Mac of a test build given `--files`, whatever its reader of the
+    /// recording `--recording` names, which that build opens read-only, reads.
     fn files_chart_drawn(&self) -> bool {
         self.request.route == "overview"
             && self.presence != Presence::Hidden
-            && self.follows_live_mac()
+            && self.request.second.is_none()
     }
 }
 
