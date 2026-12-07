@@ -5,7 +5,9 @@
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
 use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
-use recording_files::machine::{CORE_STATE_STRIDE, DISKS_MAX, INTERFACES_MAX, STATES_MAX, code};
+use recording_files::machine::{
+    CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
+};
 use recording_files::second::{
     Absence, Attribution, COALITION_READINGS, EventKind, ExitNoticed, Label, MachineValue,
     PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
@@ -457,12 +459,12 @@ impl SecondFill {
         disks: &crate::disks::DiskSnapshot,
     ) {
         let state = match disks.state {
-            crate::disks::ScanState::Complete => 0,
-            crate::disks::ScanState::Failed => 1,
-            crate::disks::ScanState::Exhausted => 2,
-            crate::disks::ScanState::Partial => 3,
+            crate::disks::ScanState::Complete => DisksScan::Complete,
+            crate::disks::ScanState::Failed => DisksScan::Failed,
+            crate::disks::ScanState::Exhausted => DisksScan::Exhausted,
+            crate::disks::ScanState::Partial => DisksScan::Partial,
         };
-        machine.gauge(code("disks_scan_state"), 0, Some(state));
+        machine.gauge(code("disks_scan_state"), 0, Some(state.value()));
         let mut left_out = 0_u64;
         for disk in &disks.records[..disks.count] {
             let found = slot_met(

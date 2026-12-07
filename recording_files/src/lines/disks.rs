@@ -2,7 +2,7 @@
 //! mean time per operation, all of them only where the second read every disk.
 use super::{SecondReadings, change_of, rate, reading_value, readings_of};
 use crate::convert::f64_from_u64;
-use crate::machine::code;
+use crate::machine::{DisksScan, code};
 use crate::second::MachineValue;
 
 /// The readings of a disk line that sums `counter` of every disk: the scan's state, each disk's
@@ -74,8 +74,8 @@ pub(super) fn line_value_disks_latency(
 /// The values of `counter` of every disk, none where the scan did not complete, a disk failed,
 /// or a disk lacks the counter's change, since the sum of some disks is not the Mac's.
 fn line_value_disks_every(machine: &[MachineValue], counter: u16) -> Option<&[MachineValue]> {
-    // A complete scan is state 0, as the collector writes ScanState::Complete.
-    if reading_value(machine, code("disks_scan_state"))? != 0 {
+    let state = reading_value(machine, code("disks_scan_state"))?;
+    if u64::try_from(state) != Ok(DisksScan::Complete.value()) {
         return None;
     }
     let disks = readings_of(machine, code("disk_failed"));

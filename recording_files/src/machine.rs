@@ -42,6 +42,31 @@ pub const CORE_STATE_STRIDE: u32 = 256;
 
 const _: () = assert!(STATES_MAX <= CORE_STATE_STRIDE);
 
+/// The state of a second's disk scan, which `disks_scan_state` holds as its value: complete,
+/// failed, exhausted where the scan reached its bound before it met every disk, or partial where
+/// a disk or its counters could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisksScan {
+    Complete,
+    Failed,
+    Exhausted,
+    Partial,
+}
+
+impl DisksScan {
+    /// The state's value in `disks_scan_state`, which names it in every file, so a state keeps
+    /// its value for good.
+    #[must_use]
+    pub fn value(self) -> u64 {
+        match self {
+            Self::Complete => 0,
+            Self::Failed => 1,
+            Self::Exhausted => 2,
+            Self::Partial => 3,
+        }
+    }
+}
+
 /// A reading of the whole Mac, with one instance.
 const fn reading(code: u16, name: &'static str, kind: Kind) -> MachineReading {
     readings(code, name, kind, 1)
