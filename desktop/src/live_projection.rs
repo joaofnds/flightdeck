@@ -270,6 +270,12 @@ impl<'a> RecentPoints<'a> {
 }
 
 impl<'a> JoinedPoints<'a> {
+    /// Points that hold no reading.
+    const EMPTY: Self = Self {
+        older: &[],
+        recent: RecentPoints::Readings(&[]),
+    };
+
     fn point(&self, index: usize) -> &'a Value {
         match index.checked_sub(self.older.len()) {
             Some(recent) => self.recent.point(recent),
@@ -374,11 +380,7 @@ pub fn empty_panels(route: &str) -> Result<Vec<Rc<Panel>>, String> {
         return Ok(Vec::new());
     }
 
-    let points = &JoinedPoints {
-        older: &[],
-        recent: RecentPoints::Readings(&[]),
-    };
-    let specifications = specifications(route, points)?;
+    let specifications = specifications(route, &JoinedPoints::EMPTY)?;
     let mut result = Vec::with_capacity(specifications.len());
     for specification in &specifications {
         result.push(Rc::new(empty_panel(specification)?));
@@ -405,12 +407,8 @@ fn empty_panel(specification: &Specification) -> Result<Panel, String> {
         recent_first: 0,
         stride: 1,
     };
-    let points = &JoinedPoints {
-        older: &[],
-        recent: RecentPoints::Readings(&[]),
-    };
 
-    let mut panel = panels_panel(specification, &domain, points, &coordinates)?;
+    let mut panel = panels_panel(specification, &domain, &JoinedPoints::EMPTY, &coordinates)?;
     // No reading names the seconds a chart spans yet.
     panel.window = None;
     panel.detail_first = None;
