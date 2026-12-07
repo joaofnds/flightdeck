@@ -115,6 +115,8 @@ impl Points {
 
     /// The points of each second of `file`, of the lines of these points.
     fn of_file(&self, file: &DecodedFile) -> Result<Self, ReadError> {
+        // Every decoded second has its tick, so the zip below leaves none out.
+        assert_eq!(file.tables.ticks.len(), file.seconds.len());
         let mut points = Self::new(&self.lines);
         let named = levels_of(&file.tables.facts)?;
         let levels = named
