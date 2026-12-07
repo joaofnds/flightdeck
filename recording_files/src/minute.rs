@@ -88,6 +88,13 @@ pub mod ids {
         (4 << 56) | (resolution << 32) | u64::from(reading)
     }
 
+    /// The summary column of line `code` of `crate::lines`, which lies after every whole-Mac
+    /// reading's.
+    #[must_use]
+    pub fn line_summary(resolution: u64, code: u16) -> u64 {
+        (4 << 56) | (resolution << 32) | (1 << 16) | u64::from(code)
+    }
+
     #[must_use]
     pub fn machine(series: Series) -> u64 {
         MACHINE | (u64::from(series.reading) << 32) | u64::from(series.instance)
@@ -113,6 +120,7 @@ pub mod ids {
         AppSummary { resolution: u64, measure: usize },
         GroupSummary { resolution: u64, measure: usize },
         MachineSummary { resolution: u64, reading: u16 },
+        LineSummary { resolution: u64, code: u16 },
         Seconds,
         AppSeconds(usize),
         Programs,
@@ -182,12 +190,15 @@ pub mod ids {
                     });
                 }
             }
-            let reading = u16::try_from(id & 0xFFFF).ok()?;
-            if machine_summary(resolution, reading) == id {
+            let code = u16::try_from(id & 0xFFFF).ok()?;
+            if machine_summary(resolution, code) == id {
                 return Some(Column::MachineSummary {
                     resolution,
-                    reading,
+                    reading: code,
                 });
+            }
+            if line_summary(resolution, code) == id {
+                return Some(Column::LineSummary { resolution, code });
             }
         }
         None

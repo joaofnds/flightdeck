@@ -52,7 +52,7 @@ fn open_file(
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: b"",
+        facts: &crate::facts::FACTS_NONE,
     };
     let mut writer = OpenFileWriter::new();
     let mut bytes = Vec::new();

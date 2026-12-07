@@ -2,15 +2,20 @@ use std::sync::LazyLock;
 
 use model::programs::Program;
 
-use super::{MinuteEncoder, MinuteFile, SECOND_MEASURES, SPANS};
+use super::{MinuteEncoder, MinuteFile, SECOND_MEASURES, SPANS, minute_offset};
 use crate::allocator_count::allocator_calls_in;
+use crate::bounds::FACTS_BYTES_MAX;
+use crate::facts::{Facts, Level, facts_decode, facts_encode};
+use crate::lines::{Line, SecondReadings, line_each, line_value};
+use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::{
     Absence, Attribution, EventKind, Label, MachineValue, PROCESS_READINGS, ProcessIdentity,
     RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
     USER_NS, Usage,
 };
-use crate::summary::{AppSecond, Name};
+use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary};
+use crate::test_files::columns_of;
 
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
@@ -18,6 +23,29 @@ const CPU_USER: Series = Series {
     reading: 30,
     instance: 3,
 };
+
+/// The facts of a chip of two performance levels of one CPU each, as many as the full second
+/// of the lines' tests reads.
+static FACTS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let facts = Facts {
+        model: Some(b"Mac17,8"),
+        levels: Some([
+            Level {
+                name: b"Super",
+                logical_cpus: 1,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 1,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut bytes = vec![0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut bytes).unwrap();
+    bytes.truncate(length);
+    bytes
+});
 
 static NAMES: LazyLock<Vec<String>> =
     LazyLock::new(|| (0..64).map(|entry| format!("tool-{entry}")).collect());
@@ -167,7 +195,7 @@ fn open_minute_bytes(
         wall_minute: MINUTE,
         boot: 77,
         retention_offset_ns: 12,
-        facts: b"facts",
+        facts: &FACTS,
     };
     writer.begin(&header, &mut bytes).unwrap();
     for offset in 0..seconds {
@@ -248,7 +276,7 @@ macro_rules! reads_back_cases {
                         read.tables.retention_offset_ns,
                         read.tables.facts.as_slice()
                     ),
-                    ([9; 16], 4, MINUTE, 77, 12, &b"facts"[..])
+                    ([9; 16], 4, MINUTE, 77, 12, FACTS.as_slice())
                 );
                 assert_eq!(minute.header.stamp, 1_234);
             }
@@ -309,6 +337,189 @@ fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
     let summaries = minute.machine_summaries(bytes.as_slice(), POWER);
 
     assert_eq!(summaries, Ok(Vec::new()));
+}
+
+/// `open_minute(60, 3)` whose seconds read the full second's whole-Mac readings in place of CPU
+/// 3's, each integer times its offset's place in a week of seven and each float one and a half
+/// times it, and whose CPU 0 is busier at second 13.
+fn open_minute_of_lines() -> DecodedFile {
+    open_minute_with(60, 3, |offset, second| {
+        let (machine, labels) = crate::lines::tests::full_second();
+        let scale = u32::try_from(offset % 7 + 1).unwrap();
+        second.machine.clear();
+        second.labels.clear();
+        second.label_text.clear();
+        for mut one in machine {
+            let reading = crate::machine::machine_reading(one.series.reading).unwrap();
+            one.value = match reading.kind {
+                Kind::Float => (1.5 * f64::from(scale)).to_bits().cast_signed(),
+                Kind::Counter | Kind::Gauge => one.value * i64::from(scale),
+            };
+            let spike = offset == 13 && one.series.reading == code("cpu_user_ticks");
+            if spike && one.series.instance == 0 {
+                one.value += 1_000;
+            }
+            second.machine.push(one);
+        }
+        second.labels.extend(labels);
+    })
+}
+
+/// The summaries of each line the seconds of `open` draw, by line: the first and the highest
+/// `line_value` reads of each span, each named by its second.
+fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [SeriesSummary; SPANS])> {
+    let facts = facts_decode(&open.tables.facts).unwrap();
+    let levels = facts
+        .levels
+        .map(|levels| levels.map(|level| level.logical_cpus));
+    let mut labels = open.tables.labels.clone();
+    labels.sort_by_key(|label| label.series);
+    let mut summaries = std::collections::BTreeMap::new();
+    for (tick, second) in open.tables.ticks.iter().zip(&open.seconds) {
+        let range = crate::convert::usize_from_u32(second.machine.start)
+            ..crate::convert::usize_from_u32(second.machine.end);
+        let mut machine = open.machine[range].to_vec();
+        machine.sort_by_key(|value| value.series);
+        let readings = SecondReadings {
+            tick,
+            machine: &machine,
+            levels,
+            labels: &labels,
+        };
+        let name = Name {
+            offset: minute_offset(tick.wall_ns),
+            run: 0,
+            part: open.tables.part,
+            tick: tick.tick,
+        };
+        line_each(&readings, |line| {
+            let Some(value) = line_value(line, &readings) else {
+                return;
+            };
+            let reading = Reading {
+                value: value.to_bits().cast_signed(),
+                elapsed: 1,
+            };
+            let spans = summaries
+                .entry((line.code(), line.instance()))
+                .or_insert((line, [SeriesSummary::default(); SPANS]));
+            let span = usize::try_from(name.offset / 10).unwrap();
+            spans.1[span].add(Kind::Float, Named { reading, name });
+        });
+    }
+    summaries.into_values().collect()
+}
+
+/// The summaries of each line whose column the minute file `bytes` holds, by line.
+fn line_summaries_read(bytes: &[u8]) -> Vec<(Line, [SeriesSummary; SPANS])> {
+    let mut minute = MinuteFile::read(bytes).unwrap();
+    let codes: Vec<u16> = columns_of(bytes, super::MINUTE_MAGIC)
+        .0
+        .iter()
+        .filter_map(|column| match super::ids::column_of(column.id) {
+            Some(super::ids::Column::LineSummary { resolution, code }) => {
+                assert_eq!(resolution, super::ids::TEN_SECONDS);
+                Some(code)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut summaries = Vec::new();
+    for code in codes {
+        for (instance, spans) in minute.line_summaries(bytes, code).unwrap() {
+            summaries.push((Line::of(code, instance).unwrap(), spans));
+        }
+    }
+    summaries
+}
+
+#[test]
+fn each_line_the_seconds_draw_keeps_the_first_and_the_highest_of_each_span() {
+    // Goal: a page draws a whole-Mac line's older readings from the line's summary, which the
+    // seal computes with the one function that computes the line's seconds (TASK-224 AC #1).
+    // Method: seal a minute whose seconds read every reading a line is made of, and compare each
+    // line column with the first and the highest that `line_value` reads of each span of the
+    // open file's seconds.
+    let open = open_minute_of_lines();
+    let expected = line_summaries_of(&open);
+
+    let read = line_summaries_read(&sealed(&open));
+
+    assert_eq!(read, expected);
+    let mut drawn = crate::lines::tests::full_second_lines();
+    drawn.sort_by_key(|line| (line.code(), line.instance()));
+    let summarized: Vec<Line> = expected.iter().map(|&(line, _)| line).collect();
+    assert_eq!(
+        summarized, drawn,
+        "the minute draws every line of the full second"
+    );
+}
+
+#[test]
+fn a_line_s_highest_names_its_second_and_tick() {
+    // Goal: a line's ten-second summary keeps its exact highest and names it, so a hold reaches
+    // it (glossary, Peak).
+    // Method: seal the minute of lines, whose CPU 0 is busier at second 13 alone, and read the
+    // CPU busy line's second span.
+    let bytes = sealed(&open_minute_of_lines());
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let summaries = minute.line_summaries(bytes.as_slice(), Line::CpuBusy.code());
+
+    let high = summaries.unwrap()[0].1[1].high.unwrap();
+    assert_eq!(
+        high.name,
+        Name {
+            offset: 13,
+            run: 0,
+            part: 4,
+            tick: 53
+        }
+    );
+}
+
+#[test]
+fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
+    // Goal: a line whose readings no second of the minute read is a gap to a page, not damage,
+    // as a whole-Mac reading's summaries are.
+    // Method: seal a minute whose only whole-Mac reading is CPU 3's user ticks, which draw no
+    // line, and read the power line's summaries.
+    let open = open_minute(60, 3);
+    let bytes = sealed(&open);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+
+    let summaries = minute.line_summaries(bytes.as_slice(), Line::Power.code());
+
+    assert_eq!(summaries, Ok(Vec::new()));
+}
+
+#[test]
+fn a_seal_of_a_minute_whose_facts_fail_their_checks_fails() {
+    // Goal: the levels a line reads come from the facts, and a reader refuses a file whose facts
+    // fail their checks, so the seal refuses them rather than write a file no reader takes.
+    // Method: seal a minute whose facts are bytes no facts encoder writes.
+    let mut open = open_minute(4, 1);
+    open.tables.facts = b"facts".to_vec();
+    let mut bytes = Vec::new();
+
+    let sealed = MinuteEncoder::new().encode(&open, 1_234, &mut bytes);
+
+    assert!(sealed.is_err());
+}
+
+#[test]
+fn a_seal_of_a_minute_of_every_line_allocates_nothing() {
+    // Goal: summarizing the lines may not allocate (coding-style.md, Memory).
+    // Method: count the allocator's calls over a seal of the minute of lines.
+    let open = open_minute_of_lines();
+    let mut encoder = MinuteEncoder::new();
+    let mut bytes = vec![0_u8; 64 << 20];
+
+    let calls = allocator_calls_in(|| {
+        encoder.encode(&open, 9, &mut bytes).unwrap();
+    });
+
+    assert_eq!(calls, 0);
 }
 
 #[test]
@@ -1121,11 +1332,11 @@ fn processes_and_events_out_of_order_read_back() {
 /// column, 632,750 bytes decompressed, goes to zstd in five chunks, whose block splitter then cuts
 /// a block otherwise, and took 89 bytes more (docs/recording-format.md, Encodings).
 const SEALED: [(&str, usize, u32); 5] = [
-    ("sixty seconds of twelve processes", 10_063, 2_750_012_066),
-    ("withheld readings", 5_181, 3_346_051_653),
-    ("400 whole-Mac series a second", 37_471, 1_731_434_308),
-    ("sixty seconds of 2,000 processes", 475_069, 1_040_780_758),
-    ("1,200 Apps", 127_773, 1_329_489_605),
+    ("sixty seconds of twelve processes", 10_708, 326_438_986),
+    ("withheld readings", 5_592, 4_106_885_820),
+    ("400 whole-Mac series a second", 38_116, 4_168_548_849),
+    ("sixty seconds of 2,000 processes", 475_714, 3_895_922_404),
+    ("1,200 Apps", 128_184, 3_534_634_178),
 ];
 
 #[test]

@@ -16,8 +16,9 @@ use crate::bounds::{
 };
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
-use crate::convert::u64_from_usize;
-use crate::machine::{instances_max, machine_reading};
+use crate::convert::{u64_from_usize, usize_from_u32};
+use crate::lines::{LINE_INSTANCES_MAX, Line};
+use crate::machine::{Kind, instances_max, machine_reading};
 use crate::read_at::ReadAt;
 use crate::summary::{
     AppSecond, AppSummary, Name, SeriesSummary, app_summary_decode, series_summary_check,
@@ -142,24 +143,11 @@ impl MinuteFile {
         code: u16,
     ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, ReadError> {
         let seconds = self.header.seconds;
-        let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
         let Some((entry, bytes)) = self.machine_column(source, code)? else {
-            return Ok(summaries);
+            return Ok(Vec::new());
         };
-        machine_decode(
-            bytes,
-            &entry,
-            (code, seconds),
-            &mut |instance, span, summary| {
-                if summaries.last().is_none_or(|last| last.0 != instance) {
-                    summaries.push((instance, [SeriesSummary::default(); SPANS]));
-                }
-                if let Some(last) = summaries.last_mut() {
-                    last.1[span] = *summary;
-                }
-            },
-        )?;
-        Ok(summaries)
+        let shape = machine_shape(code)?;
+        Ok(summaries_gathered(bytes, &entry, seconds, &shape)?)
     }
 
     /// Hands `each` the summary of each instance of whole-Mac reading `code` over each span,
@@ -175,8 +163,9 @@ impl MinuteFile {
         let Some((entry, bytes)) = self.machine_column(source, code)? else {
             return Ok(());
         };
-        machine_decode(bytes, &entry, (code, seconds), &mut |_, _, _| {})?;
-        machine_decode(bytes, &entry, (code, seconds), &mut each).map_err(ReadError::from)
+        let shape = machine_shape(code)?;
+        summaries_decode(bytes, &entry, seconds, &shape, &mut |_, _, _| {})?;
+        summaries_decode(bytes, &entry, seconds, &shape, &mut each).map_err(ReadError::from)
     }
 
     /// The decompressed summary column of whole-Mac reading `code` and its entry, or none where
@@ -188,7 +177,37 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         code: u16,
     ) -> Result<Option<(Entry, &[u8])>, ReadError> {
-        let id = ids::machine_summary(ids::TEN_SECONDS, code);
+        self.summary_column(source, ids::machine_summary(ids::TEN_SECONDS, code))
+    }
+
+    /// The summaries of each instance of line `code` of `crate::lines`: its instance and its
+    /// six spans. A line the file holds no column of has none, since no second of the minute
+    /// drew it.
+    pub fn line_summaries(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        code: u16,
+    ) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, ReadError> {
+        let seconds = self.header.seconds;
+        let id = ids::line_summary(ids::TEN_SECONDS, code);
+        let Some((entry, bytes)) = self.summary_column(source, id)? else {
+            return Ok(Vec::new());
+        };
+        Ok(summaries_gathered(
+            bytes,
+            &entry,
+            seconds,
+            &line_shape(code),
+        )?)
+    }
+
+    /// The decompressed summary column `id` and its entry, or none where the file holds no
+    /// column of that id.
+    fn summary_column(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        id: u64,
+    ) -> Result<Option<(Entry, &[u8])>, ReadError> {
         if self.columns.entry(id).is_none() {
             return Ok(None);
         }
@@ -341,24 +360,78 @@ fn app_summary_id(measure: usize, groups: bool) -> u64 {
     }
 }
 
-/// Decodes a column of whole-Mac summaries of reading `code` in a file of `seconds` seconds:
-/// each instance, in increasing order, and its six spans.
-fn machine_decode(
+/// The shape of whole-Mac reading `code`'s summary column: the reading's kind, of the instances
+/// it has.
+fn machine_shape(code: u16) -> Result<SummariesShape<impl Fn(u32) -> bool>, Refusal> {
+    let reading = machine_reading(code).ok_or(Refusal)?;
+    Ok(SummariesShape {
+        kind: reading.kind,
+        instances_max: instances_max(reading),
+        instance_valid: move |instance| instance < reading.instances,
+    })
+}
+
+/// What a column of instances' summaries may hold: readings of kind `kind`, compared as it
+/// compares them, and at most `instances_max` instances, each one `instance_valid` takes.
+struct SummariesShape<Valid: Fn(u32) -> bool> {
+    kind: Kind,
+    instances_max: usize,
+    instance_valid: Valid,
+}
+
+/// The shape of line `code`'s summary column: floats, of the instances its line has.
+fn line_shape(code: u16) -> SummariesShape<impl Fn(u32) -> bool> {
+    SummariesShape {
+        kind: Kind::Float,
+        instances_max: usize_from_u32(LINE_INSTANCES_MAX),
+        instance_valid: move |instance| Line::of(code, instance).is_some(),
+    }
+}
+
+/// Each instance of a column of `shape`'s instances' summaries in a file of `seconds` seconds,
+/// with its six spans.
+fn summaries_gathered<Valid: Fn(u32) -> bool>(
     bytes: &[u8],
     entry: &Entry,
-    (code, seconds): (u16, usize),
+    seconds: usize,
+    shape: &SummariesShape<Valid>,
+) -> Result<Vec<(u32, [SeriesSummary; SPANS])>, Refusal> {
+    let mut summaries: Vec<(u32, [SeriesSummary; SPANS])> = Vec::new();
+    summaries_decode(
+        bytes,
+        entry,
+        seconds,
+        shape,
+        &mut |instance, span, summary| match summaries.last_mut() {
+            Some(last) if last.0 == instance => last.1[span] = *summary,
+            Some(_) | None => {
+                let mut spans = [SeriesSummary::default(); SPANS];
+                spans[span] = *summary;
+                summaries.push((instance, spans));
+            }
+        },
+    )?;
+    Ok(summaries)
+}
+
+/// Decodes a column of `shape`'s instances' summaries in a file of `seconds` seconds: each
+/// instance, in rising order, then its six spans.
+fn summaries_decode<Valid: Fn(u32) -> bool>(
+    bytes: &[u8],
+    entry: &Entry,
+    seconds: usize,
+    shape: &SummariesShape<Valid>,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let reading = machine_reading(code).ok_or(Refusal)?;
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
     let mut last = None;
-    for _instance in 0..instances_max(reading) {
+    for _instance in 0..shape.instances_max {
         if cursor.is_empty() {
             break;
         }
         let instance = cursor.unsigned_u32()?;
-        if last.is_some_and(|last| instance <= last) || instance >= reading.instances {
+        if last.is_some_and(|last| instance <= last) || !(shape.instance_valid)(instance) {
             return Err(Refusal);
         }
         last = Some(instance);
@@ -366,7 +439,7 @@ fn machine_decode(
         for span in 0..SPANS {
             let (summary, count) = series_summary_decode(&mut cursor)?;
             summary_check(&summary, span, seconds)?;
-            series_summary_check(reading.kind, &summary)?;
+            series_summary_check(shape.kind, &summary)?;
             each(instance, span, &summary);
             read = read.strict_add(count);
         }

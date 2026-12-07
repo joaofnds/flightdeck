@@ -9,6 +9,8 @@ mod tests {
     use std::process::Command;
 
     use model::programs::Program;
+    use recording_files::bounds::FACTS_BYTES_MAX;
+    use recording_files::facts::{Facts, facts_encode};
     use recording_files::full_disk::{Disk, fill};
     use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
@@ -34,9 +36,11 @@ mod tests {
             boot: 1,
             shared: Shared::new(),
         };
+        let mut facts = [0; FACTS_BYTES_MAX];
+        let facts_length = facts_encode(&Facts::default(), &mut facts).unwrap();
         let start = AppenderStart {
             retention_offset_ns: 0,
-            facts: b"Mac17,8",
+            facts: &facts[..facts_length],
         };
         let mut appender = Appender::new(&recording, run, &start).unwrap();
         let mut second = Second::new();

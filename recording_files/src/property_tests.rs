@@ -81,7 +81,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         wall_minute: MINUTE,
         boot: 2,
         retention_offset_ns: 0,
-        facts: b"facts",
+        facts: &crate::facts::FACTS_NONE,
     };
     let mut writer = OpenFileWriter::new();
     let mut bytes = Vec::new();

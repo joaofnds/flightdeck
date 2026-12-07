@@ -9,6 +9,11 @@ use crate::varint::{Cursor, Writer};
 #[cfg(test)]
 mod tests;
 
+/// Facts that pass their checks and name no fact, for a test that needs a file's facts but none
+/// of what they hold.
+#[cfg(test)]
+pub(crate) const FACTS_NONE: [u8; 8] = [0; 8];
+
 /// The facts of the machine a run records, each none where its read failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts<'text> {

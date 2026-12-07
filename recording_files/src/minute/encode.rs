@@ -21,6 +21,7 @@ use crate::column::{
     FORM_NAMES, FORM_SIGNED, FORM_UNSIGNED, Measured, Segments, StreamedColumnWriter, WriteAt,
 };
 use crate::convert::{u32_from_usize, u64_from_usize, usize_from_u32, usize_from_u64};
+use crate::facts::facts_decode;
 use crate::machine::{Kind, machine_reading};
 use crate::open_file::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, FileProcess, OpenFileReader,
@@ -37,8 +38,10 @@ use crate::summary::{
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 use app_seconds::{AppSecondsStaging, app_seconds_segments};
+use lines::{LinesRoom, line_columns, line_summaries_segments};
 
 mod app_seconds;
+mod lines;
 
 /// The values a seal stages in one pass for the process and coalition readings' columns: 4 MiB,
 /// so a minute of the most rows a file holds, 131,072, stages four readings a pass. Each pass
@@ -374,6 +377,7 @@ pub struct MinuteEncoder {
     app_spans: Vec<AppSpans>,
     app_seconds: Vec<AppSecond>,
     machine: Vec<MachineStaged>,
+    lines: LinesRoom,
     values: Vec<i64>,
     process_present: Vec<u32>,
     process_absences: Vec<[Option<Absence>; PROCESS_READINGS]>,
@@ -395,6 +399,7 @@ impl MinuteEncoder {
             app_spans: Vec::with_capacity(STAGED_OWNERS_MAX),
             app_seconds: Vec::with_capacity(STAGED_OWNERS_MAX),
             machine: Vec::with_capacity(STAGED_MACHINE_MAX),
+            lines: LinesRoom::new(),
             values: Vec::with_capacity(STAGED_VALUES_MAX),
             process_present: Vec::with_capacity(PROCESS_ROWS_MAX),
             process_absences: Vec::with_capacity(PROCESS_ROWS_MAX),
@@ -450,20 +455,28 @@ impl MinuteEncoder {
             rows,
             ticks: &tables.ticks,
         };
+        let facts = facts_decode(&tables.facts)?;
+        let levels = facts
+            .levels
+            .map(|levels| levels.map(|level| level.logical_cpus));
         self.grouping.group(tables);
         self.encode_passes_census(tables, rows)?;
+        let mut plan = self.encode_passes_stage_first(tables, rows)?;
+        self.lines
+            .summarize(tables, levels, &self.series, &self.machine)?;
         let readings = summary_readings(&self.series);
         let column_count = FIXED_COLUMNS
             .strict_add(self.series.len())
-            .strict_add(readings);
+            .strict_add(readings)
+            .strict_add(self.lines.columns_count());
         let spans = span_totals(tables)?;
         self.writer.begin(column_count, |fields| {
             header_encode(tables, stamp, &spans, fields)
         })?;
-        let mut plan = self.encode_passes_stage_first(tables, rows)?;
         self.encode_passes_columns_app_tables(tables, out)?;
         self.encode_passes_columns_app_summaries(tables, rows, out)?;
         self.encode_passes_columns_machine_summaries(tables, out)?;
+        self.encode_passes_columns_line_summaries(out)?;
         self.encode_passes_columns_seconds(tables, rows, &mut plan, out)?;
         self.encode_passes_columns_tables(tables, out)?;
         self.encode_passes_columns_machine(tables, out)?;
@@ -1015,6 +1028,19 @@ impl MinuteEncoder {
             }
             start = end;
             staged = staged_end;
+        }
+        Ok(())
+    }
+
+    /// One column a line of its summaries, which `summarize` gathered: for each of its
+    /// instances, the instance and its six spans.
+    fn encode_passes_columns_line_summaries(&mut self, out: &mut impl WriteAt) -> io::Result<()> {
+        let (writer, lines) = (&mut self.writer, &self.lines.lines);
+        for code_lines in line_columns(lines) {
+            let id = ids::line_summary(ids::TEN_SECONDS, code_lines[0].line.code());
+            column_streamed!(writer, out, id, FORM_SIGNED, |segments| {
+                line_summaries_segments(code_lines, segments)
+            });
         }
         Ok(())
     }
@@ -1582,20 +1608,29 @@ fn machine_summaries_segments(
             };
             spans[usize_from_u32(offset / 10)].add(kind, named);
         }
-        segments.segment(
-            (1 + SPANS * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX,
-            |writer| {
-                let mut written = 1_usize;
-                writer.unsigned(u64::from(one.instance))?;
-                for span in &spans {
-                    written = written.strict_add(series_summary_encode(span, writer)?);
-                }
-                Ok(written)
-            },
-        )?;
+        instance_spans_segment(one.instance, &spans, segments)?;
         staged = end;
     }
     Ok(())
+}
+
+/// One instance's summaries as a segment of its column: the instance, then its six spans.
+fn instance_spans_segment(
+    instance: u32,
+    spans: &[SeriesSummary; SPANS],
+    segments: &mut impl Segments,
+) -> io::Result<()> {
+    segments.segment(
+        (1 + SPANS * SERIES_SUMMARY_VALUES_MAX) * VARINT_BYTES_MAX,
+        |writer| {
+            let mut written = 1_usize;
+            writer.unsigned(u64::from(instance))?;
+            for span in spans {
+                written = written.strict_add(series_summary_encode(span, writer)?);
+            }
+            Ok(written)
+        },
+    )
 }
 
 /// A whole-Mac series' column from its staged `values`: a bitmap of the seconds that hold it,

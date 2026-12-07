@@ -30,7 +30,9 @@ use std::time::Instant;
 use model::programs::Program;
 use recording_files::ReadAt;
 use recording_files::apps::{AppGrouping, KeyKind, slice as apps_slice};
+use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::column::{ColumnFile, open_checked};
+use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
@@ -388,6 +390,7 @@ fn names_fill(
 /// it between seals, in `open/` under its name.
 fn open_write(recording: &Path, processes: u64, changing: u64, names: &[String]) -> io::Result<()> {
     let wall_minute = NEWEST_HOUR * 60 + NEWEST_MINUTES;
+    let facts = facts_m5_pro()?;
     let programs = |entry: u32| Program {
         executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
         app_path: entry
@@ -400,7 +403,7 @@ fn open_write(recording: &Path, processes: u64, changing: u64, names: &[String])
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: b"Mac17,8 Apple M5 Pro",
+        facts: &facts,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();
@@ -483,6 +486,7 @@ fn minute_bytes(
     changing: u64,
     names: &[String],
 ) -> io::Result<Vec<u8>> {
+    let facts = facts_m5_pro()?;
     let programs = |entry: u32| Program {
         executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
         app_path: entry
@@ -495,7 +499,7 @@ fn minute_bytes(
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: b"Mac17,8 Apple M5 Pro",
+        facts: &facts,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();
@@ -568,6 +572,7 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
     let mut tables = OpenTables::new();
     let mut encoder = MinuteEncoder::new();
     let mut second = Second::new();
+    let facts = facts_m5_pro()?;
     let open_path = directory.join("open");
     let sealed_path = directory.join("sealed.minute");
     let mut seal_ms = 0.0;
@@ -579,7 +584,7 @@ fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Re
             wall_minute,
             boot: 1,
             retention_offset_ns: 0,
-            facts: b"Mac17,8 Apple M5 Pro",
+            facts: &facts,
         };
         let mut open = io::BufWriter::new(File::create(&open_path)?);
         writer.begin(&header, &mut open)?;
@@ -699,6 +704,30 @@ fn machine_fill(second: &mut Second, tick: u64) {
     push(1, 0, signed(random % 400_000_000));
     push(80, 0, signed(random % 10_000_000));
     push(81, 0, signed((random >> 7) % 30_000_000));
+}
+
+/// The facts of the Mac the generated seconds stand for, an M5 Pro whose 6 Super and 12
+/// Performance CPUs are the 18 CPUs `machine_fill` reads.
+fn facts_m5_pro() -> io::Result<Vec<u8>> {
+    let facts = Facts {
+        model: Some(b"Mac17,8"),
+        chip: Some(b"Apple M5 Pro"),
+        levels: Some([
+            facts::Level {
+                name: b"Super",
+                logical_cpus: 6,
+            },
+            facts::Level {
+                name: b"Performance",
+                logical_cpus: 12,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut encoded = vec![0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).map_err(invalid)?;
+    encoded.truncate(length);
+    Ok(encoded)
 }
 
 /// The error of a generated file that does not read back as one.

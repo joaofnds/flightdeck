@@ -8,7 +8,18 @@ use crate::second::{Label, MachineValue, Tick};
 mod cpu;
 mod disks;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+/// The most instances a line has: one for each CPU, the most of any line.
+pub const LINE_INSTANCES_MAX: u32 = CPUS_MAX;
+const _: () = assert!(FANS_MAX <= LINE_INSTANCES_MAX);
+/// The most lines a second draws: every line of one series, both levels' two lines, the three
+/// load averages, and a line of each CPU and each fan a file holds.
+pub const LINES_MAX: usize = ONE_SERIES.len() + 2 * 2 + 3 + LINE_CPUS_COUNT + LINE_FANS_COUNT;
+const LINE_CPUS_COUNT: usize = 1_024;
+const LINE_FANS_COUNT: usize = 10;
+const _: () = assert!(CPUS_MAX == 1_024);
+const _: () = assert!(FANS_MAX == 10);
 
 /// A line a chart draws of the whole Mac. A summary column names it by its code, and a line of
 /// several series, such as one of each CPU, by its instance too.

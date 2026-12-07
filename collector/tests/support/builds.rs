@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use model::programs::Program;
+use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{
     Appender, AppenderStart, BUILD_DEADLINE, ChildBuild, Outcome, Recording, Run, Sealer, Shared,
     no_steps,
@@ -39,9 +41,11 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
     )
     .unwrap();
     let sealer = Sealer::start(&recording, run.clone(), builder, &past, &mut no_steps).unwrap();
+    let mut facts = [0; FACTS_BYTES_MAX];
+    let facts_length = facts_encode(&Facts::default(), &mut facts).unwrap();
     let start = AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
-        facts: b"Mac17,8",
+        facts: &facts[..facts_length],
     };
     let mut appender = Appender::new(&recording, run, &start).unwrap();
     let mut second = Second::new();

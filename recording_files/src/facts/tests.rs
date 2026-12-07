@@ -47,6 +47,17 @@ fn a_fact_not_read_reads_back_as_not_read() {
 }
 
 #[test]
+fn the_tests_facts_of_no_fact_are_what_the_encoder_writes_of_none() {
+    // Goal: the facts the tests give their files pass the checks a seal and a reader make.
+    // Method: encode facts with no field present and compare them with the tests' facts.
+    let mut buffer = [0; FACTS_BYTES_MAX];
+
+    let length = facts_encode(&Facts::default(), &mut buffer).unwrap();
+
+    assert_eq!(buffer[..length], super::FACTS_NONE);
+}
+
+#[test]
 fn facts_with_bytes_past_their_end_are_refused() {
     // Goal: a decoder refuses facts it cannot account for every byte of.
     // Method: decode encoded facts with one byte appended, and facts cut one byte short.

@@ -14,6 +14,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use model::programs::Program;
+    use recording_files::bounds::FACTS_BYTES_MAX;
+    use recording_files::facts::{Facts, facts_encode};
     use recording_files::lifecycle::{
         Appender, AppenderStart, ChildBuild, Notice, Outcome, Recording, Run, Sealer, Shared,
         no_steps,
@@ -301,9 +303,11 @@ mod tests {
 
     /// The appender of `run` over `recording`, beside `sealer`.
     fn appender_of(recording: &Recording, run: &Run, sealer: &Sealer<ChildBuild>) -> Appender {
+        let mut facts = [0; FACTS_BYTES_MAX];
+        let facts_length = facts_encode(&Facts::default(), &mut facts).unwrap();
         let start = AppenderStart {
             retention_offset_ns: sealer.clock().offset_ns(),
-            facts: b"Mac17,8",
+            facts: &facts[..facts_length],
         };
         Appender::new(recording, run.clone(), &start).unwrap()
     }

@@ -620,7 +620,7 @@ fn the_battery_lines_read_its_charge_power_and_charging() {
 
 /// A second of every reading a line reads: two CPUs of two levels, their core states and
 /// clocks, two fans, two interfaces, two disks and one value of every other reading.
-fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
+pub(crate) fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
     let mut machine = Vec::new();
     machine.extend(cpu_ticks(0, [10, 10, 0, 80]));
     machine.extend(cpu_ticks(1, [30, 10, 10, 50]));
@@ -659,7 +659,7 @@ fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
 }
 
 /// Every line `line_each` visits of the full second.
-fn full_second_lines() -> Vec<Line> {
+pub(crate) fn full_second_lines() -> Vec<Line> {
     let (machine, labels) = full_second();
     let readings = SecondReadings {
         labels: &labels,

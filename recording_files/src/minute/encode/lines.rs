@@ -1,0 +1,172 @@
+//! The summary of each line a chart draws of the whole Mac (docs/recording-format.md,
+//! Summaries): each second's line values read by `crate::lines` from the whole-Mac values the
+//! first staging pass staged, kept as floats, the first and the highest of each span.
+use std::io;
+
+use super::{MachineStaged, instance_spans_segment};
+use crate::Refusal;
+use crate::bounds::{LABELS_MAX, MACHINE_VALUES_PER_SECOND_MAX};
+use crate::column::Segments;
+use crate::convert::usize_from_u32;
+use crate::lines::{LINES_MAX, Line, SecondReadings, line_each, line_value};
+use crate::machine::Kind;
+use crate::minute::{SPANS, minute_offset};
+use crate::open_file::OpenTables;
+use crate::second::{Label, MachineValue, Series};
+use crate::summary::{Name, Named, Reading, SeriesSummary};
+
+/// A line and the first and the highest of each of its six spans.
+#[derive(Clone, Copy)]
+pub(super) struct LineSpans {
+    pub(super) line: Line,
+    pub(super) spans: [SeriesSummary; SPANS],
+}
+
+/// The room a seal summarizes the lines in, taken at startup: one second's whole-Mac values, the
+/// file's labels sorted by series, and each line's spans in the order of its code and instance.
+pub(super) struct LinesRoom {
+    second: Vec<MachineValue>,
+    labels: Vec<Label>,
+    pub(super) lines: Vec<LineSpans>,
+}
+
+impl LinesRoom {
+    pub(super) fn new() -> Self {
+        Self {
+            second: Vec::with_capacity(MACHINE_VALUES_PER_SECOND_MAX),
+            labels: Vec::with_capacity(LABELS_MAX),
+            lines: Vec::with_capacity(LINES_MAX),
+        }
+    }
+
+    /// Summarizes each line the seconds of `tables` draw, from the whole-Mac values `machine`
+    /// staged of the series `series`, with the levels `levels` the file's facts name. Refuses a
+    /// minute whose seconds draw a line no file holds, such as one of a CPU past the most a
+    /// file names, which only a hand or a fault makes.
+    pub(super) fn summarize(
+        &mut self,
+        tables: &OpenTables,
+        levels: Option<[u32; 2]>,
+        series: &[Series],
+        machine: &[MachineStaged],
+    ) -> Result<(), Refusal> {
+        let Self {
+            second,
+            labels,
+            lines,
+        } = self;
+        labels.clear();
+        labels.extend_from_slice(&tables.labels);
+        labels.sort_unstable_by_key(|label| label.series);
+        lines.clear();
+        for (index, tick) in tables.ticks.iter().enumerate() {
+            summarize_gather(series, machine, index, second)?;
+            let readings = SecondReadings {
+                tick,
+                machine: second,
+                levels,
+                labels,
+            };
+            let name = Name {
+                offset: minute_offset(tick.wall_ns),
+                run: 0,
+                part: tables.part,
+                tick: tick.tick,
+            };
+            let mut drawn = Ok(());
+            line_each(&readings, |line| {
+                if let Some(value) = line_value(line, &readings) {
+                    drawn = drawn.and_then(|()| summarize_add(lines, line, name, value));
+                }
+            });
+            drawn?;
+        }
+        Ok(())
+    }
+
+    /// The count of line codes the lines span, one summary column each.
+    pub(super) fn columns_count(&self) -> usize {
+        self.lines.chunk_by(same_code).count()
+    }
+}
+
+/// Gathers into `second` the whole-Mac values of second `index` from `machine`, in the order of
+/// their series as staged, keeping the first of a series a second holds twice, as the series'
+/// column does. Refuses a second of more values than an open file's second holds.
+fn summarize_gather(
+    series: &[Series],
+    machine: &[MachineStaged],
+    index: usize,
+    second: &mut Vec<MachineValue>,
+) -> Result<(), Refusal> {
+    second.clear();
+    for staged in machine.iter().filter(|staged| staged.second() == index) {
+        let one = series[staged.series()];
+        if second.last().is_some_and(|last| last.series == one) {
+            continue;
+        }
+        if second.len() == second.capacity() {
+            return Err(Refusal);
+        }
+        second.push(MachineValue {
+            series: one,
+            value: staged.value,
+        });
+    }
+    Ok(())
+}
+
+/// Adds `line`'s value `value` of the second `name` names to its span. Refuses a line no file
+/// holds, so the lines stay within `LINES_MAX`.
+fn summarize_add(
+    lines: &mut Vec<LineSpans>,
+    line: Line,
+    name: Name,
+    value: f64,
+) -> Result<(), Refusal> {
+    if Line::of(line.code(), line.instance()) != Some(line) {
+        return Err(Refusal);
+    }
+    let key = (line.code(), line.instance());
+    let place = match lines.binary_search_by_key(&key, |one| (one.line.code(), one.line.instance()))
+    {
+        Ok(place) => place,
+        Err(place) => {
+            assert!(
+                lines.len() < LINES_MAX,
+                "each line a file holds is one of LINES_MAX"
+            );
+            let spans = [SeriesSummary::default(); SPANS];
+            lines.insert(place, LineSpans { line, spans });
+            place
+        }
+    };
+    let reading = Reading {
+        value: value.to_bits().cast_signed(),
+        elapsed: 1,
+    };
+    let span = usize_from_u32(name.offset / 10);
+    lines[place].spans[span].add(Kind::Float, Named { reading, name });
+    Ok(())
+}
+
+fn same_code(left: &LineSpans, right: &LineSpans) -> bool {
+    left.line.code() == right.line.code()
+}
+
+/// The lines of one code, `lines`, as their column's segments: each instance, then its six
+/// spans.
+pub(super) fn line_summaries_segments(
+    lines: &[LineSpans],
+    segments: &mut impl Segments,
+) -> io::Result<()> {
+    for one in lines {
+        instance_spans_segment(one.line.instance(), &one.spans, segments)?;
+    }
+    Ok(())
+}
+
+/// The lines `lines`, grouped by their code, one column each.
+pub(super) fn line_columns(lines: &[LineSpans]) -> impl Iterator<Item = &[LineSpans]> {
+    lines.chunk_by(same_code)
+}
