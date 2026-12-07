@@ -496,7 +496,10 @@ fn minute_readers(bytes: &[u8]) {
         decoded_valid(&file);
     }
     let summarized: Vec<Summarized> = minute.summarized().collect();
-    for summarized in [Summarized::Reading(30)].into_iter().chain(summarized) {
+    for summarized in [Summarized::reading(30).unwrap()]
+        .into_iter()
+        .chain(summarized)
+    {
         if let Ok(summaries) = minute.summaries(bytes, summarized) {
             assert!(summaries.len() <= crate::bounds::MACHINE_SERIES_MAX);
             for (instance, summaries) in &summaries {
@@ -559,7 +562,7 @@ fn summaries_valid(
     summaries: &[crate::summary::SeriesSummary],
 ) {
     assert!(summarized.has(instance));
-    let (kind, _) = summarized.shape().unwrap();
+    let (kind, _) = summarized.shape();
     for summary in summaries {
         for named in [summary.first, summary.high].into_iter().flatten() {
             if kind == crate::machine::Kind::Float {
@@ -595,7 +598,10 @@ fn period_readers(period: Period, bytes: &[u8]) {
     for &level in period.levels() {
         let spans = period.spans(level);
         let held: Vec<Summarized> = file.summarized(level).collect();
-        let read = [Summarized::Reading(30), Summarized::Reading(2)];
+        let read = [
+            Summarized::reading(30).unwrap(),
+            Summarized::reading(2).unwrap(),
+        ];
         for summarized in read.into_iter().chain(held) {
             if let Ok(summaries) = file.summaries(bytes, level, summarized) {
                 for (instance, summaries) in &summaries {

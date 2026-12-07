@@ -131,14 +131,13 @@ impl MinuteFile {
                 Column::MachineSummary {
                     resolution: ids::TEN_SECONDS,
                     reading,
-                } => Some(Summarized::Reading(reading)),
+                } => Summarized::reading(reading),
                 Column::LineSummary {
                     resolution: ids::TEN_SECONDS,
                     code,
-                } => Some(Summarized::Line(code)),
+                } => Summarized::line(code),
                 _ => None,
             })
-            .filter(|summarized| summarized.shape().is_some())
     }
 
     /// The summaries of each instance of the reading or line `summarized`: its instance and its
@@ -181,9 +180,10 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         summarized: Summarized,
     ) -> Result<Option<(Entry, &[u8])>, ReadError> {
-        let id = match summarized {
-            Summarized::Reading(code) => ids::machine_summary(ids::TEN_SECONDS, code),
-            Summarized::Line(code) => ids::line_summary(ids::TEN_SECONDS, code),
+        let id = if summarized.is_line() {
+            ids::line_summary(ids::TEN_SECONDS, summarized.code())
+        } else {
+            ids::machine_summary(ids::TEN_SECONDS, summarized.code())
         };
         if self.columns.entry(id).is_none() {
             return Ok(None);
@@ -372,7 +372,7 @@ fn summaries_decode(
     summarized: Summarized,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let (kind, instances_max) = summarized.shape().ok_or(Refusal)?;
+    let (kind, instances_max) = summarized.shape();
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
     let mut last = None;

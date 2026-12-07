@@ -1469,6 +1469,16 @@ fn percentiles_write(
     )
 }
 
+/// The Overview's readings as their summaries name them.
+fn overview_summarized() -> impl Iterator<Item = Summarized> {
+    OVERVIEW_READINGS.into_iter().map(|code| {
+        let Some(summarized) = Summarized::reading(code) else {
+            unreachable!("the Overview's reading {code} is one of the catalog");
+        };
+        summarized
+    })
+}
+
 /// Reads what an Overview ranks from an hour or day file at `level`, once its header matches its
 /// name: its App table, the four measures' rankings and the whole-Mac readings, loaded together,
 /// and adds each App's sums.
@@ -1482,9 +1492,10 @@ fn period_ranks(
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
     // A reading of up to 1,024 instances takes up to four chunk columns; a load skips the rest.
-    wanted.extend(OVERVIEW_READINGS.into_iter().flat_map(|code| {
-        (0..4).map(move |chunk| ids::machine(level, Summarized::Reading(code), chunk))
-    }));
+    wanted
+        .extend(overview_summarized().flat_map(|summarized| {
+            (0..4).map(move |chunk| ids::machine(level, summarized, chunk))
+        }));
     period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
     let spans = period.spans(level);
@@ -1503,9 +1514,9 @@ fn period_ranks(
         gathered.values += ranks.len();
         ranks_by_measure.push(ranks);
     }
-    for code in OVERVIEW_READINGS {
+    for summarized in overview_summarized() {
         gathered.values += period_file
-            .summaries(file, level, Summarized::Reading(code))
+            .summaries(file, level, summarized)
             .map_or(0, |series| series.len());
     }
     Some(Ranked {
@@ -1637,9 +1648,9 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
             whole = false;
         }
     }
-    for code in OVERVIEW_READINGS {
+    for summarized in overview_summarized() {
         gathered.values += minute
-            .summaries(file, Summarized::Reading(code))
+            .summaries(file, summarized)
             .map_or(0, |series| series.len());
     }
     whole

@@ -248,28 +248,32 @@ pub mod ids {
     /// line's.
     #[must_use]
     pub fn machine(level: Level, summarized: Summarized, chunk: u16) -> u64 {
-        let (line, code) = match summarized {
-            Summarized::Reading(code) => (0, code),
-            Summarized::Line(code) => (1, code),
-        };
-        block(level) | (1 << 48) | (line << 32) | (u64::from(code) << 16) | u64::from(chunk)
+        machine_prefix(level)
+            | (u64::from(summarized.is_line()) << 32)
+            | (u64::from(summarized.code()) << 16)
+            | u64::from(chunk)
+    }
+
+    /// The bits every whole-Mac column at `level` shares.
+    fn machine_prefix(level: Level) -> u64 {
+        block(level) | (1 << 48)
     }
 
     /// The reading or line and the chunk of a whole-Mac column at `level`, none for another
-    /// column.
+    /// column or for a reading or line this build does not know.
     #[must_use]
     pub fn machine_of(level: Level, id: u64) -> Option<(Summarized, u16)> {
-        if id & !0x1_FFFF_FFFF != machine(level, Summarized::Reading(0), 0) {
+        if id & !0x1_FFFF_FFFF != machine_prefix(level) {
             return None;
         }
         let code = u16::try_from((id >> 16) & 0xFFFF).ok()?;
         let chunk = u16::try_from(id & 0xFFFF).ok()?;
         let summarized = if id & (1 << 32) == 0 {
-            Summarized::Reading(code)
+            Summarized::reading(code)
         } else {
-            Summarized::Line(code)
+            Summarized::line(code)
         };
-        Some((summarized, chunk))
+        Some((summarized?, chunk))
     }
 
     /// The column of `part` of `measure` of the Apps, or of the process groups.
@@ -793,7 +797,7 @@ impl PeriodFile {
             .entries()
             .iter()
             .filter_map(move |entry| ids::machine_of(level, entry.id))
-            .filter(|&(summarized, chunk)| chunk == 0 && summarized.shape().is_some())
+            .filter(|&(_, chunk)| chunk == 0)
             .map(|(summarized, _)| summarized)
     }
 
@@ -1263,7 +1267,7 @@ fn machine_decode(
     instances: &mut Instances,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
-    let (kind, instances_max) = summarized.shape().ok_or(Refusal)?;
+    let (kind, instances_max) = summarized.shape();
     let spans = shape.spans();
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;

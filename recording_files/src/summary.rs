@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use crate::Refusal;
 use crate::convert::usize_from_u32;
 use crate::lines::{LINE_INSTANCES_MAX, Line};
-use crate::machine::{Kind, instances_max, machine_reading};
+use crate::machine::{Kind, MachineReading, instances_max, machine_reading};
 use crate::second::{
     DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
     RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
@@ -51,38 +51,68 @@ fn float(bits: i64) -> f64 {
 }
 
 /// What a whole-Mac summary column summarizes: a reading's series as read, or a line a chart
-/// draws of the readings (`crate::lines`), each by its code. The readings order before the
-/// lines, as their columns lie in a file.
+/// draws of the readings (`crate::lines`), each by its code. Only a code this build knows makes
+/// one, so a column of a code it does not know is left out where its id is read, and nothing
+/// after checks the code again. The readings order before the lines, as their columns lie in a
+/// file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Summarized {
-    Reading(u16),
-    Line(u16),
+pub struct Summarized {
+    line: bool,
+    code: u16,
 }
 
 impl Summarized {
-    /// The kind its summaries compare by and the most instances a file holds of it, none for a
-    /// code this build does not know. A line's values are the floats its function computes.
+    /// The reading of code `code` as read, none where this build knows no such reading.
     #[must_use]
-    pub fn shape(self) -> Option<(Kind, usize)> {
-        match self {
-            Self::Reading(code) => {
-                machine_reading(code).map(|reading| (reading.kind, instances_max(reading)))
-            }
-            Self::Line(code) => {
-                Line::of(code, 0).map(|_| (Kind::Float, usize_from_u32(LINE_INSTANCES_MAX)))
-            }
+    pub fn reading(code: u16) -> Option<Self> {
+        machine_reading(code).map(|_| Self { line: false, code })
+    }
+
+    /// The line of code `code`, none where this build knows no such line.
+    #[must_use]
+    pub fn line(code: u16) -> Option<Self> {
+        Line::of(code, 0).map(|_| Self { line: true, code })
+    }
+
+    /// Whether it is a line rather than a reading.
+    #[must_use]
+    pub fn is_line(self) -> bool {
+        self.line
+    }
+
+    /// The code of its reading or its line.
+    #[must_use]
+    pub fn code(self) -> u16 {
+        self.code
+    }
+
+    /// The kind its summaries compare by and the most instances a file holds of it. A line's
+    /// values are the floats its function computes.
+    #[must_use]
+    pub fn shape(self) -> (Kind, usize) {
+        if self.line {
+            (Kind::Float, usize_from_u32(LINE_INSTANCES_MAX))
+        } else {
+            let reading = self.catalog_reading();
+            (reading.kind, instances_max(reading))
         }
     }
 
-    /// Whether it has instance `instance`, none of a code this build does not know.
+    /// Whether it has instance `instance`.
     #[must_use]
     pub fn has(self, instance: u32) -> bool {
-        match self {
-            Self::Reading(code) => {
-                machine_reading(code).is_some_and(|reading| instance < reading.instances)
-            }
-            Self::Line(code) => Line::of(code, instance).is_some(),
+        if self.line {
+            Line::of(self.code, instance).is_some()
+        } else {
+            instance < self.catalog_reading().instances
         }
+    }
+
+    fn catalog_reading(self) -> &'static MachineReading {
+        let Some(reading) = machine_reading(self.code) else {
+            unreachable!("only a reading of the catalog makes a Summarized reading");
+        };
+        reading
     }
 }
 

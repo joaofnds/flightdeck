@@ -888,9 +888,10 @@ impl<I: Input> PeriodBuilder<I> {
         let mut failed = 0_u64;
         for &summarized in summarized.iter() {
             let start = instances.len();
-            let room = match summarized {
-                Summarized::Reading(_) => MACHINE_SERIES_MAX,
-                Summarized::Line(_) => MACHINE_SERIES_MAX.strict_add(LINES_MAX),
+            let room = if summarized.is_line() {
+                MACHINE_SERIES_MAX.strict_add(LINES_MAX)
+            } else {
+                MACHINE_SERIES_MAX
             };
             for kept in kept.iter() {
                 let source = sources[kept.source];
@@ -933,9 +934,7 @@ impl<I: Input> PeriodBuilder<I> {
     ) -> io::Result<()> {
         let spans = self.period.spans(level);
         let summarized = self.summarized[code_index];
-        let Some((kind, _)) = summarized.shape() else {
-            unreachable!("a build gathers only the readings and lines this build knows");
-        };
+        let (kind, _) = summarized.shape();
         let Self {
             input,
             writer,

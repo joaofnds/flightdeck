@@ -317,7 +317,7 @@ fn a_reading_with_more_instances_than_a_file_holds_is_refused() {
     let crafted = columns_written(&(columns, fields), crate::minute::MINUTE_MAGIC).unwrap();
     let mut file = MinuteFile::read(crafted.as_slice()).unwrap();
 
-    let summaries = file.summaries(crafted.as_slice(), Summarized::Reading(CPU_USER));
+    let summaries = file.summaries(crafted.as_slice(), Summarized::reading(CPU_USER).unwrap());
 
     assert!(summaries.is_err());
 }

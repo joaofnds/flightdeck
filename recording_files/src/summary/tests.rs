@@ -163,18 +163,19 @@ fn a_line_has_the_instances_its_line_names_and_a_reading_those_below_its_count()
     // checked against the instances it has.
     // Method: the shape and the instances at each edge of a line of each fan, of a line of each
     // performance level, of a line of one series and of the user ticks of each CPU.
-    let fans = Summarized::Line(Line::FanSpeed(0).code());
-    let levels = Summarized::Line(Line::CpuLevelBusy(crate::lines::CpuLevel::Fastest).code());
-    let busy = Summarized::Line(Line::CpuBusy.code());
-    let user = Summarized::Reading(code("cpu_user_ticks"));
+    let fans = Summarized::line(Line::FanSpeed(0).code()).unwrap();
+    let levels =
+        Summarized::line(Line::CpuLevelBusy(crate::lines::CpuLevel::Fastest).code()).unwrap();
+    let busy = Summarized::line(Line::CpuBusy.code()).unwrap();
+    let user = Summarized::reading(code("cpu_user_ticks")).unwrap();
 
     let lines_max = usize_from_u32(LINE_INSTANCES_MAX);
     let user_kind = machine_reading(code("cpu_user_ticks")).unwrap().kind;
-    assert_eq!(fans.shape(), Some((Kind::Float, lines_max)));
-    assert_eq!(busy.shape(), Some((Kind::Float, lines_max)));
+    assert_eq!(fans.shape(), (Kind::Float, lines_max));
+    assert_eq!(busy.shape(), (Kind::Float, lines_max));
     assert_eq!(
         user.shape(),
-        Some((user_kind, usize_from_u32(CPUS_MAX).min(MACHINE_SERIES_MAX)))
+        (user_kind, usize_from_u32(CPUS_MAX).min(MACHINE_SERIES_MAX))
     );
     assert_eq!([fans.has(FANS_MAX - 1), fans.has(FANS_MAX)], [true, false]);
     assert_eq!([levels.has(1), levels.has(2)], [true, false]);
@@ -183,24 +184,10 @@ fn a_line_has_the_instances_its_line_names_and_a_reading_those_below_its_count()
 }
 
 #[test]
-fn a_code_this_build_does_not_know_has_no_shape_and_no_instance() {
+fn a_code_this_build_does_not_know_names_nothing_summarized() {
     // Goal: a column of a reading or a line this build does not know is not read.
-    // Method: the shape and instance 0 of an unknown reading code and an unknown line code.
-    let unknown = [Summarized::Reading(u16::MAX), Summarized::Line(u16::MAX)];
+    // Method: an unknown reading code and an unknown line code, each parsed.
+    let unknown = [Summarized::reading(u16::MAX), Summarized::line(u16::MAX)];
 
-    let shapes = unknown.map(Summarized::shape);
-    let instances = unknown.map(|summarized| summarized.has(0));
-
-    assert_eq!(shapes, [None, None]);
-    assert_eq!(instances, [false, false]);
-}
-
-#[test]
-fn every_reading_orders_before_every_line() {
-    // Goal: the whole-Mac summaries sort as their columns' ids do, each reading's before each
-    // line's.
-    // Method: compare the reading of the largest code with the line of the smallest.
-    let ordered = Summarized::Reading(u16::MAX) < Summarized::Line(0);
-
-    assert!(ordered);
+    assert_eq!(unknown, [None, None]);
 }

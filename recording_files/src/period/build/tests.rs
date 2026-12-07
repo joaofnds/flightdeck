@@ -286,7 +286,7 @@ fn a_whole_mac_series_first_reading_names_the_earlier_run_s_first_second() {
         .summaries(
             bytes.as_slice(),
             Level::Minute,
-            Summarized::Reading(CPU_USER.reading),
+            Summarized::reading(CPU_USER.reading).unwrap(),
         )
         .unwrap();
 
@@ -374,7 +374,7 @@ fn a_whole_mac_series_keeps_its_hour_s_highest_and_its_run() {
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::Reading(CPU_USER.reading),
+            Summarized::reading(CPU_USER.reading).unwrap(),
         )
         .unwrap();
 
@@ -425,7 +425,7 @@ fn a_whole_mac_series_first_reading_names_the_earlier_run_of_a_split_ten_seconds
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::Reading(CPU_USER.reading),
+            Summarized::reading(CPU_USER.reading).unwrap(),
         )
         .unwrap();
 
@@ -455,7 +455,7 @@ fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::Reading(CPU_USER.reading),
+            Summarized::reading(CPU_USER.reading).unwrap(),
         )
         .unwrap();
 
@@ -505,7 +505,7 @@ fn a_line_s_ten_seconds_keep_the_earlier_run_s_first_and_the_later_run_s_highest
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::Line(Line::FanSpeed(0).code()),
+            Summarized::line(Line::FanSpeed(0).code()).unwrap(),
         )
         .unwrap();
 
@@ -581,7 +581,7 @@ fn each_core_of_a_whole_mac_series_keeps_its_own_summary() {
         .summaries(
             bytes.as_slice(),
             Level::TenSeconds,
-            Summarized::Reading(CPU_USER.reading),
+            Summarized::reading(CPU_USER.reading).unwrap(),
         )
         .unwrap();
 
@@ -705,7 +705,7 @@ fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
         .summaries(
             bytes.as_slice(),
             Level::Hour,
-            Summarized::Line(Line::FanSpeed(0).code()),
+            Summarized::line(Line::FanSpeed(0).code()).unwrap(),
         )
         .unwrap();
     let span = summaries[0].1[0];
@@ -868,18 +868,14 @@ fn line_spans_read(
     bytes: &[u8],
 ) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
     let mut file = PeriodFile::read(bytes, period).unwrap();
-    let codes: Vec<u16> = file
+    let lines: Vec<Summarized> = file
         .summarized(level)
-        .filter_map(|summarized| match summarized {
-            Summarized::Line(code) => Some(code),
-            Summarized::Reading(_) => None,
-        })
+        .filter(|summarized| summarized.is_line())
         .collect();
     let mut spans = BTreeMap::new();
-    for code in codes {
-        let summaries = file
-            .summaries(bytes, level, Summarized::Line(code))
-            .unwrap();
+    for line in lines {
+        let code = line.code();
+        let summaries = file.summaries(bytes, level, line).unwrap();
         for (instance, summaries) in summaries {
             if summaries.iter().any(|summary| summary.first.is_some()) {
                 spans.insert((code, instance), summaries);
@@ -995,7 +991,7 @@ fn an_hour_of_a_minute_that_never_read_a_reading_counts_no_column_left_out() {
         .summaries(
             bytes.as_slice(),
             Level::Minute,
-            Summarized::Reading(BATTERY_CHARGE.reading),
+            Summarized::reading(BATTERY_CHARGE.reading).unwrap(),
         )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
@@ -1022,7 +1018,7 @@ fn a_day_of_an_hour_that_never_read_a_reading_counts_no_column_left_out() {
         .summaries(
             bytes.as_slice(),
             Level::Hour,
-            Summarized::Reading(BATTERY_CHARGE.reading),
+            Summarized::reading(BATTERY_CHARGE.reading).unwrap(),
         )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
