@@ -1,6 +1,6 @@
-use super::{CpuLevel, Line, SecondReadings, line_value};
-use crate::machine::code;
-use crate::second::{MachineValue, Series, Tick};
+use super::{CpuLevel, Line, LoadWindow, SecondReadings, line_each, line_readings, line_value};
+use crate::machine::{CORE_STATE_STRIDE, code};
+use crate::second::{Label, MachineValue, Series, Tick};
 
 /// A tick of its run that follows the tick before it.
 const FOLLOWING: Tick = Tick {
@@ -21,13 +21,29 @@ fn cpu_ticks(cpu: u32, [user, system, nice, idle]: [i64; 4]) -> [MachineValue; 4
         "cpu_idle_ticks",
     ];
     let values = [user, system, nice, idle];
-    std::array::from_fn(|index| MachineValue {
+    std::array::from_fn(|index| value(names[index], cpu, values[index]))
+}
+
+/// The value `value` of reading `name`'s instance `instance`.
+fn value(name: &str, instance: u32, value: i64) -> MachineValue {
+    MachineValue {
         series: Series {
-            reading: code(names[index]),
-            instance: cpu,
+            reading: code(name),
+            instance,
         },
-        value: values[index],
-    })
+        value,
+    }
+}
+
+/// A float reading's value, its IEEE bits.
+fn float(name: &str, instance: u32, reading: f64) -> MachineValue {
+    value(name, instance, reading.to_bits().cast_signed())
+}
+
+/// `machine` sorted by series, as a line reads a second's values.
+fn sorted(mut machine: Vec<MachineValue>) -> Vec<MachineValue> {
+    machine.sort_by_key(|value| value.series);
+    machine
 }
 
 /// Three CPUs, the two of the slower level first: 0%, 50% and 100% busy.
@@ -36,8 +52,27 @@ fn three_cpus() -> Vec<MachineValue> {
     machine.extend(cpu_ticks(0, [0, 0, 0, 100]));
     machine.extend(cpu_ticks(1, [20, 20, 10, 50]));
     machine.extend(cpu_ticks(2, [100, 0, 0, 0]));
-    machine.sort_by_key(|value| value.series);
-    machine
+    sorted(machine)
+}
+
+/// The second `tick` read `machine` in, with the levels `levels` and no labels.
+fn second<'second>(
+    tick: &'second Tick,
+    machine: &'second [MachineValue],
+    levels: Option<[u32; 2]>,
+) -> SecondReadings<'second> {
+    SecondReadings {
+        tick,
+        machine,
+        levels,
+        labels: &[],
+    }
+}
+
+/// What `line` reads of a following second that read `machine`, with no levels.
+fn read(line: Line, machine: Vec<MachineValue>) -> Option<f64> {
+    let machine = sorted(machine);
+    line_value(line, &second(&FOLLOWING, &machine, None))
 }
 
 #[test]
@@ -46,13 +81,8 @@ fn cpu_busy_is_busy_ticks_over_all_ticks_of_every_cpu() {
     // and nice, as the viewer's machine percent reads it.
     // Method: three CPUs with 0, 50 and 100 busy ticks of 100 each.
     let machine = three_cpus();
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: None,
-    };
 
-    let busy = line_value(Line::CpuBusy, &second);
+    let busy = line_value(Line::CpuBusy, &second(&FOLLOWING, &machine, None));
 
     assert_eq!(busy, Some(50.0));
 }
@@ -63,38 +93,60 @@ fn each_level_reads_the_mean_busy_share_of_its_own_cpus() {
     // level's CPUs at the lowest indices, as the viewer's level_busy reads them.
     // Method: one fastest CPU at 100% and two slower CPUs at 0% and 50%.
     let machine = three_cpus();
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: Some([1, 2]),
-    };
+    let readings = second(&FOLLOWING, &machine, Some([1, 2]));
 
-    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &second);
-    let slower = line_value(Line::CpuLevelBusy(CpuLevel::Slower), &second);
+    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &readings);
+    let slower = line_value(Line::CpuLevelBusy(CpuLevel::Slower), &readings);
 
     assert_eq!((fastest, slower), (Some(100.0), Some(25.0)));
 }
 
 #[test]
-fn a_tick_without_elapsed_time_reads_no_line() {
-    // Goal: a run's first tick and a tick after a missed one break every line, since a rate
-    // needs the time since the tick before (docs/recording-format.md, What one second holds).
-    // Method: the three CPUs of a tick with no elapsed time.
+fn each_cpu_reads_its_own_busy_share() {
+    // Goal: the CPU page's line of one CPU is that CPU's busy share, as the viewer's per-CPU
+    // history reads it.
+    // Method: the three CPUs at 0%, 50% and 100%, and a CPU the second does not hold.
     let machine = three_cpus();
+    let readings = second(&FOLLOWING, &machine, None);
+
+    let shares = [0, 1, 2, 3].map(|cpu| line_value(Line::LogicalCpuBusy(cpu), &readings));
+
+    assert_eq!(shares, [Some(0.0), Some(50.0), Some(100.0), None]);
+}
+
+#[test]
+fn the_logical_cpus_line_counts_the_cpus_a_second_holds_ticks_of() {
+    // Goal: the load average chart's Cores line is the count of CPUs the second read, as the
+    // viewer counts its per-CPU readings.
+    // Method: the three CPUs, and a second that holds no CPU's ticks.
+    let machine = three_cpus();
+
+    let count = line_value(Line::LogicalCpus, &second(&FOLLOWING, &machine, None));
+    let none = read(Line::LogicalCpus, Vec::new());
+
+    assert_eq!((count, none), (Some(3.0), None));
+}
+
+#[test]
+fn a_tick_without_elapsed_time_reads_no_line_of_changes() {
+    // Goal: a run's first tick and a tick after a missed one break every line made of counter
+    // changes, since a rate needs the time since the tick before (docs/recording-format.md,
+    // What one second holds), and still read a gauge as read.
+    // Method: the three CPUs and the wired memory of a tick with no elapsed time.
+    let mut machine = three_cpus();
+    machine.push(value("memory_wired_bytes", 0, 4_096));
+    let machine = sorted(machine);
     let first = Tick {
         elapsed_ns: None,
         ..FOLLOWING
     };
-    let second = SecondReadings {
-        tick: &first,
-        machine: &machine,
-        levels: Some([1, 2]),
-    };
+    let readings = second(&first, &machine, Some([1, 2]));
 
-    let busy = line_value(Line::CpuBusy, &second);
-    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &second);
+    let busy = line_value(Line::CpuBusy, &readings);
+    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &readings);
+    let wired = line_value(Line::MemoryWired, &readings);
 
-    assert_eq!((busy, fastest), (None, None));
+    assert_eq!((busy, fastest, wired), (None, None, Some(4_096.0)));
 }
 
 #[test]
@@ -108,13 +160,8 @@ fn a_cpu_missing_one_of_its_ticks_withholds_the_cpu_lines() {
         instance: 2,
     };
     machine.retain(|value| value.series != idle);
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: Some([1, 2]),
-    };
 
-    let busy = line_value(Line::CpuBusy, &second);
+    let busy = line_value(Line::CpuBusy, &second(&FOLLOWING, &machine, Some([1, 2])));
 
     assert_eq!(busy, None);
 }
@@ -125,14 +172,10 @@ fn levels_that_do_not_cover_the_cpus_read_no_level() {
     // be placed in one, and still reads every CPU's share.
     // Method: levels of four CPUs against three recorded CPUs.
     let machine = three_cpus();
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: Some([2, 2]),
-    };
+    let readings = second(&FOLLOWING, &machine, Some([2, 2]));
 
-    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &second);
-    let busy = line_value(Line::CpuBusy, &second);
+    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &readings);
+    let busy = line_value(Line::CpuBusy, &readings);
 
     assert_eq!((fastest, busy), (None, Some(50.0)));
 }
@@ -146,14 +189,10 @@ fn cpus_not_numbered_from_zero_read_no_level() {
     for value in &mut machine {
         value.series.instance += 1;
     }
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: Some([1, 2]),
-    };
+    let readings = second(&FOLLOWING, &machine, Some([1, 2]));
 
-    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &second);
-    let busy = line_value(Line::CpuBusy, &second);
+    let fastest = line_value(Line::CpuLevelBusy(CpuLevel::Fastest), &readings);
+    let busy = line_value(Line::CpuBusy, &readings);
 
     assert_eq!((fastest, busy), (None, Some(50.0)));
 }
@@ -169,14 +208,8 @@ fn readings_naming_different_cpus_withhold_the_cpu_lines() {
             value.series.instance = 3;
         }
     }
-    machine.sort_by_key(|value| value.series);
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: None,
-    };
 
-    let busy = line_value(Line::CpuBusy, &second);
+    let busy = read(Line::CpuBusy, machine);
 
     assert_eq!(busy, None);
 }
@@ -192,13 +225,544 @@ fn a_negative_tick_change_withholds_the_cpu_lines() {
             value.value = -100;
         }
     }
-    let second = SecondReadings {
-        tick: &FOLLOWING,
-        machine: &machine,
-        levels: None,
-    };
 
-    let busy = line_value(Line::CpuBusy, &second);
+    let busy = read(Line::CpuBusy, machine);
 
     assert_eq!(busy, None);
+}
+
+/// The time core `core` spent in state `state`, as its change since the tick before.
+fn core_state(core: u32, state: u32, active_ns: i64) -> MachineValue {
+    value(
+        "core_state_active_ns",
+        core * CORE_STATE_STRIDE + state,
+        active_ns,
+    )
+}
+
+/// The clock of core `core`'s state `state`, in kHz, as the label of its series.
+fn clock(core: u32, state: u32, khz: u64) -> Label {
+    Label {
+        series: Series {
+            reading: code("core_state_active_ns"),
+            instance: core * CORE_STATE_STRIDE + state,
+        },
+        number: khz,
+        text: 0..0,
+    }
+}
+
+#[test]
+fn each_level_reads_the_mean_clock_of_its_cores_weighted_by_their_time_in_each_state() {
+    // Goal: each performance level's frequency line is the mean of its cores' active clocks,
+    // each weighted by the time the level's cores spent in it, in GHz, as the viewer's
+    // level_ghz reads it.
+    // Method: a slower core at 1 GHz for 300 ns and 2 GHz for 100 ns, and a fastest core at
+    // 4 GHz for 200 ns.
+    let machine = sorted(vec![
+        core_state(0, 0, 300),
+        core_state(0, 1, 100),
+        core_state(1, 0, 200),
+    ]);
+    let labels = [
+        clock(0, 0, 1_000_000),
+        clock(0, 1, 2_000_000),
+        clock(1, 0, 4_000_000),
+    ];
+    let readings = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+
+    let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
+    let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
+
+    assert_eq!((fastest, slower), (Some(4.0), Some(1.25)));
+}
+
+#[test]
+fn a_level_with_a_state_of_no_clock_reads_no_frequency() {
+    // Goal: a level whose cores spent time in a state of unknown clock reads no frequency
+    // rather than a mean of the states it knows, and the other level still reads its own.
+    // Method: the slower core's second state without its label.
+    let machine = sorted(vec![
+        core_state(0, 0, 300),
+        core_state(0, 1, 100),
+        core_state(1, 0, 200),
+    ]);
+    let labels = [clock(0, 0, 1_000_000), clock(1, 0, 4_000_000)];
+    let readings = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+
+    let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
+    let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
+
+    assert_eq!((fastest, slower), (Some(4.0), None));
+}
+
+#[test]
+fn a_level_whose_cores_were_never_active_reads_no_frequency() {
+    // Goal: a level with no active time reads no clock, since its mean has no weight.
+    // Method: the fastest core's only state with no time gained.
+    let machine = sorted(vec![core_state(0, 0, 300), core_state(1, 0, 0)]);
+    let labels = [clock(0, 0, 1_000_000), clock(1, 0, 4_000_000)];
+    let readings = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+
+    let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
+
+    assert_eq!(fastest, None);
+}
+
+#[test]
+fn a_gauge_line_reads_its_gauge_as_read() {
+    // Goal: a line of one gauge, such as wired memory, is the gauge's value.
+    // Method: wired memory of 8 GiB.
+    let wired = read(
+        Line::MemoryWired,
+        vec![value("memory_wired_bytes", 0, 8 << 30)],
+    );
+
+    assert_eq!(wired, Some(8_589_934_592.0));
+}
+
+#[test]
+fn a_float_line_reads_the_float_its_bits_hold() {
+    // Goal: a line of one float reading, such as the CPU's temperature, is the float read.
+    // Method: a CPU temperature of 51.25 degrees.
+    let celsius = read(Line::CpuCelsius, vec![float("cpu_celsius", 0, 51.25)]);
+
+    assert_eq!(celsius, Some(51.25));
+}
+
+#[test]
+fn a_float_that_is_no_number_reads_no_line() {
+    // Goal: a float a reader cannot draw, a NaN or an infinity, reads as no value rather than
+    // reach a chart or a summary (docs/recording-format.md, Every read checks its bytes and
+    // bounds).
+    // Method: a power of NaN and a temperature of infinity.
+    let power = read(Line::Power, vec![float("power_watts", 0, f64::NAN)]);
+    let celsius = read(
+        Line::SocCelsius,
+        vec![float("soc_celsius", 0, f64::INFINITY)],
+    );
+
+    assert_eq!((power, celsius), (None, None));
+}
+
+#[test]
+fn a_counter_line_reads_its_change_per_second() {
+    // Goal: a line of one counter, such as bytes swapped in, is its change over the second's
+    // elapsed time, per second, as the viewer's per_second reads it.
+    // Method: 3,000 bytes swapped in over half a second.
+    let half = Tick {
+        elapsed_ns: Some(500_000_000),
+        ..FOLLOWING
+    };
+    let machine = [value("swapped_in_bytes", 0, 3_000)];
+
+    let swapped = line_value(Line::SwapIn, &second(&half, &machine, None));
+
+    assert_eq!(swapped, Some(6_000.0));
+}
+
+#[test]
+fn each_load_average_window_reads_its_own_reading() {
+    // Goal: the load average chart's three lines read the 1, 5 and 15 minute averages.
+    // Method: averages of 1.5, 2.5 and 3.5.
+    let machine = vec![
+        float("load_average_1", 0, 1.5),
+        float("load_average_5", 0, 2.5),
+        float("load_average_15", 0, 3.5),
+    ];
+
+    let averages = [LoadWindow::One, LoadWindow::Five, LoadWindow::Fifteen]
+        .map(|window| read(Line::LoadAverage(window), machine.clone()));
+
+    assert_eq!(averages, [Some(1.5), Some(2.5), Some(3.5)]);
+}
+
+#[test]
+fn each_fan_reads_its_speed_and_the_fans_line_their_mean() {
+    // Goal: the fans chart draws each fan's speed, and the Overview's Fans line their mean, as
+    // the desktop's fan_mean reads it.
+    // Method: two fans at 1,000 and 2,000 rpm, and a second with no fan.
+    let machine = vec![float("fan_rpm", 0, 1_000.0), float("fan_rpm", 1, 2_000.0)];
+
+    let fans = [0, 1, 2].map(|fan| read(Line::FanSpeed(fan), machine.clone()));
+    let mean = read(Line::FanMean, machine);
+    let no_fan = read(Line::FanMean, Vec::new());
+
+    assert_eq!(fans, [Some(1_000.0), Some(2_000.0), None]);
+    assert_eq!((mean, no_fan), (Some(1_500.0), None));
+}
+
+#[test]
+fn the_open_files_share_is_the_open_files_over_their_limit() {
+    // Goal: the open files chart's share is the open files over the limit, in percent, and
+    // none where the limit is zero, as the viewer's open_files_percent reads it.
+    // Method: 250 of 1,000 files, and a limit of zero.
+    let share = read(
+        Line::OpenFilesShare,
+        vec![
+            value("open_files", 0, 250),
+            value("open_files_limit", 0, 1_000),
+        ],
+    );
+    let no_limit = read(
+        Line::OpenFilesShare,
+        vec![value("open_files", 0, 250), value("open_files_limit", 0, 0)],
+    );
+
+    assert_eq!((share, no_limit), (Some(25.0), None));
+}
+
+#[test]
+fn the_gpu_activity_is_its_states_active_time_over_the_elapsed_time() {
+    // Goal: the GPU activity line is the time the GPU spent in its active states over the
+    // second's elapsed time, in percent, as the viewer's point_gpu reads it, and none where no
+    // state was read.
+    // Method: two states active 200 and 300 ms of a second, and a second with no state.
+    let active = read(
+        Line::GpuActive,
+        vec![
+            value("gpu_state_active_ns", 0, 200_000_000),
+            value("gpu_state_active_ns", 1, 300_000_000),
+        ],
+    );
+    let none = read(Line::GpuActive, Vec::new());
+
+    assert_eq!((active, none), (Some(50.0), None));
+}
+
+#[test]
+fn the_gpu_power_is_its_energy_over_the_elapsed_time() {
+    // Goal: the GPU power line is the GPU's energy change in nanojoules over the elapsed
+    // nanoseconds, in watts, as the viewer's point_gpu reads it.
+    // Method: 3 J over a second.
+    let watts = read(
+        Line::GpuPower,
+        vec![value("gpu_energy_nj", 0, 3_000_000_000)],
+    );
+
+    assert_eq!(watts, Some(3.0));
+}
+
+#[test]
+fn app_memory_is_anonymous_memory_less_purgeable_memory() {
+    // Goal: app memory is anonymous memory macOS may not purge, and none where the purgeable
+    // count passes the anonymous one, as the desktop's app_memory reads it.
+    // Method: 10 GB anonymous with 1 GB purgeable, then 1 GB anonymous with 2 GB purgeable.
+    let app = read(
+        Line::MemoryApp,
+        vec![
+            value("memory_anonymous_bytes", 0, 10_000_000_000),
+            value("memory_purgeable_bytes", 0, 1_000_000_000),
+        ],
+    );
+    let past = read(
+        Line::MemoryApp,
+        vec![
+            value("memory_anonymous_bytes", 0, 1_000_000_000),
+            value("memory_purgeable_bytes", 0, 2_000_000_000),
+        ],
+    );
+
+    assert_eq!((app, past), (Some(9_000_000_000.0), None));
+}
+
+#[test]
+fn memory_used_is_app_wired_and_compressed_memory() {
+    // Goal: the memory chart's stacked total is app, wired and compressed memory, as the
+    // viewer's earlier reach adds them.
+    // Method: 9 GB of app memory, 2 GB wired and 1 GB compressed.
+    let used = read(
+        Line::MemoryUsed,
+        vec![
+            value("memory_anonymous_bytes", 0, 10_000_000_000),
+            value("memory_purgeable_bytes", 0, 1_000_000_000),
+            value("memory_wired_bytes", 0, 2_000_000_000),
+            value("memory_compressed_bytes", 0, 1_000_000_000),
+        ],
+    );
+
+    assert_eq!(used, Some(12_000_000_000.0));
+}
+
+#[test]
+fn the_power_remainder_is_the_system_power_less_the_gpu_power() {
+    // Goal: the power breakdown's remainder is the system's power less the GPU's, and none
+    // unless both are read, as the desktop's power_remainder_watts reads it.
+    // Method: 20 W of system power with 3 W of GPU power, then without the GPU's energy.
+    let remainder = read(
+        Line::PowerRemainder,
+        vec![
+            float("power_watts", 0, 20.0),
+            value("gpu_energy_nj", 0, 3_000_000_000),
+        ],
+    );
+    let no_gpu = read(Line::PowerRemainder, vec![float("power_watts", 0, 20.0)]);
+
+    assert_eq!((remainder, no_gpu), (Some(17.0), None));
+}
+
+#[test]
+fn a_network_line_sums_every_interface_s_change_per_second() {
+    // Goal: the network charts draw the sum of every interface's change per second, as the
+    // viewer's point_traffic sums them.
+    // Method: two interfaces receiving 1,000 and 3,000 bytes in a second.
+    let received = read(
+        Line::NetworkReceived,
+        vec![
+            value("interface_received_bytes", 0, 1_000),
+            value("interface_received_bytes", 1, 3_000),
+        ],
+    );
+
+    assert_eq!(received, Some(4_000.0));
+}
+
+/// A complete scan of the disks, each read and not failed, with `counters` of each disk by
+/// name.
+fn disks(counters: &[(&str, [i64; 2])]) -> Vec<MachineValue> {
+    let mut machine = vec![
+        value("disks_scan_state", 0, 0),
+        value("disk_failed", 0, 0),
+        value("disk_failed", 1, 0),
+    ];
+    for &(name, [first, second]) in counters {
+        machine.push(value(name, 0, first));
+        machine.push(value(name, 1, second));
+    }
+    machine
+}
+
+#[test]
+fn a_disk_line_sums_every_disk_s_change_per_second() {
+    // Goal: the storage charts draw the sum of every disk's change per second, as the viewer's
+    // point_totals sums them.
+    // Method: two disks reading 1 MB and 3 MB in a second.
+    let read_bytes = read(
+        Line::DiskRead,
+        disks(&[("disk_read_bytes", [1_000_000, 3_000_000])]),
+    );
+
+    assert_eq!(read_bytes, Some(4_000_000.0));
+}
+
+#[test]
+fn a_disk_line_needs_a_complete_scan_and_every_disk_s_change() {
+    // Goal: a disk total is none where the scan was not complete, a disk failed or a disk lacks
+    // its change, since the total of some disks is not the Mac's, as the viewer's point_totals
+    // withholds it.
+    // Method: the two disks with a partial scan, with disk 1 failed, and without disk 1's change.
+    let counters = [("disk_read_bytes", [1_000_000, 3_000_000])];
+    let mut partial = disks(&counters);
+    partial[0] = value("disks_scan_state", 0, 3);
+    let mut failed = disks(&counters);
+    failed[2] = value("disk_failed", 1, 1);
+    let mut lacking = disks(&counters);
+    lacking.pop();
+
+    let lines = [partial, failed, lacking].map(|machine| read(Line::DiskRead, machine));
+
+    assert_eq!(lines, [None, None, None]);
+}
+
+#[test]
+fn a_disk_s_latency_is_its_time_over_its_operations() {
+    // Goal: the storage latency line is the disks' summed request time over their summed
+    // operations, in milliseconds, and none where operations completed without time, as the
+    // viewer's point_rates_mean reads it.
+    // Method: 10 and 30 reads taking 20 and 60 ms in all, then disk 1's 30 reads with no time.
+    let latency = read(
+        Line::DiskReadLatency,
+        disks(&[
+            ("disk_reads", [10, 30]),
+            ("disk_read_ns", [20_000_000, 60_000_000]),
+        ]),
+    );
+    let no_time = read(
+        Line::DiskReadLatency,
+        disks(&[("disk_reads", [10, 30]), ("disk_read_ns", [20_000_000, 0])]),
+    );
+
+    assert_eq!((latency, no_time), (Some(2.0), None));
+}
+
+#[test]
+fn the_battery_lines_read_its_charge_power_and_charging() {
+    // Goal: the battery charts draw its charge over its full charge in percent, its power from
+    // its signed current and voltage in watts, and whether it charges, as the viewer's battery
+    // metrics read them.
+    // Method: 3,000 of 4,000 mAh, discharging 1,500 mA at 12,000 mV, not charging.
+    let machine = vec![
+        value("battery_charge_current", 0, 3_000),
+        value("battery_charge_maximum", 0, 4_000),
+        value("battery_current_ma", 0, -1_500),
+        value("battery_voltage_mv", 0, 12_000),
+        value("battery_charging", 0, 0),
+    ];
+
+    let lines = [
+        Line::BatteryCharge,
+        Line::BatteryPower,
+        Line::BatteryCharging,
+    ]
+    .map(|line| read(line, machine.clone()));
+
+    assert_eq!(lines, [Some(75.0), Some(-18.0), Some(0.0)]);
+}
+
+/// A second of every reading a line reads: two CPUs of two levels, their core states and
+/// clocks, two fans, two interfaces, two disks and one value of every other reading.
+fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
+    let mut machine = Vec::new();
+    machine.extend(cpu_ticks(0, [10, 10, 0, 80]));
+    machine.extend(cpu_ticks(1, [30, 10, 10, 50]));
+    machine.extend([core_state(0, 0, 400), core_state(1, 0, 600)]);
+    machine.extend([
+        value("memory_anonymous_bytes", 0, 3_000),
+        value("memory_purgeable_bytes", 0, 1_000),
+    ]);
+    machine.extend(disks(&[
+        ("disk_read_bytes", [100, 300]),
+        ("disk_written_bytes", [200, 400]),
+        ("disk_reads", [1, 3]),
+        ("disk_writes", [2, 4]),
+        ("disk_read_ns", [1_000, 3_000]),
+        ("disk_write_ns", [2_000, 4_000]),
+        ("disk_read_errors", [0, 1]),
+        ("disk_write_errors", [1, 0]),
+    ]));
+    for reading in crate::machine::MACHINE_READINGS {
+        let taken = machine
+            .iter()
+            .any(|value| value.series.reading == reading.code);
+        if !taken {
+            for instance in 0..reading.instances.min(2) {
+                let raw = i64::from(reading.code) * 100 + i64::from(instance) + 1;
+                let one = match reading.kind {
+                    crate::machine::Kind::Float => float(reading.name, instance, 1.5),
+                    _ => value(reading.name, instance, raw),
+                };
+                machine.push(one);
+            }
+        }
+    }
+    let labels = vec![clock(0, 0, 1_000_000), clock(1, 0, 3_000_000)];
+    (sorted(machine), labels)
+}
+
+/// Every line `line_each` visits of the full second.
+fn full_second_lines() -> Vec<Line> {
+    let (machine, labels) = full_second();
+    let readings = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+    let mut lines = Vec::new();
+    line_each(&readings, |line| lines.push(line));
+    lines
+}
+
+#[test]
+fn every_line_a_second_holds_reads_a_value_from_it() {
+    // Goal: the full second holds every reading, so each line it visits reads a value from it,
+    // which shows each line's function reads the readings the catalog names.
+    // Method: each visited line of the full second.
+    let (machine, labels) = full_second();
+    let readings = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+
+    let missing: Vec<Line> = full_second_lines()
+        .into_iter()
+        .filter(|&line| line_value(line, &readings).is_none())
+        .collect();
+
+    assert_eq!(missing, []);
+}
+
+#[test]
+fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
+    // Goal: a seal summarizes every line a second holds, so `line_each` visits each CPU and fan
+    // the second read, both levels, the three load average windows and every one-series line,
+    // each once.
+    // Method: the full second's two CPUs and two fans.
+    let lines = full_second_lines();
+
+    let mut codes: Vec<(u16, u32)> = lines
+        .iter()
+        .map(|line| (line.code(), line.instance()))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+
+    assert_eq!(codes.len(), lines.len());
+    assert_eq!(lines.len(), 56);
+    for line in [
+        Line::LogicalCpuBusy(1),
+        Line::FanSpeed(1),
+        Line::CpuLevelFrequency(CpuLevel::Slower),
+        Line::LoadAverage(LoadWindow::Fifteen),
+        Line::BatteryCharging,
+    ] {
+        assert!(lines.contains(&line), "{line:?}");
+    }
+}
+
+#[test]
+fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
+    // Goal: a reader decodes only the readings `line_readings` names, so each line reads the
+    // same value from those alone as from the whole second.
+    // Method: each line of the full second, read again from the values of its readings.
+    let (machine, labels) = full_second();
+    let whole = SecondReadings {
+        labels: &labels,
+        ..second(&FOLLOWING, &machine, Some([1, 1]))
+    };
+
+    for line in full_second_lines() {
+        let own: Vec<MachineValue> = machine
+            .iter()
+            .filter(|value| line_readings(line).contains(&value.series.reading))
+            .copied()
+            .collect();
+        let alone = SecondReadings {
+            machine: &own,
+            ..whole
+        };
+
+        assert_eq!(
+            line_value(line, &alone),
+            line_value(line, &whole),
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn each_line_s_code_and_instance_name_it_and_no_other() {
+    // Goal: a summary column names its line by a code and an instance, so each pair names one
+    // line and each line one pair (docs/recording-format.md, Versions).
+    // Method: every code, each with the first instances and the last a per-instance line has.
+    let mut named = 0_usize;
+    for code in 0..=u16::MAX {
+        for instance in [0, 1, 2, 3, 9, 1_023, 1_024, u32::MAX] {
+            if let Some(line) = Line::of(code, instance) {
+                assert_eq!((line.code(), line.instance()), (code, instance));
+                named += 1;
+            }
+        }
+    }
+
+    // The 50 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
+    assert_eq!(named, 50 + 5 + 3 + 2 + 2 + 1);
 }

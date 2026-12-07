@@ -387,6 +387,7 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
             tick: &second.tick,
             machine: &machine,
             levels: Some([1, 2]),
+            labels: &[],
         };
         written.push(lines.map(|line| line_value(line, &readings)));
         mac.wait(1);
@@ -521,6 +522,7 @@ fn record(
             tick: &second.tick,
             machine: &machine,
             levels: None,
+            labels: &[],
         };
         written.push((second.tick.wall_ns, line_value(Line::CpuBusy, &readings)));
         mac.wait(1);
