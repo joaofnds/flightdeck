@@ -6,8 +6,8 @@ use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
-use super::Drawn;
 use super::watch::tests::{WAIT, signal_channel};
+use super::{Drawn, FilesChart};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::empty_panels;
 use crate::live_projection::files_projection::tests::{
@@ -15,6 +15,9 @@ use crate::live_projection::files_projection::tests::{
 };
 use crate::live_source::Worker;
 use crate::time_range::Range;
+
+/// 2026-12-01 at 10:00 UTC, the first second of a minute.
+const MORNING: u64 = 1_796_119_200;
 
 #[gpui::test]
 fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) {
@@ -241,6 +244,26 @@ fn a_second_read_before_the_watch_saw_it_appended_has_no_times() {
     assert_eq!(timing.draw, None);
 }
 
+#[test]
+fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
+    // Goal: each second is timed once, when it first becomes the chart's newest, so a read that
+    // changes the chart only by letting its oldest seconds go, as while a stopped run's next
+    // run has yet to append, is not timed against a later change to the files.
+    // Method: read a run of three seconds, let a frame take the second it drew, and read again
+    // once the run's first second has left the seconds a chart draws.
+    let path = recording_path("files-chart-newest-drawn");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    let mut chart = FilesChart::new(path);
+    assert_eq!(chart.read(wall_second(MORNING + 3)), Ok(true));
+    assert!(chart.drawn.take().is_some());
+
+    let changed = chart.read(wall_second(MORNING + 1 + viewer::CHARTED_SECONDS));
+
+    assert_eq!(changed, Ok(true));
+    assert!(chart.drawn.is_none());
+}
+
 #[gpui::test]
 fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
     // Goal: a hidden window keeps no watch on the files, so their appends do not wake it.
@@ -336,6 +359,11 @@ fn recording_ending_now_at(label: &str) -> (PathBuf, u64) {
     let now_second = now_second();
     append_run(&recording, [1; 16], now_second - 3);
     (path, now_second - 1)
+}
+
+/// The clock at the start of wall second `second`.
+fn wall_second(second: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(second)
 }
 
 /// The wall second of now.

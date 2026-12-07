@@ -172,7 +172,7 @@ pub(super) struct FilesChart {
     /// The watch on the files while the page draws the chart from them, none otherwise, and none
     /// before the recording process has made them.
     watch: Option<FilesWatch>,
-    /// The newest second of the last read that changed the chart, until a frame draws it.
+    /// The second the last read made the chart's newest, until a frame draws it.
     drawn: Option<Drawn>,
     timings: FilesTimings,
 }
@@ -253,6 +253,7 @@ impl FilesChart {
     /// Reads the seconds of the files a chart draws in full detail up to `now`, and draws the
     /// chart of them. Whether the chart changed.
     fn read(&mut self, now: SystemTime) -> Result<bool, String> {
+        let newest_before_ns = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
             .map_err(|error| format!("Clock unavailable: {error}"))?
@@ -265,13 +266,23 @@ impl FilesChart {
         let panel = overview_cpu_panel(&self.points)?;
         let changed = self.panel.as_ref() != Some(&panel);
         self.panel = Some(panel);
-        if changed && let Some(newest) = self.points.count().checked_sub(1) {
+        // A second is timed once, when it first becomes the chart's newest, since a later
+        // change to the files was another second's.
+        if let Some(wall_ns) = self.newest_wall_ns()
+            && newest_before_ns.is_none_or(|newest_before_ns| newest_before_ns < wall_ns)
+        {
             self.drawn = Some(Drawn {
-                wall_ns: self.points.place(newest).wall_ns,
+                wall_ns,
                 changed_ns: self.watch.as_ref().and_then(FilesWatch::changed_ns),
             });
         }
         Ok(changed)
+    }
+
+    /// When the tick took the newest readings the last read gave, none where it gave none.
+    fn newest_wall_ns(&self) -> Option<u64> {
+        let newest = self.points.count().checked_sub(1)?;
+        Some(self.points.place(newest).wall_ns)
     }
 }
 
