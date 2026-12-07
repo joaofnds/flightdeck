@@ -65,7 +65,7 @@ fn overview_cpu_panel_coordinates(
     for index in 0..count {
         let place = points.place(index);
         positions.push(domain.position(place.wall_ns)?);
-        places.push(machine_place(place));
+        places.push(overview_cpu_panel_coordinates_place(place));
         if previous.is_none_or(|previous| previous.run != place.run) {
             segment_count += 1;
         }
@@ -88,17 +88,17 @@ fn overview_cpu_panel_coordinates(
 
 /// The reading at `place`, named as the charts name a reading: its boot and run as two words
 /// each, the more significant first, and its tick as the run's publication.
-fn machine_place(place: &Place) -> MachinePlace {
+fn overview_cpu_panel_coordinates_place(place: &Place) -> MachinePlace {
     MachinePlace {
-        boot: machine_place_words(place.boot.to_be_bytes()),
-        run: machine_place_words(place.run),
+        boot: overview_cpu_panel_coordinates_place_words(place.boot.to_be_bytes()),
+        run: overview_cpu_panel_coordinates_place_words(place.run),
         publication: place.tick,
         wall_ns: place.wall_ns,
     }
 }
 
 /// The sixteen bytes `bytes` as two big-endian words, the first eight bytes first.
-fn machine_place_words(bytes: [u8; 16]) -> [u64; 2] {
+fn overview_cpu_panel_coordinates_place_words(bytes: [u8; 16]) -> [u64; 2] {
     let (high, low) = bytes.split_at(8);
     [high, low].map(|half| {
         let Ok(half) = <[u8; 8]>::try_from(half) else {

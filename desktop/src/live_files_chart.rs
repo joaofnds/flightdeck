@@ -297,7 +297,7 @@ impl FilesChart {
     /// Reads the seconds of the files a chart draws in full detail up to `now`, and draws the
     /// chart of them. Whether the chart changed.
     fn read(&mut self, now: SystemTime) -> Result<bool, FilesError> {
-        let newest_before_ns = self.newest_wall_ns();
+        let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
@@ -313,7 +313,8 @@ impl FilesChart {
         // A second is timed once, when it first becomes the chart's newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
-            && newest_before_ns.is_none_or(|newest_before_ns| newest_before_ns < wall_ns)
+            && newest_wall_ns_before
+                .is_none_or(|newest_wall_ns_before| newest_wall_ns_before < wall_ns)
         {
             self.drawn = Some(Drawn {
                 wall_ns,

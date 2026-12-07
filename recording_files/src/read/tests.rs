@@ -128,7 +128,7 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
         part: 0,
     };
 
-    let read = Reader::new().read_open_file(&open, &gone, &Points::new(&[Line::CpuBusy]));
+    let read = Reader::new().read_opens_file(&open, &gone, &Points::new(&[Line::CpuBusy]));
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }

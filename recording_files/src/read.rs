@@ -118,7 +118,7 @@ impl Points {
         // Every decoded second has its tick, so the zip below leaves none out.
         assert_eq!(file.tables.ticks.len(), file.seconds.len());
         let mut points = Self::new(&self.lines);
-        let named = levels_of(&file.tables.facts)?;
+        let named = of_file_levels(&file.tables.facts)?;
         let levels = named
             .as_ref()
             .map(|levels| levels.each_ref().map(|level| level.logical_cpus));
@@ -271,8 +271,8 @@ impl Reader {
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
-        for name in self.open_names(&open, seconds)? {
-            if let Some(file) = self.read_open_file(&open, &name, points)? {
+        for name in self.read_opens_names(&open, seconds)? {
+            if let Some(file) = self.read_opens_file(&open, &name, points)? {
                 opens.push(file);
             }
         }
@@ -281,7 +281,7 @@ impl Reader {
 
     /// The minute and the points of the open file `name` in `open`, of the lines of `points`,
     /// none where the file holds nothing.
-    fn read_open_file(
+    fn read_opens_file(
         &mut self,
         open: &Directory,
         name: &FileName,
@@ -307,9 +307,9 @@ impl Reader {
         }
 
         name.open_check(&self.decoded.tables)?;
-        machine_sort(&mut self.decoded);
+        read_opens_file_sort(&mut self.decoded);
         Ok(Some((
-            minute_of(&self.decoded),
+            read_opens_file_minute(&self.decoded),
             points.of_file(&self.decoded)?,
         )))
     }
@@ -324,20 +324,20 @@ impl Reader {
     ) -> Result<(), ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
-        for wall_day in days(seconds) {
+        for wall_day in read_sealed_days(seconds) {
             let day = match root.open_directory(&date_name(wall_day)) {
                 Ok(day) => day,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            for (name, minute) in self.minute_names(&day, wall_day, seconds)? {
+            for (name, minute) in self.read_sealed_names(&day, wall_day, seconds)? {
                 let kept = self
                     .sealed
                     .iter()
                     .position(|kept| kept.name == name && kept.points.lines == points.lines);
                 let file = match kept {
                     Some(index) => self.sealed.swap_remove(index).points,
-                    None => self.minute_read(&day, &name, points, &readings)?,
+                    None => self.read_sealed_minute(&day, &name, points, &readings)?,
                 };
                 points.extend(&file, seconds);
                 sealed.push(SealedMinute {
@@ -352,7 +352,7 @@ impl Reader {
     }
 
     /// The points of each second of the minute file `name` in `day`, of the lines of `points`.
-    fn minute_read(
+    fn read_sealed_minute(
         &mut self,
         day: &Directory,
         name: &FileName,
@@ -372,7 +372,7 @@ impl Reader {
     }
 
     /// The open files of `open` whose minute of the day falls within `seconds`.
-    fn open_names(
+    fn read_opens_names(
         &mut self,
         open: &Directory,
         seconds: &Range<u64>,
@@ -383,7 +383,7 @@ impl Reader {
             .list(open, OPEN_ENTRIES_MAX, |name| {
                 if let Ok(parsed @ FileName::Open { minute_of_day, .. }) = name_parse("open", name)
                 {
-                    if minute_of_day_within(minute_of_day, seconds) {
+                    if read_opens_names_within(minute_of_day, seconds) {
                         names.push(parsed);
                     }
                 }
@@ -399,7 +399,7 @@ impl Reader {
 
     /// The minute files of `day`, the directory of `wall_day`, whose minute falls within
     /// `seconds`.
-    fn minute_names(
+    fn read_sealed_names(
         &mut self,
         day: &Directory,
         wall_day: u64,
@@ -419,7 +419,7 @@ impl Reader {
                     },
                 ) = name_parse(date.as_str(), name)
                 {
-                    if minute_within(wall_minute, seconds) {
+                    if read_sealed_names_within(wall_minute, seconds) {
                         names.push((parsed, (wall_minute, run, part)));
                     }
                 }
@@ -441,15 +441,18 @@ impl Default for Reader {
 }
 
 /// The performance levels, the fastest first, that `facts` name, none where they name none.
-fn levels_of(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
+fn of_file_levels(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
     let Some([fastest, slower]) = facts_decode(facts)?.levels else {
         return Ok(None);
     };
-    Ok(Some([levels_of_level(fastest)?, levels_of_level(slower)?]))
+    Ok(Some([
+        of_file_levels_level(fastest)?,
+        of_file_levels_level(slower)?,
+    ]))
 }
 
 /// The level `level` names, refused where its name is not UTF-8, which macOS never gives.
-fn levels_of_level(level: Level<'_>) -> Result<NamedLevel, ReadError> {
+fn of_file_levels_level(level: Level<'_>) -> Result<NamedLevel, ReadError> {
     let name = std::str::from_utf8(level.name).map_err(|_| ReadError::Refused)?;
     Ok(NamedLevel {
         name: name.to_owned(),
@@ -472,7 +475,7 @@ fn regular_check(file: &File) -> Result<(), ReadError> {
 /// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them
 /// in, as a minute file's columns give them. An open file holds them in the order the collector
 /// filled them.
-fn machine_sort(file: &mut DecodedFile) {
+fn read_opens_file_sort(file: &mut DecodedFile) {
     for second in &file.seconds {
         let values = usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end);
         file.machine[values].sort_unstable_by_key(|value| value.series);
@@ -480,23 +483,23 @@ fn machine_sort(file: &mut DecodedFile) {
 }
 
 /// The minute, run and part of the seconds of `file`.
-fn minute_of(file: &DecodedFile) -> Minute {
+fn read_opens_file_minute(file: &DecodedFile) -> Minute {
     (file.tables.wall_minute, file.tables.run, file.tables.part)
 }
 
 /// The wall days that hold a second of `seconds`.
-fn days(seconds: &Range<u64>) -> Range<u64> {
+fn read_sealed_days(seconds: &Range<u64>) -> Range<u64> {
     seconds.start / DAY_SECONDS..seconds.end.div_ceil(DAY_SECONDS)
 }
 
 /// Whether wall minute `wall_minute` holds a second of `seconds`.
-fn minute_within(wall_minute: u64, seconds: &Range<u64>) -> bool {
+fn read_sealed_names_within(wall_minute: u64, seconds: &Range<u64>) -> bool {
     let start = wall_minute.strict_mul(MINUTE_SECONDS);
     start < seconds.end && start.strict_add(MINUTE_SECONDS) > seconds.start
 }
 
 /// Whether a wall minute that holds a second of `seconds` is minute `minute_of_day` of its day.
-fn minute_of_day_within(minute_of_day: u64, seconds: &Range<u64>) -> bool {
+fn read_opens_names_within(minute_of_day: u64, seconds: &Range<u64>) -> bool {
     let first = seconds.start / MINUTE_SECONDS;
     let minutes = seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(first);
     let since_first = minute_of_day

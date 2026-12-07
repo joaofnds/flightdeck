@@ -42,10 +42,10 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
     // A rate needs the elapsed time since the tick before, which a run's first tick and a tick
     // after a missed one lack, so the line breaks there.
     second.tick.elapsed_ns?;
-    let cpus = cpus_ticks(second.machine)?;
+    let cpus = line_value_cpus(second.machine)?;
     match line {
-        Line::CpuBusy => cpu_busy(&cpus),
-        Line::CpuLevelBusy(level) => cpu_level_busy(&cpus, second.levels?, level),
+        Line::CpuBusy => line_value_cpu_busy(&cpus),
+        Line::CpuLevelBusy(level) => line_value_cpu_level_busy(&cpus, second.levels?, level),
     }
 }
 
@@ -70,8 +70,8 @@ const _: () = assert!(CPU_TICKS_BUSY_COUNT + 1 == CPU_TICKS.len());
 
 /// Each CPU's four tick changes in `machine`, by the CPUs the second names, none where a CPU
 /// lacks one of them.
-fn cpus_ticks(machine: &[MachineValue]) -> Option<CpusTicks<'_>> {
-    let readings = CPU_TICKS.map(|reading| reading_values(machine, reading));
+fn line_value_cpus(machine: &[MachineValue]) -> Option<CpusTicks<'_>> {
+    let readings = CPU_TICKS.map(|reading| line_value_cpus_readings(machine, reading));
     let count = readings[0].len();
     for values in &readings {
         if values.len() != count {
@@ -106,8 +106,8 @@ impl CpusTicks<'_> {
     }
 
     /// The busy and the total ticks of the CPUs `cpus`, indices into the CPUs named, which
-    /// `cpus_ticks` checked each reading names alike. None where a change is negative, which no
-    /// counter's change is.
+    /// `line_value_cpus` checked each reading names alike. None where a change is negative,
+    /// which no counter's change is.
     fn busy_and_total(&self, cpus: std::ops::Range<usize>) -> Option<(u64, u64)> {
         let mut busy = 0_u64;
         let mut total = 0_u64;
@@ -125,13 +125,13 @@ impl CpusTicks<'_> {
 }
 
 /// The values of `reading` in `machine`, which is sorted by series.
-fn reading_values(machine: &[MachineValue], reading: u16) -> &[MachineValue] {
+fn line_value_cpus_readings(machine: &[MachineValue], reading: u16) -> &[MachineValue] {
     let start = machine.partition_point(|value| value.series.reading < reading);
     let end = machine.partition_point(|value| value.series.reading <= reading);
     &machine[start..end]
 }
 
-fn cpu_busy(cpus: &CpusTicks<'_>) -> Option<f64> {
+fn line_value_cpu_busy(cpus: &CpusTicks<'_>) -> Option<f64> {
     let (busy, total) = cpus.busy_and_total(0..cpus.count())?;
     share_percent(busy, total)
 }
@@ -139,7 +139,11 @@ fn cpu_busy(cpus: &CpusTicks<'_>) -> Option<f64> {
 /// The mean busy share of the CPUs of `level`, where `levels` count each level's CPUs, the
 /// fastest first, and the slower level's CPUs take the lowest indices, as macOS numbers them.
 /// None where the levels do not cover the CPUs named, since no CPU can then be placed in a level.
-fn cpu_level_busy(cpus: &CpusTicks<'_>, levels: [u32; 2], level: CpuLevel) -> Option<f64> {
+fn line_value_cpu_level_busy(
+    cpus: &CpusTicks<'_>,
+    levels: [u32; 2],
+    level: CpuLevel,
+) -> Option<f64> {
     let [fastest, slower] = levels.map(usize_from_u32);
     if fastest.checked_add(slower)? != cpus.count() || !cpus.numbered_from_zero() {
         return None;
