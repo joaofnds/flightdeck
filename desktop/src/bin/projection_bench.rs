@@ -11,6 +11,9 @@ pub mod live_inventory;
 #[path = "../live_projection.rs"]
 pub mod live_projection;
 #[cfg(test)]
+#[path = "../live_routes.rs"]
+mod live_routes;
+#[cfg(test)]
 #[path = "../live_store_fixtures.rs"]
 mod live_store_fixtures;
 #[path = "projection_bench/paint.rs"]

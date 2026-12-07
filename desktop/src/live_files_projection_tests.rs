@@ -7,9 +7,11 @@ use recording_files::machine::code;
 use recording_files::read::{Points, Reader};
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::{FILES_LINES, overview_cpu_panel};
+use super::{FILES_LINES, line_of, overview_cpu_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::MachinePlace;
+use crate::live_projection::{JoinedPoints, RecentPoints, process_specifications, specifications};
+use crate::live_routes::ROUTES;
 
 const SECOND_NS: u64 = 1_000_000_000;
 /// 2026-12-01 at 10:00 UTC.
@@ -227,4 +229,55 @@ pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
 fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
     let run = [None, Some(values[0]), Some(values[1])];
     run.iter().chain(&run).copied().collect()
+}
+
+/// The keys of the charts of an App or a process group, which the files keep as the measures of
+/// `recording_files::summary::MEASURES`, so they draw no whole-Mac line.
+const APP_MEASURE_KEYS: [&str; 10] = [
+    "cpu_percent_one_core",
+    "resident_bytes",
+    "footprint_bytes",
+    "disk_read_bps",
+    "disk_written_bps",
+    "disk_io_bps",
+    "energy_watts",
+    "idle_wakeups_per_second",
+    "pageins_per_second",
+    "threads",
+];
+
+#[test]
+fn every_key_a_page_draws_is_a_line_of_the_files_or_an_app_measure() {
+    // Goal: a chart key that no whole-Mac line of the files draws fails, so no line a page draws
+    // goes without its summary series (TASK-224 AC #1).
+    // Method: the charts of every route, and of a process group, on a reading of both
+    // performance levels and two fans, each line's key and the key its peaks stand for mapped to
+    // a line of the files or named as an App measure.
+    let reading = serde_json::json!({
+        "performance_levels": [
+            {"name": "Super", "logical_cpus": 6},
+            {"name": "Performance", "logical_cpus": 12},
+        ],
+        "fan_rpm": [1_000.0, 2_000.0],
+    });
+    let points = JoinedPoints {
+        older: &[],
+        recent: RecentPoints::Readings(std::slice::from_ref(&reading)),
+    };
+    let mut charts = process_specifications();
+    for (route, _) in ROUTES {
+        charts.extend(specifications(route, &points).unwrap());
+    }
+
+    let unmapped: Vec<_> = charts
+        .iter()
+        .flat_map(|chart| &chart.lines)
+        .flat_map(|line| [Some(line.key), line.reach].map(|key| (line, key)))
+        .filter_map(|(line, key)| Some((line.resource, key?, line.channel)))
+        .filter(|&(resource, key, channel)| {
+            line_of(resource, key, channel).is_none() && !APP_MEASURE_KEYS.contains(&key)
+        })
+        .collect();
+
+    assert_eq!(unmapped, []);
 }

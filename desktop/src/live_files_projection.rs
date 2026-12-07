@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
-use recording_files::lines::{CpuLevel, Line};
+use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::read::{Place, Points};
 
 use super::{
@@ -108,6 +108,109 @@ fn overview_cpu_panel_coordinates_place_words(bytes: [u8; 16]) -> [u64; 2] {
     })
 }
 
+/// The line of the files that a chart's reading of `key` on `channel` draws, where `resource`
+/// names the page's device, or `None` where the files hold no such line.
+pub(crate) fn line_of(resource: Option<&str>, key: &str, channel: Option<usize>) -> Option<Line> {
+    match (resource, channel) {
+        (None, None) => line_of_machine(key),
+        (None, Some(channel)) => line_of_channel(key, channel),
+        (Some("storage"), None) => line_of_storage(key),
+        (Some("battery"), None) => line_of_battery(key),
+        _ => None,
+    }
+}
+
+fn line_of_machine(key: &str) -> Option<Line> {
+    let line = match key {
+        "cpu_percent" => Line::CpuBusy,
+        "logical_cpu_count" => Line::LogicalCpus,
+        "open_files" => Line::OpenFiles,
+        "open_files_percent" => Line::OpenFilesShare,
+        "cpu_celsius" => Line::CpuCelsius,
+        "gpu_active_percent" => Line::GpuActive,
+        "gpu_watts" => Line::GpuPower,
+        "gpu_memory_in_use_bytes" => Line::GpuMemoryInUse,
+        "gpu_memory_allocated_bytes" => Line::GpuMemoryAllocated,
+        "gpu_celsius" => Line::GpuCelsius,
+        "memory_app_bytes" => Line::MemoryApp,
+        "memory_wired_bytes" => Line::MemoryWired,
+        "memory_compressed_bytes" => Line::MemoryCompressed,
+        "memory_total_bytes" => Line::MemoryTotal,
+        "memory_used_bytes" => Line::MemoryUsed,
+        "pressure" => Line::MemoryPressure,
+        "swap_used_bytes" => Line::SwapUsed,
+        "swap_total_bytes" => Line::SwapTotal,
+        "swap_in_bytes_per_second" => Line::SwapIn,
+        "swap_out_bytes_per_second" => Line::SwapOut,
+        "memory_pageins_per_second" => Line::Pageins,
+        "memory_compressions_per_second" => Line::Compressions,
+        "memory_decompressions_per_second" => Line::Decompressions,
+        "power_watts" => Line::Power,
+        "power_remainder_watts" => Line::PowerRemainder,
+        "soc_celsius" => Line::SocCelsius,
+        "fan_mean_rpm" => Line::FanMean,
+        "thermal_pressure" => Line::ThermalPressure,
+        "network_rx_bps" => Line::NetworkReceived,
+        "network_tx_bps" => Line::NetworkSent,
+        "network_rx_packets_per_second" => Line::NetworkReceivedPackets,
+        "network_tx_packets_per_second" => Line::NetworkSentPackets,
+        "network_rx_errors_per_second" => Line::NetworkReceiveErrors,
+        "network_tx_errors_per_second" => Line::NetworkSendErrors,
+        _ => return None,
+    };
+    Some(line)
+}
+
+/// The line of a key a chart reads once for each channel, which numbers the performance levels
+/// from the fastest, the load averages' windows from the shortest, and the fans.
+fn line_of_channel(key: &str, channel: usize) -> Option<Line> {
+    match key {
+        "cpu_level_percent" => line_of_channel_level(channel).map(Line::CpuLevelBusy),
+        "cpu_level_ghz" => line_of_channel_level(channel).map(Line::CpuLevelFrequency),
+        "load_average" => match channel {
+            0 => Some(Line::LoadAverage(LoadWindow::One)),
+            1 => Some(Line::LoadAverage(LoadWindow::Five)),
+            2 => Some(Line::LoadAverage(LoadWindow::Fifteen)),
+            _ => None,
+        },
+        // A channel past u32 numbers no fan the files hold.
+        "fan_rpm" => u32::try_from(channel).ok().map(Line::FanSpeed),
+        _ => None,
+    }
+}
+
+fn line_of_channel_level(channel: usize) -> Option<CpuLevel> {
+    match channel {
+        0 => Some(CpuLevel::Fastest),
+        1 => Some(CpuLevel::Slower),
+        _ => None,
+    }
+}
+
+fn line_of_storage(key: &str) -> Option<Line> {
+    let line = match key {
+        "read_bps" => Line::DiskRead,
+        "write_bps" => Line::DiskWritten,
+        "read_ops_per_second" => Line::DiskReads,
+        "write_ops_per_second" => Line::DiskWrites,
+        "read_mean_ms" => Line::DiskReadLatency,
+        "write_mean_ms" => Line::DiskWriteLatency,
+        "read_errors_per_second" => Line::DiskReadErrors,
+        "write_errors_per_second" => Line::DiskWriteErrors,
+        _ => return None,
+    };
+    Some(line)
+}
+
+fn line_of_battery(key: &str) -> Option<Line> {
+    match key {
+        "charge_percent" => Some(Line::BatteryCharge),
+        "power_watts" => Some(Line::BatteryPower),
+        "charging" => Some(Line::BatteryCharging),
+        _ => None,
+    }
+}
+
 /// The points the chart draws: those of `points` from `first`.
 struct FilesPoints<'points> {
     points: &'points Points,
@@ -130,11 +233,8 @@ impl Observations for FilesPoints<'_> {
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
-        let line = match (reading.resource, reading.key, reading.channel) {
-            (None, "cpu_percent", None) => Line::CpuBusy,
-            (None, "cpu_level_percent", Some(0)) => Line::CpuLevelBusy(CpuLevel::Fastest),
-            (None, "cpu_level_percent", Some(1)) => Line::CpuLevelBusy(CpuLevel::Slower),
-            _ => unreachable!("the CPU chart draws no {} line", reading.key),
+        let Some(line) = line_of(reading.resource, reading.key, reading.channel) else {
+            unreachable!("the files hold no {} line", reading.key);
         };
 
         // A share in percent is finite and fits an f32.
