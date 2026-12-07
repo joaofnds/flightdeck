@@ -779,7 +779,7 @@ struct RunSecond {
 
 /// A run of identity `identity` that reads up to 150 seconds from a random second of the first
 /// ten minutes of `HOUR`, missing about one tick in eight but its first, in a new part each wall
-/// minute.
+/// minute. A tick after a missed tick has no elapsed time, as the collector writes it.
 fn run_random(random: &mut Random, identity: u8) -> Vec<RunSecond> {
     let start = u64::try_from(random.below(600)).unwrap();
     let length = 1 + u64::try_from(random.below(150)).unwrap();
@@ -789,9 +789,10 @@ fn run_random(random: &mut Random, identity: u8) -> Vec<RunSecond> {
             continue;
         }
         let offset = start + count;
-        let elapsed_ns = seconds
+        let follows = seconds
             .last()
-            .map(|previous| (offset - previous.offset) * 1_000_000_000);
+            .is_some_and(|previous| previous.offset + 1 == offset);
+        let elapsed_ns = follows.then_some(1_000_000_000);
         let tick = Tick {
             tick: u64::from(identity) * 1_000 + count,
             wall_ns: (HOUR * 3_600 + offset) * 1_000_000_000,
