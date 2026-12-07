@@ -8,6 +8,7 @@ use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, 
 use crate::lifecycle::{Crash, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::code;
+use crate::names::FileName;
 use crate::second::{MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
@@ -75,6 +76,34 @@ fn a_minute_file_and_the_open_file_it_replaces_give_each_second_once() {
         .unwrap();
 
     assert_eq!(crashed, Err(Crash));
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn an_open_file_the_appender_has_made_but_not_begun_holds_no_second() {
+    // Goal: a read that lands between the appender making a minute's open file and writing its
+    // header, which the watch on the files wakes the chart for, draws what the other files hold
+    // rather than fail, as a seal takes such a file to hold nothing.
+    // Method: record 90 seconds, make an empty open file of the newest minute for another run,
+    // and read the range.
+    let scratch = Scratch::new("read-unbegun");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..90, &mut written);
+    let unbegun = FileName::Open {
+        minute_of_day: (MORNING / 60 + 1) % 1_440,
+        run: [2; 16],
+        part: 0,
+    };
+    std::fs::File::create(path.join("open").join(unbegun.name().as_str())).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+
+    assert_eq!(read, Ok(()));
     assert_eq!(drawn(&points, Line::CpuBusy), written);
 }
 

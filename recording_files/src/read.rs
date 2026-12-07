@@ -280,7 +280,15 @@ impl Reader {
                 .open_file(&name.name())
                 .map_err(|error| ReadError::of(&error))?;
             self.files_read = self.files_read.strict_add(1);
-            self.open.read(&file, &mut self.decoded);
+            let recovered = self.open.read(&file, &mut self.decoded);
+            if let Some(kind) = recovered.unreadable {
+                return Err(ReadError::Unreadable(kind));
+            }
+            if !recovered.header {
+                // The appender has made the file and not yet written its header, and a seal
+                // takes such a file to hold nothing.
+                continue;
+            }
             name.open_check(&self.decoded.tables)?;
             machine_sort(&mut self.decoded);
             // A minute file replaces the open file of its minute, run and part.
