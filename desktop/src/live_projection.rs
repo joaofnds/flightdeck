@@ -16,6 +16,11 @@ pub use held_projection::{
     OverviewAppPoint, OverviewApps, overview_app_points, overview_point_second, overview_seconds,
     view_panels,
 };
+#[cfg(debug_assertions)]
+#[path = "live_files_projection.rs"]
+pub(crate) mod files_projection;
+#[cfg(debug_assertions)]
+pub use files_projection::{FILES_LINES, overview_cpu_panel};
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
 
@@ -369,6 +374,21 @@ pub fn empty_panels(route: &str) -> Result<Vec<Rc<Panel>>, String> {
         return Ok(Vec::new());
     }
 
+    let points = &JoinedPoints {
+        older: &[],
+        recent: RecentPoints::Readings(&[]),
+    };
+    let specifications = specifications(route, points)?;
+    let mut result = Vec::with_capacity(specifications.len());
+    for specification in &specifications {
+        result.push(Rc::new(empty_panel(specification)?));
+    }
+    assert!(result.len() <= panels_limit(route, false));
+    Ok(result)
+}
+
+/// The chart of `specification` with its lines and no readings.
+fn empty_panel(specification: &Specification) -> Result<Panel, String> {
     let coordinates = Coordinates {
         window: crate::chart_axes::TimeWindow { first: 0, span: 1 },
         detail_first: 0,
@@ -389,18 +409,12 @@ pub fn empty_panels(route: &str) -> Result<Vec<Rc<Panel>>, String> {
         older: &[],
         recent: RecentPoints::Readings(&[]),
     };
-    let specifications = specifications(route, points)?;
-    let mut result = Vec::with_capacity(specifications.len());
-    for specification in &specifications {
-        let mut panel = panels_panel(specification, &domain, points, &coordinates)?;
-        // No reading names the seconds a chart spans yet.
-        panel.window = None;
-        panel.detail_first = None;
 
-        result.push(Rc::new(panel));
-    }
-    assert!(result.len() <= panels_limit(route, false));
-    Ok(result)
+    let mut panel = panels_panel(specification, &domain, points, &coordinates)?;
+    // No reading names the seconds a chart spans yet.
+    panel.window = None;
+    panel.detail_first = None;
+    Ok(panel)
 }
 
 /// The most panels a route shows, or the most a process scope shows.

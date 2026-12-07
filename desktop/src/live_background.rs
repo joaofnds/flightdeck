@@ -149,6 +149,9 @@ fn reopen(cx: &mut App) -> Result<(), String> {
         named_range: None,
         seconds: None,
         hardware: reopening.hardware,
+        // Only the user's own window reopens, and a window over recording files is not theirs.
+        #[cfg(debug_assertions)]
+        files: None,
     };
     let (worker, state) = match kept {
         Some(kept) => {

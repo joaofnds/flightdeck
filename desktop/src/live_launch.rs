@@ -228,6 +228,9 @@ struct Start {
     named_range: Option<Range>,
     seconds: Option<u32>,
     hardware: bool,
+    /// In a test build, the recording whose files draw Overview's CPU chart.
+    #[cfg(debug_assertions)]
+    files: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -246,6 +249,8 @@ fn start(options: &Options) -> Start {
             .map(|minutes| Range::minutes(u64::from(minutes))),
         seconds: options.seconds,
         hardware: options.hardware,
+        #[cfg(debug_assertions)]
+        files: options.source.files.clone(),
     }
 }
 
@@ -420,6 +425,10 @@ fn create_dashboard(
     };
     entity.update(cx, |dashboard, cx| {
         dashboard.reveal_hardware = start.hardware;
+        #[cfg(debug_assertions)]
+        if let Some(files) = start.files {
+            dashboard.draw_cpu_from_files(files);
+        }
         if !restored {
             dashboard.set_range(range, cx);
         }

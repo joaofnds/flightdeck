@@ -1,0 +1,224 @@
+use std::path::PathBuf;
+
+use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::facts::{Facts, Level, facts_encode};
+use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
+use recording_files::machine::code;
+use recording_files::read::{Points, Reader};
+use recording_files::second::{MachineValue, Second, Series};
+
+use super::{FILES_LINES, overview_cpu_panel};
+use crate::chart_axes::TimeWindow;
+use crate::data::MachinePlace;
+
+const SECOND_NS: u64 = 1_000_000_000;
+/// 2026-12-01 at 10:00 UTC.
+const MORNING: u64 = 1_796_119_200;
+
+#[test]
+fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_restart() {
+    // Goal: the Overview's CPU chart draws from a recording whose readings exist only in its
+    // files, each level named as the files' facts name it (TASK-224 AC #2).
+    // Method: append three seconds of one run and, two seconds later, three of another, of two
+    // CPUs on a chip whose facts name one Super and one Performance CPU, read the newest sixteen
+    // minutes, and draw the chart.
+    let path = recording_path("files-cpu");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    append_run(&recording, [2; 16], MORNING + 5);
+    let newest = MORNING + 7;
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, newest + 1 - 960..newest + 1, &mut points)
+        .unwrap();
+
+    let panel = overview_cpu_panel(&points).unwrap();
+
+    let lines: Vec<_> = panel
+        .lines
+        .iter()
+        .map(|line| (line.name.as_str(), line.values.clone()))
+        .collect();
+    assert_eq!(panel.id, "live-cpu");
+    assert_eq!(
+        lines,
+        [
+            ("All cores", ran([15.0, 30.0])),
+            ("Performance", ran([10.0, 20.0])),
+            ("Super", ran([20.0, 40.0])),
+        ]
+    );
+    assert_eq!(
+        panel.window,
+        Some(TimeWindow {
+            first: newest - 959,
+            span: 960
+        })
+    );
+    assert_eq!(
+        panel.positions,
+        Some(
+            [952.0, 953.0, 954.0, 957.0, 958.0, 959.0]
+                .map(|second| second / 960.0)
+                .to_vec()
+        )
+    );
+    assert_eq!(panel.segments, Some(vec![0, 0, 0, 1, 1, 1]));
+    assert_eq!(
+        panel.places.as_deref(),
+        Some(
+            &[
+                place(1, 0, 0),
+                place(1, 1, 1),
+                place(1, 2, 2),
+                place(2, 0, 5),
+                place(2, 1, 6),
+                place(2, 2, 7)
+            ][..]
+        )
+    );
+    assert_eq!(panel.selected_index, Some(5));
+}
+
+#[test]
+fn the_chart_leaves_out_the_points_before_its_first_second() {
+    // Goal: a chart that follows the newest point draws the sixteen minutes up to it, whatever
+    // older seconds the read gave, since the read ends at the clock and the newest point may
+    // stand before it.
+    // Method: append a run twenty minutes before another, read the hour before the newest
+    // second, and draw the chart.
+    let path = recording_path("files-older");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING - 1200);
+    append_run(&recording, [2; 16], MORNING);
+    let newest = MORNING + 2;
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, newest + 1 - 3600..newest + 1, &mut points)
+        .unwrap();
+
+    let panel = overview_cpu_panel(&points).unwrap();
+
+    assert_eq!(points.count(), 6);
+    assert_eq!(
+        panel.places.as_deref(),
+        Some(&[place(2, 0, 0), place(2, 1, 1), place(2, 2, 2)][..])
+    );
+}
+
+#[test]
+fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
+    // Goal: the chart stays on the page, empty, while the files hold no second of its range, as
+    // a page draws its charts before its first reading.
+    // Method: read the newest sixteen minutes of a new recording, and draw the chart.
+    let path = recording_path("files-empty");
+    let _recording = Recording::open(&path).unwrap();
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, MORNING + 1 - 960..MORNING + 1, &mut points)
+        .unwrap();
+
+    let panel = overview_cpu_panel(&points).unwrap();
+
+    let lines: Vec<_> = panel
+        .lines
+        .iter()
+        .map(|line| (line.name.as_str(), line.values.len()))
+        .collect();
+    assert_eq!(panel.id, "live-cpu");
+    assert_eq!(
+        lines,
+        [("All cores", 0), ("Core level 1", 0), ("Core level 0", 0)]
+    );
+    assert_eq!(panel.window, None);
+}
+
+/// The place of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
+/// seconds past `MORNING` in the Mac's first boot.
+fn place(run: u8, tick: u64, second: u64) -> MachinePlace {
+    let word = u64::from_be_bytes([run; 8]);
+    MachinePlace {
+        boot: [0, 1],
+        run: [word, word],
+        publication: tick,
+        wall_ns: (MORNING + second) * SECOND_NS,
+    }
+}
+
+/// A new recording in the test process's directory.
+pub(crate) fn recording_path(label: &str) -> PathBuf {
+    scratch::directory().join(format!("{label}-recording"))
+}
+
+/// Appends ticks 0 to 2 of run `run`, the first at wall second `first`, of two CPUs: CPU 0, of
+/// the slower level, busy 10% of its ticks a tick, and CPU 1, of the fastest, 20%.
+pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
+    let facts = Facts {
+        levels: Some([
+            Level {
+                name: b"Super",
+                logical_cpus: 1,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 1,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    let start = AppenderStart {
+        retention_offset_ns: 0,
+        facts: &encoded[..length],
+    };
+    let run = Run {
+        identity: run,
+        boot: 1,
+        shared: Shared::new(),
+    };
+    let mut appender = Appender::new(recording, run, &start).unwrap();
+    let mut second = Second::new();
+    for tick in 0..3 {
+        cpu_second_at(&mut second, first + tick, tick);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
+/// 10 a tick of its 100, and of CPU 1 as 20.
+fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
+    second.clear();
+    second.tick.tick = tick;
+    second.tick.wall_ns = wall_second * SECOND_NS;
+    second.tick.continuous_ns = (tick + 1) * SECOND_NS;
+    second.tick.awake_ns = second.tick.continuous_ns;
+    second.tick.elapsed_ns = (tick > 0).then_some(SECOND_NS);
+    for (cpu, busy) in [(0, 10 * tick), (1, 20 * tick)] {
+        let readings = [
+            ("cpu_user_ticks", busy),
+            ("cpu_system_ticks", 0),
+            ("cpu_nice_ticks", 0),
+            ("cpu_idle_ticks", 100 - busy),
+        ];
+        for (reading, value) in readings {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code(reading),
+                    instance: cpu,
+                },
+                value: i64::try_from(value).unwrap(),
+            });
+        }
+    }
+    second.machine.sort_by_key(|value| value.series);
+}
+
+/// A line's values over the two runs, each of whose first tick has no busy share, since no
+/// tick before it gives the share's change.
+fn ran(values: [f32; 2]) -> Vec<Option<f32>> {
+    let run = [None, Some(values[0]), Some(values[1])];
+    run.iter().chain(&run).copied().collect()
+}

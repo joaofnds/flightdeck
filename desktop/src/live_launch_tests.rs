@@ -184,6 +184,21 @@ fn opens_the_window_at_the_range_the_launch_named() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_window_over_recording_files_draws_its_cpu_chart_from_them() {
+    // Goal: the files `--files` names reach the window, which draws Overview's CPU chart from
+    // them (TASK-224 AC #2).
+    // Method: read the start of a launch that names files and of one that names none.
+    let files = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);
+    let ring = options_of(&["--recording", "/tmp/ring"]);
+
+    // A launch names its files by their real path, and /tmp is a link to /private/tmp.
+    let real = std::fs::canonicalize("/tmp").unwrap().join("files");
+    assert_eq!(start(&files).files, Some(real));
+    assert_eq!(start(&ring).files, None);
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn a_window_over_recording_files_keeps_no_preferences() {
     // Goal: a test build's window over recording files never reads or writes the user's
     // preferences, which live in the folder of the user's own recording.

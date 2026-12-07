@@ -116,6 +116,9 @@ pub struct LiveDashboard {
     /// The store's newest View the window took, which a hidden window lets go of.
     store_view: Option<std::sync::Arc<viewer::store::View>>,
     store_panels: store_view::StorePanels,
+    /// In a test build given `--files`, the Overview's CPU chart drawn from the recording's files.
+    #[cfg(debug_assertions)]
+    files_chart: Option<files_chart::FilesChart>,
     /// Room to choose the Apps the charts by App drawn from `store_view` draw on lines of their
     /// own.
     leaders: viewer::store::Leaders,
@@ -385,6 +388,8 @@ impl LiveDashboard {
             mailbox_watch: store_view::MailboxWatch::EveryTick,
             store_view: None,
             store_panels: store_view::StorePanels::default(),
+            #[cfg(debug_assertions)]
+            files_chart: None,
             leaders: viewer::store::Leaders::new(),
             error: None,
             rows: Vec::with_capacity(4096),
@@ -690,6 +695,8 @@ impl LiveDashboard {
             } else {
                 self.tick_store_view(cx);
             }
+            #[cfg(debug_assertions)]
+            self.files_chart_tick(cx);
             self.tick_rest();
             self.tick_store_pending(cx);
         }
@@ -1811,6 +1818,9 @@ impl LiveDashboard {
     }
 }
 
+#[cfg(debug_assertions)]
+#[path = "live_files_chart.rs"]
+mod files_chart;
 #[path = "live_hold.rs"]
 mod hold;
 #[path = "live_store_view.rs"]
