@@ -49,8 +49,9 @@ pub fn overview_cpu_panel(points: &Points) -> Result<Rc<Panel>, String> {
     Ok(Rc::new(panel))
 }
 
-/// Where each of `points` sits in `domain`, its segment, numbered from zero and one for each run
-/// in the order the runs first appear, and the reading it is. The newest point is selected.
+/// Where each of `points` sits in `domain`, its segment, numbered from zero and one more at each
+/// change of run, since a chart breaks its line only where neighbouring points' segments differ,
+/// and the reading it is. The newest point is selected.
 fn overview_cpu_panel_coordinates(
     points: &FilesPoints<'_>,
     domain: &Domain,
