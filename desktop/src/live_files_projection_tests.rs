@@ -194,7 +194,8 @@ pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
 }
 
 /// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
-/// 10 a tick of its 100, and of CPU 1 as 20.
+/// 10 a tick of its 100, and of CPU 1 as 20. Each CPU's four readings come together, in the
+/// order the collector fills them, which is not the order of their series.
 pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
     second.clear();
     second.tick.tick = tick;
@@ -219,7 +220,6 @@ pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
             });
         }
     }
-    second.machine.sort_by_key(|value| value.series);
 }
 
 /// A line's values over the two runs, each of whose first tick has no busy share, since no

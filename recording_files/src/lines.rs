@@ -36,6 +36,9 @@ pub struct SecondReadings<'second> {
 /// What `line` reads of `second`, none where the second does not hold what it is made of.
 #[must_use]
 pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
+    // A reading's values are found by their series, so values out of that order would read as
+    // a gap rather than fail.
+    assert!(second.machine.is_sorted_by_key(|value| value.series));
     // A rate needs the elapsed time since the tick before, which a run's first tick and a tick
     // after a missed one lack, so the line breaks there.
     second.tick.elapsed_ns?;

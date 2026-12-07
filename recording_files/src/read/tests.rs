@@ -204,9 +204,10 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
     for tick in 0..90 {
         cpu_second_at(&mut second, &mac, tick);
         assert_eq!(process.append(&second), Outcome::Written);
+        let machine = machine_sorted(&second);
         let readings = SecondReadings {
             tick: &second.tick,
-            machine: &second.machine,
+            machine: &machine,
             levels: Some([1, 2]),
         };
         written.push(lines.map(|line| line_value(line, &readings)));
@@ -292,9 +293,10 @@ fn record(
     for tick in ticks {
         cpu_second_at(&mut second, mac, tick);
         assert_eq!(process.append(&second), Outcome::Written);
+        let machine = machine_sorted(&second);
         let readings = SecondReadings {
             tick: &second.tick,
-            machine: &second.machine,
+            machine: &machine,
             levels: None,
         };
         written.push((second.tick.wall_ns, line_value(Line::CpuBusy, &readings)));
@@ -303,7 +305,9 @@ fn record(
 }
 
 /// The second of tick `tick` read at the Mac's clocks: three CPUs whose ticks change with the
-/// tick, so each second's busy share differs from the one before.
+/// tick, so each second's busy share differs from the one before. Each CPU's four readings
+/// come together, in the order the collector fills them, which is not the order of their
+/// series.
 fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
     second_at(second, mac, tick, 0);
     second.machine.clear();
@@ -313,8 +317,8 @@ fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
         "cpu_nice_ticks",
         "cpu_idle_ticks",
     ];
-    for (index, reading) in readings.into_iter().enumerate() {
-        for cpu in 0..3_u64 {
+    for cpu in 0..3_u64 {
+        for (index, reading) in readings.into_iter().enumerate() {
             let user = (tick * 7 + cpu * 13) % 60;
             let system = cpu + 1;
             let nice = tick % 2;
@@ -328,6 +332,13 @@ fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
             });
         }
     }
+}
+
+/// The whole-Mac values of `second` in the order of their series, which a line reads them in.
+fn machine_sorted(second: &Second) -> Vec<MachineValue> {
+    let mut machine = second.machine.clone();
+    machine.sort_by_key(|value| value.series);
+    machine
 }
 
 /// Each point's wall clock and what `line` reads there.

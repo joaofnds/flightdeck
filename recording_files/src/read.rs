@@ -282,6 +282,7 @@ impl Reader {
             self.files_read = self.files_read.strict_add(1);
             self.open.read(&file, &mut self.decoded);
             name.open_check(&self.decoded.tables)?;
+            machine_sort(&mut self.decoded);
             // A minute file replaces the open file of its minute, run and part.
             let minute = minute_of(&self.decoded);
             let replaced = self.sealed.iter().any(|sealed| sealed.minute == minute);
@@ -378,6 +379,16 @@ fn levels_of(facts: &[u8]) -> Option<[NamedLevel; 2]> {
         name: level.name.to_vec(),
         logical_cpus: level.logical_cpus,
     }))
+}
+
+/// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them
+/// in, as a minute file's columns give them. An open file holds them in the order the collector
+/// filled them.
+fn machine_sort(file: &mut DecodedFile) {
+    for second in &file.seconds {
+        let values = usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end);
+        file.machine[values].sort_unstable_by_key(|value| value.series);
+    }
 }
 
 /// The minute, run and part of the seconds of `file`.
