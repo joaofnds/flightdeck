@@ -1,4 +1,5 @@
 //! The Overview's CPU chart a test build given `--files` draws from the recording's files.
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -89,7 +90,7 @@ impl LiveDashboard {
                 cx.notify();
             }
             Err(error) => {
-                self.error = Some(error);
+                chart.error = Some(error);
                 cx.notify();
             }
         }
@@ -106,15 +107,23 @@ impl LiveDashboard {
 
         match wall_ns_now() {
             Ok(rendered_ns) => chart.timings.push(drawn.timing(rendered_ns)),
-            Err(error) => self.error = Some(error),
+            Err(error) => chart.error = Some(error),
         }
     }
 
-    /// How long each second the files' chart drew took to reach it, for a timed run's report.
+    /// Why the chart the files drew may not be current, none where it is.
+    pub(crate) fn files_chart_error(&self) -> Option<&FilesError> {
+        self.files_chart.as_ref()?.error.as_ref()
+    }
+
+    /// How long each second the files' chart drew took to reach it, and why the chart may not be
+    /// current, for a timed run's report.
     pub(crate) fn files_chart_report(&self) -> Value {
-        self.files_chart
-            .as_ref()
-            .map_or(Value::Null, |chart| chart.timings.report())
+        self.files_chart.as_ref().map_or(Value::Null, |chart| {
+            let mut report = chart.timings.report();
+            report["error"] = chart.error.as_ref().map(ToString::to_string).into();
+            report
+        })
     }
 
     /// Puts the chart the files drew in place of the page's own, over the range the page shows
@@ -174,6 +183,37 @@ pub(super) struct FilesChart {
     /// The second the last read made the chart's newest, until a frame draws it.
     drawn: Option<Drawn>,
     timings: FilesTimings,
+    error: Option<FilesError>,
+}
+
+/// Why the chart the files drew may not be current.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FilesError {
+    Read(ReadError),
+    /// The watch on the files could not begin, or stopped.
+    Watch(io::ErrorKind),
+    /// The clock, or the drawing of the chart, failed.
+    Chart(String),
+}
+
+impl fmt::Display for FilesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(ReadError::Refused) => {
+                formatter.write_str("The recording's files hold bytes that fail their checks")
+            }
+            Self::Read(ReadError::Unreadable(kind)) => {
+                write!(formatter, "The recording's files could not be read: {kind}")
+            }
+            Self::Watch(kind) => {
+                write!(
+                    formatter,
+                    "The recording's files could not be watched: {kind}"
+                )
+            }
+            Self::Chart(message) => formatter.write_str(message),
+        }
+    }
 }
 
 /// The newest second a read drew, and when the watch last saw the files change before it.
@@ -211,6 +251,7 @@ impl FilesChart {
             watch: None,
             drawn: None,
             timings: FilesTimings::new(),
+            error: None,
         }
     }
 
@@ -223,7 +264,7 @@ impl FilesChart {
 
     /// Keeps a watch on the files where the app gave the page a wake: begins one where none
     /// runs, and lets go of one that stopped, saying why, so the next tick begins another.
-    fn watch_keep(&mut self) -> Result<(), String> {
+    fn watch_keep(&mut self) -> Result<(), FilesError> {
         let Some(signal) = &self.signal else {
             // A page the app gives no wake reads the files at its ticks alone.
             return Ok(());
@@ -232,7 +273,7 @@ impl FilesChart {
             let Some(failure) = watch.failure() else {
                 return Ok(());
             };
-            let error = watch_error(failure);
+            let error = FilesError::Watch(failure.kind());
             self.watch = None;
             return Err(error);
         }
@@ -245,24 +286,24 @@ impl FilesChart {
             // The recording process makes the files once it starts, and a later tick watches
             // them.
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(watch_error(&error)),
+            Err(error) => Err(FilesError::Watch(error.kind())),
         }
     }
 
     /// Reads the seconds of the files a chart draws in full detail up to `now`, and draws the
     /// chart of them. Whether the chart changed.
-    fn read(&mut self, now: SystemTime) -> Result<bool, String> {
+    fn read(&mut self, now: SystemTime) -> Result<bool, FilesError> {
         let newest_before_ns = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
-            .map_err(|error| format!("Clock unavailable: {error}"))?
+            .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
         let seconds = (now_second + 1).saturating_sub(viewer::CHARTED_SECONDS)..now_second + 1;
         self.reader
             .read(&self.recording, seconds, &mut self.points)
-            .map_err(read_error)?;
+            .map_err(FilesError::Read)?;
 
-        let panel = overview_cpu_panel(&self.points)?;
+        let panel = overview_cpu_panel(&self.points).map_err(FilesError::Chart)?;
         let changed = self.panel.as_ref() != Some(&panel);
         self.panel = Some(panel);
         // A second is timed once, when it first becomes the chart's newest, since a later
@@ -286,22 +327,10 @@ impl FilesChart {
 }
 
 /// The wall clock now, in nanoseconds since the epoch.
-fn wall_ns_now() -> Result<u64, String> {
+fn wall_ns_now() -> Result<u64, FilesError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("Clock unavailable: {error}"))?;
-    u64::try_from(now.as_nanos()).map_err(|error| format!("Clock unavailable: {error}"))
-}
-
-/// What the page shows of a watch on the files that failed.
-fn watch_error(error: &io::Error) -> String {
-    format!("The recording's files could not be watched: {error}")
-}
-
-/// What the page shows of a read of the files that failed.
-fn read_error(error: ReadError) -> String {
-    match error {
-        ReadError::Refused => "The recording's files hold bytes that fail their checks".into(),
-        ReadError::Unreadable(kind) => format!("The recording's files could not be read: {kind}"),
-    }
+        .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?;
+    u64::try_from(now.as_nanos())
+        .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
 }

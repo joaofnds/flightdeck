@@ -1,13 +1,15 @@
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
+use recording_files::ReadError;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
 use super::watch::tests::{WAIT, signal_channel};
-use super::{Drawn, FilesChart};
+use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::empty_panels;
 use crate::live_projection::files_projection::tests::{
@@ -92,10 +94,11 @@ fn files_the_page_cannot_read_show_why(cx: &mut TestAppContext) {
 
     page.update(cx, LiveDashboard::tick);
 
-    let error = page.read_with(cx, |page, _| page.error.clone());
     assert_eq!(
-        error.as_deref(),
-        Some("The recording's files could not be read: entity not found")
+        files_error(cx, &page),
+        Some(FilesError::Read(ReadError::Unreadable(
+            io::ErrorKind::NotFound
+        )))
     );
 }
 
@@ -206,6 +209,7 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
     assert_eq!(report["latest"][0]["second"], now_second - 1);
     assert!(report["latest"][0]["append_ms"].as_f64().unwrap() > 0.0);
     assert!(report["latest"][0]["draw_ms"].as_f64().unwrap() >= 0.0);
+    assert!(report["error"].is_null());
 }
 
 #[test]
@@ -331,8 +335,10 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
     page.update(cx, LiveDashboard::tick);
     assert!(!watching(cx, &page));
     assert_eq!(
-        page.read_with(cx, |page, _| page.error.clone()).as_deref(),
-        Some("The recording's files could not be read: entity not found")
+        files_error(cx, &page),
+        Some(FilesError::Read(ReadError::Unreadable(
+            io::ErrorKind::NotFound
+        )))
     );
     let _recording = Recording::open(&path).unwrap();
 
@@ -359,10 +365,9 @@ fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
 
     page.update(cx, LiveDashboard::tick);
 
-    let error = page.read_with(cx, |page, _| page.error.clone());
     assert_eq!(
-        error.as_deref(),
-        Some("The recording's files could not be watched: No such file or directory (os error 2)")
+        files_error(cx, &page),
+        Some(FilesError::Watch(io::ErrorKind::NotFound))
     );
 }
 
@@ -426,6 +431,11 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
         };
         chart.reader.files_read()
     })
+}
+
+/// Why the chart `page` drew from the files may not be current.
+fn files_error(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Option<FilesError> {
+    page.read_with(cx, |page, _| page.files_chart_error().cloned())
 }
 
 /// Whether `page` watches the files it draws its CPU chart from.

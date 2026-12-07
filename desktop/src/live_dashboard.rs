@@ -1857,14 +1857,18 @@ pub(crate) mod input_tests;
 mod budget_status_tests;
 
 impl LiveDashboard {
-    /// The error that stopped the latest refresh, above the page it left in place.
+    /// The error that stopped the latest refresh, above the page it left in place, else why the
+    /// chart a test build drew from the files may not be current.
     fn error_notice(&self) -> Option<gpui::Div> {
-        self.error.as_ref().map(|error| {
+        let error = self.error.clone();
+        #[cfg(debug_assertions)]
+        let error = error.or_else(|| self.files_chart_error().map(ToString::to_string));
+        error.map(|error| {
             div()
                 .px(px(24.0))
                 .py(px(8.0))
                 .text_color(rgb(crate::charts::ORANGE))
-                .child(error.clone())
+                .child(error)
         })
     }
 }
