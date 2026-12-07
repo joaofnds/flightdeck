@@ -262,6 +262,7 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
         let mut points = Points::new(&[Line::CpuBusy]);
         let place = Place {
             wall_ns: wall_second * SECOND_NS,
+            boot: 1,
             run: [1; 16],
             part: 0,
             tick: wall_second,
@@ -332,6 +333,6 @@ fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
 /// Each point's wall clock and what `line` reads there.
 fn drawn(points: &Points, line: Line) -> Vec<(u64, Option<f64>)> {
     (0..points.count())
-        .map(|index| (points.wall_ns(index), points.value(index, line)))
+        .map(|index| (points.place(index).wall_ns, points.value(index, line)))
         .collect()
 }

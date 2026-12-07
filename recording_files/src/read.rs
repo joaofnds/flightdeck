@@ -39,14 +39,15 @@ pub struct NamedLevel {
     pub logical_cpus: u32,
 }
 
-/// Where a reading stands: its wall clock, and the run, part and tick that name it
-/// (docs/recording-format.md, Two ticks in one wall second).
+/// Where a reading stands: its wall clock, the boot its run read in, and the run, part and tick
+/// that name it (docs/recording-format.md, Two ticks in one wall second).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Place {
-    wall_ns: u64,
-    run: [u8; 16],
-    part: u32,
-    tick: u64,
+pub struct Place {
+    pub wall_ns: u64,
+    pub boot: u128,
+    pub run: [u8; 16],
+    pub part: u32,
+    pub tick: u64,
 }
 
 impl Place {
@@ -73,10 +74,10 @@ impl Points {
         self.places.len()
     }
 
-    /// The wall clock of point `index`, in nanoseconds.
+    /// Where point `index` stands.
     #[must_use]
-    pub fn wall_ns(&self, index: usize) -> u64 {
-        self.places[index].wall_ns
+    pub fn place(&self, index: usize) -> &Place {
+        &self.places[index]
     }
 
     /// What `line` reads at point `index`, none where the points hold no such line.
@@ -127,6 +128,7 @@ impl Points {
             };
             points.places.push(Place {
                 wall_ns: tick.wall_ns,
+                boot: file.tables.boot,
                 run: file.tables.run,
                 part: file.tables.part,
                 tick: tick.tick,
