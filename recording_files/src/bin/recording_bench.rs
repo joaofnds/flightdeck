@@ -37,7 +37,8 @@ use recording_files::level::{Level, level_for};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{
-    DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables, Recovered,
+    Appended, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
+    Recovered,
 };
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
@@ -49,6 +50,10 @@ use recording_files::second::{
 };
 use recording_files::summary::{AppSecond, MEASURES, Summarized};
 use recording_files::varint::{Cursor, Writer};
+
+#[cfg(test)]
+#[path = "recording_bench/tests.rs"]
+mod tests;
 
 /// `F_NOCACHE` of macOS's `sys/fcntl.h`: the descriptor's reads and writes bypass the unified
 /// buffer cache, so a read of a file written this way comes from the disk.
@@ -247,13 +252,13 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         .map(|program| format!("generated-tool-{program}"))
         .collect();
     let started = Instant::now();
-    let minutes: Vec<Vec<u8>> = (0..60)
+    let minutes: Vec<Vec<Vec<u8>>> = (0..60)
         .map(|minute| minute_bytes(NEWEST_HOUR * 60 + minute, processes, changing, &names))
         .collect::<io::Result<_>>()?;
     let stamp = NEWEST_HOUR * 3_600;
     minutes_write(&recording, &minutes)?;
     open_write(&recording, processes, changing, &names)?;
-    let sources: Vec<&[u8]> = minutes.iter().map(Vec::as_slice).collect();
+    let sources: Vec<&[u8]> = minutes.iter().flatten().map(Vec::as_slice).collect();
     let mut hour_template = Vec::new();
     let mut hour_builder = HourBuilder::hour();
     let hour_started = Instant::now();
@@ -295,7 +300,7 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         names_fill(&directory, (day, day + 1 < today), &windows)?;
     }
     windows_write(&recording, &windows, (processes, changing, &names))?;
-    let minute_bytes_mean = minutes.iter().map(Vec::len).sum::<usize>() / minutes.len();
+    let minute_bytes_mean = minutes.iter().flatten().map(Vec::len).sum::<usize>() / minutes.len();
     let day_bytes = minute_bytes_mean * 1_440 + hour_template.len() * 24 + day_template.len();
     writeln!(
         io::stdout(),
@@ -309,27 +314,31 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
     )
 }
 
-/// Writes the current hour's minute files so far.
-fn minutes_write(recording: &Path, minutes: &[Vec<u8>]) -> io::Result<()> {
-    for (wall_minute, bytes) in (NEWEST_HOUR * 60..NOW_MINUTE).zip(minutes) {
-        minute_write(recording, wall_minute, bytes)?;
+/// Writes the current hour's minute files so far, each minute's parts.
+fn minutes_write(recording: &Path, minutes: &[Vec<Vec<u8>>]) -> io::Result<()> {
+    for (wall_minute, parts) in (NEWEST_HOUR * 60..NOW_MINUTE).zip(minutes) {
+        minute_parts_write(recording, wall_minute, parts)?;
     }
     Ok(())
 }
 
-/// Writes the minute file of wall minute `wall_minute`, named by the stamp its seal gave it.
-fn minute_write(recording: &Path, wall_minute: u64, bytes: &[u8]) -> io::Result<()> {
-    let name = format!(
-        "{:02}-{:02}Z-{}-0-{}.minute",
-        wall_minute / 60 % 24,
-        wall_minute % 60,
-        "ab".repeat(16),
-        wall_minute * 60
-    );
-    uncached_write(
-        &day_directory(recording, wall_minute / 1_440)?.join(name),
-        bytes,
-    )
+/// Writes the minute file of each of wall minute `wall_minute`'s `parts`, named by its part and
+/// the stamp its seal gave it.
+fn minute_parts_write(recording: &Path, wall_minute: u64, parts: &[Vec<u8>]) -> io::Result<()> {
+    for (part, bytes) in parts.iter().enumerate() {
+        let name = format!(
+            "{:02}-{:02}Z-{}-{part}-{}.minute",
+            wall_minute / 60 % 24,
+            wall_minute % 60,
+            "ab".repeat(16),
+            wall_minute * 60
+        );
+        uncached_write(
+            &day_directory(recording, wall_minute / 1_440)?.join(name),
+            bytes,
+        )?;
+    }
+    Ok(())
 }
 
 /// The wall minutes whose minute files a generated recording of `days` ended days holds besides
@@ -354,8 +363,8 @@ fn windows_write(
 ) -> io::Result<()> {
     for window in windows {
         for wall_minute in window.clone() {
-            let bytes = minute_bytes(wall_minute, processes, changing, names)?;
-            minute_write(recording, wall_minute, &bytes)?;
+            let parts = minute_bytes(wall_minute, processes, changing, names)?;
+            minute_parts_write(recording, wall_minute, &parts)?;
         }
     }
     Ok(())
@@ -386,42 +395,32 @@ fn names_fill(
     Ok(())
 }
 
-/// Writes the current minute's open file, its first 30 seconds, as the recording process leaves
-/// it between seals, in `open/` under its name.
+/// Writes the current minute's open files, its first 30 seconds in as many parts as their rows
+/// take, as the recording process leaves them between seals, in `open/` under their names.
 fn open_write(recording: &Path, processes: u64, changing: u64, names: &[String]) -> io::Result<()> {
-    let wall_minute = NEWEST_HOUR * 60 + NEWEST_MINUTES;
-    let facts = facts_m5_pro()?;
-    let programs = |entry: u32| Program {
-        executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
-        app_path: entry
-            .is_multiple_of(3)
-            .then_some(b"/Applications/Generated.app".as_slice()),
-    };
-    let header = OpenHeader {
-        run: [0xAB; 16],
-        part: 0,
-        wall_minute,
-        boot: 1,
-        retention_offset_ns: 0,
-        facts: &facts,
-    };
-    let mut writer = OpenFileWriter::new();
-    let mut open = Vec::new();
-    writer.begin(&header, &mut open)?;
-    let mut second = Second::new();
-    for offset in 0..30 {
-        second_fill(&mut second, wall_minute * 60 + offset, processes, changing);
-        writer.append(&second, programs, &mut open)?;
-    }
     let directory = recording.join("open");
     fs::create_dir_all(&directory)?;
-    let name = format!(
-        "{:02}-{:02}Z-{}-0.open",
-        NEWEST_HOUR % 24,
-        NEWEST_MINUTES,
-        "ab".repeat(16)
-    );
-    uncached_write(&directory.join(name), &open)
+    let minute = GeneratedMinute {
+        wall_minute: NEWEST_HOUR * 60 + NEWEST_MINUTES,
+        seconds: 30,
+        processes,
+        changing,
+        names,
+    };
+    parts_write(
+        minute,
+        (&mut OpenFileWriter::new(), &mut Second::new()),
+        |_| Ok(Vec::new()),
+        |open, part, _| {
+            let name = format!(
+                "{:02}-{:02}Z-{}-{part}.open",
+                NEWEST_HOUR % 24,
+                NEWEST_MINUTES,
+                "ab".repeat(16)
+            );
+            uncached_write(&directory.join(name), &open)
+        },
+    )
 }
 
 /// The hour of the day an hour or minute file's name starts with.
@@ -477,56 +476,110 @@ fn uncached(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// The minute file of wall minute `wall_minute` of a Mac running `processes` processes, of
-/// which `changing` percent change each second, sealed from its open file as the recording
-/// process would.
+/// The minute files of wall minute `wall_minute` of a Mac running `processes` processes, of
+/// which `changing` percent change each second, one a part, sealed from its open files as the
+/// recording process would.
 fn minute_bytes(
     wall_minute: u64,
     processes: u64,
     changing: u64,
     names: &[String],
-) -> io::Result<Vec<u8>> {
-    let facts = facts_m5_pro()?;
-    let programs = |entry: u32| Program {
-        executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
-        app_path: entry
-            .is_multiple_of(3)
-            .then_some(b"/Applications/Generated.app".as_slice()),
-    };
-    let header = OpenHeader {
-        run: [0xAB; 16],
-        part: 0,
+) -> io::Result<Vec<Vec<u8>>> {
+    let minute = GeneratedMinute {
         wall_minute,
+        seconds: 60,
+        processes,
+        changing,
+        names,
+    };
+    let mut parts = Vec::new();
+    let mut reader = OpenFileReader::new();
+    let mut encoder = MinuteEncoder::new();
+    parts_write(
+        minute,
+        (&mut OpenFileWriter::new(), &mut Second::new()),
+        |_| Ok(Vec::new()),
+        |open, _, seconds| {
+            let mut file = DecodedFile::new();
+            let recovered = reader.read(open.as_slice(), &mut file);
+            read_back_whole(recovered, file.seconds.len(), seconds)?;
+            let mut sealed = Vec::new();
+            encoder.encode(&file, wall_minute * 60, &mut sealed)?;
+            parts.push(sealed);
+            Ok(())
+        },
+    )?;
+    Ok(parts)
+}
+
+/// The first `seconds` seconds of wall minute `wall_minute` of a Mac running `processes`
+/// processes, of which `changing` percent change each second, whose programs `names` names.
+#[derive(Clone, Copy)]
+struct GeneratedMinute<'names> {
+    wall_minute: u64,
+    seconds: u64,
+    processes: u64,
+    changing: u64,
+    names: &'names [String],
+}
+
+/// Appends `minute` through `writer` as the recording process does, opening the next part with
+/// `part_open` where a second would pass a file's bounds, and handing each part, its number and
+/// the seconds it holds to `part_close` once its last second is in.
+fn parts_write<Sink: Write>(
+    minute: GeneratedMinute<'_>,
+    (writer, second): (&mut OpenFileWriter, &mut Second),
+    mut part_open: impl FnMut(u32) -> io::Result<Sink>,
+    mut part_close: impl FnMut(Sink, u32, usize) -> io::Result<()>,
+) -> io::Result<()> {
+    let facts = facts_m5_pro()?;
+    let header = |part| OpenHeader {
+        run: [0xAB; 16],
+        part,
+        wall_minute: minute.wall_minute,
         boot: 1,
         retention_offset_ns: 0,
         facts: &facts,
     };
-    let mut writer = OpenFileWriter::new();
-    let mut open = Vec::new();
-    writer.begin(&header, &mut open)?;
-    let mut second = Second::new();
-    for offset in 0..60 {
-        second_fill(&mut second, wall_minute * 60 + offset, processes, changing);
-        writer.append(&second, programs, &mut open)?;
+    let programs = |entry: u32| Program {
+        executable_name: minute.names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
+        app_path: entry
+            .is_multiple_of(3)
+            .then_some(b"/Applications/Generated.app".as_slice()),
+    };
+
+    let mut part = 0;
+    let mut sink = part_open(part)?;
+    writer.begin(&header(part), &mut sink)?;
+    let mut seconds = 0;
+    for offset in 0..minute.seconds {
+        let tick = minute.wall_minute * 60 + offset;
+        second_fill(second, tick, minute.processes, minute.changing);
+        if let Appended::NewPartNeeded = writer.append(second, programs, &mut sink)? {
+            part_close(sink, part, seconds)?;
+            part += 1;
+            sink = part_open(part)?;
+            writer.begin(&header(part), &mut sink)?;
+            seconds = 0;
+            // A file with no second yet takes any second.
+            let appended = writer.append(second, programs, &mut sink)?;
+            assert!(matches!(appended, Appended::Written));
+        }
+        seconds += 1;
     }
-    let mut file = DecodedFile::new();
-    let recovered = OpenFileReader::new().read(open.as_slice(), &mut file);
-    read_back_whole(recovered, file.seconds.len())?;
-    let mut sealed = Vec::new();
-    MinuteEncoder::new().encode(&file, wall_minute * 60, &mut sealed)?;
-    Ok(sealed)
+    part_close(sink, part, seconds)
 }
 
 /// Refuses a read of an open file of the bench's minute that failed, stopped at a record, or
-/// found other than the 60 seconds written, as `seconds` counts them, so no figure is of a
-/// shorter minute.
-fn read_back_whole(recovered: Recovered, seconds: usize) -> io::Result<()> {
+/// found other than the `written` seconds the bench appended to it, as `seconds` counts them, so
+/// no figure is of a shorter part.
+fn read_back_whole(recovered: Recovered, seconds: usize, written: usize) -> io::Result<()> {
     if let Some(kind) = recovered.unreadable {
         return Err(kind.into());
     }
-    if recovered.stopped_early || seconds != 60 {
+    if recovered.stopped_early || seconds != written {
         return Err(io::Error::other(
-            "the open file did not read back as the 60 seconds written",
+            "the open file did not read back as the seconds written",
         ));
     }
     Ok(())
@@ -554,60 +607,63 @@ fn second_fill(second: &mut Second, tick: u64, processes: u64, changing: u64) {
 }
 
 /// Writes and seals `minutes` minutes of a Mac running `processes` processes as the recording
-/// process does, through one writer, reader and encoder, to files in `directory`, and prints
-/// the time a seal took. The files are removed after.
+/// process does, each minute in as many parts as its rows take, through one writer, reader and
+/// encoder, to files in `directory`, and prints the parts and the time a minute's seals took. The
+/// files are removed after.
 fn seal(directory: &Path, processes: u64, changing: u64, minutes: u64) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     let names: Vec<String> = (0..processes)
         .map(|program| format!("generated-tool-{program}"))
         .collect();
-    let programs = |entry: u32| Program {
-        executable_name: names[usize::try_from(entry).unwrap_or(0)].as_bytes(),
-        app_path: entry
-            .is_multiple_of(3)
-            .then_some(b"/Applications/Generated.app".as_slice()),
-    };
     let mut writer = OpenFileWriter::new();
     let mut reader = OpenFileReader::new();
     let mut tables = OpenTables::new();
     let mut encoder = MinuteEncoder::new();
     let mut second = Second::new();
-    let facts = facts_m5_pro()?;
     let open_path = directory.join("open");
     let sealed_path = directory.join("sealed.minute");
     let mut seal_ms = 0.0;
+    let mut parts = 0_u64;
     for minute in 0..minutes {
         let wall_minute = NEWEST_HOUR * 60 + minute;
-        let header = OpenHeader {
-            run: [0xAB; 16],
-            part: 0,
+        let generated = GeneratedMinute {
             wall_minute,
-            boot: 1,
-            retention_offset_ns: 0,
-            facts: &facts,
+            seconds: 60,
+            processes,
+            changing,
+            names: &names,
         };
-        let mut open = io::BufWriter::new(File::create(&open_path)?);
-        writer.begin(&header, &mut open)?;
-        for offset in 0..60 {
-            second_fill(&mut second, wall_minute * 60 + offset, processes, changing);
-            writer.append(&second, programs, &mut open)?;
-        }
-        open.flush()?;
-        drop(open);
-        let started = Instant::now();
-        let source = File::open(&open_path)?;
-        let recovered = reader.read_tables(&source, &mut tables);
-        read_back_whole(recovered, tables.ticks.len())?;
-        let mut sealed = File::create(&sealed_path)?;
-        encoder.encode_open(&tables, &mut reader, &source, wall_minute * 60, &mut sealed)?;
-        seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
-        fs::remove_file(&open_path)?;
-        fs::remove_file(&sealed_path)?;
+        parts_write(
+            generated,
+            (&mut writer, &mut second),
+            |_| Ok(io::BufWriter::new(File::create(&open_path)?)),
+            |mut open, _, seconds| {
+                open.flush()?;
+                drop(open);
+                let started = Instant::now();
+                let source = File::open(&open_path)?;
+                let recovered = reader.read_tables(&source, &mut tables);
+                read_back_whole(recovered, tables.ticks.len(), seconds)?;
+                let mut sealed = File::create(&sealed_path)?;
+                encoder.encode_open(
+                    &tables,
+                    &mut reader,
+                    &source,
+                    wall_minute * 60,
+                    &mut sealed,
+                )?;
+                seal_ms += started.elapsed().as_secs_f64() * 1_000.0;
+                parts += 1;
+                fs::remove_file(&open_path)?;
+                fs::remove_file(&sealed_path)
+            },
+        )?;
     }
     let minutes_count = f64::from(u32::try_from(minutes).unwrap_or(u32::MAX));
     writeln!(
         io::stdout(),
-        "processes {processes} changing {changing}%: {minutes} minutes, a seal {:.0} ms",
+        "processes {processes} changing {changing}%: {minutes} minutes in {parts} parts, \
+         a minute's seals {:.0} ms",
         seal_ms / minutes_count
     )
 }
