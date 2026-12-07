@@ -14,17 +14,19 @@ use crate::column::ColumnFile;
 use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
+use crate::lines::{CpuLevel, Line};
 use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile, SECOND_MEASURES};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
 use crate::second::{
     Absence, Attribution, EventKind, MachineValue, PROCESS_READINGS, ProcessIdentity,
-    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS,
-    Usage,
+    RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Tick, USER_NS, Usage,
 };
 use crate::summary::{MEASURES, Summarized};
-use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
+use crate::test_files::{
+    FACTS_TWO_LEVELS, columns_of, columns_written, minute_with_header, period_with_header,
+};
 use crate::varint::{Cursor, Writer};
 
 /// The largest single allocation a decoder may make: the room of its decoded file's largest
@@ -73,7 +75,8 @@ fn open_file() -> Vec<u8> {
     open_file_of(6)
 }
 
-/// A valid open file of twenty seconds of `processes` processes, with every kind of item.
+/// A valid open file of twenty seconds of `processes` processes, with every kind of item and the
+/// readings of lines of one instance and of many, each counter growing from second to second.
 fn open_file_of(processes: u64) -> Vec<u8> {
     let header = OpenHeader {
         run: [3; 16],
@@ -81,7 +84,7 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         wall_minute: MINUTE,
         boot: 2,
         retention_offset_ns: 0,
-        facts: &crate::test_files::FACTS_NONE,
+        facts: &FACTS_TWO_LEVELS,
     };
     let mut writer = OpenFileWriter::new();
     let mut bytes = Vec::new();
@@ -97,13 +100,14 @@ fn open_file_of(processes: u64) -> Vec<u8> {
             elapsed_ns: (offset > 0).then_some(2_000_000_000),
             sources: 3,
         };
-        second.machine.push(MachineValue {
-            series: Series {
-                reading: 30,
-                instance: 1,
-            },
-            value: i64::try_from(offset).unwrap(),
-        });
+        let (machine, _) = crate::lines::tests::full_second();
+        let scale = i64::try_from(offset).unwrap() + 1;
+        second.machine.extend(
+            machine
+                .into_iter()
+                .filter(|one| LINE_READINGS.contains(&one.series.reading))
+                .map(|one| scaled(one, scale)),
+        );
         for unique_id in 0..processes {
             let mut values = [7; PROCESS_READINGS];
             values[USER_NS] = i64::try_from(offset * unique_id).unwrap();
@@ -141,6 +145,29 @@ fn open_file_of(processes: u64) -> Vec<u8> {
         writer.append(&second, programs, &mut bytes).unwrap();
     }
     bytes
+}
+
+/// The readings of two CPUs' ticks and two fans' speeds, which lines of one instance and of many
+/// read. Every line's summaries take one decoder, so the harness holds only these, since each
+/// more column multiplies the files the edge-value sweeps read.
+static LINE_READINGS: LazyLock<[u16; 5]> = LazyLock::new(|| {
+    [
+        "cpu_user_ticks",
+        "cpu_system_ticks",
+        "cpu_nice_ticks",
+        "cpu_idle_ticks",
+        "fan_rpm",
+    ]
+    .map(crate::machine::code)
+});
+
+/// `one` with a counter or a gauge multiplied by `scale`, and a float left as it is.
+fn scaled(mut one: MachineValue, scale: i64) -> MachineValue {
+    let reading = crate::machine::machine_reading(one.series.reading).unwrap();
+    if reading.kind != crate::machine::Kind::Float {
+        one.value *= scale;
+    }
+    one
 }
 
 fn minute_file() -> Vec<u8> {
@@ -1065,6 +1092,50 @@ fn the_mutations_reach_past_the_crcs() {
         reached > 50,
         "{reached} of 100 mutated files reached the decoders"
     );
+}
+
+#[test]
+fn the_files_the_damage_starts_from_hold_lines_of_one_instance_and_of_many() {
+    // Goal: the damaged minute, hour and day files reach the decoder of the lines' summaries,
+    // which only a file that holds them can, for a line of one instance and for lines of many.
+    // Method: the line codes each valid file's summaries name, at every level, against the
+    // codes of the CPU and fan lines its readings make.
+    let minute = minute_file();
+    let hour = hour_file();
+    let day = day_file();
+    let expected: std::collections::BTreeSet<u16> = [
+        Line::CpuBusy,
+        Line::CpuLevelBusy(CpuLevel::Fastest),
+        Line::LogicalCpus,
+        Line::LogicalCpuBusy(0),
+        Line::FanSpeed(0),
+        Line::FanMean,
+    ]
+    .iter()
+    .map(|line| line.code())
+    .collect();
+
+    let line_codes = |summarized: &mut dyn Iterator<Item = Summarized>| {
+        summarized
+            .filter(|summarized| summarized.is_line())
+            .map(Summarized::code)
+            .collect::<std::collections::BTreeSet<u16>>()
+    };
+    let mut held = vec![(
+        "minute".to_owned(),
+        line_codes(&mut MinuteFile::read(minute.as_slice()).unwrap().summarized()),
+    )];
+    for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
+        let file = PeriodFile::read(bytes.as_slice(), period).unwrap();
+        for &level in period.levels() {
+            let codes = line_codes(&mut file.summarized(level));
+            held.push((format!("{period:?} {level:?}"), codes));
+        }
+    }
+
+    for (file, codes) in &held {
+        assert!(expected.is_subset(codes), "{file} holds {codes:?}");
+    }
 }
 
 #[test]
