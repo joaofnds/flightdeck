@@ -114,9 +114,9 @@ impl Points {
     }
 
     /// The points of each second of `file`, of the lines of these points.
-    fn of_file(&self, file: &DecodedFile) -> Self {
+    fn of_file(&self, file: &DecodedFile) -> Result<Self, ReadError> {
         let mut points = Self::new(&self.lines);
-        let named = levels_of(&file.tables.facts);
+        let named = levels_of(&file.tables.facts)?;
         let levels = named
             .as_ref()
             .map(|levels| levels.each_ref().map(|level| level.logical_cpus));
@@ -141,7 +141,7 @@ impl Points {
         if let (Some(named), Some(&newest)) = (named, points.places.last()) {
             points.levels = Some((newest, named));
         }
-        points
+        Ok(points)
     }
 
     /// Adds the points of `other` within wall seconds `seconds`.
@@ -308,7 +308,7 @@ impl Reader {
         machine_sort(&mut self.decoded);
         Ok(Some((
             minute_of(&self.decoded),
-            points.of_file(&self.decoded),
+            points.of_file(&self.decoded)?,
         )))
     }
 
@@ -366,7 +366,7 @@ impl Reader {
         name.minute_check(self.minute.header())?;
         self.minute
             .decode_machine(&file, &mut self.decoded, readings)?;
-        Ok(points.of_file(&self.decoded))
+        points.of_file(&self.decoded)
     }
 
     /// The open files of `open` whose minute of the day falls within `seconds`.
@@ -438,13 +438,14 @@ impl Default for Reader {
     }
 }
 
-/// The performance levels, the fastest first, that `facts` name. Facts that fail their check name
-/// none, so the level lines draw a gap there, as a reader draws any bytes it refuses.
-fn levels_of(facts: &[u8]) -> Option<[NamedLevel; 2]> {
-    let levels = facts_decode(facts).ok()?.levels?;
-    Some(levels.map(|level| NamedLevel {
-        name: level.name.to_vec(),
-        logical_cpus: level.logical_cpus,
+/// The performance levels, the fastest first, that `facts` name, none where they name none.
+fn levels_of(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
+    let facts = facts_decode(facts)?;
+    Ok(facts.levels.map(|levels| {
+        levels.map(|level| NamedLevel {
+            name: level.name.to_vec(),
+            logical_cpus: level.logical_cpus,
+        })
     }))
 }
 

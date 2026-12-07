@@ -157,7 +157,8 @@ fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
         .unwrap();
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, MORNING..MORNING + 60, &mut points);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert!(made.success());
     assert_eq!(read, Err(ReadError::Refused));
@@ -186,7 +187,8 @@ fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
     std::fs::create_dir_all(day.join(minute.name().as_str())).unwrap();
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, MORNING..MORNING + 60, &mut points);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -208,7 +210,29 @@ fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks(
     }
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, MORNING..MORNING + 60, &mut points);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+
+    assert_eq!(read, Err(ReadError::Refused));
+}
+
+#[test]
+fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
+    // Goal: a file whose facts fail their checks is refused, as any bytes that fail their checks
+    // are, rather than drawn as a chip of no named levels.
+    // Method: record a second through a process whose files hold bytes that are not encoded
+    // facts, and read the range.
+    let scratch = Scratch::new("read-facts-refused");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], b"Mac17,8", &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
