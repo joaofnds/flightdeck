@@ -4,8 +4,7 @@ use model::programs::Program;
 
 use super::{MinuteEncoder, MinuteFile, SECOND_MEASURES, SPANS, minute_offset};
 use crate::allocator_count::allocator_calls_in;
-use crate::bounds::FACTS_BYTES_MAX;
-use crate::facts::{Facts, Level, facts_decode, facts_encode};
+use crate::facts::facts_decode;
 use crate::lines::{Line, SecondReadings, line_each, line_value};
 use crate::machine::{Kind, code};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
@@ -15,7 +14,7 @@ use crate::second::{
     USER_NS, Usage,
 };
 use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary, Summarized};
-use crate::test_files::columns_of;
+use crate::test_files::{FACTS_TWO_LEVELS, columns_of};
 
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
@@ -23,29 +22,6 @@ const CPU_USER: Series = Series {
     reading: 30,
     instance: 3,
 };
-
-/// The facts of a chip of two performance levels of one CPU each, as many as the full second
-/// of the lines' tests reads.
-static FACTS: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let facts = Facts {
-        model: Some(b"Mac17,8"),
-        levels: Some([
-            Level {
-                name: b"Super",
-                logical_cpus: 1,
-            },
-            Level {
-                name: b"Performance",
-                logical_cpus: 1,
-            },
-        ]),
-        ..Facts::default()
-    };
-    let mut bytes = vec![0; FACTS_BYTES_MAX];
-    let length = facts_encode(&facts, &mut bytes).unwrap();
-    bytes.truncate(length);
-    bytes
-});
 
 static NAMES: LazyLock<Vec<String>> =
     LazyLock::new(|| (0..64).map(|entry| format!("tool-{entry}")).collect());
@@ -195,7 +171,7 @@ fn open_minute_bytes(
         wall_minute: MINUTE,
         boot: 77,
         retention_offset_ns: 12,
-        facts: &FACTS,
+        facts: &FACTS_TWO_LEVELS,
     };
     writer.begin(&header, &mut bytes).unwrap();
     for offset in 0..seconds {
@@ -276,7 +252,7 @@ macro_rules! reads_back_cases {
                         read.tables.retention_offset_ns,
                         read.tables.facts.as_slice()
                     ),
-                    ([9; 16], 4, MINUTE, 77, 12, FACTS.as_slice())
+                    ([9; 16], 4, MINUTE, 77, 12, FACTS_TWO_LEVELS.as_slice())
                 );
                 assert_eq!(minute.header.stamp, 1_234);
             }

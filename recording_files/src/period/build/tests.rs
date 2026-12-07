@@ -117,7 +117,7 @@ fn minute_file_reading(
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: &crate::facts::FACTS_NONE,
+        facts: &crate::test_files::FACTS_NONE,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();

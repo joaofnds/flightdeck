@@ -54,7 +54,7 @@ fn the_tests_facts_of_no_fact_are_what_the_encoder_writes_of_none() {
 
     let length = facts_encode(&Facts::default(), &mut buffer).unwrap();
 
-    assert_eq!(buffer[..length], super::FACTS_NONE);
+    assert_eq!(buffer[..length], crate::test_files::FACTS_NONE);
 }
 
 #[test]

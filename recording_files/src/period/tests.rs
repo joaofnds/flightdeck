@@ -50,7 +50,7 @@ fn minute_file(minute: u64) -> Vec<u8> {
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: &crate::facts::FACTS_NONE,
+        facts: &crate::test_files::FACTS_NONE,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();

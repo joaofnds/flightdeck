@@ -1,8 +1,40 @@
-//! Takes a minute, hour or day file apart into its columns and writes it again, every CRC made to
-//! match, so a test can change one column's decompressed bytes and reach that column's decoder.
+//! The fixtures the crate's tests share: a header's facts, and a minute, hour or day file taken
+//! apart into its columns and written again, every CRC made to match, so a test can change one
+//! column's decompressed bytes and reach that column's decoder.
+use std::sync::LazyLock;
+
+use crate::bounds::FACTS_BYTES_MAX;
 use crate::column::{ColumnFile, ColumnFileWriter, FramesCounts, STORED_FRAMES};
 use crate::compression::Decompressor;
+use crate::facts::{Facts, Level, facts_encode};
 use crate::varint::Writer;
+
+/// Facts that pass their checks and name no fact, for a test that needs a file's facts but none
+/// of what they hold.
+pub(crate) const FACTS_NONE: [u8; 8] = [0; 8];
+
+/// The facts of a chip of two performance levels of one CPU each, as many as the full second
+/// of the lines' tests reads.
+pub(crate) static FACTS_TWO_LEVELS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let facts = Facts {
+        model: Some(b"Mac17,8"),
+        levels: Some([
+            Level {
+                name: b"Super",
+                logical_cpus: 1,
+            },
+            Level {
+                name: b"Performance",
+                logical_cpus: 1,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut bytes = vec![0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut bytes).unwrap();
+    bytes.truncate(length);
+    bytes
+});
 
 /// One column of a file: its id, form, value count and decompressed bytes, or for a frames
 /// column its stored rows, which `frames` marks with their decompressed length.
@@ -168,7 +200,7 @@ pub(crate) fn minute_sealed(
         wall_minute,
         boot: 1,
         retention_offset_ns: 0,
-        facts: &crate::facts::FACTS_NONE,
+        facts: &FACTS_NONE,
     };
     let mut writer = OpenFileWriter::new();
     let mut open = Vec::new();

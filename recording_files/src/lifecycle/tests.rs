@@ -977,7 +977,7 @@ fn a_build_that_fails_three_times_is_dropped_and_its_day_built_without_it() {
     .unwrap();
     let start = super::AppenderStart {
         retention_offset_ns: sealer.clock().offset_ns(),
-        facts: &crate::facts::FACTS_NONE,
+        facts: &crate::test_files::FACTS_NONE,
     };
     let mut appender = super::Appender::new(&recording, run, &start).unwrap();
     let mut second = Second::new();
@@ -1158,7 +1158,7 @@ fn an_open_file_whose_seconds_lie_past_the_clock_s_range_is_left_and_reported() 
     let process = Process::start(&path, &mac, run(1), &mut no_steps).unwrap();
     let start = super::AppenderStart {
         retention_offset_ns: i64::MAX,
-        facts: &crate::facts::FACTS_NONE,
+        facts: &crate::test_files::FACTS_NONE,
     };
     let run_far = super::Run {
         identity: run(2),
