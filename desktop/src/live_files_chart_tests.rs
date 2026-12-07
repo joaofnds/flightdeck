@@ -282,6 +282,23 @@ fn a_second_read_before_the_watch_saw_it_appended_has_no_times() {
 }
 
 #[test]
+fn a_second_drawn_before_the_watch_saw_its_append_by_the_clock_has_no_draw_time() {
+    // Goal: a frame the wall clock places before the watch saw the append, as after the clock
+    // was set back, reports no draw time rather than a made-up one.
+    // Method: time a second read at 100.3 s whose append the watch saw at 100.45 s, drawn at
+    // 100.4 s.
+    let drawn = Drawn {
+        wall_ns: 100_300_000_000,
+        changed_ns: Some(100_450_000_000),
+    };
+
+    let timing = drawn.timing(100_400_000_000);
+
+    assert_eq!(timing.append, Some(Duration::from_millis(150)));
+    assert_eq!(timing.draw, None);
+}
+
+#[test]
 fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     // Goal: each second is timed once, when it first becomes the chart's newest, so a read that
     // changes the chart only by letting its oldest seconds go, as while a stopped run's next

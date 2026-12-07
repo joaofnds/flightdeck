@@ -228,7 +228,8 @@ struct Drawn {
 
 impl Drawn {
     /// The timing of this second, drawn by a frame at `rendered_ns`. A change the watch saw
-    /// before the second's tick was another second's append, so the times are none.
+    /// before the second's tick was another second's append, so the times are none, and a frame
+    /// the clock places before the change has no draw time.
     fn timing(&self, rendered_ns: u64) -> FilesTiming {
         let changed_ns = self
             .changed_ns
@@ -237,7 +238,8 @@ impl Drawn {
             second: self.wall_ns / NANOSECONDS_PER_SECOND,
             append: changed_ns.map(|changed_ns| Duration::from_nanos(changed_ns - self.wall_ns)),
             draw: changed_ns
-                .map(|changed_ns| Duration::from_nanos(rendered_ns.saturating_sub(changed_ns))),
+                .and_then(|changed_ns| rendered_ns.checked_sub(changed_ns))
+                .map(Duration::from_nanos),
         }
     }
 }
