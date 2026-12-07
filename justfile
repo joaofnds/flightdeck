@@ -194,12 +194,18 @@ test-process-capacity: sweep
 desktop-fmt:
     cargo fmt --manifest-path desktop/Cargo.toml --check
 
-# The control socket builds only with the automation feature, so lint with it as well.
+# The control socket builds only with the automation feature, so lint with it as well. Code
+# under cfg(debug_assertions) differs between debug and release, and the shipped app and the
+# opt-in release test cells build in release, so lint each feature set in both profiles.
 # Lint the desktop workspace.
 desktop-clippy: sweep
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- --deny warnings
     cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --features automation \
         -- --deny warnings
+    cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
+        -- --deny warnings
+    cargo clippy --locked --release --manifest-path desktop/Cargo.toml --all-targets \
+        --features automation -- --deny warnings
 
 # Build a test build of the app with the automation feature, and the helpers it starts beside it.
 desktop-automation: sweep
