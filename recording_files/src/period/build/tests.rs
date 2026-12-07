@@ -897,12 +897,7 @@ fn line_spans_computed(
     let mut read: BTreeMap<(u16, u32), Vec<Vec<Named>>> = BTreeMap::new();
     for (run, seconds) in (0..).zip(runs) {
         for second in seconds {
-            let readings = SecondReadings {
-                tick: &second.tick,
-                machine: &second.machine,
-                levels: None,
-                labels: &[],
-            };
+            let readings = SecondReadings::new(&second.tick, &second.machine, None, &[]);
             let name = Name {
                 offset: u32::try_from(second.offset).unwrap(),
                 run,

@@ -125,10 +125,37 @@ pub enum LoadWindow {
 /// the labels of its file sorted by series, which name each core state's clock.
 #[derive(Clone, Copy, Debug)]
 pub struct SecondReadings<'second> {
-    pub tick: &'second Tick,
-    pub machine: &'second [MachineValue],
-    pub levels: Option<[u32; 2]>,
-    pub labels: &'second [Label],
+    tick: &'second Tick,
+    machine: &'second [MachineValue],
+    levels: Option<[u32; 2]>,
+    labels: &'second [Label],
+}
+
+impl<'second> SecondReadings<'second> {
+    /// The readings of the second `tick` read `machine` in, with the levels `levels` and the
+    /// labels `labels`.
+    ///
+    /// # Panics
+    ///
+    /// Where `machine` or `labels` is out of series order, since a line finds a reading's
+    /// values and a state's clock by their series, so a value out of that order would read as a
+    /// gap rather than fail.
+    #[must_use]
+    pub fn new(
+        tick: &'second Tick,
+        machine: &'second [MachineValue],
+        levels: Option<[u32; 2]>,
+        labels: &'second [Label],
+    ) -> Self {
+        assert!(machine.is_sorted_by_key(|value| value.series));
+        assert!(labels.is_sorted_by_key(|label| label.series));
+        Self {
+            tick,
+            machine,
+            levels,
+            labels,
+        }
+    }
 }
 
 impl Line {
@@ -380,10 +407,6 @@ pub fn line_each(second: &SecondReadings<'_>, mut visit: impl FnMut(Line)) {
 /// value is not a finite number, which no chart draws.
 #[must_use]
 pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
-    // A reading's values are found by their series, so values out of that order would read as
-    // a gap rather than fail.
-    assert!(second.machine.is_sorted_by_key(|value| value.series));
-    assert!(second.labels.is_sorted_by_key(|label| label.series));
     let machine = second.machine;
     let value = match line {
         Line::CpuBusy => cpu::line_value_cpu_busy(second),

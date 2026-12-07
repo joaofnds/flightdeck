@@ -64,18 +64,38 @@ fn second<'second>(
     machine: &'second [MachineValue],
     levels: Option<[u32; 2]>,
 ) -> SecondReadings<'second> {
-    SecondReadings {
-        tick,
-        machine,
-        levels,
-        labels: &[],
-    }
+    SecondReadings::new(tick, machine, levels, &[])
 }
 
 /// What `line` reads of a following second that read `machine`, with no levels.
 fn read(line: Line, machine: Vec<MachineValue>) -> Option<f64> {
     let machine = sorted(machine);
     line_value(line, &second(&FOLLOWING, &machine, None))
+}
+
+#[test]
+#[should_panic(expected = "machine.is_sorted_by_key")]
+fn a_second_s_values_out_of_series_order_fail_to_make_readings() {
+    // Goal: a line finds a reading's values by their series, so values out of that order would
+    // read as a gap, and making the readings stops at them instead.
+    // Method: make the readings of a second whose CPU 1 values come before CPU 0's.
+    let machine: Vec<MachineValue> = cpu_ticks(1, [1, 1, 1, 1])
+        .into_iter()
+        .chain(cpu_ticks(0, [1, 1, 1, 1]))
+        .collect();
+
+    let _readings = SecondReadings::new(&FOLLOWING, &machine, None, &[]);
+}
+
+#[test]
+#[should_panic(expected = "labels.is_sorted_by_key")]
+fn a_file_s_labels_out_of_series_order_fail_to_make_readings() {
+    // Goal: a level's frequency finds a state's clock by its series, so labels out of that order
+    // would read as a state of no clock, and making the readings stops at them instead.
+    // Method: make the readings of a second with the slower core's clock before the fastest's.
+    let labels = [clock(1, 0, 4_000_000), clock(0, 0, 1_000_000)];
+
+    let _readings = SecondReadings::new(&FOLLOWING, &[], Some([1, 1]), &labels);
 }
 
 #[test]
@@ -272,10 +292,7 @@ fn each_level_reads_the_mean_clock_of_its_cores_weighted_by_their_time_in_each_s
         clock(0, 1, 2_000_000),
         clock(1, 0, 4_000_000),
     ];
-    let readings = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
     let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
     let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
@@ -294,10 +311,7 @@ fn a_level_with_a_state_of_no_clock_reads_no_frequency() {
         core_state(1, 0, 200),
     ]);
     let labels = [clock(0, 0, 1_000_000), clock(1, 0, 4_000_000)];
-    let readings = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
     let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
     let slower = line_value(Line::CpuLevelFrequency(CpuLevel::Slower), &readings);
@@ -311,10 +325,7 @@ fn a_level_whose_cores_were_never_active_reads_no_frequency() {
     // Method: the fastest core's only state with no time gained.
     let machine = sorted(vec![core_state(0, 0, 300), core_state(1, 0, 0)]);
     let labels = [clock(0, 0, 1_000_000), clock(1, 0, 4_000_000)];
-    let readings = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
     let fastest = line_value(Line::CpuLevelFrequency(CpuLevel::Fastest), &readings);
 
@@ -681,10 +692,7 @@ pub(crate) fn full_second() -> (Vec<MachineValue>, Vec<Label>) {
 /// Every line `line_each` visits of the full second.
 pub(crate) fn full_second_lines() -> Vec<Line> {
     let (machine, labels) = full_second();
-    let readings = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
     let mut lines = Vec::new();
     line_each(&readings, |line| lines.push(line));
     lines
@@ -696,10 +704,7 @@ fn every_line_a_second_holds_reads_a_value_from_it() {
     // which shows each line's function reads the readings the catalog names.
     // Method: each visited line of the full second.
     let (machine, labels) = full_second();
-    let readings = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let readings = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
     let missing: Vec<Line> = full_second_lines()
         .into_iter()
@@ -743,10 +748,7 @@ fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
     // same value from those alone as from the whole second.
     // Method: each line of the full second, read again from the values of its readings.
     let (machine, labels) = full_second();
-    let whole = SecondReadings {
-        labels: &labels,
-        ..second(&FOLLOWING, &machine, Some([1, 1]))
-    };
+    let whole = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
     for line in full_second_lines() {
         let own: Vec<MachineValue> = machine
@@ -754,10 +756,7 @@ fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
             .filter(|value| line_readings(line).contains(&value.series.reading))
             .copied()
             .collect();
-        let alone = SecondReadings {
-            machine: &own,
-            ..whole
-        };
+        let alone = SecondReadings::new(&FOLLOWING, &own, Some([1, 1]), &labels);
 
         assert_eq!(
             line_value(line, &alone),

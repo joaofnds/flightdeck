@@ -389,12 +389,7 @@ fn line_summaries_of(open: &DecodedFile) -> Vec<(Line, [SeriesSummary; SPANS])> 
             ..crate::convert::usize_from_u32(second.machine.end);
         let mut machine = open.machine[range].to_vec();
         machine.sort_by_key(|value| value.series);
-        let readings = SecondReadings {
-            tick,
-            machine: &machine,
-            levels,
-            labels: &labels,
-        };
+        let readings = SecondReadings::new(tick, &machine, levels, &labels);
         let name = Name {
             offset: minute_offset(tick.wall_ns),
             run: 0,

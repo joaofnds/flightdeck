@@ -128,13 +128,9 @@ impl Points {
         let mut labels = file.tables.labels.clone();
         labels.sort_unstable_by_key(|label| label.series);
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
-            let readings = SecondReadings {
-                tick,
-                machine: &file.machine
-                    [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)],
-                levels,
-                labels: &labels,
-            };
+            let machine = &file.machine
+                [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)];
+            let readings = SecondReadings::new(tick, machine, levels, &labels);
             points.places.push(Place {
                 wall_ns: tick.wall_ns,
                 boot: file.tables.boot,

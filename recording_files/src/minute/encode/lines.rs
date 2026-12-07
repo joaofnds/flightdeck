@@ -67,12 +67,7 @@ impl LinesRoom {
         lines.clear();
         for (index, tick) in tables.ticks.iter().enumerate() {
             summarize_gather(series, machine, index, runs, second)?;
-            let readings = SecondReadings {
-                tick,
-                machine: second,
-                levels,
-                labels,
-            };
+            let readings = SecondReadings::new(tick, second, levels, labels);
             let name = Name {
                 offset: minute_offset(tick.wall_ns),
                 run: 0,

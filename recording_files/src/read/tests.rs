@@ -383,12 +383,7 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
         cpu_second_at(&mut second, &mac, tick);
         assert_eq!(process.append(&second), Outcome::Written);
         let machine = machine_sorted(&second);
-        let readings = SecondReadings {
-            tick: &second.tick,
-            machine: &machine,
-            levels: Some([1, 2]),
-            labels: &[],
-        };
+        let readings = SecondReadings::new(&second.tick, &machine, Some([1, 2]), &[]);
         written.push(lines.map(|line| line_value(line, &readings)));
         mac.wait(1);
     }
@@ -518,12 +513,7 @@ fn record(
         cpu_second_at(&mut second, mac, tick);
         assert_eq!(process.append(&second), Outcome::Written);
         let machine = machine_sorted(&second);
-        let readings = SecondReadings {
-            tick: &second.tick,
-            machine: &machine,
-            levels: None,
-            labels: &[],
-        };
+        let readings = SecondReadings::new(&second.tick, &machine, None, &[]);
         written.push((second.tick.wall_ns, line_value(Line::CpuBusy, &readings)));
         mac.wait(1);
     }
