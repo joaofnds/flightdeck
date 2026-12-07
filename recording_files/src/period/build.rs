@@ -26,10 +26,13 @@ use crate::convert::{
 };
 use crate::frames::FramesWriter;
 use crate::level::Level;
-use crate::machine::{Kind, MACHINE_READINGS, machine_reading};
+use crate::lines::LINES_MAX;
+use crate::machine::{Kind, MACHINE_READINGS};
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
 use crate::read_at::ReadAt;
-use crate::summary::{AppSummary, MEASURES, Name, Named, SeriesSummary, series_summary_encode};
+use crate::summary::{
+    AppSummary, MEASURES, Name, Named, SeriesSummary, Summarized, series_summary_encode,
+};
 use crate::varint::Writer;
 use crate::{ReadError, Refusal};
 
@@ -50,6 +53,9 @@ const NONE: u32 = u32::MAX;
 /// minute file's program text, which an hour's union text matches.
 const INPUT_TEXT_BYTES_MAX: usize = PROGRAM_TEXT_BYTES_MAX;
 const _: () = assert!(UNION_TEXT_BYTES_MAX <= INPUT_TEXT_BYTES_MAX);
+/// The most whole-Mac readings and lines a build merges: each reading this build knows, and
+/// each line, of which there are fewer than the most a file holds.
+const SUMMARIZED_MAX: usize = MACHINE_READINGS.len() + LINES_MAX;
 
 /// A file a period is built from, read through one reader that the build reuses.
 pub trait Input {
@@ -105,11 +111,13 @@ pub trait Input {
         owners_and_rows: (usize, Range<usize>),
         each: impl FnMut(usize, usize, &AppSummary),
     ) -> Result<(), ReadError>;
-    fn codes(&self, each: impl FnMut(u16));
+    /// Hands `each` each whole-Mac reading and line it summarizes, in the order of their
+    /// columns.
+    fn summarized(&self, each: impl FnMut(Summarized));
     fn machine_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
-        code: u16,
+        summarized: Summarized,
         each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError>;
 }
@@ -188,17 +196,17 @@ impl Input for MinuteFile {
         self.app_summaries_rows(source, measure, owners, rows, each)
     }
 
-    fn codes(&self, each: impl FnMut(u16)) {
-        self.machine_codes().for_each(each);
+    fn summarized(&self, each: impl FnMut(Summarized)) {
+        MinuteFile::summarized(self).for_each(each);
     }
 
     fn machine_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
-        code: u16,
+        summarized: Summarized,
         each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
-        self.machine_summaries_each(source, code, each)
+        self.summaries_each(source, summarized, each)
     }
 }
 
@@ -284,17 +292,17 @@ impl Input for PeriodFile {
         self.owner_summaries_rows(source, Period::Day.input_level(), measure, rows, each)
     }
 
-    fn codes(&self, each: impl FnMut(u16)) {
-        self.machine_codes(Period::Day.input_level()).for_each(each);
+    fn summarized(&self, each: impl FnMut(Summarized)) {
+        PeriodFile::summarized(self, Period::Day.input_level()).for_each(each);
     }
 
     fn machine_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
-        code: u16,
+        summarized: Summarized,
         each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
-        self.machine_summaries_each(source, Period::Day.input_level(), code, each)
+        self.summaries_each(source, Period::Day.input_level(), summarized, each)
     }
 }
 
@@ -388,17 +396,17 @@ impl<I: Input> Inputs<I> {
         self.noted(read)
     }
 
-    fn codes(&self, each: impl FnMut(u16)) {
-        self.reader.codes(each);
+    fn summarized(&self, each: impl FnMut(Summarized)) {
+        self.reader.summarized(each);
     }
 
     fn machine_each<S: ReadAt + ?Sized>(
         &mut self,
         source: &S,
-        code: u16,
+        summarized: Summarized,
         each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), Refusal> {
-        let read = self.reader.machine_each(source, code, each);
+        let read = self.reader.machine_each(source, summarized, each);
         self.noted(read)
     }
 }
@@ -435,9 +443,10 @@ pub struct PeriodBuilder<I: Input> {
     run_map: Vec<u32>,
     keys: PeriodKeys,
     totals: Vec<Vec<SpanTotals>>,
-    codes: Vec<u16>,
-    /// Each whole-Mac reading's instances, sorted, one range of `instances` a reading of
-    /// `codes`, and for each reading which kept inputs' columns of it passed their checks.
+    /// Each whole-Mac reading and line the kept inputs summarize, in the order of their columns.
+    summarized: Vec<Summarized>,
+    /// Each whole-Mac reading's and line's instances, sorted, one range of `instances` each of
+    /// `summarized`, and for each which kept inputs' columns of it passed their checks.
     instances: Vec<u32>,
     code_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
@@ -533,10 +542,10 @@ impl<I: Input> PeriodBuilder<I> {
                 .iter()
                 .map(|&level| Vec::with_capacity(period.spans(level)))
                 .collect(),
-            codes: Vec::with_capacity(MACHINE_READINGS.len()),
-            instances: Vec::with_capacity(MACHINE_SERIES_MAX),
-            code_instances: Vec::with_capacity(MACHINE_READINGS.len()),
-            instances_read: Vec::with_capacity(MACHINE_READINGS.len().strict_mul(inputs)),
+            summarized: Vec::with_capacity(SUMMARIZED_MAX),
+            instances: Vec::with_capacity(MACHINE_SERIES_MAX.strict_add(LINES_MAX)),
+            code_instances: Vec::with_capacity(SUMMARIZED_MAX),
+            instances_read: Vec::with_capacity(SUMMARIZED_MAX.strict_mul(inputs)),
             series: Vec::with_capacity(MACHINE_CHUNK_INSTANCES.strict_mul(spans)),
             owners_read: Vec::with_capacity(inputs.strict_mul(OWNER_COLUMNS)),
             owners: Vec::with_capacity(CHUNK_OWNERS.strict_mul(spans)),
@@ -653,7 +662,7 @@ impl<I: Input> PeriodBuilder<I> {
     ) -> io::Result<()> {
         self.tables_write(out)?;
         for &level in self.period.levels() {
-            for index in 0..self.codes.len() {
+            for index in 0..self.summarized.len() {
                 self.machine_write(sources, (level, index), out)?;
             }
             for groups in OWNER_GROUPS {
@@ -749,7 +758,7 @@ impl<I: Input> PeriodBuilder<I> {
             totals.resize(period.spans(level), SpanTotals::default());
         }
         self.run_map.clear();
-        self.codes.clear();
+        self.summarized.clear();
         let mut places = 0_u64;
         for kept in &mut self.kept {
             if !kept.live {
@@ -785,10 +794,12 @@ impl<I: Input> PeriodBuilder<I> {
                     target.elapsed_ns = target.elapsed_ns.strict_add(totals.elapsed_ns);
                 }
             }
-            let codes = &mut self.codes;
-            self.input.codes(|code| {
-                if let Err(at) = codes.binary_search(&code) {
-                    codes.insert(at, code);
+            let all = &mut self.summarized;
+            self.input.summarized(|summarized| {
+                if let (Summarized::Reading(_), Err(at)) =
+                    (summarized, all.binary_search(&summarized))
+                {
+                    all.insert(at, summarized);
                 }
             });
         }
@@ -859,14 +870,15 @@ impl<I: Input> PeriodBuilder<I> {
         failed
     }
 
-    /// Gathers, for each whole-Mac reading the kept inputs summarize, its instances, sorted,
-    /// within the bound of a file's series over all readings, and which kept inputs' columns of
-    /// it passed their checks. Returns how many failed.
+    /// Gathers, for each whole-Mac reading and line the kept inputs summarize, its instances,
+    /// sorted, and which kept inputs' columns of it passed their checks. The readings' instances
+    /// stay within the bound of a file's series over all readings, and the lines', which follow
+    /// them, within the most lines a file holds past it. Returns how many failed.
     fn machine_gather<S: ReadAt + ?Sized>(&mut self, sources: &[&S]) -> u64 {
         let Self {
             input,
             kept,
-            codes,
+            summarized,
             instances,
             code_instances,
             instances_read,
@@ -876,17 +888,21 @@ impl<I: Input> PeriodBuilder<I> {
         code_instances.clear();
         instances_read.clear();
         let mut failed = 0_u64;
-        for &code in codes.iter() {
+        for &summarized in summarized.iter() {
             let start = instances.len();
+            let room = match summarized {
+                Summarized::Reading(_) => MACHINE_SERIES_MAX,
+                Summarized::Line(_) => MACHINE_SERIES_MAX.strict_add(LINES_MAX),
+            };
             for kept in kept.iter() {
                 let source = sources[kept.source];
                 let gathered = kept.live
                     && input.reread(source).is_ok()
                     && input
-                        .machine_each(source, code, |instance, _, _| {
+                        .machine_each(source, summarized, |instance, _, _| {
                             let ours = &instances[start..];
                             if let Err(at) = ours.binary_search(&instance) {
-                                if instances.len() < MACHINE_SERIES_MAX {
+                                if instances.len() < room {
                                     instances.insert(start.strict_add(at), instance);
                                 }
                             }
@@ -908,8 +924,9 @@ impl<I: Input> PeriodBuilder<I> {
             .sum()
     }
 
-    /// Writes the column of whole-Mac reading `code` at `level`: its instances' summaries over
-    /// the level's spans, merged from every kept input a chunk of instances at a time.
+    /// Writes the columns of whole-Mac reading or line `summarized[index]` at `level`: its
+    /// instances' summaries over the level's spans, merged from every kept input a chunk of
+    /// instances at a time.
     fn machine_write<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
@@ -917,9 +934,9 @@ impl<I: Input> PeriodBuilder<I> {
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let spans = self.period.spans(level);
-        let code = self.codes[code_index];
-        let Some(reading) = machine_reading(code) else {
-            unreachable!("a build gathers only the readings this build knows");
+        let summarized = self.summarized[code_index];
+        let Some((kind, _)) = summarized.shape() else {
+            unreachable!("a build gathers only the readings and lines this build knows");
         };
         let Self {
             input,
@@ -945,7 +962,7 @@ impl<I: Input> PeriodBuilder<I> {
                     input,
                     sources[kept.source],
                     (kept, runs),
-                    (level, code, reading.kind),
+                    (level, summarized, kind),
                     (chunk, series),
                 );
                 failed = failed.strict_add(u64::from(merged.is_err()));
@@ -954,7 +971,7 @@ impl<I: Input> PeriodBuilder<I> {
                 Ok(number) => number,
                 Err(error) => unreachable!("a reading's chunks number under 64: {error}"),
             };
-            let id = ids::machine(level, code, chunk_number);
+            let id = ids::machine(level, summarized, chunk_number);
             writer.column(out, id, FORM_SIGNED, |values| {
                 machine_write_encode(chunk, (series, spans), values)
             })?;
@@ -1314,20 +1331,20 @@ fn machine_write_encode(
     Ok(written)
 }
 
-/// Merges whole-Mac reading `code` of one kept input, for the instances `chunk` names, into
-/// `series` at `level`, renamed to the period. A column that fails its checks adds nothing and
-/// is refused.
+/// Merges whole-Mac reading or line `summarized` of one kept input, for the instances `chunk`
+/// names, into `series` at `level`, renamed to the period. A column that fails its checks adds
+/// nothing and is refused.
 fn machine_write_merge<I: Input, S: ReadAt + ?Sized>(
     input: &mut Inputs<I>,
     source: &S,
     (kept, runs): (&Kept, &[u32]),
-    (level, code, kind): (Level, u16, Kind),
+    (level, summarized, kind): (Level, Summarized, Kind),
     (chunk, series): (&[u32], &mut [SeriesSummary]),
 ) -> Result<(), Refusal> {
     let period = I::OUTPUT;
     let spans = period.spans(level);
     input.reread(source)?;
-    input.machine_each(source, code, |instance, span, summary| {
+    input.machine_each(source, summarized, |instance, span, summary| {
         let Ok(row) = chunk.binary_search(&instance) else {
             return;
         };

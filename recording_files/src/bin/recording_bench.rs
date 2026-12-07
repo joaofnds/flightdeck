@@ -47,7 +47,7 @@ use recording_files::second::{
     ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series, THREADS, Tick,
     USER_NS, Usage,
 };
-use recording_files::summary::{AppSecond, MEASURES};
+use recording_files::summary::{AppSecond, MEASURES, Summarized};
 use recording_files::varint::{Cursor, Writer};
 
 /// `F_NOCACHE` of macOS's `sys/fcntl.h`: the descriptor's reads and writes bypass the unified
@@ -1482,11 +1482,9 @@ fn period_ranks(
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
     // A reading of up to 1,024 instances takes up to four chunk columns; a load skips the rest.
-    wanted.extend(
-        OVERVIEW_READINGS
-            .into_iter()
-            .flat_map(|code| (0..4).map(move |chunk| ids::machine(level, code, chunk))),
-    );
+    wanted.extend(OVERVIEW_READINGS.into_iter().flat_map(|code| {
+        (0..4).map(move |chunk| ids::machine(level, Summarized::Reading(code), chunk))
+    }));
     period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
     let spans = period.spans(level);
@@ -1507,7 +1505,7 @@ fn period_ranks(
     }
     for code in OVERVIEW_READINGS {
         gathered.values += period_file
-            .machine_summaries(file, level, code)
+            .summaries(file, level, Summarized::Reading(code))
             .map_or(0, |series| series.len());
     }
     Some(Ranked {
@@ -1641,7 +1639,7 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
     }
     for code in OVERVIEW_READINGS {
         gathered.values += minute
-            .machine_summaries(file, code)
+            .summaries(file, Summarized::Reading(code))
             .map_or(0, |series| series.len());
     }
     whole

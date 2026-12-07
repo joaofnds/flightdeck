@@ -14,7 +14,7 @@ use crate::second::{
     RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, THREADS, Tick,
     USER_NS, Usage,
 };
-use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary};
+use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary, Summarized};
 use crate::test_files::columns_of;
 
 const MINUTE: u64 = 29_000_000;
@@ -304,7 +304,7 @@ fn a_series_highest_names_its_second_and_tick() {
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
     let summaries = minute
-        .machine_summaries(bytes.as_slice(), CPU_USER.reading)
+        .summaries(bytes.as_slice(), Summarized::Reading(CPU_USER.reading))
         .unwrap();
 
     let (instance, spans) = summaries[0];
@@ -334,7 +334,7 @@ fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
     assert!(crate::machine::machine_reading(POWER).is_some());
 
-    let summaries = minute.machine_summaries(bytes.as_slice(), POWER);
+    let summaries = minute.summaries(bytes.as_slice(), Summarized::Reading(POWER));
 
     assert_eq!(summaries, Ok(Vec::new()));
 }
@@ -426,7 +426,7 @@ fn line_summaries_read(bytes: &[u8]) -> Vec<(Line, [SeriesSummary; SPANS])> {
         .collect();
     let mut summaries = Vec::new();
     for code in codes {
-        for (instance, spans) in minute.line_summaries(bytes, code).unwrap() {
+        for (instance, spans) in minute.summaries(bytes, Summarized::Line(code)).unwrap() {
             summaries.push((Line::of(code, instance).unwrap(), spans));
         }
     }
@@ -464,7 +464,7 @@ fn a_line_s_highest_names_its_second_and_tick() {
     let bytes = sealed(&open_minute_of_lines());
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-    let summaries = minute.line_summaries(bytes.as_slice(), Line::CpuBusy.code());
+    let summaries = minute.summaries(bytes.as_slice(), Summarized::Line(Line::CpuBusy.code()));
 
     let high = summaries.unwrap()[0].1[1].high.unwrap();
     assert_eq!(
@@ -488,7 +488,7 @@ fn a_line_no_second_of_the_minute_drew_has_no_summaries() {
     let bytes = sealed(&open);
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-    let summaries = minute.line_summaries(bytes.as_slice(), Line::Power.code());
+    let summaries = minute.summaries(bytes.as_slice(), Summarized::Line(Line::Power.code()));
 
     assert_eq!(summaries, Ok(Vec::new()));
 }
@@ -905,7 +905,7 @@ macro_rules! float_summary_cases {
                 let bytes = with_power_high(&sealed(&open_minute(60, 3)), $value);
                 let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-                let summaries = minute.machine_summaries(bytes.as_slice(), POWER);
+                let summaries = minute.summaries(bytes.as_slice(), Summarized::Reading(POWER));
 
                 assert_eq!(summaries.is_ok(), $read);
             }
@@ -980,7 +980,7 @@ fn a_kept_reading_named_in_another_span_is_refused() {
     let bytes = columns_written(&(columns, fields), super::MINUTE_MAGIC).unwrap();
     let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
 
-    let summaries = minute.machine_summaries(bytes.as_slice(), CPU_USER.reading);
+    let summaries = minute.summaries(bytes.as_slice(), Summarized::Reading(CPU_USER.reading));
 
     assert!(summaries.is_err());
 }

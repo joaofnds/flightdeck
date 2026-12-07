@@ -371,7 +371,10 @@ fn each_owner_column_id_names_its_level_measure_and_part() {
     let expected: Vec<_> = made.iter().map(|&(_, _, owner)| Some(owner)).collect();
     assert_eq!(read, expected);
     assert_eq!(
-        ids::owner_of(Level::Hour, ids::machine(Level::Hour, 30, 0)),
+        ids::owner_of(
+            Level::Hour,
+            ids::machine(Level::Hour, crate::summary::Summarized::Reading(30), 0)
+        ),
         None
     );
 }

@@ -20,12 +20,11 @@ use crate::compression::Decompressor;
 use crate::convert::{u64_from_usize, usize_from_u64};
 use crate::frames::{Buffers, FrameIndex};
 use crate::level::Level;
-use crate::machine::{MachineReading, instances_max, machine_reading};
 use crate::minute::SpanTotals;
 use crate::read_at::ReadAt;
 use crate::summary::{
-    AppSummary, Name, Named, SERIES_SUMMARY_VALUES_MAX, SeriesSummary, series_summary_check,
-    series_summary_decode,
+    AppSummary, Name, Named, SERIES_SUMMARY_VALUES_MAX, SeriesSummary, Summarized,
+    series_summary_check, series_summary_decode,
 };
 use crate::varint::{Cursor, VARINT_BYTES_MAX, Writer};
 use crate::{ReadError, Refusal};
@@ -217,6 +216,7 @@ pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
 pub mod ids {
     use super::Part;
     use crate::level::Level;
+    use crate::summary::Summarized;
 
     pub const RUNS: u64 = 1 << 56;
     pub const APPS: u64 = 2 << 56;
@@ -243,22 +243,33 @@ pub mod ids {
             .find(|&level| id & (0xFF << 56) == block(level))
     }
 
-    /// The column of chunk `chunk` of whole-Mac reading `code`'s instances at `level`, the
-    /// chunks of one reading next to each other.
+    /// The column of chunk `chunk` of the instances of whole-Mac reading or line `summarized`
+    /// at `level`, the chunks of one next to each other, and every reading's before every
+    /// line's.
     #[must_use]
-    pub fn machine(level: Level, code: u16, chunk: u16) -> u64 {
-        block(level) | (1 << 48) | (u64::from(code) << 16) | u64::from(chunk)
+    pub fn machine(level: Level, summarized: Summarized, chunk: u16) -> u64 {
+        let (line, code) = match summarized {
+            Summarized::Reading(code) => (0, code),
+            Summarized::Line(code) => (1, code),
+        };
+        block(level) | (1 << 48) | (line << 32) | (u64::from(code) << 16) | u64::from(chunk)
     }
 
-    /// The code and chunk of a whole-Mac column at `level`, none for another column.
+    /// The reading or line and the chunk of a whole-Mac column at `level`, none for another
+    /// column.
     #[must_use]
-    pub fn machine_of(level: Level, id: u64) -> Option<(u16, u16)> {
-        if id & !0xFFFF_FFFF != machine(level, 0, 0) {
+    pub fn machine_of(level: Level, id: u64) -> Option<(Summarized, u16)> {
+        if id & !0x1_FFFF_FFFF != machine(level, Summarized::Reading(0), 0) {
             return None;
         }
         let code = u16::try_from((id >> 16) & 0xFFFF).ok()?;
         let chunk = u16::try_from(id & 0xFFFF).ok()?;
-        Some((code, chunk))
+        let summarized = if id & (1 << 32) == 0 {
+            Summarized::Reading(code)
+        } else {
+            Summarized::Line(code)
+        };
+        Some((summarized, chunk))
     }
 
     /// The column of `part` of `measure` of the Apps, or of the process groups.
@@ -775,57 +786,63 @@ impl PeriodFile {
         Ok(table.groups)
     }
 
-    /// The whole-Mac readings the file summarizes at `level` that this build knows.
-    pub fn machine_codes(&self, level: Level) -> impl Iterator<Item = u16> + '_ {
+    /// The whole-Mac readings and lines the file summarizes at `level` that this build knows, in
+    /// the order of their columns.
+    pub fn summarized(&self, level: Level) -> impl Iterator<Item = Summarized> + '_ {
         self.columns
             .entries()
             .iter()
             .filter_map(move |entry| ids::machine_of(level, entry.id))
-            .filter(|&(code, chunk)| chunk == 0 && machine_reading(code).is_some())
-            .map(|(code, _)| code)
+            .filter(|&(summarized, chunk)| chunk == 0 && summarized.shape().is_some())
+            .map(|(summarized, _)| summarized)
     }
 
-    /// The summaries of each instance of whole-Mac reading `code` at `level`.
-    pub fn machine_summaries(
+    /// The summaries of each instance of whole-Mac reading or line `summarized` at `level`.
+    pub fn summaries(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
-        code: u16,
+        summarized: Summarized,
     ) -> Result<Vec<(u32, Vec<SeriesSummary>)>, ReadError> {
         let spans = self.period.spans(level);
         let mut summaries: Vec<(u32, Vec<SeriesSummary>)> = Vec::new();
-        self.machine_chunks_decode(source, (level, code), &mut |instance, span, summary| {
-            if span == 0 {
-                summaries.push((instance, Vec::with_capacity(spans)));
-            }
-            if let Some(last) = summaries.last_mut() {
-                last.1.push(*summary);
-            }
-        })?;
+        self.machine_chunks_decode(
+            source,
+            (level, summarized),
+            &mut |instance, span, summary| {
+                if span == 0 {
+                    summaries.push((instance, Vec::with_capacity(spans)));
+                }
+                if let Some(last) = summaries.last_mut() {
+                    last.1.push(*summary);
+                }
+            },
+        )?;
         Ok(summaries)
     }
 
-    /// Hands `each` the summary of each instance of whole-Mac reading `code` at `level` over
-    /// each span, once the whole column has passed its checks.
-    pub fn machine_summaries_each(
+    /// Hands `each` the summary of each instance of whole-Mac reading or line `summarized` at
+    /// `level` over each span, once the whole column has passed its checks.
+    pub fn summaries_each(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         level: Level,
-        code: u16,
+        summarized: Summarized,
         mut each: impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
-        self.machine_chunks_decode(source, (level, code), &mut |_, _, _| {})?;
-        self.machine_chunks_decode(source, (level, code), &mut each)
+        self.machine_chunks_decode(source, (level, summarized), &mut |_, _, _| {})?;
+        self.machine_chunks_decode(source, (level, summarized), &mut each)
     }
 
-    /// Decodes each chunk column of whole-Mac reading `code` at `level` in turn and hands `each`
-    /// each instance's summary over each span, the instances increasing across the chunks. A
-    /// reading the file holds no column of hands nothing, since none of the period's inputs held
-    /// it: a minute holds a reading only where one of its seconds read it.
+    /// Decodes each chunk column of whole-Mac reading or line `summarized` at `level` in turn and
+    /// hands `each` each instance's summary over each span, the instances increasing across the
+    /// chunks. One the file holds no column of hands nothing, since none of the period's inputs
+    /// held it: a minute holds a reading only where one of its seconds read it, and a line only
+    /// where one drew it.
     fn machine_chunks_decode(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        (level, code): (Level, u16),
+        (level, summarized): (Level, Summarized),
         each: &mut impl FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError> {
         let shape = Shape {
@@ -833,15 +850,14 @@ impl PeriodFile {
             level,
             runs: self.header.runs,
         };
-        let reading = machine_reading(code).ok_or(Refusal)?;
         let mut instances = Instances::default();
         for chunk in 0..MACHINE_CHUNKS_MAX {
-            let id = ids::machine(level, code, chunk);
+            let id = ids::machine(level, summarized, chunk);
             if self.columns.entry(id).is_none() {
                 return Ok(());
             }
             let (entry, bytes) = self.column(source, id)?;
-            machine_decode(bytes, &entry, (reading, shape), &mut instances, each)?;
+            machine_decode(bytes, &entry, (summarized, shape), &mut instances, each)?;
         }
         Ok(())
     }
@@ -1238,15 +1254,16 @@ struct Instances {
     count: usize,
 }
 
-/// Decodes one chunk column of whole-Mac summaries of `reading`: each instance, increasing from
-/// those of the chunks before it, and its spans.
+/// Decodes one chunk column of whole-Mac summaries of `summarized`: each instance, increasing
+/// from those of the chunks before it, and its spans.
 fn machine_decode(
     bytes: &[u8],
     entry: &Entry,
-    (reading, shape): (&MachineReading, Shape),
+    (summarized, shape): (Summarized, Shape),
     instances: &mut Instances,
     each: &mut impl FnMut(u32, usize, &SeriesSummary),
 ) -> Result<(), Refusal> {
+    let (kind, instances_max) = summarized.shape().ok_or(Refusal)?;
     let spans = shape.spans();
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
@@ -1256,8 +1273,7 @@ fn machine_decode(
         }
         let instance = cursor.unsigned_u32()?;
         let increasing = instances.last.is_none_or(|last| instance > last);
-        if !increasing || instance >= reading.instances || instances.count >= instances_max(reading)
-        {
+        if !increasing || !summarized.has(instance) || instances.count >= instances_max {
             return Err(Refusal);
         }
         instances.last = Some(instance);
@@ -1268,7 +1284,7 @@ fn machine_decode(
             for named in [summary.first, summary.high].into_iter().flatten() {
                 name_check(named.name, span, shape)?;
             }
-            series_summary_check(reading.kind, &summary)?;
+            series_summary_check(kind, &summary)?;
             each(instance, span, &summary);
             read = read.strict_add(values);
         }

@@ -11,6 +11,7 @@ use crate::second::{
     Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, SYSTEM_NS, Second, SecondProcess,
     Series, Tick, USER_NS, Usage,
 };
+use crate::summary::Summarized;
 use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
 use crate::varint::Writer;
 
@@ -316,7 +317,7 @@ fn a_reading_with_more_instances_than_a_file_holds_is_refused() {
     let crafted = columns_written(&(columns, fields), crate::minute::MINUTE_MAGIC).unwrap();
     let mut file = MinuteFile::read(crafted.as_slice()).unwrap();
 
-    let summaries = file.machine_summaries(crafted.as_slice(), CPU_USER);
+    let summaries = file.summaries(crafted.as_slice(), Summarized::Reading(CPU_USER));
 
     assert!(summaries.is_err());
 }

@@ -5,7 +5,9 @@
 use std::cmp::Ordering;
 
 use crate::Refusal;
-use crate::machine::Kind;
+use crate::convert::usize_from_u32;
+use crate::lines::{LINE_INSTANCES_MAX, Line};
+use crate::machine::{Kind, instances_max, machine_reading};
 use crate::second::{
     DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
     RESIDENT_BYTES, SYSTEM_NS, THREADS, USER_NS,
@@ -46,6 +48,42 @@ impl Reading {
 
 fn float(bits: i64) -> f64 {
     f64::from_bits(bits.cast_unsigned())
+}
+
+/// What a whole-Mac summary column summarizes: a reading's series as read, or a line a chart
+/// draws of the readings (`crate::lines`), each by its code. The readings order before the
+/// lines, as their columns lie in a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Summarized {
+    Reading(u16),
+    Line(u16),
+}
+
+impl Summarized {
+    /// The kind its summaries compare by and the most instances a file holds of it, none for a
+    /// code this build does not know. A line's values are the floats its function computes.
+    #[must_use]
+    pub fn shape(self) -> Option<(Kind, usize)> {
+        match self {
+            Self::Reading(code) => {
+                machine_reading(code).map(|reading| (reading.kind, instances_max(reading)))
+            }
+            Self::Line(code) => {
+                Line::of(code, 0).map(|_| (Kind::Float, usize_from_u32(LINE_INSTANCES_MAX)))
+            }
+        }
+    }
+
+    /// Whether it has instance `instance`, none of a code this build does not know.
+    #[must_use]
+    pub fn has(self, instance: u32) -> bool {
+        match self {
+            Self::Reading(code) => {
+                machine_reading(code).is_some_and(|reading| instance < reading.instances)
+            }
+            Self::Line(code) => Line::of(code, instance).is_some(),
+        }
+    }
 }
 
 /// Whether a reading of `kind` is one a summary may keep: any integer, and a float that is

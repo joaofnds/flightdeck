@@ -14,7 +14,7 @@ use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::summary::Name;
+use crate::summary::{Name, Summarized};
 use crate::test_files::{CountingSource, columns_of, columns_written};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -261,7 +261,11 @@ fn a_whole_mac_series_first_reading_names_the_earlier_run_s_first_second() {
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
     let summaries = hour
-        .machine_summaries(bytes.as_slice(), Level::Minute, CPU_USER.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::Minute,
+            Summarized::Reading(CPU_USER.reading),
+        )
         .unwrap();
 
     let first = summaries[0].1[4].first.unwrap();
@@ -345,7 +349,11 @@ fn a_whole_mac_series_keeps_its_hour_s_highest_and_its_run() {
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
     let summaries = hour
-        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::TenSeconds,
+            Summarized::Reading(CPU_USER.reading),
+        )
         .unwrap();
 
     let high = summaries[0].1[4 * 6 + 4].high.unwrap();
@@ -392,7 +400,11 @@ fn a_whole_mac_series_first_reading_names_the_earlier_run_of_a_split_ten_seconds
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
     let summaries = hour
-        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::TenSeconds,
+            Summarized::Reading(CPU_USER.reading),
+        )
         .unwrap();
 
     let first = summaries[0].1[SPLIT_SPAN].first.unwrap();
@@ -418,7 +430,11 @@ fn a_whole_mac_series_highest_names_the_later_run_of_a_split_ten_seconds() {
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
     let summaries = hour
-        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::TenSeconds,
+            Summarized::Reading(CPU_USER.reading),
+        )
         .unwrap();
 
     let high = summaries[0].1[SPLIT_SPAN].high.unwrap();
@@ -475,7 +491,11 @@ fn each_core_of_a_whole_mac_series_keeps_its_own_summary() {
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
 
     let summaries = hour
-        .machine_summaries(bytes.as_slice(), Level::TenSeconds, CPU_USER.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::TenSeconds,
+            Summarized::Reading(CPU_USER.reading),
+        )
         .unwrap();
 
     let (instance, core_1) = &summaries[1];
@@ -622,7 +642,11 @@ fn an_hour_of_a_minute_that_never_read_a_reading_counts_no_column_left_out() {
 
     let mut hour = PeriodFile::read(bytes.as_slice(), Period::Hour).unwrap();
     let charge = hour
-        .machine_summaries(bytes.as_slice(), Level::Minute, BATTERY_CHARGE.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::Minute,
+            Summarized::Reading(BATTERY_CHARGE.reading),
+        )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
     assert_eq!(charge.len(), 1);
@@ -645,7 +669,11 @@ fn a_day_of_an_hour_that_never_read_a_reading_counts_no_column_left_out() {
 
     let mut day = PeriodFile::read(bytes.as_slice(), Period::Day).unwrap();
     let charge = day
-        .machine_summaries(bytes.as_slice(), Level::Hour, BATTERY_CHARGE.reading)
+        .summaries(
+            bytes.as_slice(),
+            Level::Hour,
+            Summarized::Reading(BATTERY_CHARGE.reading),
+        )
         .unwrap();
     assert_eq!(left_out, LeftOut::default());
     assert_eq!(charge.len(), 1);

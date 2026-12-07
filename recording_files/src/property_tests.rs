@@ -23,7 +23,7 @@ use crate::second::{
     RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS,
     Usage,
 };
-use crate::summary::MEASURES;
+use crate::summary::{MEASURES, Summarized};
 use crate::test_files::{columns_of, columns_written, minute_with_header, period_with_header};
 use crate::varint::{Cursor, Writer};
 
@@ -495,7 +495,7 @@ fn minute_readers(bytes: &[u8]) {
     if minute.decode_whole(bytes, &mut file).is_ok() {
         decoded_valid(&file);
     }
-    if let Ok(summaries) = minute.machine_summaries(bytes, 30) {
+    if let Ok(summaries) = minute.summaries(bytes, Summarized::Reading(30)) {
         assert!(summaries.len() <= crate::bounds::MACHINE_SERIES_MAX);
     }
     let apps = minute.apps(bytes).map_or(0, |apps| apps.len());
@@ -571,7 +571,7 @@ fn period_readers(period: Period, bytes: &[u8]) {
     for &level in period.levels() {
         let spans = period.spans(level);
         for code in [30, 2] {
-            if let Ok(summaries) = file.machine_summaries(bytes, level, code) {
+            if let Ok(summaries) = file.summaries(bytes, level, Summarized::Reading(code)) {
                 for (_, summaries) in &summaries {
                     assert_eq!(summaries.len(), spans);
                     for summary in summaries {
@@ -734,8 +734,8 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
             };
             let section = (id >> 48) & 0xFF;
             if section == 1 {
-                let (code, _) = ids::machine_of(level, id).unwrap();
-                if let Ok(summaries) = file.machine_summaries(bytes, level, code) {
+                let (summarized, _) = ids::machine_of(level, id).unwrap();
+                if let Ok(summaries) = file.summaries(bytes, level, summarized) {
                     for summary in summaries.iter().flat_map(|(_, spans)| spans) {
                         for named in [summary.first, summary.high].into_iter().flatten() {
                             name_in_period(period, named.name, runs);
