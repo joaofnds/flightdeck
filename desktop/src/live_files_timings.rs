@@ -23,7 +23,7 @@ pub struct FilesTimings {
 pub struct FilesTiming {
     /// The wall second the recording read it in.
     pub second: u64,
-    /// From the start of that wall second to the watch seeing the second appended, none where
+    /// From the tick that took the second's readings to the watch seeing it appended, none where
     /// the chart drew it before the watch saw it.
     pub append: Option<Duration>,
     /// From the watch seeing the second appended to the frame that drew it, none where the chart

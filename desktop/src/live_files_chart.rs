@@ -156,6 +156,7 @@ pub(super) struct FilesChart {
 
 /// The newest second a read drew, and when the watch last saw the files change before it.
 struct Drawn {
+    /// When the tick that took the second's readings took them.
     wall_ns: u64,
     /// None where no watch has seen the files change.
     changed_ns: Option<u64>,
@@ -163,17 +164,14 @@ struct Drawn {
 
 impl Drawn {
     /// The timing of this second, drawn by a frame at `rendered_ns`. A change the watch saw
-    /// before the second's wall second began was another second's append, so the times are
-    /// none.
+    /// before the second's tick was another second's append, so the times are none.
     fn timing(&self, rendered_ns: u64) -> FilesTiming {
-        let second = self.wall_ns / NANOSECONDS_PER_SECOND;
-        let second_ns = second * NANOSECONDS_PER_SECOND;
         let changed_ns = self
             .changed_ns
-            .filter(|&changed_ns| changed_ns >= second_ns);
+            .filter(|&changed_ns| changed_ns >= self.wall_ns);
         FilesTiming {
-            second,
-            append: changed_ns.map(|changed_ns| Duration::from_nanos(changed_ns - second_ns)),
+            second: self.wall_ns / NANOSECONDS_PER_SECOND,
+            append: changed_ns.map(|changed_ns| Duration::from_nanos(changed_ns - self.wall_ns)),
             draw: changed_ns
                 .map(|changed_ns| Duration::from_nanos(rendered_ns.saturating_sub(changed_ns))),
         }

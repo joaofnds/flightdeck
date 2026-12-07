@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
 use recording_files::lifecycle::{Appender, Outcome, Recording};
@@ -162,8 +162,8 @@ fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut TestAppContext) {
-    // Goal: a timed run reports, for each second the chart drew, how long after its wall second
-    // began it was appended and how long after the append a frame drew it (TASK-224 AC #3).
+    // Goal: a timed run reports, for each second the chart drew, how long after its tick it was
+    // appended and how long after the append a frame drew it (TASK-224 AC #3).
     // Method: append a second, open Overview over the files, give it a wake, and tick it. Then
     // append the next second, wait for the wake, tick it, and draw a frame.
     let path = recording_path("files-chart-timed");
@@ -189,13 +189,32 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
 }
 
 #[test]
+fn a_second_is_timed_from_the_tick_that_read_it() {
+    // Goal: a second's append is timed from the tick that took its readings, so the report
+    // shows how long the recording process took to append it, whatever part of its wall second
+    // the tick fell in.
+    // Method: time a second read at 100.3 s whose append the watch saw at 100.45 s, drawn at
+    // 100.46 s.
+    let drawn = Drawn {
+        wall_ns: 100_300_000_000,
+        changed_ns: Some(100_450_000_000),
+    };
+
+    let timing = drawn.timing(100_460_000_000);
+
+    assert_eq!(timing.second, 100);
+    assert_eq!(timing.append, Some(Duration::from_millis(150)));
+    assert_eq!(timing.draw, Some(Duration::from_millis(10)));
+}
+
+#[test]
 fn a_second_read_before_the_watch_saw_it_appended_has_no_times() {
     // Goal: a second the page's timer read before the watch saw its append is not timed against
     // an earlier second's append, which would report a draw that came before the append.
-    // Method: time a second read at 100.3 s whose watch last saw the files change at 99.8 s.
+    // Method: time a second read at 100.3 s whose watch last saw the files change at 100.2 s.
     let drawn = Drawn {
         wall_ns: 100_300_000_000,
-        changed_ns: Some(99_800_000_000),
+        changed_ns: Some(100_200_000_000),
     };
 
     let timing = drawn.timing(100_400_000_000);
