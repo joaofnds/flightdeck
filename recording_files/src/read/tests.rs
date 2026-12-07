@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{NamedLevel, Place, Points, Reader};
+use super::{NamedLevel, Points, Reader};
 use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
@@ -369,23 +369,9 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
     let scratch = Scratch::new("read-levels");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
-    let facts = Facts {
-        levels: Some([
-            Level {
-                name: b"Super",
-                logical_cpus: 1,
-            },
-            Level {
-                name: b"Performance",
-                logical_cpus: 2,
-            },
-        ]),
-        ..Facts::default()
-    };
-    let mut encoded = [0; FACTS_BYTES_MAX];
-    let length = facts_encode(&facts, &mut encoded).unwrap();
+    let facts = levels_facts(b"Super", b"Performance");
     let mut process =
-        Process::start_with_facts(&path, &mac, [1; 16], &encoded[..length], &mut no_steps).unwrap();
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
     let lines = [
         Line::CpuLevelBusy(CpuLevel::Fastest),
         Line::CpuLevelBusy(CpuLevel::Slower),
@@ -434,42 +420,58 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
 
 #[test]
 fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
-    // Goal: the chart names the levels of the Mac as it recorded its newest second, whichever
-    // order the files were listed in.
-    // Method: add the points of a newer file named one way, then those of an older file named
-    // another way.
-    let named = |name: &str| {
-        Some([
-            NamedLevel {
-                name: name.to_owned(),
-                logical_cpus: 1,
-            },
-            NamedLevel {
-                name: "Slower".to_owned(),
-                logical_cpus: 2,
-            },
-        ])
-    };
-    let file = |wall_second: u64, levels: Option<[NamedLevel; 2]>| {
-        let mut points = Points::new(&[Line::CpuBusy]);
-        let place = Place {
-            wall_ns: wall_second * SECOND_NS,
-            boot: 1,
-            run: [1; 16],
-            part: 0,
-            tick: wall_second,
-        };
-        points.places.push(place);
-        points.values.push(None);
-        points.levels = levels.map(|levels| (place, levels));
-        points
-    };
+    // Goal: the chart names the levels of the Mac as it recorded its newest second, even where
+    // the read takes a file of older seconds after it.
+    // Method: record a run whose facts name its levels one way and seal its first minute, set
+    // the Mac's clock back five minutes, record a run whose facts name them another way, whose
+    // open file the read takes after the minute files, and read both runs.
+    let scratch = Scratch::new("read-levels-newest");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let newer = levels_facts(b"Newer", b"Slower");
+    let mut first = Process::start_with_facts(&path, &mac, [1; 16], &newer, &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..90, &mut written);
+    first.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    drop(first);
+    mac.wall_ns -= 300 * SECOND_NS;
+    let older = levels_facts(b"Older", b"Slower");
+    let mut second =
+        Process::start_with_facts(&path, &mac, [2; 16], &older, &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..30, &mut written);
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    points.extend(&file(MORNING + 60, named("Newer")), &(0..u64::MAX));
-    points.extend(&file(MORNING, named("Older")), &(0..u64::MAX));
+    Reader::new()
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
 
-    assert_eq!(points.levels(), named("Newer").as_ref());
+    assert_eq!(points.count(), 120);
+    assert_eq!(
+        points.levels().map(|[fastest, _]| fastest.name.as_str()),
+        Some("Newer")
+    );
+}
+
+/// The encoded facts of a Mac whose fastest level, named `fastest`, has one CPU and whose slower
+/// level, named `slower`, has two.
+fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {
+    let facts = Facts {
+        levels: Some([
+            Level {
+                name: fastest,
+                logical_cpus: 1,
+            },
+            Level {
+                name: slower,
+                logical_cpus: 2,
+            },
+        ]),
+        ..Facts::default()
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    encoded[..length].to_vec()
 }
 
 /// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's
