@@ -145,20 +145,23 @@ fn line_value_cpu_level_busy(
     level: CpuLevel,
 ) -> Option<f64> {
     let [fastest, slower] = levels.map(usize_from_u32);
-    if fastest.checked_add(slower)? != cpus.count() || !cpus.numbered_from_zero() {
-        return None;
+    let covered = fastest.checked_add(slower) == Some(cpus.count()) && cpus.numbered_from_zero();
+    if covered {
+        let [fastest_count, slower_count] = levels;
+        let (indices, count) = match level {
+            CpuLevel::Fastest => (slower..cpus.count(), fastest_count),
+            CpuLevel::Slower => (0..slower, slower_count),
+        };
+        let mut sum = 0.0;
+        for cpu in indices {
+            let (busy, total) = cpus.busy_and_total(cpu..cpu.strict_add(1))?;
+            sum += share_percent(busy, total)?;
+        }
+        // A level of no CPUs has no mean.
+        (count > 0).then(|| sum / f64::from(count))
+    } else {
+        None
     }
-    let (indices, count) = match level {
-        CpuLevel::Fastest => (slower..cpus.count(), fastest),
-        CpuLevel::Slower => (0..slower, slower),
-    };
-    let mut sum = 0.0;
-    for cpu in indices {
-        let (busy, total) = cpus.busy_and_total(cpu..cpu.strict_add(1))?;
-        sum += share_percent(busy, total)?;
-    }
-    let count = u32::try_from(count).ok().filter(|&count| count > 0)?;
-    Some(sum / f64::from(count))
 }
 
 /// `part` of `whole` in percent, none where `whole` is zero.
