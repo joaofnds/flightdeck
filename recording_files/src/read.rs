@@ -92,26 +92,39 @@ impl Points {
         self.values.clear();
     }
 
-    /// Adds a point of each second of `file` within wall seconds `seconds`.
-    fn add(&mut self, file: &DecodedFile, seconds: &Range<u64>) {
+    /// The points of each second of `file`, of the lines of these points.
+    fn of_file(&self, file: &DecodedFile, levels: Option<[u32; 2]>) -> Self {
+        let mut points = Self::new(&self.lines);
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
-            if !seconds.contains(&(tick.wall_ns / SECOND_NS)) {
-                continue;
-            }
             let readings = SecondReadings {
                 tick,
                 machine: &file.machine
                     [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)],
-                levels: None,
+                levels,
             };
-            self.places.push(Place {
+            points.places.push(Place {
                 wall_ns: tick.wall_ns,
                 run: file.tables.run,
                 part: file.tables.part,
                 tick: tick.tick,
             });
-            for &line in &self.lines {
-                self.values.push(line_value(line, &readings));
+            for &line in &points.lines {
+                points.values.push(line_value(line, &readings));
+            }
+        }
+        points
+    }
+
+    /// Adds the points of `other` within wall seconds `seconds`.
+    fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
+        assert_eq!(other.lines, self.lines);
+        let lines = self.lines.len();
+        for (index, place) in other.places.iter().enumerate() {
+            if seconds.contains(&(place.wall_ns / SECOND_NS)) {
+                let start = index.strict_mul(lines);
+                self.places.push(*place);
+                self.values
+                    .extend_from_slice(&other.values[start..start.strict_add(lines)]);
             }
         }
     }
@@ -140,7 +153,24 @@ pub struct Reader {
     minute: MinuteFile,
     open: OpenFileReader,
     decoded: DecodedFile,
+    /// The files the reader has opened.
+    files_read: u64,
+    /// The points of each sealed minute file the last read used, which a later read takes
+    /// rather than read the file again, since a sealed file never changes.
+    sealed: Vec<SealedMinute>,
 }
+
+/// A sealed minute file a read used: its name, the minute, run and part of its seconds, and
+/// their points.
+struct SealedMinute {
+    name: FileName,
+    minute: Minute,
+    points: Points,
+}
+
+/// The wall minute, run and part of a file's seconds, which a minute file and the open file it
+/// replaces share.
+type Minute = (u64, [u8; 16], u32);
 
 impl Reader {
     #[must_use]
@@ -150,7 +180,15 @@ impl Reader {
             minute: MinuteFile::with_room(),
             open: OpenFileReader::new(),
             decoded: DecodedFile::new(),
+            files_read: 0,
+            sealed: Vec::new(),
         }
+    }
+
+    /// The files the reader has opened since it was made.
+    #[must_use]
+    pub fn files_read(&self) -> u64 {
+        self.files_read
     }
 
     /// Reads into `points` each second of wall seconds `seconds` that the recording at
@@ -179,33 +217,61 @@ impl Reader {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            for name in self.minute_names(&day, wall_day, &seconds)? {
-                let file = day
-                    .open_file(&name.name())
-                    .map_err(|error| ReadError::of(&error))?;
-                self.minute.reread(&file)?;
-                name.minute_check(self.minute.header())?;
-                self.minute
-                    .decode_machine(&file, &mut self.decoded, &readings)?;
-                points.add(&self.decoded, &seconds);
-                sealed.push(minute_of(&self.decoded));
+            for (name, minute) in self.minute_names(&day, wall_day, &seconds)? {
+                let kept = self
+                    .sealed
+                    .iter()
+                    .position(|kept| kept.name == name && kept.points.lines == points.lines);
+                let file = match kept {
+                    Some(index) => self.sealed.swap_remove(index).points,
+                    None => self.minute_read(&day, &name, points, &readings)?,
+                };
+                points.extend(&file, &seconds);
+                sealed.push(SealedMinute {
+                    name,
+                    minute,
+                    points: file,
+                });
             }
         }
+        self.sealed = sealed;
 
         for name in &opens {
             let file = open
                 .open_file(&name.name())
                 .map_err(|error| ReadError::of(&error))?;
+            self.files_read = self.files_read.strict_add(1);
             self.open.read(&file, &mut self.decoded);
             name.open_check(&self.decoded.tables)?;
             // A minute file replaces the open file of its minute, run and part.
-            if !sealed.contains(&minute_of(&self.decoded)) {
-                points.add(&self.decoded, &seconds);
+            let minute = minute_of(&self.decoded);
+            let replaced = self.sealed.iter().any(|sealed| sealed.minute == minute);
+            if !replaced {
+                points.extend(&points.of_file(&self.decoded, None), &seconds);
             }
         }
 
         points.sort();
         Ok(())
+    }
+
+    /// The points of each second of the minute file `name` in `day`, of the lines of `points`.
+    fn minute_read(
+        &mut self,
+        day: &Directory,
+        name: &FileName,
+        points: &Points,
+        readings: &[u16],
+    ) -> Result<Points, ReadError> {
+        let file = day
+            .open_file(&name.name())
+            .map_err(|error| ReadError::of(&error))?;
+        self.files_read = self.files_read.strict_add(1);
+        self.minute.reread(&file)?;
+        name.minute_check(self.minute.header())?;
+        self.minute
+            .decode_machine(&file, &mut self.decoded, readings)?;
+        Ok(points.of_file(&self.decoded, None))
     }
 
     /// The open files of `open` whose minute of the day falls within `seconds`.
@@ -235,16 +301,22 @@ impl Reader {
         day: &Directory,
         wall_day: u64,
         seconds: &Range<u64>,
-    ) -> Result<Vec<FileName>, ReadError> {
+    ) -> Result<Vec<(FileName, Minute)>, ReadError> {
         let date = date_name(wall_day);
         let mut names = Vec::new();
         self.listing
             .list(day, DAY_ENTRIES_MAX, |name| {
-                if let Ok(parsed @ FileName::Minute { wall_minute, .. }) =
-                    name_parse(date.as_str(), name)
+                if let Ok(
+                    parsed @ FileName::Minute {
+                        wall_minute,
+                        run,
+                        part,
+                        ..
+                    },
+                ) = name_parse(date.as_str(), name)
                 {
                     if minute_within(wall_minute, seconds) {
-                        names.push(parsed);
+                        names.push((parsed, (wall_minute, run, part)));
                     }
                 }
             })
@@ -260,7 +332,7 @@ impl Default for Reader {
 }
 
 /// The minute, run and part of the seconds of `file`.
-fn minute_of(file: &DecodedFile) -> (u64, [u8; 16], u32) {
+fn minute_of(file: &DecodedFile) -> Minute {
     (file.tables.wall_minute, file.tables.run, file.tables.part)
 }
 

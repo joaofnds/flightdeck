@@ -76,6 +76,37 @@ fn a_minute_file_and_the_open_file_it_replaces_give_each_second_once() {
     assert_eq!(drawn(&points, Line::CpuBusy), written);
 }
 
+#[test]
+fn a_second_read_of_the_range_reads_only_the_open_files_again() {
+    // Goal: a chart that follows the newest second reads again only what can still change,
+    // since a sealed minute file never does, so a read each second costs one open file
+    // (TASK-224 AC #5).
+    // Method: record 150 seconds and seal the two ended minutes, read the range twice, and count
+    // the files the second read opens.
+    let scratch = Scratch::new("read-again");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..150, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+    let before = reader.files_read();
+
+    reader
+        .read(&path, newest - 960..newest, &mut points)
+        .unwrap();
+
+    assert_eq!(before, 3);
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
 /// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's
 /// wall clock and CPU busy share to `written`.
 fn record(
