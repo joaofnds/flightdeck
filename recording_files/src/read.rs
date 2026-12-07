@@ -28,6 +28,15 @@ pub struct Points {
     places: Vec<Place>,
     /// Each point's value of each line, point by point, in the order of `lines`.
     values: Vec<Option<f64>>,
+    /// The levels the facts of the file that holds the newest point name, and that point's place.
+    levels: Option<(Place, [NamedLevel; 2])>,
+}
+
+/// One performance level of the chip, as a file's facts name it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedLevel {
+    pub name: Vec<u8>,
+    pub logical_cpus: u32,
 }
 
 /// Where a reading stands: its wall clock, and the run, part and tick that name it
@@ -55,6 +64,7 @@ impl Points {
             lines: lines.to_vec(),
             places: Vec::new(),
             values: Vec::new(),
+            levels: None,
         }
     }
 
@@ -76,6 +86,13 @@ impl Points {
         self.values[index.strict_mul(self.lines.len()).strict_add(position)]
     }
 
+    /// The chip's two performance levels, the fastest first, as the facts of the file that
+    /// holds the newest point name them.
+    #[must_use]
+    pub fn levels(&self) -> Option<&[NamedLevel; 2]> {
+        self.levels.as_ref().map(|(_, levels)| levels)
+    }
+
     /// The whole-Mac readings the lines read.
     fn readings(&self) -> Vec<u16> {
         let mut readings: Vec<u16> = self
@@ -91,12 +108,16 @@ impl Points {
     fn clear(&mut self) {
         self.places.clear();
         self.values.clear();
+        self.levels = None;
     }
 
     /// The points of each second of `file`, of the lines of these points.
     fn of_file(&self, file: &DecodedFile) -> Self {
         let mut points = Self::new(&self.lines);
-        let levels = levels_of(&file.tables.facts);
+        let named = levels_of(&file.tables.facts);
+        let levels = named
+            .as_ref()
+            .map(|levels| levels.each_ref().map(|level| level.logical_cpus));
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
             let readings = SecondReadings {
                 tick,
@@ -114,6 +135,9 @@ impl Points {
                 points.values.push(line_value(line, &readings));
             }
         }
+        if let (Some(named), Some(&newest)) = (named, points.places.last()) {
+            points.levels = Some((newest, named));
+        }
         points
     }
 
@@ -121,12 +145,23 @@ impl Points {
     fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
         assert_eq!(other.lines, self.lines);
         let lines = self.lines.len();
+        let mut newest = None;
         for (index, place) in other.places.iter().enumerate() {
             if seconds.contains(&(place.wall_ns / SECOND_NS)) {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
                 self.values
                     .extend_from_slice(&other.values[start..start.strict_add(lines)]);
+                newest = Some(*place);
+            }
+        }
+        if let (Some(newest), Some((_, levels))) = (newest, &other.levels) {
+            let newer = self
+                .levels
+                .as_ref()
+                .is_none_or(|(held, _)| newest.order() > held.order());
+            if newer {
+                self.levels = Some((newest, levels.clone()));
             }
         }
     }
@@ -333,12 +368,14 @@ impl Default for Reader {
     }
 }
 
-/// The count of logical CPUs of each performance level, the fastest first, that `facts` name.
-/// Facts that fail their check name none, so the level lines draw a gap there, as a reader draws
-/// any bytes it refuses.
-fn levels_of(facts: &[u8]) -> Option<[u32; 2]> {
+/// The performance levels, the fastest first, that `facts` name. Facts that fail their check name
+/// none, so the level lines draw a gap there, as a reader draws any bytes it refuses.
+fn levels_of(facts: &[u8]) -> Option<[NamedLevel; 2]> {
     let levels = facts_decode(facts).ok()?.levels?;
-    Some(levels.map(|level| level.logical_cpus))
+    Some(levels.map(|level| NamedLevel {
+        name: level.name.to_vec(),
+        logical_cpus: level.logical_cpus,
+    }))
 }
 
 /// The minute, run and part of the seconds of `file`.

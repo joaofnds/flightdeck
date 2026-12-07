@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Points, Reader};
+use super::{NamedLevel, Place, Points, Reader};
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::tests::Scratch;
 use crate::facts::{Facts, Level, facts_encode};
@@ -225,6 +225,58 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
         .collect();
     assert!(written[1].iter().all(Option::is_some));
     assert_eq!(drawn, written);
+    assert_eq!(
+        points.levels(),
+        Some(&[
+            NamedLevel {
+                name: b"Super".to_vec(),
+                logical_cpus: 1,
+            },
+            NamedLevel {
+                name: b"Performance".to_vec(),
+                logical_cpus: 2,
+            },
+        ])
+    );
+}
+
+#[test]
+fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
+    // Goal: the chart names the levels of the Mac as it recorded its newest second, whichever
+    // order the files were listed in.
+    // Method: add the points of a newer file named one way, then those of an older file named
+    // another way.
+    let named = |name: &[u8]| {
+        Some([
+            NamedLevel {
+                name: name.to_vec(),
+                logical_cpus: 1,
+            },
+            NamedLevel {
+                name: b"Slower".to_vec(),
+                logical_cpus: 2,
+            },
+        ])
+    };
+    let file = |wall_second: u64, levels: Option<[NamedLevel; 2]>| {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        let place = Place {
+            wall_ns: wall_second * SECOND_NS,
+            run: [1; 16],
+            part: 0,
+            tick: wall_second,
+        };
+        points.places.push(place);
+        points.values.push(None);
+        points.levels = levels.map(|levels| (place, levels));
+        points
+    };
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    points.extend(&file(MORNING + 60, named(b"Newer")), &(0..u64::MAX));
+    points.extend(&file(MORNING, named(b"Older")), &(0..u64::MAX));
+
+    assert_eq!(points.levels(), named(b"Newer").as_ref());
 }
 
 /// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's
