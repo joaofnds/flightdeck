@@ -161,11 +161,28 @@ fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppContext) {
+    // Goal: while a watch follows the files, its wake alone reads them, so the window's tick,
+    // four times a second, reads none, which cost a visible window about 1.9% of a core.
+    // Method: append three seconds ending a second ago, open Overview over the files, give it a
+    // wake, and tick it, which begins the watch and reads the files. Then tick it again.
+    let recording = recording_ending_now("files-chart-watched-tick");
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    page.update(cx, LiveDashboard::tick);
+    let read = files_read(cx, &page);
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert_eq!(files_read(cx, &page), read);
+}
+
+#[gpui::test]
 fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut TestAppContext) {
     // Goal: a timed run reports, for each second the chart drew, how long after its tick it was
     // appended and how long after the append a frame drew it (TASK-224 AC #3).
     // Method: append a second, open Overview over the files, give it a wake, and tick it. Then
-    // append the next second, wait for the wake, tick it, and draw a frame.
+    // append the next second, wait for the wake, run it as the app does, and draw a frame.
     let path = recording_path("files-chart-timed");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
@@ -177,7 +194,7 @@ fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut T
     page.update(cx, LiveDashboard::tick);
     append_at(&mut appender, now_second - 1, 1);
     assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
-    page.update(cx, LiveDashboard::tick);
+    page.update(cx, LiveDashboard::files_chart_wake);
 
     page.update(cx, |page, _| page.files_chart_rendered());
 
@@ -239,6 +256,24 @@ fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
     page.update(cx, LiveDashboard::tick);
 
     assert!(!watching(cx, &page));
+}
+
+#[gpui::test]
+fn a_wake_that_lands_once_macos_hid_the_window_reads_no_file(cx: &mut TestAppContext) {
+    // Goal: a hidden window reads none of the files, even at a wake of the watch it kept until
+    // its next tick (TASK-224 AC #3).
+    // Method: open Overview over the files, give it a wake, and tick it. Then hide it, and run
+    // the wake as the app does.
+    let recording = recording_ending_now("files-chart-wake-hidden");
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    page.update(cx, LiveDashboard::tick);
+    let read = files_read(cx, &page);
+    page.update(cx, |page, _| page.presence = Presence::Hidden);
+
+    page.update(cx, LiveDashboard::files_chart_wake);
+
+    assert_eq!(files_read(cx, &page), read);
 }
 
 #[gpui::test]

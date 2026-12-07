@@ -254,7 +254,7 @@ fn files_wake_start(
         application.update(|cx| {
             // A page whose window let go of it has no chart to draw.
             if let Some(page) = page.upgrade() {
-                page.update(cx, LiveDashboard::files_chart_tick);
+                page.update(cx, LiveDashboard::files_chart_wake);
             }
         });
     })

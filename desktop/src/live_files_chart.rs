@@ -42,8 +42,9 @@ impl LiveDashboard {
         }
     }
 
-    /// Watches the files where the app gave the page a wake, reads them, and draws the chart
-    /// again where they hold a new second. The app's wake for the files runs it as they change.
+    /// At the window's tick, lets go of the watch on the files where the page draws no chart
+    /// from them, and reads them where no watch follows them, since a watch's wake reads them
+    /// as they change.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         let drawn = self.files_chart_drawn();
         let Some(chart) = &mut self.files_chart else {
@@ -55,6 +56,28 @@ impl LiveDashboard {
             chart.watch = None;
             return;
         }
+        if chart.watch_follows() {
+            return;
+        }
+
+        self.files_chart_read(cx);
+    }
+
+    /// At the wake of the watch on the files, reads them where the page draws its chart from
+    /// them. A wake that arrives once the page draws none reads nothing, and the page's next
+    /// tick lets go of the watch.
+    pub(crate) fn files_chart_wake(&mut self, cx: &mut Context<Self>) {
+        if self.files_chart_drawn() {
+            self.files_chart_read(cx);
+        }
+    }
+
+    /// Watches the files where the app gave the page a wake, reads them, and draws the chart
+    /// again where they hold a new second.
+    fn files_chart_read(&mut self, cx: &mut Context<Self>) {
+        let Some(chart) = &mut self.files_chart else {
+            return;
+        };
 
         match chart
             .watch_keep()
@@ -190,6 +213,13 @@ impl FilesChart {
             drawn: None,
             timings: FilesTimings::new(),
         }
+    }
+
+    /// Whether a watch follows the files, so its wake reads them as they change.
+    fn watch_follows(&self) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| watch.failure().is_none())
     }
 
     /// Keeps a watch on the files where the app gave the page a wake: begins one where none
