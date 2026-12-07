@@ -695,11 +695,11 @@ impl LiveDashboard {
             } else {
                 self.tick_store_view(cx);
             }
-            #[cfg(debug_assertions)]
-            self.files_chart_tick(cx);
             self.tick_rest();
             self.tick_store_pending(cx);
         }
+        #[cfg(debug_assertions)]
+        self.files_chart_tick(cx);
         self.share_app_chart_source();
         let status = self.status();
         if self.last_status != status {

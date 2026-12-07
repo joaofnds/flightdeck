@@ -153,6 +153,19 @@ pub(crate) fn recording_path(label: &str) -> PathBuf {
 /// Appends ticks 0 to 2 of run `run`, the first at wall second `first`, of two CPUs: CPU 0, of
 /// the slower level, busy 10% of its ticks a tick, and CPU 1, of the fastest, 20%.
 pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
+    let mut appender = appender_start(recording, run);
+    let mut second = Second::new();
+
+    for tick in 0..3 {
+        cpu_second_at(&mut second, first + tick, tick);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// An appender of run `run` of a chip whose facts name one Super and one Performance CPU.
+pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
     let facts = Facts {
         levels: Some([
             Level {
@@ -177,19 +190,12 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
         boot: 1,
         shared: Shared::new(),
     };
-    let mut appender = Appender::new(recording, run, &start).unwrap();
-    let mut second = Second::new();
-    for tick in 0..3 {
-        cpu_second_at(&mut second, first + tick, tick);
-        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
-        assert_eq!(outcome, Outcome::Written);
-    }
-    appender.close();
+    Appender::new(recording, run, &start).unwrap()
 }
 
 /// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
 /// 10 a tick of its 100, and of CPU 1 as 20.
-fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
+pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
     second.clear();
     second.tick.tick = tick;
     second.tick.wall_ns = wall_second * SECOND_NS;

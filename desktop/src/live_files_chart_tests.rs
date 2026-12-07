@@ -2,11 +2,15 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
-use recording_files::lifecycle::Recording;
+use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::second::Second;
 
 use super::super::{LiveDashboard, Presence};
+use super::watch::tests::{WAIT, signal_channel};
 use crate::chart_axes::TimeWindow;
-use crate::live_projection::files_projection::tests::{append_run, recording_path};
+use crate::live_projection::files_projection::tests::{
+    append_run, appender_start, cpu_second_at, recording_path,
+};
 use crate::live_source::Worker;
 use crate::time_range::Range;
 
@@ -111,6 +115,91 @@ fn a_page_that_names_a_second_reads_no_file(cx: &mut TestAppContext) {
     assert_eq!(files_read(cx, &page), 0);
 }
 
+#[gpui::test]
+fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
+    // Goal: a second appended to the files wakes the page that draws its chart from them, so
+    // the chart draws the second as it lands (TASK-224 AC #3).
+    // Method: append a second, open Overview over the files, give it a wake, and tick it. Then
+    // append the next second, and wait for the wake.
+    let path = recording_path("files-chart-watch");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let now_second = now_second();
+    append_at(&mut appender, now_second - 2, 0);
+    let page = page_from_files(cx, "overview", path);
+    let (signal, signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+
+    append_at(&mut appender, now_second - 1, 1);
+
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+}
+
+#[gpui::test]
+fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
+    // Goal: a hidden window keeps no watch on the files, so their appends do not wake it.
+    // Method: open Overview over the files, give it a wake, and tick it. Then hide it, and tick
+    // it again.
+    let recording = recording_ending_now("files-chart-watch-hidden");
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    page.update(cx, LiveDashboard::tick);
+    assert!(watching(cx, &page));
+    page.update(cx, |page, _| page.presence = Presence::Hidden);
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert!(!watching(cx, &page));
+}
+
+#[gpui::test]
+fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppContext) {
+    // Goal: a window that opens before the recording process makes its files watches them once
+    // they exist.
+    // Method: open Overview over files that do not exist yet, give it a wake, and tick it, which
+    // shows the read's error alone. Then make the recording, and tick it again.
+    let path = recording_path("files-chart-watch-later");
+    let page = page_from_files(cx, "overview", path.clone());
+    page.update(cx, |page, _| page.files_chart_wake_with(signal_channel().0));
+    page.update(cx, LiveDashboard::tick);
+    assert!(!watching(cx, &page));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.error.clone()).as_deref(),
+        Some("The recording's files could not be read: entity not found")
+    );
+    let _recording = Recording::open(&path).unwrap();
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert!(watching(cx, &page));
+}
+
+#[gpui::test]
+fn a_watch_that_stops_shows_why(cx: &mut TestAppContext) {
+    // Goal: a page whose watch on the files stopped says why, rather than drawing a chart that
+    // has quietly stopped following the appends.
+    // Method: open Overview over the files, give it a wake, and tick it. Then remove the
+    // recording, wait for the wake, and tick it again.
+    let path = recording_path("files-chart-watch-gone");
+    let recording = Recording::open(&path).unwrap();
+    let page = page_from_files(cx, "overview", path.clone());
+    let (signal, signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+    drop(recording);
+    std::fs::remove_dir_all(&path).unwrap();
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+
+    page.update(cx, LiveDashboard::tick);
+
+    let error = page.read_with(cx, |page, _| page.error.clone());
+    assert_eq!(
+        error.as_deref(),
+        Some("The recording's files could not be watched: No such file or directory (os error 2)")
+    );
+}
+
 /// A recording of one run of three seconds, the newest a second before now.
 fn recording_ending_now(label: &str) -> PathBuf {
     recording_ending_now_at(label).0
@@ -121,12 +210,25 @@ fn recording_ending_now(label: &str) -> PathBuf {
 fn recording_ending_now_at(label: &str) -> (PathBuf, u64) {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
-    let now_second = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now_second = now_second();
     append_run(&recording, [1; 16], now_second - 3);
     (path, now_second - 1)
+}
+
+/// The wall second of now.
+fn now_second() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Appends tick `tick` of the run at wall second `wall_second`.
+fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
+    let mut second = Second::new();
+    cpu_second_at(&mut second, wall_second, tick);
+    let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+    assert_eq!(outcome, Outcome::Written);
 }
 
 /// A page `route` over a reader of no recording, which draws Overview's CPU chart from
@@ -151,5 +253,15 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
             unreachable!("the page draws its CPU chart from the files");
         };
         chart.reader.files_read()
+    })
+}
+
+/// Whether `page` watches the files it draws its CPU chart from.
+fn watching(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> bool {
+    page.read_with(cx, |page, _| {
+        let Some(chart) = &page.files_chart else {
+            unreachable!("the page draws its CPU chart from the files");
+        };
+        chart.watch.is_some()
     })
 }

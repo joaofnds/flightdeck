@@ -1,20 +1,25 @@
 //! The Overview's CPU chart a test build given `--files` draws from the recording's files.
+use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
 use recording_files::ReadError;
 use recording_files::read::{Points, Reader};
 
-use super::{LiveDashboard, zoom_panel};
+use super::{LiveDashboard, Presence, zoom_panel};
 use crate::data::Panel;
 use crate::live_projection::{FILES_LINES, overview_cpu_panel};
 use crate::time_range::Anchor;
+use watch::{FilesWatch, Signal};
 
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
+#[path = "live_files_watch.rs"]
+mod watch;
 
 impl LiveDashboard {
     /// Draws the Overview's CPU chart from the files of `recording` while the page follows the
@@ -23,16 +28,32 @@ impl LiveDashboard {
         self.files_chart = Some(FilesChart::new(recording));
     }
 
-    /// Reads the files and draws the chart again where they hold a new second.
-    pub(super) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.files_chart_drawn() {
-            return;
+    /// Gives the page what wakes it when the files change, so the chart draws a second as it
+    /// lands rather than at the page's next tick.
+    pub(crate) fn files_chart_wake_with(&mut self, signal: Signal) {
+        if let Some(chart) = &mut self.files_chart {
+            chart.signal = Some(signal);
         }
+    }
+
+    /// Watches the files where the app gave the page a wake, reads them, and draws the chart
+    /// again where they hold a new second. The app's wake for the files runs it as they change.
+    pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
+        let drawn = self.files_chart_drawn();
         let Some(chart) = &mut self.files_chart else {
             return;
         };
+        if !drawn {
+            // A page that draws no chart from the files keeps no watch on them, so their appends
+            // wake nothing.
+            chart.watch = None;
+            return;
+        }
 
-        match chart.read(SystemTime::now()) {
+        match chart
+            .watch_keep()
+            .and_then(|()| chart.read(SystemTime::now()))
+        {
             Ok(false) => {}
             Ok(true) => {
                 self.rebuild();
@@ -74,11 +95,13 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the page draws its CPU chart from the files: Overview while it follows the newest
-    /// second, which is all the files' chart draws. A held second is a second the page names,
-    /// so a page that holds one draws its own.
+    /// Whether the page draws its CPU chart from the files: Overview in a window macOS shows,
+    /// while it follows the newest second, which is all the files' chart draws. A held second is
+    /// a second the page names, so a page that holds one draws its own.
     fn files_chart_drawn(&self) -> bool {
-        self.request.route == "overview" && self.follows_live_mac()
+        self.request.route == "overview"
+            && self.presence != Presence::Hidden
+            && self.follows_live_mac()
     }
 }
 
@@ -89,6 +112,11 @@ pub(super) struct FilesChart {
     points: Points,
     /// The chart of the last read, none before it.
     panel: Option<Rc<Panel>>,
+    /// What wakes the page when the files change, none before the app gives it.
+    signal: Option<Signal>,
+    /// The watch on the files while the page draws the chart from them, none otherwise, and none
+    /// before the recording process has made them.
+    watch: Option<FilesWatch>,
 }
 
 impl FilesChart {
@@ -98,6 +126,36 @@ impl FilesChart {
             reader: Reader::new(),
             points: Points::new(&FILES_LINES),
             panel: None,
+            signal: None,
+            watch: None,
+        }
+    }
+
+    /// Keeps a watch on the files where the app gave the page a wake: begins one where none
+    /// runs, and lets go of one that stopped, saying why, so the next tick begins another.
+    fn watch_keep(&mut self) -> Result<(), String> {
+        let Some(signal) = &self.signal else {
+            // A page the app gives no wake reads the files at its ticks alone.
+            return Ok(());
+        };
+        if let Some(watch) = &self.watch {
+            let Some(failure) = watch.failure() else {
+                return Ok(());
+            };
+            let error = watch_error(failure);
+            self.watch = None;
+            return Err(error);
+        }
+
+        match FilesWatch::start(&self.recording, Arc::clone(signal)) {
+            Ok(watch) => {
+                self.watch = Some(watch);
+                Ok(())
+            }
+            // The recording process makes the files once it starts, and a later tick watches
+            // them.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(watch_error(&error)),
         }
     }
 
@@ -118,6 +176,11 @@ impl FilesChart {
         self.panel = Some(panel);
         Ok(changed)
     }
+}
+
+/// What the page shows of a watch on the files that failed.
+fn watch_error(error: &io::Error) -> String {
+    format!("The recording's files could not be watched: {error}")
 }
 
 /// What the page shows of a read of the files that failed.

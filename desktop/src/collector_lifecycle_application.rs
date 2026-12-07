@@ -33,6 +33,10 @@ struct Collection {
     /// reading, so a reading the Store answered, and the View it came with, reach the page as they
     /// land rather than at the timer's next tick.
     worker_wake: Option<Wake>,
+    /// In a test build, reads the files the page draws its CPU chart from as they change, so a
+    /// second the recording appends reaches the chart as it lands.
+    #[cfg(debug_assertions)]
+    files_wake: Option<Wake>,
 }
 
 impl Global for Collection {}
@@ -107,6 +111,8 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         recording_ticks: None,
         wake: None,
         worker_wake: None,
+        #[cfg(debug_assertions)]
+        files_wake: None,
     });
     cx.on_app_quit(|cx| {
         let collection = cx.global_mut::<Collection>();
@@ -193,6 +199,8 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
             }
         });
     })?;
+    #[cfg(debug_assertions)]
+    let files_wake = files_wake_start(page.clone(), application.clone())?;
     let timer = Timer::start(move || {
         application.update(|cx| tick(&page, cx));
     })?;
@@ -208,6 +216,11 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
         page.wake_with(Box::new(move || signal.signal()), cx);
         page.worker
             .wake_page_with(Box::new(move || worker_signal.signal()));
+        #[cfg(debug_assertions)]
+        {
+            let files_signal = files_wake.signal();
+            page.files_chart_wake_with(std::sync::Arc::new(move || files_signal.signal()));
+        }
     });
     let collection = cx.global_mut::<Collection>();
     collection.timer = Some(timer);
@@ -215,6 +228,10 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     recording_ticks_end(collection);
     collection.wake = Some(wake);
     collection.worker_wake = Some(worker_wake);
+    #[cfg(debug_assertions)]
+    {
+        collection.files_wake = Some(files_wake);
+    }
     // Every change that sends the worker a request notifies the page, so watching the page here
     // takes each answer within a frame, whichever change sent its request.
     cx.observe(entity, |dashboard, cx| {
@@ -224,6 +241,23 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     })
     .detach();
     Ok(())
+}
+
+/// In a test build, the wake that reads the files the page draws its CPU chart from, which the
+/// page's watch on them signals as they change.
+#[cfg(debug_assertions)]
+fn files_wake_start(
+    page: WeakEntity<LiveDashboard>,
+    application: gpui::AsyncApp,
+) -> Result<Wake, String> {
+    Wake::start(move || {
+        application.update(|cx| {
+            // A page whose window let go of it has no chart to draw.
+            if let Some(page) = page.upgrade() {
+                page.update(cx, LiveDashboard::files_chart_tick);
+            }
+        });
+    })
 }
 
 /// Starts polling the worker every few milliseconds, until it has answered the last request.

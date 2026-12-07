@@ -1,0 +1,173 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
+use std::thread;
+use std::time::Duration;
+
+use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::second::Second;
+
+use super::FilesWatch;
+use crate::live_projection::files_projection::tests::{
+    appender_start, cpu_second_at, recording_path,
+};
+
+/// 2026-12-01 at 10:00 UTC, the first second of a minute.
+const MORNING: u64 = 1_796_119_200;
+/// How long a test waits for the watch, far past the moment an append reaches it.
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
+
+#[test]
+fn an_append_to_a_file_the_recording_appends_to_signals() {
+    // Goal: a second appended to an open file wakes the watch, so the chart can draw it as it
+    // lands rather than at the page's next tick (TASK-224 AC #3).
+    // Method: append a second, watch the recording, append the next second of the same minute,
+    // and wait for the watch's signal.
+    let path = recording_path("watch-append");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append(&mut appender, 0);
+    let (signal, signaled) = signal_channel();
+    let _watch = FilesWatch::start(&path, signal).unwrap();
+
+    append(&mut appender, 1);
+
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+}
+
+#[test]
+fn an_append_to_a_file_opened_after_the_watch_began_signals() {
+    // Goal: the watch follows the file of each new minute or run, which the recording opens
+    // after the watch began.
+    // Method: watch a recording with no open file, append a second, which opens one, and wait
+    // for the watch to see it. Then append the next second of the same minute, and wait for
+    // the watch's signal.
+    let path = recording_path("watch-new-file");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let (signal, signaled) = signal_channel();
+    let _watch = FilesWatch::start(&path, signal).unwrap();
+    append(&mut appender, 0);
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+
+    append(&mut appender, 1);
+
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+}
+
+#[test]
+fn a_watch_let_go_of_ends_its_thread() {
+    // Goal: a page that stops drawing the chart from the files leaves no thread watching them.
+    // Method: watch a recording, let go of the watch on another thread, and wait for the
+    // watch's signal to be let go of with the thread that held it.
+    let path = recording_path("watch-end");
+    let _recording = Recording::open(&path).unwrap();
+    let (signal, signaled) = signal_channel();
+    let watch = FilesWatch::start(&path, signal).unwrap();
+
+    thread::spawn(move || drop(watch));
+
+    assert_eq!(
+        signaled.recv_timeout(WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn a_watch_whose_files_are_gone_signals_why_it_stopped() {
+    // Goal: a watch that can no longer follow the files says why, and wakes the page to show
+    // it, rather than leaving the page waiting for appends that will never wake it.
+    // Method: watch a recording, remove it, and wait for the watch's signal.
+    let path = recording_path("watch-removed");
+    let recording = Recording::open(&path).unwrap();
+    let (signal, signaled) = signal_channel();
+    let watch = FilesWatch::start(&path, signal).unwrap();
+
+    drop(recording);
+    std::fs::remove_dir_all(&path).unwrap();
+
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    assert_eq!(
+        watch.failure().map(io::Error::kind),
+        Some(io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn a_recording_with_as_many_open_files_as_the_watch_follows_is_watched() {
+    // Goal: the watch follows every open file up to its bound.
+    // Method: append a second of each of sixteen runs, which leaves sixteen open files, and
+    // watch the recording.
+    let path = recording_path("watch-sixteen");
+    let recording = Recording::open(&path).unwrap();
+    let _appenders = runs_appended(&recording, 16);
+
+    let watch = FilesWatch::start(&path, signal_channel().0);
+
+    assert!(watch.is_ok());
+}
+
+#[test]
+fn a_recording_with_more_open_files_than_the_watch_follows_cannot_be_watched() {
+    // Goal: a recording that holds more open files than the watch follows is refused, rather
+    // than watched in part, which would miss the appends to the files left out.
+    // Method: append a second of each of seventeen runs, which leaves seventeen open files, and
+    // watch the recording.
+    let path = recording_path("watch-seventeen");
+    let recording = Recording::open(&path).unwrap();
+    let _appenders = runs_appended(&recording, 17);
+
+    let watch = FilesWatch::start(&path, signal_channel().0);
+
+    assert_eq!(
+        watch.err().map(|error| error.kind()),
+        Some(io::ErrorKind::Other)
+    );
+}
+
+#[test]
+fn a_recording_that_has_made_no_files_cannot_be_watched() {
+    // Goal: a watch begun before the recording process made its files says so, so the page can
+    // begin it again once they exist.
+    // Method: watch a recording that does not exist.
+    let (signal, _signaled) = signal_channel();
+
+    let watch = FilesWatch::start(Path::new("/nonexistent/recording"), signal);
+
+    assert_eq!(
+        watch.err().map(|error| error.kind()),
+        Some(io::ErrorKind::NotFound)
+    );
+}
+
+/// A signal for a watch, and what it says each time the watch signals. It holds one signal, as
+/// a wake does, since a test waits for one at a time.
+pub(crate) fn signal_channel() -> (Arc<dyn Fn() + Send + Sync>, Receiver<()>) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let signal = move || match sender.try_send(()) {
+        Ok(()) | Err(TrySendError::Full(())) => {}
+        Err(TrySendError::Disconnected(())) => unreachable!("the test waits for the signal"),
+    };
+    (Arc::new(signal), receiver)
+}
+
+/// The appenders of `count` runs, each of which has appended its first second, so each holds
+/// an open file.
+fn runs_appended(recording: &Recording, count: u8) -> Vec<Appender> {
+    (0..count)
+        .map(|run| {
+            let mut appender = appender_start(recording, [run; 16]);
+            append(&mut appender, 0);
+            appender
+        })
+        .collect()
+}
+
+/// Appends tick `tick` of the run, at `tick` seconds past `MORNING`.
+fn append(appender: &mut Appender, tick: u64) {
+    let mut second = Second::new();
+    cpu_second_at(&mut second, MORNING + tick, tick);
+    let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+    assert_eq!(outcome, Outcome::Written);
+}
