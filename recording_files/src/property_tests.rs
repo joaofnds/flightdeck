@@ -33,10 +33,10 @@ const ALLOCATION_MAX: usize = 64 * 1024 * 1024;
 const CASES: u64 = 400;
 
 /// splitmix64, so the cases follow from the seed alone.
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut value = self.0;
         value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -44,7 +44,7 @@ impl Random {
         value ^ (value >> 31)
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % u64::try_from(bound.max(1)).unwrap()).unwrap()
     }
 }
@@ -495,8 +495,14 @@ fn minute_readers(bytes: &[u8]) {
     if minute.decode_whole(bytes, &mut file).is_ok() {
         decoded_valid(&file);
     }
-    if let Ok(summaries) = minute.summaries(bytes, Summarized::Reading(30)) {
-        assert!(summaries.len() <= crate::bounds::MACHINE_SERIES_MAX);
+    let summarized: Vec<Summarized> = minute.summarized().collect();
+    for summarized in [Summarized::Reading(30)].into_iter().chain(summarized) {
+        if let Ok(summaries) = minute.summaries(bytes, summarized) {
+            assert!(summaries.len() <= crate::bounds::MACHINE_SERIES_MAX);
+            for (instance, summaries) in &summaries {
+                summaries_valid(summarized, *instance, summaries);
+            }
+        }
     }
     let apps = minute.apps(bytes).map_or(0, |apps| apps.len());
     let groups = minute.groups(bytes, apps).map_or(0, |groups| groups.len());
@@ -545,6 +551,24 @@ fn app_seconds_valid(
     }
 }
 
+/// Checks that summaries a reader hands back of `summarized` are of an instance it has, and that
+/// each reading they keep is one every reader takes, so a line's value is a finite float.
+fn summaries_valid(
+    summarized: Summarized,
+    instance: u32,
+    summaries: &[crate::summary::SeriesSummary],
+) {
+    assert!(summarized.has(instance));
+    let (kind, _) = summarized.shape().unwrap();
+    for summary in summaries {
+        for named in [summary.first, summary.high].into_iter().flatten() {
+            if kind == crate::machine::Kind::Float {
+                assert!(f64::from_bits(named.reading.value.cast_unsigned()).is_finite());
+            }
+        }
+    }
+}
+
 /// Checks that a kept reading's name falls in the period and in its run table.
 fn name_in_period(period: Period, name: crate::summary::Name, runs: usize) {
     assert!(u64::from(name.offset) < period.seconds());
@@ -570,10 +594,13 @@ fn period_readers(period: Period, bytes: &[u8]) {
     tables_read(&mut file, bytes);
     for &level in period.levels() {
         let spans = period.spans(level);
-        for code in [30, 2] {
-            if let Ok(summaries) = file.summaries(bytes, level, Summarized::Reading(code)) {
-                for (_, summaries) in &summaries {
+        let held: Vec<Summarized> = file.summarized(level).collect();
+        let read = [Summarized::Reading(30), Summarized::Reading(2)];
+        for summarized in read.into_iter().chain(held) {
+            if let Ok(summaries) = file.summaries(bytes, level, summarized) {
+                for (instance, summaries) in &summaries {
                     assert_eq!(summaries.len(), spans);
+                    summaries_valid(summarized, *instance, summaries);
                     for summary in summaries {
                         for named in [summary.first, summary.high].into_iter().flatten() {
                             name_in_period(period, named.name, runs);

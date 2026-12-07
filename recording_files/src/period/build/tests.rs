@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use model::programs::Program;
@@ -7,16 +8,17 @@ use crate::allocator_count::allocator_calls_in;
 use crate::apps::KeyKind;
 use crate::bounds::OWNERS_MAX;
 use crate::level::Level;
-use crate::lines::Line;
+use crate::lines::{Line, SecondReadings, line_each, line_value};
 use crate::machine::code;
 use crate::minute::MinuteEncoder;
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
 use crate::period::{LeftOut, OWNERS_TOP, Part, Period, PeriodFile, PeriodName, ids};
+use crate::property_tests::Random;
 use crate::second::{
     Absence, Attribution, MachineValue, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, Series, Tick, USER_NS, Usage,
 };
-use crate::summary::{Name, Summarized};
+use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 use crate::test_files::{CountingSource, columns_of, columns_written};
 
 /// Wall hour 483,000, the first hour of wall day 20,125.
@@ -101,13 +103,13 @@ fn minute_file_of(
     minute_file_reading((run, wall_minute), seconds, processes, |_, _| {})
 }
 
-/// The minute file `minute_file_of` makes, each second also holding the whole-Mac readings
-/// and labels `machine` adds to it from its offset.
+/// The minute file `minute_file_of` makes, each second then changed by `second_change` from its
+/// offset, which adds whole-Mac readings and labels or sets the second's tick.
 fn minute_file_reading(
     (run, wall_minute): (u8, u64),
     seconds: impl IntoIterator<Item = u64>,
     processes: impl Fn(u64) -> Vec<SecondProcess>,
-    machine: impl Fn(u64, &mut Second),
+    second_change: impl Fn(u64, &mut Second),
 ) -> Vec<u8> {
     let header = OpenHeader {
         run: [run; 16],
@@ -136,7 +138,7 @@ fn minute_file_reading(
             series: CPU_USER,
             value: 10 + spike,
         });
-        machine(offset, &mut second);
+        second_change(offset, &mut second);
         second.processes.extend(processes(offset));
         writer.append(&second, programs, &mut open).unwrap();
     }
@@ -732,6 +734,221 @@ fn a_day_keeps_a_line_s_first_and_highest_of_each_hour() {
             }
         )
     );
+}
+
+#[test]
+fn a_line_s_kept_spans_hold_the_first_and_the_highest_of_every_run_that_read_them() {
+    // Goal: each span an hour or a day keeps of a drawn line holds the first and the highest
+    // value `line_value` computes over every run that read the span, the highest named by its
+    // offset, run, part and tick, whatever seconds the runs read, missed or read twice
+    // (TASK-224 AC #1).
+    // Method: random runs of the first ten minutes of an hour, each second reading two CPUs'
+    // ticks and a fan's speed from a few values, so values tie, sealed into minute files and
+    // built into the hour and its day, against each second's lines computed by `line_value`.
+    let mut random = Random(0x11E5);
+
+    for case in 0..64 {
+        let runs: Vec<Vec<RunSecond>> = (1..=1 + random.below(3))
+            .map(|identity| run_random(&mut random, u8::try_from(identity).unwrap()))
+            .collect();
+        let minutes: Vec<Vec<u8>> = runs.iter().zip(1..).flat_map(run_minutes).collect();
+        let (hour, _) = hour_built(HOUR, &minutes);
+        let (day, _) = day_built(std::slice::from_ref(&hour));
+
+        for (period, bytes) in [(Period::Hour, &hour), (Period::Day, &day)] {
+            for &level in period.levels() {
+                assert_eq!(
+                    line_spans_read(period, level, bytes),
+                    line_spans_computed(period, level, &runs),
+                    "case {case}, {period:?} at {level:?}"
+                );
+            }
+        }
+    }
+}
+
+/// One second a run of `run_random` read: its offset in `HOUR`, its tick, and its whole-Mac
+/// readings sorted by series, as a line reads them.
+struct RunSecond {
+    offset: u64,
+    tick: Tick,
+    machine: Vec<MachineValue>,
+}
+
+/// A run of identity `identity` that reads up to 150 seconds from a random second of the first
+/// ten minutes of `HOUR`, missing about one tick in eight but its first.
+fn run_random(random: &mut Random, identity: u8) -> Vec<RunSecond> {
+    let start = u64::try_from(random.below(600)).unwrap();
+    let length = 1 + u64::try_from(random.below(150)).unwrap();
+    let mut seconds: Vec<RunSecond> = Vec::new();
+    for count in 0..length {
+        if count > 0 && random.below(8) == 0 {
+            continue;
+        }
+        let offset = start + count;
+        let elapsed_ns = seconds
+            .last()
+            .map(|previous| (offset - previous.offset) * 1_000_000_000);
+        let tick = Tick {
+            tick: u64::from(identity) * 1_000 + count,
+            wall_ns: (HOUR * 3_600 + offset) * 1_000_000_000,
+            continuous_ns: (count + 1) * 1_000_000_000,
+            awake_ns: (count + 1) * 1_000_000_000,
+            elapsed_ns,
+            sources: 0,
+        };
+        seconds.push(RunSecond {
+            offset,
+            tick,
+            machine: machine_random(random),
+        });
+    }
+    seconds
+}
+
+/// Two CPUs' ticks of a second, each busy 0 to 30 of 100, and fan 0 at 500 to 2,000 rpm, each
+/// from a few values, sorted by series.
+fn machine_random(random: &mut Random) -> Vec<MachineValue> {
+    let value = |name: &str, instance: u32, value: i64| MachineValue {
+        series: Series {
+            reading: code(name),
+            instance,
+        },
+        value,
+    };
+    let mut machine = Vec::new();
+    for cpu in 0..2 {
+        let user = i64::try_from(random.below(4)).unwrap() * 10;
+        let system = i64::try_from(random.below(2)).unwrap() * 5;
+        machine.extend([
+            value("cpu_user_ticks", cpu, user),
+            value("cpu_system_ticks", cpu, system),
+            value("cpu_nice_ticks", cpu, 0),
+            value("cpu_idle_ticks", cpu, 100 - user - system),
+        ]);
+    }
+    let rpm = f64::from(u32::try_from(random.below(4)).unwrap() + 1) * 500.0;
+    machine.push(value("fan_rpm", 0, rpm.to_bits().cast_signed()));
+    machine.sort_by_key(|one| one.series);
+    machine
+}
+
+/// The minute files of run `run`, whose identity's bytes are all `identity`, one for each wall
+/// minute it read.
+fn run_minutes((run, identity): (&Vec<RunSecond>, u8)) -> Vec<Vec<u8>> {
+    let mut minutes: Vec<u64> = run.iter().map(|second| second.offset / 60).collect();
+    minutes.dedup();
+    minutes
+        .into_iter()
+        .map(|minute| {
+            let offsets = run
+                .iter()
+                .filter(|second| second.offset / 60 == minute)
+                .map(|second| second.offset % 60);
+            let read = |offset: u64, second: &mut Second| {
+                let one = run
+                    .iter()
+                    .find(|one| one.offset == minute * 60 + offset)
+                    .unwrap();
+                second.tick = one.tick;
+                second.machine.clear();
+                second.machine.extend_from_slice(&one.machine);
+            };
+            minute_file_reading((identity, HOUR * 60 + minute), offsets, |_| vec![], read)
+        })
+        .collect()
+}
+
+/// The summaries `period`'s file `bytes` keeps at `level` of each line, by line code and
+/// instance, leaving out an instance with no reading in any span, which a reader cannot tell
+/// from an instance the file does not hold.
+fn line_spans_read(
+    period: Period,
+    level: Level,
+    bytes: &[u8],
+) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
+    let mut file = PeriodFile::read(bytes, period).unwrap();
+    let codes: Vec<u16> = file
+        .summarized(level)
+        .filter_map(|summarized| match summarized {
+            Summarized::Line(code) => Some(code),
+            Summarized::Reading(_) => None,
+        })
+        .collect();
+    let mut spans = BTreeMap::new();
+    for code in codes {
+        let summaries = file
+            .summaries(bytes, level, Summarized::Line(code))
+            .unwrap();
+        for (instance, summaries) in summaries {
+            if summaries.iter().any(|summary| summary.first.is_some()) {
+                spans.insert((code, instance), summaries);
+            }
+        }
+    }
+    spans
+}
+
+/// The summaries of each line at `level` of `period` that `line_value` computes from the seconds
+/// of `runs`, whose run table lists them in order, by line code and instance: each span's first
+/// is its reading of the earliest name, and its highest its highest value, of the earliest name
+/// among equals.
+fn line_spans_computed(
+    period: Period,
+    level: Level,
+    runs: &[Vec<RunSecond>],
+) -> BTreeMap<(u16, u32), Vec<SeriesSummary>> {
+    let mut read: BTreeMap<(u16, u32), Vec<Vec<Named>>> = BTreeMap::new();
+    for (run, seconds) in (0..).zip(runs) {
+        for second in seconds {
+            let readings = SecondReadings {
+                tick: &second.tick,
+                machine: &second.machine,
+                levels: None,
+                labels: &[],
+            };
+            let name = Name {
+                offset: u32::try_from(second.offset).unwrap(),
+                run,
+                part: 0,
+                tick: second.tick.tick,
+            };
+            let span = usize::try_from(second.offset / level.span_seconds()).unwrap();
+            line_each(&readings, |line| {
+                let Some(value) = line_value(line, &readings) else {
+                    return;
+                };
+                let reading = Reading {
+                    value: value.to_bits().cast_signed(),
+                    elapsed: 1,
+                };
+                read.entry((line.code(), line.instance()))
+                    .or_insert_with(|| vec![Vec::new(); period.spans(level)])[span]
+                    .push(Named { reading, name });
+            });
+        }
+    }
+    read.into_iter()
+        .map(|(line, spans)| {
+            (
+                line,
+                spans.iter().map(|named| span_summary(named)).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The summary of a span that read `named`.
+fn span_summary(named: &[Named]) -> SeriesSummary {
+    let value = |one: &Named| f64::from_bits(one.reading.value.cast_unsigned());
+    SeriesSummary {
+        first: named.iter().copied().min_by_key(|one| one.name),
+        high: named.iter().copied().max_by(|left, right| {
+            value(left)
+                .total_cmp(&value(right))
+                .then(right.name.cmp(&left.name))
+        }),
+    }
 }
 
 /// The battery's charge, a whole-Mac reading the collector reads once a minute, so a minute
