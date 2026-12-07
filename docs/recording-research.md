@@ -2260,7 +2260,7 @@ missing an entry, and on a case whose crate no member depends on.
 
 ### serde_json
 
-- Used: The viewer-only Rust adapter projects recording data into bounded JSON values for the Rust desktop client and diagnostic tools. Raw query cells remain decimal strings or NULL, preserving stored integers without floating-point conversion. The crate is pinned to =1.0.154, the version polars-core, polars-io, polars-utils and Polars' object-store dependency also use.
+- Used: The viewer-only Rust adapter projects recording data into bounded JSON values for the Rust desktop client and diagnostic tools. Raw query cells remain decimal strings or NULL, preserving stored integers without floating-point conversion. The crate is pinned to =1.0.157, the first release past RUSTSEC-2026-0649 and RUSTSEC-2026-0650, and the version polars-core, polars-io, polars-utils and Polars' object-store dependency resolve to as well, since each asks only for `1`.
 - Performance: Requests use 512-row pages and at most 4096 contextual observations. Rust callers consume values directly. Whole-client allocation, query latency and footprint still require measurement. Another JSON encoder would duplicate escaping and integer correctness work.
 - Maintenance: Keep Cargo.lock and check wide integers, NULL and refused reads through the Rust projection. This reuses serde, serde_core, itoa, memchr and zmij already present in the engine graph. Recheck bounds and the serde_json changelog on upgrades.
 
