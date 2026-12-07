@@ -241,22 +241,88 @@ impl Reader {
         assert!(seconds.start <= seconds.end);
         points.clear();
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
-        let readings = points.readings();
-        // A seal renames a minute file in before it deletes its open file, so listing `open/`
-        // first finds each minute in at least one of the two listings.
+        // A seal renames a minute file in before it deletes its open file, so reading the open
+        // files before listing the days finds each minute in at least one of the two.
+        let opens = self.read_opens(&root, &seconds, points)?;
+        self.read_sealed(&root, &seconds, points)?;
+
+        for (minute, file) in &opens {
+            // A minute file replaces the open file of its minute, run and part.
+            if !self.sealed.iter().any(|sealed| sealed.minute == *minute) {
+                points.extend(file, &seconds);
+            }
+        }
+        points.sort();
+        Ok(())
+    }
+
+    /// The minute and the points of each open file whose minute falls within `seconds`, of the
+    /// lines of `points`.
+    fn read_opens(
+        &mut self,
+        root: &Directory,
+        seconds: &Range<u64>,
+        points: &Points,
+    ) -> Result<Vec<(Minute, Points)>, ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
-        let opens = self.open_names(&open, &seconds)?;
+        let mut opens = Vec::new();
+        for name in self.open_names(&open, seconds)? {
+            if let Some(file) = self.read_open_file(&open, &name, points)? {
+                opens.push(file);
+            }
+        }
+        Ok(opens)
+    }
 
+    /// The minute and the points of the open file `name` in `open`, of the lines of `points`,
+    /// none where the file holds nothing.
+    fn read_open_file(
+        &mut self,
+        open: &Directory,
+        name: &FileName,
+        points: &Points,
+    ) -> Result<Option<(Minute, Points)>, ReadError> {
+        let file = open
+            .open_file(&name.name())
+            .map_err(|error| ReadError::of(&error))?;
+        self.files_read = self.files_read.strict_add(1);
+        let recovered = self.open.read(&file, &mut self.decoded);
+        if let Some(kind) = recovered.unreadable {
+            return Err(ReadError::Unreadable(kind));
+        }
+        if !recovered.header {
+            // The appender has made the file and not yet written its header, and a seal takes
+            // such a file to hold nothing.
+            return Ok(None);
+        }
+
+        name.open_check(&self.decoded.tables)?;
+        machine_sort(&mut self.decoded);
+        Ok(Some((
+            minute_of(&self.decoded),
+            points.of_file(&self.decoded),
+        )))
+    }
+
+    /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of
+    /// each minute file for the next read.
+    fn read_sealed(
+        &mut self,
+        root: &Directory,
+        seconds: &Range<u64>,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
+        let readings = points.readings();
         let mut sealed = Vec::new();
-        for wall_day in days(&seconds) {
+        for wall_day in days(seconds) {
             let day = match root.open_directory(&date_name(wall_day)) {
                 Ok(day) => day,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            for (name, minute) in self.minute_names(&day, wall_day, &seconds)? {
+            for (name, minute) in self.minute_names(&day, wall_day, seconds)? {
                 let kept = self
                     .sealed
                     .iter()
@@ -265,7 +331,7 @@ impl Reader {
                     Some(index) => self.sealed.swap_remove(index).points,
                     None => self.minute_read(&day, &name, points, &readings)?,
                 };
-                points.extend(&file, &seconds);
+                points.extend(&file, seconds);
                 sealed.push(SealedMinute {
                     name,
                     minute,
@@ -274,32 +340,6 @@ impl Reader {
             }
         }
         self.sealed = sealed;
-
-        for name in &opens {
-            let file = open
-                .open_file(&name.name())
-                .map_err(|error| ReadError::of(&error))?;
-            self.files_read = self.files_read.strict_add(1);
-            let recovered = self.open.read(&file, &mut self.decoded);
-            if let Some(kind) = recovered.unreadable {
-                return Err(ReadError::Unreadable(kind));
-            }
-            if !recovered.header {
-                // The appender has made the file and not yet written its header, and a seal
-                // takes such a file to hold nothing.
-                continue;
-            }
-            name.open_check(&self.decoded.tables)?;
-            machine_sort(&mut self.decoded);
-            // A minute file replaces the open file of its minute, run and part.
-            let minute = minute_of(&self.decoded);
-            let replaced = self.sealed.iter().any(|sealed| sealed.minute == minute);
-            if !replaced {
-                points.extend(&points.of_file(&self.decoded), &seconds);
-            }
-        }
-
-        points.sort();
         Ok(())
     }
 
