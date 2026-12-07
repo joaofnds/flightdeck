@@ -1,4 +1,7 @@
-use super::{CpuLevel, Line, LoadWindow, SecondReadings, line_each, line_readings, line_value};
+use super::{
+    CpuLevel, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each, line_readings,
+    line_value,
+};
 use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::second::{Label, MachineValue, Series, Tick};
 
@@ -782,4 +785,14 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
     // The 50 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
     assert_eq!(named, 50 + 5 + 3 + 2 + 2 + 1);
+}
+
+#[test]
+fn the_line_codes_number_line_codes_count() {
+    // Goal: a period build makes room for one summary of each line code, so the count it sizes
+    // that room by is the count of codes some line has.
+    // Method: every code, kept where it names a line at instance 0, which every line has.
+    let codes = (0..=u16::MAX).filter(|&code| Line::of(code, 0).is_some());
+
+    assert_eq!(codes.count(), LINE_CODES_COUNT);
 }

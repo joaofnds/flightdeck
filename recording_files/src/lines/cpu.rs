@@ -131,10 +131,11 @@ pub(super) fn line_value_cpu_level_busy(
 }
 
 /// The mean clock of the active cores of `level`, in GHz: each frequency state's clock weighted
-/// by the time the level's cores gained in it, as the viewer's `level_ghz` reads it. A core takes
-/// the level its number falls in, the slower level's cores first, as the second's levels count
-/// them. None where a state the level's cores spent time in has no clock or no single one, where
-/// a change is negative, or where the level gained no time.
+/// by the time the level's cores gained in it, as the viewer's `level_ghz_mean` reads it. A core
+/// takes the level its number falls in, the slower level's cores first, as the second's levels
+/// count them. None where a state the second holds for the level's cores has no clock or no
+/// single one, whatever time it gained, as the viewer refuses it, where a change is negative, or
+/// where the level gained no time.
 pub(super) fn line_value_cpu_frequency(
     second: &SecondReadings<'_>,
     level: CpuLevel,

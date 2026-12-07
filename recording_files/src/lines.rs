@@ -17,6 +17,10 @@ const _: () = assert!(FANS_MAX <= LINE_INSTANCES_MAX);
 /// load averages, and a line of each CPU and each fan a file holds.
 pub const LINES_MAX: usize = ONE_SERIES.len() + 2 * 2 + 3 + LINE_CPUS_COUNT + LINE_FANS_COUNT;
 const LINE_CPUS_COUNT: usize = 1_024;
+/// The codes of the lines: one for each line of one series, and one for each of the five kinds
+/// of several, a level's busy share and clock, a CPU's busy share, a load average and a fan's
+/// speed.
+pub const LINE_CODES_COUNT: usize = ONE_SERIES.len() + 5;
 const LINE_FANS_COUNT: usize = 10;
 const _: () = assert!(CPUS_MAX == 1_024);
 const _: () = assert!(FANS_MAX == 10);
@@ -129,7 +133,9 @@ pub struct SecondReadings<'second> {
 
 impl Line {
     /// The line's code in a summary column's id, which names it in every file, so a line keeps
-    /// its code for good and a new line takes a code no line had.
+    /// its code for good and a new line takes a code no line had. A change to what a line
+    /// computes makes a new line, with a new code, since the files already written keep the
+    /// values the old function computed.
     #[must_use]
     pub fn code(self) -> u16 {
         match self {

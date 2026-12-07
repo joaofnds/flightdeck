@@ -211,8 +211,9 @@ pub(crate) const TABLE_IDS: [u64; 3] = [ids::RUNS, ids::APPS, ids::GROUPS];
 pub(crate) const OWNER_GROUPS: [bool; 2] = [false, true];
 
 /// The ids of an hour or a day file's columns: the run table and the App and process group
-/// tables, then each level, the coarsest first: its whole-Mac readings, then for each App
-/// measure its ranking, frames index and frames, then the same for process groups.
+/// tables, then each level, the coarsest first: its whole-Mac readings, then its whole-Mac
+/// lines, each in chunks of instances, then for each App measure its ranking, frames index and
+/// frames, then the same for process groups.
 pub mod ids {
     use super::Part;
     use crate::level::Level;

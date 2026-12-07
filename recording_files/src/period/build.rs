@@ -26,7 +26,7 @@ use crate::convert::{
 };
 use crate::frames::FramesWriter;
 use crate::level::Level;
-use crate::lines::LINES_MAX;
+use crate::lines::{LINE_CODES_COUNT, LINES_MAX};
 use crate::machine::{Kind, MACHINE_READINGS};
 use crate::minute::{MinuteFile, SPANS, SpanTotals};
 use crate::read_at::ReadAt;
@@ -53,9 +53,9 @@ const NONE: u32 = u32::MAX;
 /// minute file's program text, which an hour's union text matches.
 const INPUT_TEXT_BYTES_MAX: usize = PROGRAM_TEXT_BYTES_MAX;
 const _: () = assert!(UNION_TEXT_BYTES_MAX <= INPUT_TEXT_BYTES_MAX);
-/// The most whole-Mac readings and lines a build merges: each reading this build knows, and
-/// each line, of which there are fewer than the most a file holds.
-const SUMMARIZED_MAX: usize = MACHINE_READINGS.len() + LINES_MAX;
+/// The most whole-Mac readings and lines a build merges: each reading and each line code this
+/// build knows.
+const SUMMARIZED_MAX: usize = MACHINE_READINGS.len() + LINE_CODES_COUNT;
 
 /// A file a period is built from, read through one reader that the build reuses.
 pub trait Input {
@@ -448,7 +448,7 @@ pub struct PeriodBuilder<I: Input> {
     /// Each whole-Mac reading's and line's instances, sorted, one range of `instances` each of
     /// `summarized`, and for each which kept inputs' columns of it passed their checks.
     instances: Vec<u32>,
-    code_instances: Vec<Range<usize>>,
+    summarized_instances: Vec<Range<usize>>,
     instances_read: Vec<bool>,
     series: Vec<SeriesSummary>,
     /// For each kept input, whether each of its owner columns passed its checks, a measure of
@@ -544,7 +544,7 @@ impl<I: Input> PeriodBuilder<I> {
                 .collect(),
             summarized: Vec::with_capacity(SUMMARIZED_MAX),
             instances: Vec::with_capacity(MACHINE_SERIES_MAX.strict_add(LINES_MAX)),
-            code_instances: Vec::with_capacity(SUMMARIZED_MAX),
+            summarized_instances: Vec::with_capacity(SUMMARIZED_MAX),
             instances_read: Vec::with_capacity(SUMMARIZED_MAX.strict_mul(inputs)),
             series: Vec::with_capacity(MACHINE_CHUNK_INSTANCES.strict_mul(spans)),
             owners_read: Vec::with_capacity(inputs.strict_mul(OWNER_COLUMNS)),
@@ -878,12 +878,12 @@ impl<I: Input> PeriodBuilder<I> {
             kept,
             summarized,
             instances,
-            code_instances,
+            summarized_instances,
             instances_read,
             ..
         } = self;
         instances.clear();
-        code_instances.clear();
+        summarized_instances.clear();
         instances_read.clear();
         let mut failed = 0_u64;
         for &summarized in summarized.iter() {
@@ -910,30 +910,30 @@ impl<I: Input> PeriodBuilder<I> {
                 instances_read.push(gathered);
                 failed = failed.strict_add(u64::from(kept.live && !gathered));
             }
-            code_instances.push(start..instances.len());
+            summarized_instances.push(start..instances.len());
         }
         failed
     }
 
     /// The whole-Mac columns of one level: a chunk of each reading's instances each.
     fn machine_columns(&self) -> usize {
-        self.code_instances
+        self.summarized_instances
             .iter()
             .map(|range| range.len().div_ceil(MACHINE_CHUNK_INSTANCES))
             .sum()
     }
 
-    /// Writes the columns of whole-Mac reading or line `summarized[index]` at `level`: its
-    /// instances' summaries over the level's spans, merged from every kept input a chunk of
-    /// instances at a time.
+    /// Writes the columns of whole-Mac reading or line `summarized[summarized_index]` at
+    /// `level`: its instances' summaries over the level's spans, merged from every kept input a
+    /// chunk of instances at a time.
     fn machine_write<S: ReadAt + ?Sized>(
         &mut self,
         sources: &[&S],
-        (level, code_index): (Level, usize),
+        (level, summarized_index): (Level, usize),
         out: &mut impl WriteAt,
     ) -> io::Result<()> {
         let spans = self.period.spans(level);
-        let summarized = self.summarized[code_index];
+        let summarized = self.summarized[summarized_index];
         let (kind, _) = summarized.shape();
         let Self {
             input,
@@ -941,15 +941,18 @@ impl<I: Input> PeriodBuilder<I> {
             kept,
             run_map,
             instances,
-            code_instances,
+            summarized_instances,
             instances_read,
             series,
             ..
         } = self;
-        let code_instances = &instances[code_instances[code_index].clone()];
-        let read = &instances_read[code_index.strict_mul(kept.len())..][..kept.len()];
+        let summarized_instances = &instances[summarized_instances[summarized_index].clone()];
+        let read = &instances_read[summarized_index.strict_mul(kept.len())..][..kept.len()];
         let mut failed = 0_u64;
-        for (chunk_number, chunk) in code_instances.chunks(MACHINE_CHUNK_INSTANCES).enumerate() {
+        for (chunk_number, chunk) in summarized_instances
+            .chunks(MACHINE_CHUNK_INSTANCES)
+            .enumerate()
+        {
             series.clear();
             series.resize(chunk.len().strict_mul(spans), SeriesSummary::default());
             let gathered = kept.iter().zip(read.iter());

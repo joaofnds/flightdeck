@@ -1,5 +1,6 @@
-//! The Overview's CPU chart drawn from the recording's files, which a test build given `--files`
-//! shows in place of the chart its other readings draw.
+//! The line of the recording's files each whole-Mac chart key draws, and the Overview's CPU
+//! chart drawn from those lines, which a test build given `--files` shows in place of the chart
+//! its other readings draw.
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -173,8 +174,8 @@ fn line_of_channel(key: &str, channel: usize) -> Option<Line> {
             2 => Some(Line::LoadAverage(LoadWindow::Fifteen)),
             _ => None,
         },
-        // A channel past u32 numbers no fan the files hold.
-        "fan_rpm" => u32::try_from(channel).ok().map(Line::FanSpeed),
+        // A channel past the fans a file holds names no line.
+        "fan_rpm" => Line::of(Line::FanSpeed(0).code(), u32::try_from(channel).ok()?),
         _ => None,
     }
 }
@@ -237,7 +238,8 @@ impl Observations for FilesPoints<'_> {
             unreachable!("the files hold no {} line", reading.key);
         };
 
-        // A share in percent is finite and fits an f32.
+        // A line's value is finite, and no line a chart draws comes near an f32's largest, so
+        // narrowing it only rounds.
         let value = self.points.value(self.first + index, line);
         Ok(value.and_then(|value| value.to_f32()))
     }

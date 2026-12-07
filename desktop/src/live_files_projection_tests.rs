@@ -12,6 +12,7 @@ use crate::chart_axes::TimeWindow;
 use crate::data::MachinePlace;
 use crate::live_projection::{JoinedPoints, RecentPoints, process_specifications, specifications};
 use crate::live_routes::ROUTES;
+use recording_files::lines::Line;
 
 const SECOND_NS: u64 = 1_000_000_000;
 /// 2026-12-01 at 10:00 UTC.
@@ -280,4 +281,14 @@ fn every_key_a_page_draws_is_a_line_of_the_files_or_an_app_measure() {
         .collect();
 
     assert_eq!(unmapped, []);
+}
+
+#[test]
+fn a_fan_channel_past_the_fans_a_file_holds_names_no_line() {
+    // Goal: a chart's fan channel maps only to a fan line a file can hold, so no lookup names a
+    // line the files never write.
+    // Method: the last fan a file holds and the one past it.
+    let fans = [9, 10].map(|channel| line_of(None, "fan_rpm", Some(channel)));
+
+    assert_eq!(fans, [Some(Line::FanSpeed(9)), None]);
 }
