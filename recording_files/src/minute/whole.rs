@@ -287,23 +287,22 @@ impl MinuteFile {
         wanted: impl Fn(u16) -> bool,
     ) -> Result<(), ReadError> {
         let seconds = file.seconds.len();
-        let entries: Vec<u64> = self
+        // Only the ids this build makes name a series, so two ids never name the same one.
+        let entries: Vec<Series> = self
             .columns
             .entries()
             .iter()
-            .map(|entry| entry.id)
-            .filter(|id| id >> 56 == ids::MACHINE >> 56)
+            .filter_map(|entry| match ids::column_of(entry.id)? {
+                ids::Column::Machine(series) => Some(series),
+                _ => None,
+            })
             .collect();
         let mut values = Vec::new();
-        for id in entries {
-            let series = Series {
-                reading: u16::try_from((id >> 32) & 0xFFFF).map_err(|_| Refusal)?,
-                instance: u32::try_from(id & 0xFFFF_FFFF).map_err(|_| Refusal)?,
-            };
+        for series in entries {
             if !wanted(series.reading) {
                 continue;
             }
-            let (entry, bytes) = self.column(source, id)?;
+            let (entry, bytes) = self.column(source, ids::machine(series))?;
             let mut cursor = Cursor::new(bytes);
             let bitmap = bitmap_read(&mut cursor, seconds)?;
             if usize::try_from(entry.value_count) != Ok(bits(bitmap).strict_add(2)) {

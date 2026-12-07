@@ -327,6 +327,42 @@ fn a_series_highest_names_its_second_and_tick() {
 }
 
 #[test]
+fn a_whole_mac_column_whose_id_this_build_does_not_make_names_no_series() {
+    // Goal: two column ids that differ only in bits no series sets would read as one series held
+    // twice, which a line would count twice, so a read takes only the ids this build makes.
+    // Method: seal a minute, write it again with a copy of CPU 3's column under its id with bit
+    // 48 set, and compare the whole-Mac values of both files' seconds.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::{columns_of, columns_written};
+    let bytes = sealed(&open_minute(4, 3));
+    let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
+    let cpu = ids::machine(CPU_USER);
+    let mut copy = columns
+        .iter()
+        .find(|column| column.id == cpu)
+        .unwrap()
+        .clone();
+    copy.id |= 1 << 48;
+    columns.push(copy);
+    columns.sort_by_key(|column| column.id);
+    let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let readings = [CPU_USER.reading];
+    let mut expected = DecodedFile::new();
+    MinuteFile::read(bytes.as_slice())
+        .unwrap()
+        .decode_machine(bytes.as_slice(), &mut expected, &readings)
+        .unwrap();
+    let mut read = DecodedFile::new();
+
+    MinuteFile::read(altered.as_slice())
+        .unwrap()
+        .decode_machine(altered.as_slice(), &mut read, &readings)
+        .unwrap();
+
+    assert_eq!(read.machine, expected.machine);
+}
+
+#[test]
 fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
     // Goal: a reading this build knows that no second of the minute read is a gap to a page,
     // not damage (commit c7281434).
