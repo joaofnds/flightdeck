@@ -120,9 +120,10 @@ pub enum LoadWindow {
     Fifteen,
 }
 
-/// What a line reads of one second: its tick, its whole-Mac values sorted by series, the count
-/// of logical CPUs of each performance level, the fastest first, where the facts hold them, and
-/// the labels of its file sorted by series, which name each core state's clock.
+/// What a line reads of one second: its tick, its whole-Mac values sorted by series, one of
+/// each, the count of logical CPUs of each performance level, the fastest first, where the
+/// facts hold them, and the labels of its file sorted by series, which name each core state's
+/// clock.
 #[derive(Clone, Copy, Debug)]
 pub struct SecondReadings<'second> {
     tick: &'second Tick,
@@ -137,9 +138,10 @@ impl<'second> SecondReadings<'second> {
     ///
     /// # Panics
     ///
-    /// Where `machine` or `labels` is out of series order, since a line finds a reading's
-    /// values and a state's clock by their series, so a value out of that order would read as a
-    /// gap rather than fail.
+    /// Where `machine` or `labels` is out of series order, or `machine` holds a series twice,
+    /// since a line finds a reading's values and a state's clock by their series, so a value
+    /// out of that order would read as a gap and one held twice would count twice, rather than
+    /// fail.
     #[must_use]
     pub fn new(
         tick: &'second Tick,
@@ -147,7 +149,7 @@ impl<'second> SecondReadings<'second> {
         levels: Option<[u32; 2]>,
         labels: &'second [Label],
     ) -> Self {
-        assert!(machine.is_sorted_by_key(|value| value.series));
+        assert!(machine.is_sorted_by(|left, right| left.series < right.series));
         assert!(labels.is_sorted_by_key(|label| label.series));
         Self {
             tick,

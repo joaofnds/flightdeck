@@ -74,7 +74,7 @@ fn read(line: Line, machine: Vec<MachineValue>) -> Option<f64> {
 }
 
 #[test]
-#[should_panic(expected = "machine.is_sorted_by_key")]
+#[should_panic(expected = "machine.is_sorted_by")]
 fn a_second_s_values_out_of_series_order_fail_to_make_readings() {
     // Goal: a line finds a reading's values by their series, so values out of that order would
     // read as a gap, and making the readings stops at them instead.
@@ -83,6 +83,17 @@ fn a_second_s_values_out_of_series_order_fail_to_make_readings() {
         .into_iter()
         .chain(cpu_ticks(0, [1, 1, 1, 1]))
         .collect();
+
+    let _readings = SecondReadings::new(&FOLLOWING, &machine, None, &[]);
+}
+
+#[test]
+#[should_panic(expected = "machine.is_sorted_by")]
+fn a_second_that_holds_a_series_twice_fails_to_make_readings() {
+    // Goal: a line reads every value of a reading, so a series a second holds twice would count
+    // twice, and making the readings stops at it, since every file's reader keeps one.
+    // Method: make the readings of a second that holds CPU 0's values twice.
+    let machine = sorted(cpu_ticks(0, [1, 1, 1, 1]).repeat(2));
 
     let _readings = SecondReadings::new(&FOLLOWING, &machine, None, &[]);
 }
