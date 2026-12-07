@@ -17,7 +17,7 @@ use recording_files::column::{ColumnFile, Entry, STORED_FRAMES, open_checked};
 use recording_files::minute::{MINUTE_MAGIC, ids as minute_ids};
 use recording_files::period::{DAY_MAGIC, HOUR_MAGIC, Part, ids as period_ids};
 use recording_files::second::PROCESS_READING_NAMES;
-use recording_files::summary::MEASURES;
+use recording_files::summary::{MEASURES, Summarized};
 
 fn main() -> io::Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
@@ -173,8 +173,10 @@ fn period_group(entry: &Entry) -> String {
     let Some(level) = period_ids::level_of(entry.id) else {
         return format!("unknown group {}", entry.id >> 56);
     };
-    if period_ids::machine_of(level, entry.id).is_some() {
-        return format!("{level:?}: whole Mac");
+    match period_ids::machine_of(level, entry.id) {
+        Some((Summarized::Reading(_), _)) => return format!("{level:?}: whole Mac"),
+        Some((Summarized::Line(_), _)) => return format!("{level:?}: whole-Mac lines"),
+        None => {}
     }
     let Some((groups, measure, part)) = period_ids::owner_of(level, entry.id) else {
         return format!("{level:?}: unknown column");
