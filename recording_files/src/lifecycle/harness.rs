@@ -10,6 +10,8 @@ use super::{
     Appender, AppenderStart, Crash, Failure, InProcessBuild, Outcome, Recording, Run, Sealer,
     Shared, Step,
 };
+use crate::bounds::FACTS_BYTES_MAX;
+use crate::facts::{Facts, facts_encode};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
@@ -133,7 +135,13 @@ impl Process {
         run: [u8; 16],
         steps: &mut dyn FnMut(Step) -> Result<(), Crash>,
     ) -> Result<Self, Failure> {
-        Self::start_with_facts(path, mac, run, b"Mac17,8", steps)
+        let facts = Facts {
+            model: Some(b"Mac17,8"),
+            ..Facts::default()
+        };
+        let mut encoded = [0; FACTS_BYTES_MAX];
+        let length = facts_encode(&facts, &mut encoded).unwrap();
+        Self::start_with_facts(path, mac, run, &encoded[..length], steps)
     }
 
     /// Starts a recording process as `start` does, whose files hold the machine's facts `facts`.
