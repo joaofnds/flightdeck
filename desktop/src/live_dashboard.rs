@@ -377,7 +377,17 @@ impl LiveDashboard {
     }
 
     fn new_idle(worker: Worker, request: Request, seconds: Option<u32>) -> Self {
-        let mut dashboard = Self {
+        let mut dashboard = Self::new_idle_unbuilt(worker, request, seconds);
+        if dashboard.request.route == "computer" {
+            dashboard.inventory = crate::live_inventory::rows(None);
+        }
+        dashboard.rebuild();
+        dashboard
+    }
+
+    /// The page of `request` before it has built anything to draw.
+    fn new_idle_unbuilt(worker: Worker, request: Request, seconds: Option<u32>) -> Self {
+        Self {
             #[cfg(feature = "automation")]
             resume_metrics: crate::live_resume_metrics::ResumeMetrics::default(),
             worker,
@@ -441,12 +451,7 @@ impl LiveDashboard {
             drag: None,
             pinning: Pinning::Unpinned,
             hold: None,
-        };
-        if dashboard.request.route == "computer" {
-            dashboard.inventory = crate::live_inventory::rows(None);
         }
-        dashboard.rebuild();
-        dashboard
     }
 
     pub(crate) fn window_state(&mut self) -> WindowState {
