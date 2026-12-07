@@ -54,6 +54,13 @@ pub(crate) fn u32_from_u64(value: u64) -> u32 {
     }
 }
 
+/// The float nearest `value`, rounded where its magnitude passes 2^53, without a cast.
+#[must_use]
+pub(crate) fn f64_from_i64(value: i64) -> f64 {
+    let magnitude = f64_from_u64(value.unsigned_abs());
+    if value < 0 { -magnitude } else { magnitude }
+}
+
 /// The float nearest `value`, rounded where it passes 2^53, as the viewer's `number` converts a
 /// count without a cast.
 #[must_use]

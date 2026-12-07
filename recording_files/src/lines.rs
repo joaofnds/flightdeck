@@ -1,7 +1,7 @@
 //! The lines a chart draws of the whole Mac, each computed from one second by the one function
 //! here, so every reader and every summary of a line reads it the same way
 //! (docs/recording-format.md, Summaries).
-use crate::convert::f64_from_u64;
+use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::machine::{CPUS_MAX, FANS_MAX, Kind, code, machine_reading};
 use crate::second::{Label, MachineValue, Tick};
 
@@ -447,10 +447,7 @@ fn line_reading(line: Line) -> u16 {
 
 /// A gauge's or a float's value as read, or a counter's change per second.
 fn line_value_as_read(reading: u16, second: &SecondReadings<'_>) -> Option<f64> {
-    let Some(catalog) = machine_reading(reading) else {
-        unreachable!("every line reads a reading of the catalog");
-    };
-    if catalog.kind == Kind::Counter {
+    if reading_kind(reading) == Kind::Counter {
         let value = readings_of(second.machine, reading)
             .iter()
             .find(|value| value.series.instance == 0)?;
@@ -662,12 +659,6 @@ fn number_of(kind: Kind, value: i64) -> f64 {
     }
 }
 
-/// `value` as the nearest float, without a cast.
-fn f64_from_i64(value: i64) -> f64 {
-    let magnitude = f64_from_u64(value.unsigned_abs());
-    if value < 0 { -magnitude } else { magnitude }
-}
-
 /// `part` of `whole` in percent, none where `whole` is zero.
 fn share_percent(part: u64, whole: u64) -> Option<f64> {
     if whole == 0 {
@@ -676,9 +667,17 @@ fn share_percent(part: u64, whole: u64) -> Option<f64> {
     Some(f64_from_u64(part) * 100.0 / f64_from_u64(whole))
 }
 
-/// The reading `reading` as read, a gauge's value or a float's, none for a counter.
+/// The reading `reading`, a gauge or a float, as read, none where the second did not read it.
 fn as_read(machine: &[MachineValue], reading: u16) -> Option<f64> {
-    let kind = machine_reading(reading)?.kind;
+    let kind = reading_kind(reading);
     assert_ne!(kind, Kind::Counter);
     reading_value(machine, reading).map(|value| number_of(kind, value))
+}
+
+/// The kind of `reading`, which a line names by a code of the catalog.
+fn reading_kind(reading: u16) -> Kind {
+    let Some(catalog) = machine_reading(reading) else {
+        unreachable!("every line reads a reading of the catalog");
+    };
+    catalog.kind
 }

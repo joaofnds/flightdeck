@@ -1,7 +1,7 @@
 //! The lines of the CPUs: their busy share, each level's, each CPU's and their count, from each
 //! CPU's tick counts, and each level's clock, from each core's time in each frequency state.
 use super::{CpuLevel, SecondReadings, readings_of, share_percent};
-use crate::convert::{f64_from_u64, usize_from_u32};
+use crate::convert::{f64_from_u64, u32_from_usize, usize_from_u32};
 use crate::machine::{CORE_STATE_STRIDE, STATES_MAX, code};
 use crate::second::{Label, MachineValue, Series};
 
@@ -37,7 +37,7 @@ pub(super) fn line_value_logical_cpu_busy(second: &SecondReadings<'_>, cpu: u32)
 pub(super) fn line_value_logical_cpus(second: &SecondReadings<'_>) -> Option<f64> {
     let cpus = line_value_cpus(second)?;
     // A second that read no CPU holds no count, since every Mac has one.
-    let count = u32::try_from(cpus.count()).ok()?;
+    let count = u32_from_usize(cpus.count());
     (count > 0).then(|| f64::from(count))
 }
 
