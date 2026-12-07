@@ -788,7 +788,7 @@ fn a_line_s_kept_spans_hold_the_first_and_the_highest_of_every_run_that_read_the
                 assert_eq!(
                     line_spans_read(period, level, bytes),
                     line_spans_computed(period, level, &runs),
-                    "case {case}, {period:?} at {level:?}"
+                    "case {case}, {period:?} at {level:?}, of the runs {runs:?}"
                 );
             }
         }
@@ -797,6 +797,7 @@ fn a_line_s_kept_spans_hold_the_first_and_the_highest_of_every_run_that_read_the
 
 /// One second a run of `run_random` read: its offset in `HOUR`, the part of the run whose file
 /// holds it, its tick, and its whole-Mac readings sorted by series, as a line reads them.
+#[derive(Debug)]
 struct RunSecond {
     offset: u64,
     part: u32,
