@@ -112,6 +112,8 @@ pub enum Line {
     BatteryHealth,
     /// The charge cycles the battery has been through.
     BatteryCycles,
+    /// The rating of the power adapter the Mac is plugged into, in watts.
+    BatteryAdapter,
 }
 
 /// One of the chip's two performance levels, as the machine's facts order them: the fastest
@@ -233,6 +235,7 @@ impl Line {
             Self::BatteryCharging => 82,
             Self::BatteryHealth => 83,
             Self::BatteryCycles => 84,
+            Self::BatteryAdapter => 85,
         }
     }
 
@@ -293,7 +296,8 @@ impl Line {
             | Self::BatteryPower
             | Self::BatteryCharging
             | Self::BatteryHealth
-            | Self::BatteryCycles => 0,
+            | Self::BatteryCycles
+            | Self::BatteryAdapter => 0,
         }
     }
 
@@ -318,7 +322,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 50] = [
+const ONE_SERIES: [Line; 51] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::OpenFiles,
@@ -369,6 +373,7 @@ const ONE_SERIES: [Line; 50] = [
     Line::BatteryCharging,
     Line::BatteryHealth,
     Line::BatteryCycles,
+    Line::BatteryAdapter,
 ];
 
 impl CpuLevel {
@@ -465,7 +470,8 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::SocCelsius
         | Line::ThermalPressure
         | Line::BatteryCharging
-        | Line::BatteryCycles => line_value_as_read(line_reading(line), second),
+        | Line::BatteryCycles
+        | Line::BatteryAdapter => line_value_as_read(line_reading(line), second),
         Line::NetworkReceived
         | Line::NetworkSent
         | Line::NetworkReceivedPackets
@@ -664,6 +670,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::ThermalPressure => const { &[code("thermal_pressure")] },
         Line::BatteryCharging => const { &[code("battery_charging")] },
         Line::BatteryCycles => const { &[code("battery_cycle_count")] },
+        Line::BatteryAdapter => const { &[code("battery_adapter_watts")] },
         Line::NetworkReceived => const { &[code("interface_received_bytes")] },
         Line::NetworkSent => const { &[code("interface_sent_bytes")] },
         Line::NetworkReceivedPackets => const { &[code("interface_received_packets")] },
