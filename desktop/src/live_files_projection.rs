@@ -25,7 +25,10 @@ mod apps;
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
 
-pub use apps::{AppsDrawn, page_app_measure, page_apps};
+pub use apps::{
+    AppsDrawn, app_measures_join, page_app_measure, page_apps, readout_app_measure,
+    readout_apps_watts,
+};
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
 /// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
@@ -201,10 +204,13 @@ pub fn readout_lines() -> Vec<Line> {
 }
 
 /// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
-/// worker's summary of a second keys them, with the Mac's uptime at that point.
+/// worker's summary of a second keys them, with the power every App spent at that point
+/// `apps_watts` and the Mac's uptime there.
 #[must_use]
-pub fn readout_summary(points: &Points, index: usize) -> Value {
-    let mut summary = readout_summary_of(points.levels(), |line| points.value(index, line));
+pub fn readout_summary(points: &Points, (index, apps_watts): (usize, Option<f64>)) -> Value {
+    let mut summary = readout_summary_of((points.levels(), apps_watts), |line| {
+        points.value(index, line)
+    });
     // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
     // or later.
     let boot_second = points
@@ -216,10 +222,11 @@ pub fn readout_summary(points: &Points, index: usize) -> Value {
 }
 
 /// The readings the readouts read, keyed as the worker's summary of a second keys them: the
-/// chip's performance levels `levels`, and each line's `value`.
+/// chip's performance levels `levels`, the power every App spent `apps_watts`, and each line's
+/// `value`.
 #[must_use]
 pub fn readout_summary_of(
-    levels: Option<&[NamedLevel; 2]>,
+    (levels, apps_watts): (Option<&[NamedLevel; 2]>, Option<f64>),
     value: impl Fn(Line) -> Option<f64>,
 ) -> Value {
     let levels = levels.map(|levels| {
@@ -228,6 +235,7 @@ pub fn readout_summary_of(
             .map(|level| json!({"name": level.name.as_str(), "logical_cpus": level.logical_cpus}))
     });
     let mut summary = json!({ "performance_levels": levels });
+    summary[super::APPS_POWER_KEY] = Value::from(apps_watts);
     for readout in &READOUTS {
         let number = value(readout.line());
         let number = match readout.form {

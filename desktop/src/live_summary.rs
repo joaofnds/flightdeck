@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use crate::charts::{BLUE, GREEN, MUTED, ORANGE, PURPLE, RED, TEXT, YELLOW};
+use crate::live_projection::APPS_POWER_KEY;
 
 pub struct Card {
     pub label: String,
@@ -17,8 +18,9 @@ pub struct Card {
 pub enum Source {
     /// The card read it where it was built.
     Built,
-    /// The page gives it the power its Apps spent, the total of its chart of power by App, and
-    /// until the page has that chart's history the card says it is loading.
+    /// The files' summary keeps the power the Apps spent. On a summary of the worker's, the page
+    /// gives it the total of its chart of power by App, and until the page has that chart's
+    /// history the card says it is loading.
     AppsPower,
 }
 
@@ -48,7 +50,7 @@ enum Reading {
     /// The one-minute load average of the selected second.
     LoadAverage,
     MemoryInUse,
-    /// The power the Apps spent, which the page fills in from its chart of power by App.
+    /// The power the Apps spent.
     AppsPower,
     Pressure,
     /// macOS's thermal pressure level at the selected second.
@@ -333,7 +335,7 @@ fn card(summary: &Value, definition: &Specification) -> Card {
             color = thermal_color(summary);
             crate::live_thermal_pressure::thermal_pressure_text(summary).into()
         }
-        Reading::AppsPower => crate::live_dashboard::LOADING.into(),
+        Reading::AppsPower => crate::live_projection::quantity(summary, APPS_POWER_KEY, "W", 1.0),
     };
     if reading == "Unavailable" || reading == crate::live_dashboard::LOADING {
         color = MUTED;

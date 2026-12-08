@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
+use recording_files::machine::Kind;
 use recording_files::read::{AppLine, AppPoints, Points};
 use recording_files::summary::MEASURES;
 
@@ -31,18 +32,50 @@ struct AppChart {
     help: &'static str,
 }
 
-const CHARTS: [AppChart; 1] = [AppChart {
-    route: "cpu",
-    id: "live-cpu-apps",
-    title: "CPU by app",
-    unit: "%",
-    // Nanoseconds of CPU time per second, of which one core's 1e9 is 100%.
-    divisor: 1e7,
-    measure: "cpu_ns",
-    help: "CPU time of each App's processes per second, where 100% is one core, so an App can \
-        pass 100%. The eight Apps with the highest mean over the range shown draw lines of their \
-        own, and Other adds up the rest.",
-}];
+const CHARTS: [AppChart; 4] = [
+    AppChart {
+        route: "cpu",
+        id: "live-cpu-apps",
+        title: "CPU by app",
+        unit: "%",
+        // Nanoseconds of CPU time per second, of which one core's 1e9 is 100%.
+        divisor: 1e7,
+        measure: "cpu_ns",
+        help: "CPU time of each App's processes per second, where 100% is one core, so an App \
+            can pass 100%.",
+    },
+    AppChart {
+        route: "energy",
+        id: "live-power-apps",
+        title: "Process power by app",
+        unit: "W",
+        // Nanojoules per second.
+        divisor: 1e9,
+        measure: "energy_nj",
+        help: "Energy each App's processes spent per second, in watts, which macOS measures \
+            apart from the Mac's system power and GPU power.",
+    },
+    AppChart {
+        route: "memory",
+        id: "live-memory-app-resident",
+        title: "Resident memory by app",
+        unit: "GiB",
+        divisor: 1_073_741_824.0,
+        measure: "resident_bytes",
+        help: "Resident memory of each App's processes. Pages the processes share count once \
+            for each of them, so the Apps can add up to more than the Mac holds.",
+    },
+    AppChart {
+        route: "storage",
+        id: "live-disk-apps",
+        title: "Disk I/O by app",
+        unit: "MB/s",
+        // Bytes per second.
+        divisor: 1e6,
+        measure: "disk_bytes",
+        help: "Bytes each App's processes read from and wrote to disk per second.",
+    },
+];
 
 impl AppChart {
     /// The chart by App of page `route`, none where it draws none.
@@ -52,13 +85,7 @@ impl AppChart {
 
     /// The place in `MEASURES` of the measure the chart draws.
     fn measure_index(&self) -> usize {
-        let Some(index) = MEASURES
-            .iter()
-            .position(|measure| measure.name == self.measure)
-        else {
-            unreachable!("the files keep no {} measure", self.measure);
-        };
-        index
+        measure_index(self.measure)
     }
 
     /// The chart's line of `line`, the Apps' line `app` of those drawn, named `name`.
@@ -81,6 +108,54 @@ impl AppChart {
 pub fn page_app_measure(route: &str, shown: Shown<'_>) -> Option<usize> {
     let chart = AppChart::of(route)?;
     shown.shows(chart.id).then(|| chart.measure_index())
+}
+
+/// The measure of `MEASURES` whose Apps the readouts of page `route` read, none where they read
+/// none: on the Energy page, the energy its Process power card adds up.
+#[must_use]
+pub fn readout_app_measure(route: &str) -> Option<usize> {
+    (route == "energy").then(|| measure_index("energy_nj"))
+}
+
+/// The measure a read ranks its Apps under where its charts ask for `charts` and its readouts
+/// for `readouts`, since a read ranks them under one.
+#[must_use]
+pub fn app_measures_join(charts: Option<usize>, readouts: Option<usize>) -> Option<usize> {
+    if let (Some(charts), Some(readouts)) = (charts, readouts) {
+        assert_eq!(charts, readouts);
+    }
+    charts.or(readouts)
+}
+
+/// The power every App spent at point `index` of `points`, in watts, which the readouts of page
+/// `route` read, none where they read none or the Apps hold no reading of that point's second.
+pub fn readout_apps_watts(
+    route: &str,
+    points: &Points,
+    index: usize,
+) -> Result<Option<f64>, ReadError> {
+    let Some(measure) = readout_app_measure(route) else {
+        return Ok(None);
+    };
+    assert_eq!(points.app_measure(), Some(measure));
+
+    let apps = points.app_points(&[])?;
+    let second = points.wall_second(index);
+    let place = (0..apps.count())
+        .rev()
+        .find(|place| apps.wall_second(*place) == second);
+    // Nanojoules per second.
+    Ok(place
+        .and_then(|place| apps.value(place, AppLine::Other))
+        .map(|nanojoules| nanojoules / 1e9))
+}
+
+/// The place in `MEASURES` of the measure named `name`.
+fn measure_index(name: &str) -> usize {
+    let Some(index) = MEASURES.iter().position(|measure| measure.name == name) else {
+        unreachable!("the files keep no {name} measure");
+    };
+    index
 }
 
 /// What a page's chart by App draws: its lines and the points of each.
@@ -169,7 +244,17 @@ impl AppsDrawn {
     /// Puts the chart's own help in `panel`, since its points are the Apps' means and it keeps no
     /// Data table of their highest readings.
     fn help_put(&self, panel: &mut Panel) {
-        panel.help = Some(format!("{} {APP_STATISTICS_HELP}", self.chart.help));
+        // The files rank a rate's Apps by their mean and a gauge's by their highest reading.
+        let ranked_by = match MEASURES[self.chart.measure_index()].kind {
+            Kind::Counter => "highest mean",
+            Kind::Gauge => "highest reading",
+            Kind::Float => unreachable!("an App's measure is a counter or a gauge"),
+        };
+        panel.help = Some(format!(
+            "{} The eight Apps with the {ranked_by} over the range shown draw lines of their own, \
+            and Other adds up the rest. {APP_STATISTICS_HELP}",
+            self.chart.help
+        ));
     }
 }
 

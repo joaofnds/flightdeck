@@ -234,10 +234,10 @@ impl LiveDashboard {
 
     /// The summary cards of the page, as the screen shows them.
     pub(crate) fn summary_cards(&self) -> Vec<summary::Card> {
-        // The files draw whether or not the worker gave the page a reading.
+        // The files draw whether or not the worker gave the page a reading, and read the power the
+        // Apps spent themselves.
         if let Some(summary) = self.files_summary() {
-            let cards = summary::cards_of_summary(&self.request.route, summary);
-            return self.summary_cards_with_process_power(cards);
+            return summary::cards_of_summary(&self.request.route, summary);
         }
         // At launch the store's View draws Overview before the worker's first reading.
         if let Some(summary) = self.store_view_summary() {
@@ -271,8 +271,9 @@ impl LiveDashboard {
         self.summary_cards_with_process_power(cards)
     }
 
-    /// `cards` with each card the Apps' power fills reading the power the Apps spent at the
-    /// shown second, the total of the chart by App, where the page has that chart's history.
+    /// `cards` of a summary of the worker's with each card the Apps' power fills reading the power
+    /// the Apps spent at the shown second, the total of the chart by App, and saying it is
+    /// loading until the page has that chart's history.
     fn summary_cards_with_process_power(
         &self,
         mut cards: Vec<summary::Card>,
@@ -283,6 +284,7 @@ impl LiveDashboard {
                 continue;
             }
             let Some(history) = history else {
+                summary::loading(card);
                 continue;
             };
             card.reading = history.total_rate(history.index(self.reading_target()));

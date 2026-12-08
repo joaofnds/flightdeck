@@ -44,13 +44,15 @@ macro_rules! readout_cases {
             // Goal: every summary card of a page the files draw reads its reading from the files'
             // lines, so a key the readouts leave out fails rather than reading Unavailable, and a
             // card the files do not read yet is named.
-            // Method: the readouts' summary of a second at which every line reads 1 and the chip
-            // names both performance levels, and the cards of the page that read no reading.
+            // Method: the readouts' summary of a second at which every line reads 1, the Apps
+            // spent a watt and the chip names both performance levels, and the cards of the page
+            // that read no reading.
             let levels = ["Super", "Performance"].map(|name| NamedLevel {
                 name: name.into(),
                 logical_cpus: 1,
             });
-            let summary = crate::live_projection::readout_summary_of(Some(&levels), |_| Some(1.0));
+            let summary =
+                crate::live_projection::readout_summary_of((Some(&levels), Some(1.0)), |_| Some(1.0));
 
             let cards = crate::live_views::summary::cards_of_summary($route, &summary);
 
@@ -70,9 +72,7 @@ readout_cases! {
     every_card_of_the_memory_page_reads_a_line_of_the_files, "memory", [];
     every_card_of_the_gpu_page_reads_a_line_of_the_files, "gpu", [];
     every_card_of_the_storage_page_reads_a_line_of_the_files, "storage", [];
-    // The power by App comes of the files in TASK-224.6.
-    every_card_of_the_energy_page_but_process_power_reads_a_line_of_the_files, "energy",
-        ["Process power"];
+    every_card_of_the_energy_page_reads_a_line_of_the_files, "energy", [];
     every_card_of_the_network_page_reads_a_line_of_the_files, "network", [];
     every_card_of_the_battery_page_reads_a_line_of_the_files, "battery", [];
 }

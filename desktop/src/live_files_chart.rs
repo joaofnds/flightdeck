@@ -23,8 +23,9 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_app_measure, page_apps, page_lines,
-    page_panels, readout_lines, readout_summary, readout_summary_of,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measure,
+    page_apps, page_lines, page_panels, readout_app_measure, readout_apps_watts, readout_lines,
+    readout_summary, readout_summary_of,
 };
 use crate::live_source::Presentation;
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
@@ -485,7 +486,7 @@ impl FilesChart {
             self.read_charts(),
         )
         .map_err(FilesError::Chart)?;
-        let summary = self.readouts();
+        let summary = self.readouts()?;
         let changed =
             self.panels != panels || self.summary.as_ref() != Some(&summary) || cores_changed;
         self.panels = panels;
@@ -517,10 +518,11 @@ impl FilesChart {
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
+        let mut app_measure = page_app_measure(self.route, self.read_charts());
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
+            app_measure = app_measures_join(app_measure, readout_app_measure(self.route));
         }
-        let app_measure = page_app_measure(self.route, self.read_charts());
         points_holding(&mut self.points, (&lines, app_measure));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
@@ -543,12 +545,13 @@ impl FilesChart {
     /// that minute, and the whole span only where the minute holds no reading.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
-        points_holding(&mut self.seconds, (&lines, None));
+        let app_measure = readout_app_measure(self.route);
+        points_holding(&mut self.seconds, (&lines, app_measure));
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = Points::new(&lines);
+            self.seconds = points_of((&lines, app_measure));
             return Ok(());
         };
         let first = self.points.wall_second(newest);
@@ -621,12 +624,15 @@ impl FilesChart {
 
     /// What the readouts read of the newest second the charts drew, keyed as the worker's summary
     /// of a second keys them. Every reading is none where the charts drew no point.
-    fn readouts(&self) -> Value {
+    fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
-        match seconds.count().checked_sub(1) {
-            Some(newest) => readout_summary(seconds, newest),
-            None => readout_summary_of(None, |_| None),
-        }
+        let Some(newest) = seconds.count().checked_sub(1) else {
+            return Ok(readout_summary_of((None, None), |_| None));
+        };
+
+        let apps_watts =
+            readout_apps_watts(self.route, seconds, newest).map_err(FilesError::Read)?;
+        Ok(readout_summary(seconds, (newest, apps_watts)))
     }
 
     /// The charts the last read read for.
@@ -711,10 +717,15 @@ fn points_holding(points: &mut Points, (lines, app_measure): (&[Line], Option<us
         return;
     }
 
-    *points = match app_measure {
+    *points = points_of((lines, app_measure));
+}
+
+/// Points that hold `lines` and rank the Apps under measure `app_measure`, where it names one.
+fn points_of((lines, app_measure): (&[Line], Option<usize>)) -> Points {
+    match app_measure {
         Some(measure) => Points::with_apps(lines, measure),
         None => Points::new(lines),
-    };
+    }
 }
 
 /// The seconds the readouts, the heatmap and the bars read: the charts' `points` where those are

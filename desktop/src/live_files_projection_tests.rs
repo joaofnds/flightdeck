@@ -572,16 +572,22 @@ fn append_states<const COUNT: usize>(recording: &Recording, first: u64, pressure
     appender.close();
 }
 
-/// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
-/// 10 a tick of its 100, and of CPU 1 as 20. Each CPU's four readings come together, in the
-/// order the collector fills them, which is not the order of their series.
-pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
+/// Clears `second` to tick `tick` of a run at wall second `wall_second`, a second after the tick
+/// before, which reads nothing yet.
+pub(crate) fn tick_at(second: &mut Second, wall_second: u64, tick: u64) {
     second.clear();
     second.tick.tick = tick;
     second.tick.wall_ns = wall_second * SECOND_NS;
     second.tick.continuous_ns = (tick + 1) * SECOND_NS;
     second.tick.awake_ns = second.tick.continuous_ns;
     second.tick.elapsed_ns = (tick > 0).then_some(SECOND_NS);
+}
+
+/// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
+/// 10 a tick of its 100, and of CPU 1 as 20. Each CPU's four readings come together, in the
+/// order the collector fills them, which is not the order of their series.
+pub(crate) fn cpu_second_at(second: &mut Second, wall_second: u64, tick: u64) {
+    tick_at(second, wall_second, tick);
     for (cpu, busy) in [(0, 10 * tick), (1, 20 * tick)] {
         let readings = [
             ("cpu_user_ticks", busy),
@@ -968,7 +974,7 @@ const FILES_READINGS: [(&str, u32, f64); 51] = [
 
 /// The value of reading `name`'s instance `instance` as a file holds `value`: a float's bits, or
 /// a gauge or a counter's change as a whole number.
-fn files_value(name: &str, instance: u32, value: f64) -> MachineValue {
+pub(crate) fn files_value(name: &str, instance: u32, value: f64) -> MachineValue {
     let reading = code(name);
     let value = match machine_reading(reading).unwrap().kind {
         Kind::Float => value.to_bits().cast_signed(),

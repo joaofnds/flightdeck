@@ -190,7 +190,7 @@ mod tests {
         // files' lines, so a key the readouts leave out fails rather than leaving a callout empty.
         // Method: the figure of the readouts' summary of a second at which every line reads 1.
         // The third temperature callout reads no recording, so it stays out.
-        let summary = crate::live_projection::readout_summary_of(None, |_| Some(1.0));
+        let summary = crate::live_projection::readout_summary_of((None, None), |_| Some(1.0));
 
         let (readings, failures) = live_hardware_readings_of(&summary);
 

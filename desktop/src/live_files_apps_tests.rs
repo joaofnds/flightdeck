@@ -3,61 +3,126 @@ use std::path::PathBuf;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
-    Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, USER_NS, Usage,
+    Attribution, DISK_READ_BYTES, ENERGY_NJ, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
+    Second, SecondProcess, USER_NS, Usage,
 };
+use serde_json::json;
 
 use super::FilesChart;
 use super::tests::{MORNING, SECOND_NS, wall_second};
 use crate::live_projection::files_projection::tests::{
-    appender_start, cpu_second_at, recording_path,
+    appender_start, files_value, recording_path, tick_at,
 };
+use crate::live_projection::{APPS_POWER_KEY, OVERVIEW_PLOT_PIXELS};
 use crate::time_range::Range;
 
 const STEADY: &str = "/Applications/Steady.app";
 const SURGE: &str = "/Applications/Surge.app";
 
-#[test]
-fn the_cpu_page_draws_its_chart_by_app_from_the_files() {
-    // Goal: the CPU page's chart by App draws from the files the Apps that led its range on lines
-    // of their own, after Other and highest first, each at its CPU time per second as a share of
-    // one core (TASK-224.6 scenario 7).
-    // Method: append ticks 0 to 5 of one run, Steady at 0.3 s of CPU each second and Surge at a
-    // second of CPU in ticks 4 and 5 alone, and read the last four seconds a second after the
-    // newest. Surge's mean over them, 50%, ranks it above Steady's 30%.
-    let path = recording_of_apps("files-apps-cpu", 6, |tick| {
-        [Some(300_000_000), (tick >= 4).then_some(SECOND_NS)]
-    });
-    let mut chart = FilesChart::new(path);
+macro_rules! chart_by_app_cases {
+    ($($name:ident, $route:literal, $id:literal, $reading:expr, [$steady:expr, $surge:expr],
+        [$steady_drawn:expr, $surge_drawn:expr];)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the page's chart by App draws from the files the Apps that led its range on
+            // lines of their own, after Other and highest first, each in the chart's unit
+            // (TASK-224.6 scenario 7).
+            // Method: append ticks 0 to 5 of one run, Steady's process at one reading each tick
+            // and Surge's at four times it in ticks 4 and 5 alone, and read the last four seconds
+            // a second after the newest, where Surge's mean, and its highest, rank it above
+            // Steady.
+            let path = recording_of_apps((stringify!($name), 6), $reading, [$steady, $surge]);
+            let mut chart = FilesChart::new(path);
 
-    let read = chart.read("cpu", Range::Last(4), wall_second(MORNING + 6));
+            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6));
 
-    assert_eq!(read, Ok(true));
-    assert_eq!(
-        app_lines(&chart, "live-cpu-apps"),
-        Some(vec![
-            ("Other".into(), vec![None; 4]),
-            ("Surge".into(), vec![None, None, Some(100.0), Some(100.0)]),
-            ("Steady".into(), vec![Some(30.0); 4]),
-        ])
-    );
+            assert_eq!(read, Ok(true));
+            assert_eq!(
+                app_lines(&chart, $id),
+                Some(vec![
+                    ("Other".into(), vec![None; 4]),
+                    ("Surge".into(), vec![None, None, Some($surge_drawn), Some($surge_drawn)]),
+                    ("Steady".into(), vec![Some($steady_drawn); 4]),
+                ])
+            );
+        }
+    )*};
 }
 
-/// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, in which
-/// Steady's process and Surge's spend the CPU time `used` gives each tick, in nanoseconds, where
-/// it gives one, and run not at all where it gives none.
-fn recording_of_apps(label: &str, ticks: u64, used: impl Fn(u64) -> [Option<u64>; 2]) -> PathBuf {
+chart_by_app_cases! {
+    the_cpu_page_draws_its_chart_by_app_from_the_files, "cpu", "live-cpu-apps", USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS], [50.0, 200.0];
+    the_storage_page_draws_its_chart_by_app_from_the_files, "storage", "live-disk-apps",
+        DISK_READ_BYTES, [500_000, 2_000_000], [0.5, 2.0];
+    the_energy_page_draws_its_chart_by_app_from_the_files, "energy", "live-power-apps",
+        ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
+    the_memory_page_draws_its_chart_by_app_from_the_files, "memory",
+        "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], [0.5, 2.0];
+}
+
+macro_rules! process_power_cases {
+    ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the Energy page's Process power card reads from the files the power every App
+            // spent at the second the readouts read, the newest, whatever the charts read
+            // (TASK-224.6 scenario 7).
+            // Method: append `$ticks` ticks, Steady's process spending half a joule each second
+            // and Surge's two joules in the last two, and read the page with the charts `$shown`
+            // names in view, or every chart where it names none, on a plot `$plot_pixels` wide over
+            // `$range` a second after the newest, whose readouts read the last tick.
+            let path = recording_of_apps(
+                (stringify!($name), $ticks),
+                ENERGY_NJ,
+                [500_000_000, 2_000_000_000],
+            );
+            let mut chart = FilesChart::new(path);
+            chart.plot_pixels = $plot_pixels;
+            let shown: Option<&[&str]> = $shown;
+            chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+
+            chart.read("energy", $range, wall_second(MORNING + $ticks)).unwrap();
+
+            assert_eq!(
+                chart.summary.as_ref().map(|summary| &summary[APPS_POWER_KEY]),
+                Some(&json!(2.5))
+            );
+        }
+    )*};
+}
+
+process_power_cases! {
+    the_energy_page_reads_the_power_every_app_spent_at_its_newest_second, 6, Range::Last(4),
+        OVERVIEW_PLOT_PIXELS, None;
+    // Ninety pixels draw 15 minutes in ten-second spans, of which 30 ticks fill three.
+    the_energy_page_reads_the_power_every_app_spent_where_its_charts_read_spans, 30,
+        Range::History, 90, None;
+    the_energy_page_reads_the_power_every_app_spent_with_its_chart_by_app_out_of_view, 6,
+        Range::Last(4), OVERVIEW_PLOT_PIXELS, Some(&["live-power"]);
+}
+
+/// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, each reading
+/// the Mac's power, in which Steady's process reads `steady` in process reading `reading` each
+/// tick, and Surge's reads `surge` in the last two ticks alone.
+fn recording_of_apps(
+    (label, ticks): (&str, u64),
+    reading: usize,
+    [steady, surge]: [u64; 2],
+) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
     for tick in 0..ticks {
-        cpu_second_at(&mut second, MORNING + tick, tick);
-        for (program, used) in (0_u32..).zip(used(tick)) {
-            let Some(used) = used else {
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(files_value("power_watts", 0, 17.5));
+        let surging = (tick + 2 >= ticks).then_some(surge);
+        for (program, value) in (0_u32..).zip([Some(steady), surging]) {
+            let Some(value) = value else {
                 continue;
             };
             let mut values = [0; PROCESS_READINGS];
-            values[USER_NS] = i64::try_from(used).unwrap();
+            values[reading] = i64::try_from(value).unwrap();
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 100 + i32::try_from(program).unwrap(),
