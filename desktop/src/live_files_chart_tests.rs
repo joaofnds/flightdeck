@@ -1150,9 +1150,8 @@ pub(super) fn window_from_files_after(
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
             cx.new(|_| {
-                let mut page = LiveDashboard::new(worker, route.into(), None);
+                let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
                 prepare(&mut page);
-                page.draw_charts_from_files(recording);
                 if let Some(chart) = &mut page.files_chart {
                     chart.clock = Box::new(move || opened);
                 }
@@ -1218,7 +1217,7 @@ fn recording_of_a_morning_run(label: &str) -> (PathBuf, u64) {
 
 /// A recording of one run of three seconds, the newest a second before now, each holding every
 /// reading a page draws.
-fn recording_of_every_reading(label: &str) -> PathBuf {
+pub(super) fn recording_of_every_reading(label: &str) -> PathBuf {
     let path = recording_path(label);
     append_every_reading(&Recording::open(&path).unwrap(), now_second() - 3);
     path
@@ -1624,11 +1623,7 @@ pub(super) fn page_from_files(
     recording: PathBuf,
 ) -> Entity<LiveDashboard> {
     let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
-    cx.new(|_| {
-        let mut page = LiveDashboard::new(worker, route.into(), None);
-        page.draw_charts_from_files(recording);
-        page
-    })
+    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording))
 }
 
 /// Each chart `page` shows, and whether it holds a reading.

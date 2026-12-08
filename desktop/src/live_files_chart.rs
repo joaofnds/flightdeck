@@ -17,7 +17,7 @@ use recording_files::lines::Line;
 use recording_files::read::{Points, Reader, kept_seconds};
 use serde_json::Value;
 
-use super::{LiveDashboard, zoom_panel};
+use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
@@ -32,7 +32,7 @@ use crate::live_projection::{
     readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
-use crate::live_source::{AppKey, Presentation, Request};
+use crate::live_source::{AppKey, Presentation, Request, Worker};
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use app_list::second_app_list;
 use cores::{CoresDrawn, FilesCores};
@@ -73,12 +73,70 @@ mod tests;
 mod timings;
 #[path = "live_files_watch.rs"]
 mod watch;
+#[cfg(test)]
+#[path = "live_files_worker_tests.rs"]
+mod worker_tests;
 
 impl LiveDashboard {
-    /// Draws the charts of the pages the files draw from the files of `recording` while the
-    /// page follows the newest second.
-    pub(crate) fn draw_charts_from_files(&mut self, recording: PathBuf) {
-        self.files_chart = Some(FilesChart::new(recording));
+    /// The page `route` of a test build given `--files`, which draws the pages the files draw
+    /// from the files of `recording` while it follows the newest second, as `new` opens a page
+    /// otherwise. It knows its files before its first request, so its reader never reads such a
+    /// page.
+    pub(crate) fn new_from_files(
+        worker: Worker,
+        route: String,
+        seconds: Option<u32>,
+        recording: PathBuf,
+    ) -> Self {
+        let mut dashboard = Self::new_idle(worker, Self::new_request(route), seconds);
+        dashboard.files_chart = Some(FilesChart::new(recording));
+        dashboard.submit();
+
+        dashboard
+    }
+
+    /// The recording whose files draw the pages they draw, which the window opened again draws
+    /// them from: none where the page draws none from the files.
+    pub(super) fn files_recording(&self) -> Option<PathBuf> {
+        self.files_chart
+            .as_ref()
+            .map(|chart| chart.recording.clone())
+    }
+
+    /// Draws the pages the files draw from the files of `recording`, the recording the closed
+    /// window drew them from, before the window opened again makes its first request.
+    pub(super) fn files_restore(&mut self, recording: Option<PathBuf>) {
+        assert!(self.files_chart.is_none());
+        self.files_chart = recording.map(FilesChart::new);
+    }
+
+    /// Whether the files draw the page the request names, one of `FILES_ROUTES` that follows the
+    /// newest second, whether or not macOS shows the window. Its reader then reads nothing, and
+    /// neither does the Store.
+    pub(crate) fn files_draw_request(&self) -> bool {
+        self.files_chart.is_some()
+            && self.request.second.is_none()
+            && FILES_ROUTES.contains(&self.request.route.as_str())
+    }
+
+    /// Rests the reader of a page the files draw in place of asking it for the page, and takes no
+    /// reply to a request sent before, since the files bring each second the page shows.
+    pub(super) fn files_rest_reader(&mut self) {
+        self.generation = 0;
+        self.reply_pending = false;
+        // A hidden window's reader rests already, and so does a rested one.
+        if self.presence != Presence::Shown {
+            return;
+        }
+
+        match self.worker.hand_over() {
+            Ok(Some(resting)) => {
+                self.worker = resting;
+                self.presence = Presence::Rested;
+            }
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
     }
 
     /// Gives the page what wakes it when the files change, so the charts draw a second as it

@@ -414,23 +414,19 @@ fn install_control(
 
 fn create_dashboard(
     worker: Worker,
-    start: Start,
+    mut start: Start,
     state: Option<crate::live_dashboard::WindowState>,
     cx: &mut App,
 ) -> gpui::Entity<LiveDashboard> {
     let restored = state.is_some();
-    let page = preferences::page(start.named_page, cx);
+    let page = preferences::page(start.named_page.take(), cx);
     let range = preferences::range(start.named_range, cx);
     let entity = match state {
         Some(state) => crate::native_workflows::restore_dashboard(worker, state, cx),
-        None => crate::native_workflows::create_dashboard(worker, page, start.seconds, cx),
+        None => create_dashboard_new(worker, page, &start, cx),
     };
     entity.update(cx, |dashboard, cx| {
         dashboard.reveal_hardware = start.hardware;
-        #[cfg(debug_assertions)]
-        if let Some(files) = start.files {
-            dashboard.draw_charts_from_files(files);
-        }
         if !restored {
             dashboard.set_range(range, cx);
         }
@@ -439,6 +435,27 @@ fn create_dashboard(
         entity.update(cx, |dashboard, _| dashboard.error = Some(error));
     }
     entity
+}
+
+/// The new window `create_dashboard` opens on `page`, whose pages the files draw in a test build
+/// given `--files`.
+fn create_dashboard_new(
+    worker: Worker,
+    page: String,
+    start: &Start,
+    cx: &mut App,
+) -> gpui::Entity<LiveDashboard> {
+    #[cfg(debug_assertions)]
+    if let Some(files) = &start.files {
+        return crate::native_workflows::create_dashboard_from_files(
+            worker,
+            page,
+            start.seconds,
+            files.clone(),
+            cx,
+        );
+    }
+    crate::native_workflows::create_dashboard(worker, page, start.seconds, cx)
 }
 
 pub fn recording(options: &Options) -> Result<PathBuf, Box<dyn std::error::Error>> {

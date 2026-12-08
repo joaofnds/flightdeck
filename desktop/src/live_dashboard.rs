@@ -202,6 +202,10 @@ pub(crate) struct WindowState {
     /// The charts the page drew from the store's View, which the window opened again shows for
     /// a reading that left its chart by App to the View.
     store_panels: store_view::StorePanels,
+    /// In a test build given `--files`, the recording whose files draw the pages they draw,
+    /// which the window opened again draws them from before its first request.
+    #[cfg(debug_assertions)]
+    files: Option<std::path::PathBuf>,
 }
 
 impl WindowState {
@@ -477,11 +481,15 @@ impl LiveDashboard {
             hold,
             store_view,
             store_panels,
+            #[cfg(debug_assertions)]
+            files: self.files_recording(),
         }
     }
 
     pub(crate) fn restore(worker: Worker, state: WindowState, cx: &Context<Self>) -> Self {
         let mut dashboard = Self::new_idle(worker, state.request, None);
+        #[cfg(debug_assertions)]
+        dashboard.files_restore(state.files);
         dashboard.range = state.range;
         dashboard.pinning = state.pinning;
         dashboard.hidden = state.hidden;
@@ -1656,6 +1664,12 @@ impl LiveDashboard {
 
     /// Asks the worker for the request as it stands, leaving the reading shown until the reply.
     pub(crate) fn request_reading(&mut self) {
+        // A hover still reads the second it shows through the reader.
+        #[cfg(debug_assertions)]
+        if self.preview.is_none() && self.files_draw_request() {
+            self.files_rest_reader();
+            return;
+        }
         if let Some(preview) = &mut self.preview {
             preview.page_reply_kept = false;
         }

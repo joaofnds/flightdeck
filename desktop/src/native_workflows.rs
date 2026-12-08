@@ -30,6 +30,22 @@ pub fn create_dashboard(
     })
 }
 
+/// The window of a test build given `--files`, whose pages the files draw from the files of
+/// `recording`, as `create_dashboard` opens a window otherwise.
+#[cfg(debug_assertions)]
+pub(crate) fn create_dashboard_from_files(
+    worker: Worker,
+    route: String,
+    seconds: Option<u32>,
+    recording: PathBuf,
+    cx: &mut gpui::App,
+) -> Entity<LiveDashboard> {
+    let source = worker.mode();
+    create_dashboard_with(source, cx, move |_| {
+        LiveDashboard::new_from_files(worker, route, seconds, recording)
+    })
+}
+
 pub(crate) fn restore_dashboard(
     worker: Worker,
     state: crate::live_dashboard::WindowState,
