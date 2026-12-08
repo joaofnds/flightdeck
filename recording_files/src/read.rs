@@ -487,7 +487,7 @@ impl Reader {
         plot_pixels: u32,
         points: &mut Points,
     ) -> Result<(), ReadError> {
-        let level = level_for(seconds.end.saturating_sub(seconds.start), plot_pixels);
+        let level = level_for(seconds.end.strict_sub(seconds.start), plot_pixels);
         self.read_at(recording, seconds, level, points)
     }
 

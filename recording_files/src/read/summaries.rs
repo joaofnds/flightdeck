@@ -17,7 +17,7 @@ use crate::level::Level;
 use crate::lines::Line;
 use crate::machine::Kind;
 use crate::names::FileName;
-use crate::period::Period;
+use crate::period::{Period, PeriodFile};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
@@ -314,7 +314,7 @@ impl Reader {
 /// Takes the spans of `level` of the hour or day file `reader` last read, `file`, whose runs are
 /// `runs`, into `spans`.
 fn read_summaries_period_spans(
-    reader: &mut crate::period::PeriodFile,
+    reader: &mut PeriodFile,
     (file, runs): (&File, &[[u8; 16]]),
     level: Level,
     spans: &mut Spans,

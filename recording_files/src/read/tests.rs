@@ -704,6 +704,27 @@ fn a_read_longer_than_the_longest_retention_period_stops_the_program() {
 }
 
 #[test]
+#[should_panic(expected = "attempt to subtract with overflow")]
+fn a_read_that_ends_before_it_starts_stops_the_program() {
+    // Goal: a range that ends before it starts is a caller's bug, stopped at the first value it
+    // makes wrong, the length the level is chosen from. Method: read a minute backwards.
+    let scratch = Scratch::new("read-backwards");
+    let path = recording_path(&scratch.0);
+
+    Reader::new()
+        .read(
+            &path,
+            Range {
+                start: MORNING + 60,
+                end: MORNING,
+            },
+            568,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+}
+
+#[test]
 #[should_panic(expected = "a read ends by the last day a day directory can be named for")]
 fn a_read_past_the_last_day_a_directory_can_be_named_for_stops_the_program() {
     // Goal: a read names the day directory of each day it reaches, so a range past the last day
