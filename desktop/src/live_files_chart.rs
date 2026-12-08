@@ -2,17 +2,20 @@
 //! recording's files.
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
 use recording_files::ReadError;
+use recording_files::directory::Directory;
 use recording_files::read::{Points, Reader};
+use recording_files::retention::RetentionPeriod;
 use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
+use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
@@ -21,7 +24,7 @@ use crate::live_projection::{
     readout_summary, readout_summary_of,
 };
 use crate::live_source::Presentation;
-use crate::time_range::Anchor;
+use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use cores::FilesCores;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -85,14 +88,15 @@ impl LiveDashboard {
     /// Watches the files where the app gave the page a wake, reads them whether or not the
     /// watch failed, and draws the charts again where they hold a new second. Keeps why the
     /// charts may not be current, and lets go of it once the read and the watch succeed.
-    fn files_chart_read(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) {
         let route = self.files_chart_route();
+        let range = self.range;
         let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
             return;
         };
 
         let watched = chart.watch_keep();
-        let read = chart.read(route, SystemTime::now());
+        let read = chart.read(route, range, SystemTime::now());
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -147,6 +151,7 @@ impl LiveDashboard {
                 let anchor = Anchor {
                     selected: newest,
                     context_last: newest,
+                    reach_seconds: chart.reach_seconds(),
                 };
                 zoom_panel(panel, self.range.window(anchor));
             }
@@ -172,6 +177,18 @@ impl LiveDashboard {
         }
 
         chart.summary.as_ref()
+    }
+
+    /// How many seconds up to the newest they hold the files the page draws from reach back,
+    /// none where they draw none of its charts.
+    pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
+        let route = self.files_chart_route()?;
+        let chart = self.files_chart.as_ref()?;
+        if route != chart.route {
+            return None;
+        }
+
+        Some(chart.reach_seconds())
     }
 
     /// The heatmap of the logical CPUs the files' CPU page drew, which the page shows in place
@@ -220,6 +237,11 @@ pub(super) struct FilesChart {
     reader: Reader,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
+    /// The range `panels` show.
+    range: Range,
+    /// How far back the files keep readings, as their retention period read before `points`,
+    /// none before the first read and where the recording had no directory.
+    retention_seconds: Option<u64>,
     points: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
@@ -306,6 +328,8 @@ impl FilesChart {
             recording,
             reader: Reader::new(),
             route: "overview",
+            range: Range::History,
+            retention_seconds: None,
             points: Points::new(&page_lines("overview")),
             panels: Vec::new(),
             readouts_reader: Reader::new(),
@@ -366,10 +390,15 @@ impl FilesChart {
         }
     }
 
-    /// Reads the seconds of the files a chart of page `route` draws in full detail up to `now`,
-    /// and draws the page's charts of them up to the newest second they hold, reading only the
-    /// lines that page draws. Whether the charts changed.
-    fn read(&mut self, route: &'static str, now: SystemTime) -> Result<bool, FilesError> {
+    /// Reads the seconds of the files the charts of page `route` show over `range` up to `now`,
+    /// and draws the page's charts of them over the range up to the newest second they hold,
+    /// reading only the lines that page draws. Whether the charts changed.
+    fn read(
+        &mut self,
+        route: &'static str,
+        range: Range,
+        now: SystemTime,
+    ) -> Result<bool, FilesError> {
         if self.route != route {
             self.route = route;
             self.points = Points::new(&page_lines(route));
@@ -377,12 +406,14 @@ impl FilesChart {
             self.summary = None;
             self.cores = FilesCores::new();
         }
+        self.range = range;
+        self.retention_seconds = retention_seconds(&self.recording)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
-        let seconds = (now_second + 1).saturating_sub(viewer::CHARTED_SECONDS)..now_second + 1;
+        let seconds = self.range_seconds(now_second);
         self.reader
             .read(
                 &self.recording,
@@ -392,9 +423,7 @@ impl FilesChart {
             )
             .map_err(FilesError::Read)?;
 
-        let drawn = newest_end(&self.points).map_or(seconds, |end| {
-            end.saturating_sub(viewer::CHARTED_SECONDS)..end
-        });
+        let drawn = newest_end(&self.points).map_or(seconds, |end| self.range_seconds(end - 1));
         let panels = page_panels(route, &self.points, drawn).map_err(FilesError::Chart)?;
         let summary = self.readouts_read(now_second)?;
         let cores_changed = route == "cpu" && self.cores.read(&self.recording, now_second)?;
@@ -440,10 +469,29 @@ impl FilesChart {
         })
     }
 
-    /// When the tick took the newest readings the last read gave, none where it gave none.
+    /// The seconds of the range the charts show where `last` is the newest second.
+    fn range_seconds(&self, last: u64) -> std::ops::Range<u64> {
+        let anchor = Anchor {
+            selected: last,
+            context_last: last,
+            reach_seconds: self.reach_seconds(),
+        };
+        let TimeWindow { first, span } = self.range.window(anchor);
+        first..first + span
+    }
+
+    /// How many seconds up to the newest they hold the files reach back: their retention period,
+    /// or the hour the viewer loads before it reads.
+    fn reach_seconds(&self) -> u64 {
+        self.retention_seconds.unwrap_or(LOADED_SECONDS)
+    }
+
+    /// When the tick took the newest readings the last read gave, none where it gave none. The
+    /// readouts read the seconds of the charts' newest point one by one, so their newest reading
+    /// is the charts' newest, which a point of a span does not name.
     fn newest_wall_ns(&self) -> Option<u64> {
-        let newest = self.points.count().checked_sub(1)?;
-        Some(self.points.place(newest).wall_ns)
+        let newest = self.readouts.count().checked_sub(1)?;
+        Some(self.readouts.place(newest).wall_ns)
     }
 
     /// Times the second the last changed read drew to the frame that draws it at `rendered`.
@@ -465,6 +513,22 @@ impl FilesChart {
         report["error"] = self.error.as_ref().map(ToString::to_string).into();
         report
     }
+}
+
+/// The retention period of the files of `recording`, none where the recording has no directory
+/// yet. The files keep every reading where the period does not read, as their reader takes it,
+/// so they then reach back as far as a recording may keep.
+fn retention_seconds(recording: &Path) -> Result<Option<u64>, FilesError> {
+    let root = match Directory::open(recording) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(FilesError::Read(ReadError::of(&error))),
+    };
+    let period = RetentionPeriod::read(&root);
+    Ok(Some(period.map_or(
+        RetentionPeriod::SECONDS_MAX,
+        RetentionPeriod::seconds,
+    )))
 }
 
 /// When a frame drew the charts, in nanoseconds since the epoch.

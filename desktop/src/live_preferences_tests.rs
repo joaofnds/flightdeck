@@ -5,6 +5,7 @@ use gpui::{Bounds, TestAppContext, point, px, size};
 
 use super::*;
 use crate::time_range::{LOADED_SECONDS, Range};
+use recording_files::retention::RetentionPeriod;
 
 #[test]
 fn reads_the_defaults_when_nothing_was_saved() {
@@ -236,13 +237,14 @@ fn keeps_the_menu_range_through_a_selection_on_a_chart() {
 
 #[test]
 fn reads_a_kept_range_as_the_menu_reads_its_minutes() {
-    // Goal: a file edited by hand, or by a build that loads more history, never opens the
-    // window on a range this build cannot show.
-    // Method: read no minutes at all, and more minutes than this build loads.
-    let longest = LOADED_SECONDS / 60;
+    // Goal: a file edited by hand never opens the window on a range longer than a recording
+    // keeps, and a range longer than the viewer loads stays for a page drawn from the files.
+    // Method: read no minutes at all, a day, and more minutes than a recording keeps.
+    let longest = RetentionPeriod::SECONDS_MAX / 60;
     for (minutes, range) in [
         (0, Range::History),
-        (longest + 1, Range::Last(LOADED_SECONDS)),
+        (1440, Range::Last(86_400)),
+        (longest + 1, Range::Last(RetentionPeriod::SECONDS_MAX)),
     ] {
         let preferences = Preferences {
             range_minutes: Some(minutes),

@@ -6,8 +6,6 @@ use crate::time_range::Range;
 
 const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
-/// The quick ranges, in minutes, which the loaded hour can show.
-const QUICK_MINUTES: [u64; 5] = [5, 10, 15, 30, 60];
 
 impl LiveDashboard {
     /// What the picker reads: the stretch the charts show.
@@ -52,7 +50,7 @@ impl LiveDashboard {
     /// The quick ranges and a custom number of minutes.
     pub(crate) fn range_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut choices = div().flex().flex_col().gap(px(4.0));
-        for minutes in QUICK_MINUTES {
+        for minutes in crate::time_range::quick_minutes(self.range_reach_seconds()) {
             choices = choices.child(self.quick_range(minutes, cx));
         }
 
@@ -152,6 +150,7 @@ impl LiveDashboard {
         self.range_anchor().unwrap_or(crate::time_range::Anchor {
             selected: 0,
             context_last: 0,
+            reach_seconds: self.range_reach_seconds(),
         })
     }
 }

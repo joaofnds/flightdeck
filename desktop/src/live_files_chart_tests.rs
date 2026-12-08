@@ -4,10 +4,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
 use recording_files::ReadError;
+use recording_files::directory::Directory;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::names::open_name;
 use recording_files::read::NamedLevel;
+use recording_files::retention::RetentionPeriod;
 use recording_files::second::{MachineValue, Second, Series};
 
 use super::super::{LiveDashboard, Presence};
@@ -20,10 +22,12 @@ use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
 };
 use crate::live_source::Worker;
-use crate::time_range::Range;
+use crate::time_range::{HISTORY_SECONDS, Range};
 
 /// 2026-12-01 at 10:00 UTC, the first second of a minute.
 const MORNING: u64 = 1_796_119_200;
+const HOUR_SECONDS: u64 = 3600;
+const DAY_SECONDS: u64 = 86_400;
 
 macro_rules! readout_cases {
     ($($name:ident, $route:literal;)*) => {$(
@@ -200,6 +204,76 @@ fn the_files_chart_shows_the_range_the_page_picked(cx: &mut TestAppContext) {
         Some(TimeWindow {
             first: newest - 59,
             span: 60
+        })
+    );
+}
+
+#[gpui::test]
+fn a_day_picked_on_a_page_drawn_from_the_files_draws_a_reading_a_day_back(cx: &mut TestAppContext) {
+    // Goal: on a page drawn from files that keep a day, the default retention period, a day's
+    // range shows the day and draws a reading 23 hours back (TASK-224 AC #4).
+    // Method: append a run of three seconds 23 hours back and one ending a second ago, open
+    // Overview over the files, pick a day, and tick it. A day draws a point a minute, so the
+    // charts end where the minute of the newest second ends.
+    let path = recording_path("files-chart-day");
+    let recording = Recording::open(&path).unwrap();
+    let newest = now_second() - 1;
+    append_run(&recording, [1; 16], newest - 23 * HOUR_SECONDS);
+    append_run(&recording, [2; 16], newest - 2);
+    let page = page_from_files(cx, "overview", path);
+    page.update(cx, |page, cx| page.set_range(Range::minutes(1440), cx));
+
+    page.update(cx, LiveDashboard::tick);
+
+    let (window, oldest_drawn) = page.read_with(cx, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        let positions = cpu.positions.as_ref().unwrap();
+        let drawn = cpu.lines[0].values.iter().zip(positions);
+        let oldest_drawn = drawn
+            .filter(|(value, _)| value.is_some())
+            .map(|(_, &at)| at);
+        (cpu.window, oldest_drawn.reduce(f32::min))
+    });
+    let end = (newest / 60 + 1) * 60;
+    assert_eq!(
+        window,
+        Some(TimeWindow {
+            first: end - DAY_SECONDS,
+            span: DAY_SECONDS
+        })
+    );
+    assert!(oldest_drawn.is_some_and(|at| at < 0.05), "{oldest_drawn:?}");
+}
+
+#[gpui::test]
+fn a_page_drawn_from_files_that_keep_a_week_shows_a_week(cx: &mut TestAppContext) {
+    // Goal: a page drawn from the files reaches back as far as their retention period keeps,
+    // so a week's range shows a week where the files keep a week (TASK-224 AC #4).
+    // Method: keep a week in a recording of three seconds ending a second ago, open Overview
+    // over its files, pick a week, and tick it. A week draws a point each ten minutes, so the
+    // charts end where the ten minutes of the newest second end.
+    let (recording, newest) = recording_ending_now_at("files-chart-week");
+    let week = RetentionPeriod::from_seconds(7 * DAY_SECONDS).unwrap();
+    week.write(&Directory::open(&recording).unwrap()).unwrap();
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, cx| page.set_range(Range::minutes(7 * 1440), cx));
+
+    page.update(cx, LiveDashboard::tick);
+
+    let window = page.read_with(cx, |page, _| {
+        let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
+        cpu.and_then(|cpu| cpu.window)
+    });
+    let end = (newest / 600 + 1) * 600;
+    assert_eq!(
+        window,
+        Some(TimeWindow {
+            first: end - 7 * DAY_SECONDS,
+            span: 7 * DAY_SECONDS
         })
     );
 }
@@ -426,12 +500,14 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let mut chart = FilesChart::new(path);
-    assert_eq!(chart.read("overview", wall_second(MORNING + 3)), Ok(true));
+    let first_read = chart.read("overview", Range::History, wall_second(MORNING + 3));
+    assert_eq!(first_read, Ok(true));
     assert!(chart.drawn.take().is_some());
 
     let changed = chart.read(
         "overview",
-        wall_second(MORNING + 1 + viewer::CHARTED_SECONDS),
+        Range::History,
+        wall_second(MORNING + 1 + HISTORY_SECONDS),
     );
 
     assert_eq!(changed, Ok(true));

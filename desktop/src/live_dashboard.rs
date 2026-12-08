@@ -1551,12 +1551,14 @@ impl LiveDashboard {
             return Some(crate::time_range::Anchor {
                 selected: hold.anchor_second,
                 context_last: hold.last,
+                reach_seconds: self.range_reach_seconds(),
             });
         }
         if let Some(last) = self.store_view_last_second() {
             return Some(crate::time_range::Anchor {
                 selected: last,
                 context_last: last,
+                reach_seconds: self.range_reach_seconds(),
             });
         }
 
@@ -1565,7 +1567,15 @@ impl LiveDashboard {
         Some(crate::time_range::Anchor {
             selected: selection["second"].as_u64()?,
             context_last: crate::live_projection::context_last_second(selection)?,
+            reach_seconds: self.range_reach_seconds(),
         })
+    }
+
+    /// How many seconds up to the newest it holds the page's range may show: as far back as the
+    /// files it draws from keep readings, or the hour the viewer loads.
+    pub(crate) fn range_reach_seconds(&self) -> u64 {
+        self.files_reach_seconds()
+            .unwrap_or(crate::time_range::LOADED_SECONDS)
     }
 
     /// Spreads the view across every chart that is drawn against the clock.
@@ -1582,6 +1592,8 @@ impl LiveDashboard {
     pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.range = range;
         self.drag = None;
+        #[cfg(debug_assertions)]
+        self.files_chart_read(cx);
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
@@ -1835,6 +1847,12 @@ impl LiveDashboard {
     ) -> Option<
         &std::sync::Arc<crate::live_source::Presentation<crate::live_cpu_history::CPUHistory>>,
     > {
+        None
+    }
+
+    /// A release build draws no chart from the files, so their retention period bounds no range.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
         None
     }
 
