@@ -2,14 +2,13 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::{Gap, NamedLevel, Points, Reader};
-use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::directory::tests::{Scratch, fifo_make};
 use crate::facts::{Facts, Level as PerformanceLevel, facts_encode};
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
-use crate::lifecycle::{Crash, OPEN_ENTRIES_MAX, Outcome, Step, no_steps};
+use crate::lifecycle::{Crash, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::names::{FileName, date_name};
@@ -238,29 +237,6 @@ fn a_directory_named_like_a_minute_file_reads_as_a_gap_of_its_minute() {
         (read, points.count(), points.gaps()),
         (Ok(()), 1, cpu_gap(MORNING..MORNING + 60).as_slice())
     );
-}
-
-#[test]
-fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks() {
-    // Goal: a read never draws from a listing of `open/` that stopped at its bound, which may
-    // have left out the open file of the newest seconds.
-    // Method: record a second, fill `open/` past the entries a recording keeps, and read the
-    // range.
-    let scratch = Scratch::new("read-past-bound");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let mut written = Vec::new();
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut process, &mut mac, 0..1, &mut written);
-    for entry in 0..OPEN_ENTRIES_MAX {
-        std::fs::File::create(path.join("open").join(format!("entry-{entry}"))).unwrap();
-    }
-    let newest = written.last().unwrap().0 / SECOND_NS + 1;
-    let mut points = Points::new(&[Line::CpuBusy]);
-
-    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
-
-    assert_eq!(read, Err(ReadError::Refused));
 }
 
 #[test]

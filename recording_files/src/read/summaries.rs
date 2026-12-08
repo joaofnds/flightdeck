@@ -8,7 +8,8 @@ use std::ops::Range;
 
 use super::plan::Plan;
 use super::{
-    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, minute_seconds, regular_check,
+    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, day_seconds, minute_seconds,
+    regular_check,
 };
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -130,7 +131,10 @@ impl Reader {
         let mut spans = Spans::new(plan, &points.lines);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let opens = self.read_opens(root, plan, points)?;
+        let (opens, opens_past_bound) = self.read_opens(root, plan, points)?;
+        if opens_past_bound {
+            spans.gap(0..spans.lines.len(), &plan.open_seconds());
+        }
         let mut taken = Vec::new();
         for wall_day in plan.days() {
             let day = match root.open_directory(&date_name(wall_day)) {
@@ -139,7 +143,10 @@ impl Reader {
                 Err(error) => return Err(ReadError::of(&error)),
             };
             for listing in 1..=DAY_LISTINGS {
-                let listed = self.read_sealed_names(&day, wall_day)?;
+                let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;
+                if past_bound {
+                    spans.gap(0..spans.lines.len(), &day_seconds(wall_day));
+                }
                 let last = listing == DAY_LISTINGS;
                 let read = (&day, listed.as_slice());
                 if self.read_summaries_listed(read, (plan, last), &mut taken, &mut spans)? {

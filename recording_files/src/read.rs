@@ -372,6 +372,15 @@ pub struct Reader {
     sealed: Vec<SealedMinute>,
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
+    bounds: ListingBounds,
+}
+
+/// The entries a listing of each directory hands on at most, the format's bounds, which a test
+/// lowers to reach them with a few files.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListingBounds {
+    pub(crate) open_entries: usize,
+    pub(crate) day_entries: usize,
 }
 
 /// The steps of a read, after each of which a test may change the recording as a seal or
@@ -417,6 +426,19 @@ impl Reader {
             files_read: 0,
             sealed: Vec::new(),
             steps: Box::new(|_| {}),
+            bounds: ListingBounds {
+                open_entries: OPEN_ENTRIES_MAX,
+                day_entries: DAY_ENTRIES_MAX,
+            },
+        }
+    }
+
+    /// A reader whose listings hand on at most `bounds` entries.
+    #[cfg(test)]
+    pub(crate) fn bounded(bounds: ListingBounds) -> Self {
+        Self {
+            bounds,
+            ..Self::new()
         }
     }
 
@@ -461,8 +483,12 @@ impl Reader {
         }
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let opens = self.read_opens(&root, &plan, points)?;
+        let (opens, opens_past_bound) = self.read_opens(&root, &plan, points)?;
         self.read_sealed(&root, &plan, points)?;
+        if opens_past_bound {
+            let gap = points.refused(&plan.open_seconds());
+            points.extend(&gap, plan.seconds());
+        }
 
         for (minute, file) in &opens {
             // A minute file replaces the open file of its minute, run and part.
@@ -475,18 +501,20 @@ impl Reader {
     }
 
     /// The minute and the points of each open file whose minute falls within `seconds`, of the
-    /// lines of `points`.
+    /// lines of `points`, and whether the listing of `open/` stopped at its bound, so that it may
+    /// have left out an open file of the plan's open seconds.
     fn read_opens(
         &mut self,
         root: &Directory,
         plan: &Plan,
         points: &Points,
-    ) -> Result<Vec<(Minute, Points)>, ReadError> {
+    ) -> Result<(Vec<(Minute, Points)>, bool), ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
-        for name in self.read_opens_names(&open, plan)? {
+        let (names, past_bound) = self.read_opens_names(&open, plan)?;
+        for name in names {
             let FileName::Open {
                 minute_of_day,
                 run,
@@ -506,7 +534,7 @@ impl Reader {
                 Err(error) => return Err(error),
             }
         }
-        Ok(opens)
+        Ok((opens, past_bound))
     }
 
     /// The minute and the points of the open file `name` in `open`, of the lines of `points`,
@@ -561,7 +589,11 @@ impl Reader {
                 Err(error) => return Err(ReadError::of(&error)),
             };
             for listing in 1..=DAY_LISTINGS {
-                let listed = self.read_sealed_names(&day, wall_day)?;
+                let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;
+                if past_bound {
+                    let gap = points.refused(&day_seconds(wall_day));
+                    points.extend(&gap, plan.seconds());
+                }
                 let read = (&day, listed.as_slice(), readings.as_slice());
                 let last = listing == DAY_LISTINGS;
                 if self.read_sealed_listed(read, (plan, last), points, &mut sealed)? {
@@ -661,16 +693,17 @@ impl Reader {
         points.of_file(&self.decoded, &refused)
     }
 
-    /// The open files of `open` that may hold a second of `plan`.
+    /// The open files of `open` that may hold a second of `plan`, and whether the listing stopped
+    /// at its bound.
     fn read_opens_names(
         &mut self,
         open: &Directory,
         plan: &Plan,
-    ) -> Result<Vec<FileName>, ReadError> {
+    ) -> Result<(Vec<FileName>, bool), ReadError> {
         let mut names = Vec::new();
         let listed = self
             .listing
-            .list(open, OPEN_ENTRIES_MAX, |name| {
+            .list(open, self.bounds.open_entries, |name| {
                 if let Ok(parsed @ FileName::Open { minute_of_day, .. }) = name_parse("open", name)
                 {
                     if plan.takes_open(minute_of_day) {
@@ -679,37 +712,28 @@ impl Reader {
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
-        if listed.past_bound {
-            // The listing stopped at its bound, so it may have left out a file of the range, and
-            // a recording never holds that many entries.
-            return Err(ReadError::Refused);
-        }
-        Ok(names)
+        Ok((names, listed.past_bound))
     }
 
-    /// The files of `day`, the directory of `wall_day`, that are the recording's.
+    /// The files of `day`, the directory of `wall_day`, that are the recording's, and whether the
+    /// listing stopped at its bound.
     fn read_sealed_names(
         &mut self,
         day: &Directory,
         wall_day: u64,
-    ) -> Result<Vec<FileName>, ReadError> {
+    ) -> Result<(Vec<FileName>, bool), ReadError> {
         let date = date_name(wall_day);
         let mut names = Vec::new();
         let listed = self
             .listing
-            .list(day, DAY_ENTRIES_MAX, |name| {
+            .list(day, self.bounds.day_entries, |name| {
                 if let Ok(parsed) = name_parse(date.as_str(), name) {
                     names.push(parsed);
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
-        if listed.past_bound {
-            // The listing stopped at its bound, so it may have left out a file of the range, and
-            // a recording never holds that many entries.
-            return Err(ReadError::Refused);
-        }
         (self.steps)(ReadStep::DayListed(wall_day));
-        Ok(names)
+        Ok((names, listed.past_bound))
     }
 }
 
@@ -755,6 +779,12 @@ fn regular_check(file: &File) -> Result<(), ReadError> {
 fn minute_seconds(wall_minute: u64) -> Range<u64> {
     let start = wall_minute.strict_mul(MINUTE_SECONDS);
     start..start.strict_add(MINUTE_SECONDS)
+}
+
+/// The wall seconds of wall day `wall_day`.
+fn day_seconds(wall_day: u64) -> Range<u64> {
+    let start = wall_day.strict_mul(Period::Day.seconds());
+    start..start.strict_add(Period::Day.seconds())
 }
 
 /// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them

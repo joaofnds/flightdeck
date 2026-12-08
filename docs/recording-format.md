@@ -96,7 +96,9 @@ list without end.
   time, and keeps no names beyond the batch it works on. Day names it must order are kept in a
   startup table of 4,096 dates. A listing that passes its bound is reported, and the process works
   on the entries it has read.
-- A reader stops at the bound, reports it, and draws what lies past it as a gap.
+- A reader stops at the bound and draws the files it listed. A listing's order says nothing about
+  which files it left out, so the reader draws a gap over every second they may hold: the day of a
+  day directory, and for `open/` the day that ends with the range's newest minute.
 - A name that does not parse is skipped by readers and left alone by the process: it is never
   deleted, opened or asserted on, and holds no retention back. A start counts such names in
   `open/`, Finder's `.DS_Store` among them, and reports how many it found. Of the dot names in

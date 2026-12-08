@@ -1,14 +1,15 @@
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use super::tests::cpu_second_at;
-use super::{Gap, High, Points, ReadStep, Reader};
+use super::{Gap, High, ListingBounds, Points, ReadStep, Reader};
 use crate::column::ColumnFile;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, files, recording_path};
-use crate::lifecycle::{Outcome, no_steps};
+use crate::lifecycle::harness::{Mac, Process, files, names, recording_path};
+use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX, Outcome, no_steps};
 use crate::lines::Line;
 use crate::machine::code;
 use crate::minute::{MINUTE_MAGIC, SPANS, ids};
@@ -328,6 +329,128 @@ fn an_hour_file_gone_at_three_listings_is_a_gap_of_its_hour() {
     assert_eq!((points.gaps(), points.count()), (gaps.as_slice(), 0));
 }
 
+#[test]
+fn a_day_directory_past_its_bound_draws_the_minutes_it_listed_and_a_gap_of_its_day() {
+    // Goal: a listing that stops at its bound costs only what it may have left out, so the read
+    // draws the files it listed and names the rest of their day a gap, since a listing's order
+    // says nothing about which files it left out (TASK-224 AC #9; docs/recording-format.md,
+    // Listing directories). Method: record and seal three minutes, and read them at the second
+    // level through a reader whose listing of a day directory hands on two entries.
+    let scratch = Scratch::new("read-day-past-bound");
+    let path = recorded(&scratch.0);
+    assert_eq!(files(&path).len(), 3);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::bounded(ListingBounds {
+        open_entries: OPEN_ENTRIES_MAX,
+        day_entries: 2,
+    })
+    .read(&path, RANGE, Level::Second, &mut points)
+    .unwrap();
+
+    let whole = read_whole(&path, Level::Second, RANGE, &lines);
+    let drawn = values_drawn(&points, &lines);
+    let minutes = minutes_of(&drawn);
+    assert_eq!(
+        (points.gaps(), minutes.len(), drawn),
+        (
+            gaps_of(&lines, RANGE).as_slice(),
+            2,
+            within(&values_drawn(&whole, &lines), &minutes)
+        )
+    );
+}
+
+#[test]
+fn a_day_directory_past_its_bound_draws_the_spans_it_listed_and_a_gap_of_its_day() {
+    // Goal: at a level of summaries, as at the second level, a listing that stops at its bound
+    // draws the files it listed and names the rest of their day a gap (TASK-224 AC #9). Method:
+    // record and seal three minutes, and read them at the minute level through a reader whose
+    // listing of a day directory hands on two entries.
+    let scratch = Scratch::new("read-day-past-bound-spans");
+    let path = recorded(&scratch.0);
+    assert_eq!(files(&path).len(), 3);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::bounded(ListingBounds {
+        open_entries: OPEN_ENTRIES_MAX,
+        day_entries: 2,
+    })
+    .read(&path, RANGE, Level::Minute, &mut points)
+    .unwrap();
+
+    let whole = read_whole(&path, Level::Minute, RANGE, &lines);
+    let drawn = spans_drawn(&points, &lines);
+    let minutes = minutes_of(&drawn);
+    assert_eq!(
+        (points.gaps(), minutes.len(), drawn),
+        (
+            gaps_of(&lines, RANGE).as_slice(),
+            2,
+            within(&spans_drawn(&whole, &lines), &minutes)
+        )
+    );
+}
+
+#[test]
+fn an_open_directory_past_its_bound_draws_the_files_it_listed_and_a_gap_of_the_range() {
+    // Goal: a listing of `open/` that stops at its bound draws the open files it listed and
+    // names the seconds the rest may hold a gap (TASK-224 AC #9). Method: record 10:00 to
+    // 10:01:15 with no minute sealed, so `open/` holds the open files of two minutes, and read
+    // the two minutes at the second level through a reader whose listing of `open/` hands on
+    // one entry.
+    let scratch = Scratch::new("read-open-past-bound");
+    let path = appended(&scratch.0, MORNING, 75);
+    assert_eq!(names(&path.join("open")).len(), 2);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let range = MORNING..MORNING + 2 * MINUTE;
+    let mut points = Points::new(&lines);
+
+    Reader::bounded(ListingBounds {
+        open_entries: 1,
+        day_entries: DAY_ENTRIES_MAX,
+    })
+    .read(&path, range.clone(), Level::Second, &mut points)
+    .unwrap();
+
+    let whole = read_whole(&path, Level::Second, range.clone(), &lines);
+    let drawn = values_drawn(&points, &lines);
+    let minutes = minutes_of(&drawn);
+    assert_eq!(
+        (points.gaps(), minutes.len(), drawn),
+        (
+            gaps_of(&lines, range).as_slice(),
+            1,
+            within(&values_drawn(&whole, &lines), &minutes)
+        )
+    );
+}
+
+#[test]
+fn an_open_directory_past_its_bound_is_a_gap_of_the_day_its_files_may_hold() {
+    // Goal: an open file holds one of the newest day's minutes, so a listing of `open/` that
+    // stops at its bound costs a chart of a longer range only that day (TASK-224 AC #9; docs/
+    // recording-format.md, Which file a reader takes). Method: record 10:00 to 10:01:15 with no
+    // minute sealed, and read the week to 10:10 at the ten-minute level through a reader whose
+    // listing of `open/` hands on one entry.
+    let scratch = Scratch::new("read-open-past-bound-week");
+    let path = appended(&scratch.0, MORNING, 75);
+    let lines = [Line::CpuBusy];
+    let end = MORNING + 10 * MINUTE;
+    let mut points = Points::new(&lines);
+
+    Reader::bounded(ListingBounds {
+        open_entries: 1,
+        day_entries: DAY_ENTRIES_MAX,
+    })
+    .read(&path, end - 7 * DAY..end, Level::TenMinutes, &mut points)
+    .unwrap();
+
+    assert_eq!(points.gaps(), gaps_of(&lines, end - DAY..end));
+}
+
 /// Reads `range` of the recording at `path` at `level` into points of `lines`, with `file` gone
 /// when the reader opens it after each of the reader's first `listings` listings of its day, as
 /// a seal or retention can move a file after a listing, and back before the next listing; and
@@ -384,6 +507,20 @@ fn recorded(directory: &Path) -> PathBuf {
 /// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
 /// wall second `start`, sealed as far as one pass of the seal reaches.
 fn recorded_from(directory: &Path, start: u64, ticks: u64) -> PathBuf {
+    let (path, mac, mut process) = appended_run(directory, start, ticks);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    path
+}
+
+/// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
+/// wall second `start`, and ended there with no minute sealed.
+fn appended(directory: &Path, start: u64, ticks: u64) -> PathBuf {
+    appended_run(directory, start, ticks).0
+}
+
+/// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
+/// wall second `start`, with no minute sealed yet, and the Mac and the run.
+fn appended_run(directory: &Path, start: u64, ticks: u64) -> (PathBuf, Mac, Process) {
     let path = recording_path(directory);
     // A booted Mac's wall clock reads a minute past the second it is given.
     let mut mac = Mac::booted_at(start - MINUTE);
@@ -407,8 +544,7 @@ fn recorded_from(directory: &Path, start: u64, ticks: u64) -> PathBuf {
         assert_eq!(process.append(&second), Outcome::Written);
         mac.wait(1);
     }
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    path
+    (path, mac, process)
 }
 
 /// The series of the bytes interface `instance` received.
@@ -543,4 +679,37 @@ fn values_per_minute(points: &Points, line: Line) -> [usize; 3] {
         }
     }
     counts
+}
+
+/// Reads `range` of the recording at `path` at `level` into points of `lines`, through a reader
+/// whose listings hand on every entry.
+fn read_whole(path: &Path, level: Level, range: Range<u64>, lines: &[Line]) -> Points {
+    let mut points = Points::new(lines);
+    Reader::new().read(path, range, level, &mut points).unwrap();
+    points
+}
+
+/// A gap of each line of `lines` over wall seconds `seconds`.
+fn gaps_of(lines: &[Line], seconds: Range<u64>) -> Vec<Gap> {
+    lines
+        .iter()
+        .map(|&line| Gap {
+            line,
+            seconds: seconds.clone(),
+        })
+        .collect()
+}
+
+/// The wall minutes of the points of `drawn`, each once.
+fn minutes_of<T>(drawn: &[(u64, T)]) -> BTreeSet<u64> {
+    drawn.iter().map(|(second, _)| second / MINUTE).collect()
+}
+
+/// The points of `drawn` within the wall minutes `minutes`.
+fn within<T: Clone>(drawn: &[(u64, T)], minutes: &BTreeSet<u64>) -> Vec<(u64, T)> {
+    drawn
+        .iter()
+        .filter(|(second, _)| minutes.contains(&(second / MINUTE)))
+        .cloned()
+        .collect()
 }

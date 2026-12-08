@@ -62,6 +62,15 @@ impl Plan {
         since_first < minutes
     }
 
+    /// The wall seconds of the day that ends with the plan's newest minute, which hold every
+    /// minute the plan takes an open file of, since an open file's name gives only its minute of
+    /// the day.
+    pub(crate) fn open_seconds(&self) -> Range<u64> {
+        let end = self.seconds.end.div_ceil(MINUTE_SECONDS);
+        let start = end.saturating_sub(DAY_MINUTES);
+        start.strict_mul(MINUTE_SECONDS)..end.strict_mul(MINUTE_SECONDS)
+    }
+
     /// The newest wall minute of the plan's seconds that is minute `minute_of_day` of its day,
     /// which the plan takes an open file of: an open file whose header fails its checks names
     /// no day, and the current run's open files hold the newest minutes.
