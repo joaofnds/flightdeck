@@ -270,9 +270,9 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     // files with a wake, as the app opens it, and tick it, which draws Surge, the first App, and
     // begins a watch that follows the files. Pick Steady's row in the picker, tick the page once
     // with no new second, and read the CPU totals chart's distinct readings.
-    let recording =
-        recording_of_two_apps_from("the_apps_page_s_totals_draw_the_app", now_second() - 6);
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_s_totals_draw_the_app", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
     let (signal, _signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::files_chart_tick);
@@ -324,11 +324,10 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chos
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files with a wake and tick it, which draws and chooses Surge, the first App, clear the
     // page's choice as the worker's answer replaces the page's request, and tick it again.
-    let recording = recording_of_two_apps_from(
-        "the_apps_page_keeps_the_app_the_files_drew",
-        now_second() - 6,
-    );
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording =
+        recording_of_two_apps_from("the_apps_page_keeps_the_app_the_files_drew", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
     let (signal, _signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::files_chart_tick);
@@ -349,8 +348,9 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files in a window whose worker reads nothing, open its picker, and look for each App's disk
     // reading among the picker's rows.
-    let recording = recording_of_two_apps_from("the_apps_page_s_picker_lists", now_second() - 6);
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_s_picker_lists", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
 
     page.update(&mut context, |page, cx| {
         page.picker = Some(Picker::App);
@@ -375,8 +375,9 @@ fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppCont
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files in a window whose worker reads nothing, choose Steady, the App of lower CPU, and
     // read the cards' readings.
-    let recording = recording_of_two_apps_from("the_apps_page_s_cards_read", now_second() - 6);
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_s_cards_read", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
 
     page.update(&mut context, |page, cx| {
         page.request.app = Some(bundle_key(STEADY));
@@ -400,11 +401,10 @@ fn the_apps_page_s_cards_read_the_files_while_the_worker_owes_its_first_answer(
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files, choose Steady, put the page back where the worker owes its first answer, with no
     // reading and no error from it, and read the cards' readings.
-    let recording = recording_of_two_apps_from(
-        "the_apps_page_s_cards_read_the_files_while",
-        now_second() - 6,
-    );
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording =
+        recording_of_two_apps_from("the_apps_page_s_cards_read_the_files_while", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
     page.update(&mut context, |page, _| {
         page.request.app = Some(bundle_key(STEADY));
         page.reply_pending = true;
@@ -428,9 +428,9 @@ fn the_apps_page_s_cards_read_nothing_of_a_chosen_app_the_newest_second_lacks(
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files in a window whose worker reads nothing, choose an App neither is, and read the cards'
     // readings.
-    let recording =
-        recording_of_two_apps_from("the_apps_page_s_cards_read_nothing", now_second() - 6);
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_s_cards_read_nothing", now - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
 
     page.update(&mut context, |page, cx| {
         page.request.app = Some(bundle_key("/Applications/Gone.app"));
@@ -453,9 +453,10 @@ fn the_apps_page_chooses_the_first_app_the_files_list_where_none_was_chosen(
     // worker chooses it (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files in a window whose worker reads nothing, and read the App the page asks for.
-    let recording = recording_of_two_apps_from("the_apps_page_chooses_the_first", now_second() - 6);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_chooses_the_first", now - 6);
 
-    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, now);
 
     let chosen = page.read_with(&context, |page, _| page.request.app.clone());
     assert_eq!(chosen, Some(bundle_key(SURGE)));
@@ -471,9 +472,10 @@ fn the_apps_page_keeps_the_app_the_user_chose_over_the_first_the_files_list(
     // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
     // files in a window whose worker reads nothing, having chosen Steady, the App of lower CPU,
     // before the files are read, and read the App the page asks for.
-    let recording = recording_of_two_apps_from("the_apps_page_keeps_the_app", now_second() - 6);
+    let now = now_second();
+    let recording = recording_of_two_apps_from("the_apps_page_keeps_the_app", now - 6);
 
-    let (page, mut context) = window_from_files_after(cx, "apps", recording, |page| {
+    let (page, mut context) = window_from_files_after(cx, "apps", recording, now, |page| {
         page.request.app = Some(bundle_key(STEADY));
     });
 

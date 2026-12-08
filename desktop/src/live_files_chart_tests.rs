@@ -17,7 +17,7 @@ use recording_files::second::{MachineValue, Second, Series};
 use super::super::{LiveDashboard, Presence, Row};
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
-use super::{Drawn, FilesChart, FilesError};
+use super::{Drawn, FilesChart, FilesError, NEWEST_TRAIL_SECONDS};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LOADING;
 use crate::live_inventory::logical_cpu_name;
@@ -983,8 +983,8 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
     // so a level's span is no wider than one pixel's time of any chart on screen.
     // Method: draw a page of the files in a window, and compare the width the chart reads for
     // with the widest plot the frame measured, at the window's scale.
-    let (recording, _) = recording_ending_now_at("files-chart-measured-plot");
-    let (page, mut context) = window_from_files(cx, recording);
+    let (recording, newest) = recording_ending_now_at("files-chart-measured-plot");
+    let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
 
     let (read_for, widest, scale) = context.update(|window, cx| {
         let page = page.read(cx);
@@ -1010,8 +1010,8 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     // charts, and read whether its last chart, the thermal state, drew from the files before
     // and after the list scrolls to it, and how many files the scroll opened, here the open file
     // once for the charts and once for the readouts.
-    let (recording, _) = recording_ending_now_at("files-chart-scrolled-into-view");
-    let (page, mut context) = window_from_files(cx, recording);
+    let (recording, newest) = recording_ending_now_at("files-chart-scrolled-into-view");
+    let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
     context.run_until_parked();
     page.update(&mut context, |_, cx| cx.notify());
@@ -1056,8 +1056,8 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
     // settings are open rather than reading none.
     // Method: draw the Overview of the files in a window, note which of its charts have
     // readings, open the settings over it, and note them again once frames have drawn.
-    let (recording, _) = recording_ending_now_at("files-chart-under-settings");
-    let (page, mut context) = window_from_files(cx, recording);
+    let (recording, newest) = recording_ending_now_at("files-chart-under-settings");
+    let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     let with_readings = |context: &mut gpui::VisualTestContext| {
         page.read_with(context, |page, _| {
             let panels = page.panels.iter();
@@ -1081,19 +1081,22 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
 fn window_from_files(
     cx: &mut TestAppContext,
     recording: PathBuf,
+    clock_second: u64,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
-    window_from_files_on(cx, "overview", recording)
+    window_from_files_on(cx, "overview", recording, clock_second)
 }
 
 /// Page `route` drawn from `recording` in a window, as a test build given `--files` opens it,
 /// once a frame has measured its plots and the files have been read for them. Its clock stays at
-/// the second the window opened, so a second passing during the test moves no range.
+/// wall second `clock_second`, the second the test appended `recording` against, so no second
+/// passing while the test runs moves the range or how far the newest reading trails the clock.
 pub(super) fn window_from_files_on(
     cx: &mut TestAppContext,
     route: &str,
     recording: PathBuf,
+    clock_second: u64,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
-    window_from_files_after(cx, route, recording, |_| {})
+    window_from_files_after(cx, route, recording, clock_second, |_| {})
 }
 
 /// Page `route` drawn from `recording` in a window, as `window_from_files_on` draws it, with
@@ -1102,9 +1105,10 @@ pub(super) fn window_from_files_after(
     cx: &mut TestAppContext,
     route: &str,
     recording: PathBuf,
+    clock_second: u64,
     prepare: impl FnOnce(&mut LiveDashboard),
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
-    let opened = SystemTime::now();
+    let opened = wall_second(clock_second);
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
