@@ -755,6 +755,39 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
 }
 
 #[test]
+fn the_boot_clock_named_is_that_of_the_file_that_holds_the_newest_point() {
+    // Goal: a readout of the newest second gives the uptime of the boot that second was read in,
+    // even where the read takes a file of older seconds after it.
+    // Method: record a run whose facts name one boot clock and seal its first minute, set the
+    // Mac's clock back five minutes, record a run whose facts name another, whose open file the
+    // read takes after the minute files, and read both runs.
+    const NEWER_BOOT_WALL_NS: u64 = (MORNING - 3_600) * SECOND_NS;
+    let scratch = Scratch::new("read-boot-newest");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let newer = boot_facts(NEWER_BOOT_WALL_NS);
+    let mut first = Process::start_with_facts(&path, &mac, [1; 16], &newer, &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..90, &mut written);
+    first.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    drop(first);
+    mac.wall_ns -= 300 * SECOND_NS;
+    let older = boot_facts(NEWER_BOOT_WALL_NS - 7_200 * SECOND_NS);
+    let mut second =
+        Process::start_with_facts(&path, &mac, [2; 16], &older, &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..30, &mut written);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(points.count(), 120);
+    assert_eq!(points.boot_wall_ns(), Some(NEWER_BOOT_WALL_NS));
+}
+
+#[test]
 fn a_read_of_minutes_names_the_levels_of_the_newest_file_it_takes() {
     // Goal: a chart of a day names the levels of the Mac as it recorded its newest minute, as a
     // chart at the second level does.
@@ -911,6 +944,17 @@ pub(super) fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {
                 logical_cpus: 2,
             },
         ]),
+        ..Facts::default()
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    encoded[..length].to_vec()
+}
+
+/// The encoded facts of a Mac that booted at wall clock `boot_wall_ns` and names no levels.
+fn boot_facts(boot_wall_ns: u64) -> Vec<u8> {
+    let facts = Facts {
+        boot_wall_ns: Some(boot_wall_ns),
         ..Facts::default()
     };
     let mut encoded = [0; FACTS_BYTES_MAX];

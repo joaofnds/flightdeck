@@ -21,6 +21,8 @@ use recording_files::lines::Line;
 const SECOND_NS: u64 = 1_000_000_000;
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
+/// The wall second the Mac these tests record booted at, before every second they record.
+pub(crate) const BOOT_WALL_SECOND: u64 = 1_796_000_000;
 
 #[test]
 fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_restart() {
@@ -410,6 +412,7 @@ pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
                 logical_cpus: 1,
             },
         ]),
+        boot_wall_ns: Some(BOOT_WALL_SECOND * SECOND_NS),
         ..Facts::default()
     };
     let mut encoded = [0; FACTS_BYTES_MAX];

@@ -7,8 +7,8 @@ use std::ops::Range;
 
 use super::plan::Plan;
 use super::{
-    DayListing, Gap, High, Minute, NamedLevel, Points, Reader, ReadingName, Untaken, levels_newer,
-    minute_seconds, of_file_levels,
+    DayListing, FileFacts, Gap, High, Minute, Points, Reader, ReadingName, Untaken, facts_newer,
+    minute_seconds, of_file_facts,
 };
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -29,9 +29,9 @@ pub(super) struct Spans {
     summaries: BTreeMap<u64, Vec<SeriesSummary<ReadingName>>>,
     /// The seconds of each line that a file holds and the read could not take.
     gaps: Vec<Gap>,
-    /// The levels the facts of the newest open or minute file the read took name, and that
-    /// file's minute, run and part. Hour and day files keep no facts.
-    levels: Option<(Minute, [NamedLevel; 2])>,
+    /// The facts of the newest open or minute file the read took, and that file's minute, run
+    /// and part. Hour and day files keep no facts.
+    facts: Option<(Minute, FileFacts)>,
 }
 
 impl Spans {
@@ -42,7 +42,7 @@ impl Spans {
             lines: lines.to_vec(),
             summaries: BTreeMap::new(),
             gaps: Vec::new(),
-            levels: None,
+            facts: None,
         }
     }
 
@@ -76,8 +76,8 @@ impl Spans {
     fn add_seconds(&mut self, seconds: &Points) {
         assert_eq!(seconds.lines, self.lines);
         self.gaps.extend_from_slice(&seconds.gaps);
-        if let Some(levels) = &seconds.levels {
-            levels_newer(&mut self.levels, levels);
+        if let Some(facts) = &seconds.facts {
+            facts_newer(&mut self.facts, facts);
         }
         for index in 0..seconds.count() {
             let name = seconds.place(index).name();
@@ -104,7 +104,7 @@ impl Spans {
         assert_eq!(points.level, self.level);
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
-        points.levels = self.levels;
+        points.facts = self.facts;
         for (start, summaries) in self.summaries {
             if summaries.iter().all(|summary| summary.first.is_none()) {
                 continue;
@@ -297,10 +297,8 @@ impl Reader {
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
         let header = self.minute.header();
-        if let Some(named) = of_file_levels(&header.facts)? {
-            let minute = (header.wall_minute, header.run, header.part);
-            levels_newer(&mut spans.levels, &(minute, named));
-        }
+        let minute = (header.wall_minute, header.run, header.part);
+        facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
         let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
         let minute = &mut self.minute;
         // A minute file holds one run, and its decoder refuses a name of any other.

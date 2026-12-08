@@ -54,9 +54,9 @@ pub struct Points {
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
     highs: Vec<Option<High>>,
-    /// The levels the facts of the newest file the read took a point from name, and that file's
-    /// minute, run and part.
-    levels: Option<(Minute, [NamedLevel; 2])>,
+    /// The facts of the newest file the read took a point from, and that file's minute, run and
+    /// part.
+    facts: Option<(Minute, FileFacts)>,
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
@@ -68,6 +68,15 @@ pub struct Points {
 pub struct Gap {
     pub line: Line,
     pub seconds: Range<u64>,
+}
+
+/// What a file's facts tell a chart of the Mac that recorded it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileFacts {
+    /// The chip's two performance levels, the fastest first, none where the facts name none.
+    levels: Option<[NamedLevel; 2]>,
+    /// The wall clock when the Mac booted, in nanoseconds.
+    boot_wall_ns: Option<u64>,
 }
 
 /// One performance level of the chip, as a file's facts name it.
@@ -129,7 +138,7 @@ impl Points {
             spans: Vec::new(),
             values: Vec::new(),
             highs: Vec::new(),
-            levels: None,
+            facts: None,
             gaps: Vec::new(),
         }
     }
@@ -200,7 +209,14 @@ impl Points {
     /// holds the newest point name them.
     #[must_use]
     pub fn levels(&self) -> Option<&[NamedLevel; 2]> {
-        self.levels.as_ref().map(|(_, levels)| levels)
+        self.facts.as_ref()?.1.levels.as_ref()
+    }
+
+    /// The wall clock when the Mac booted, in nanoseconds, as the facts of the file that holds
+    /// the newest point give it.
+    #[must_use]
+    pub fn boot_wall_ns(&self) -> Option<u64> {
+        self.facts.as_ref()?.1.boot_wall_ns
     }
 
     /// The whole-Mac readings the lines read.
@@ -232,7 +248,7 @@ impl Points {
         self.spans.clear();
         self.values.clear();
         self.highs.clear();
-        self.levels = None;
+        self.facts = None;
         self.gaps.clear();
     }
 
@@ -242,8 +258,9 @@ impl Points {
         // Every decoded second has its tick, so the zip below leaves none out.
         assert_eq!(file.tables.ticks.len(), file.seconds.len());
         let mut points = Self::new(&self.lines);
-        let named = of_file_levels(&file.tables.facts)?;
-        let levels = named
+        let facts = of_file_facts(&file.tables.facts)?;
+        let levels = facts
+            .levels
             .as_ref()
             .map(|levels| levels.each_ref().map(|level| level.logical_cpus));
         let mut labels = file.tables.labels.clone();
@@ -276,11 +293,9 @@ impl Points {
                 });
             }
         }
-        if let Some(named) = named
-            && !points.places.is_empty()
-        {
+        if !points.places.is_empty() {
             let minute = (file.tables.wall_minute, file.tables.run, file.tables.part);
-            points.levels = Some((minute, named));
+            points.facts = Some((minute, facts));
         }
         let minute = minute_seconds(file.tables.wall_minute);
         for (&line, &gap) in points.lines.iter().zip(&gaps) {
@@ -321,10 +336,10 @@ impl Points {
             }
         }
         self.gaps_take(&other.gaps, seconds);
-        if let Some(levels) = &other.levels
+        if let Some(facts) = &other.facts
             && self.places.len() > count
         {
-            levels_newer(&mut self.levels, levels);
+            facts_newer(&mut self.facts, facts);
         }
     }
 
@@ -433,9 +448,9 @@ enum Untaken {
 /// replaces share.
 type Minute = (u64, [u8; 16], u32);
 
-/// Keeps in `held` the levels of `taken` where its file is newer than the one `held` names, by
+/// Keeps in `held` the facts of `taken` where its file is newer than the one `held` names, by
 /// their minute, then run and part, or where `held` names none.
-fn levels_newer(held: &mut Option<(Minute, [NamedLevel; 2])>, taken: &(Minute, [NamedLevel; 2])) {
+fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFacts)) {
     if held.as_ref().is_none_or(|(minute, _)| taken.0 > *minute) {
         *held = Some(taken.clone());
     }
@@ -867,19 +882,23 @@ impl Default for Reader {
     }
 }
 
-/// The performance levels, the fastest first, that `facts` name, none where they name none.
-fn of_file_levels(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
-    let Some([fastest, slower]) = facts_decode(facts)?.levels else {
-        return Ok(None);
+/// What the encoded facts `facts` tell a chart.
+fn of_file_facts(facts: &[u8]) -> Result<FileFacts, ReadError> {
+    let facts = facts_decode(facts)?;
+    let levels = match facts.levels {
+        Some([fastest, slower]) => {
+            Some([of_file_facts_level(fastest)?, of_file_facts_level(slower)?])
+        }
+        None => None,
     };
-    Ok(Some([
-        of_file_levels_level(fastest)?,
-        of_file_levels_level(slower)?,
-    ]))
+    Ok(FileFacts {
+        levels,
+        boot_wall_ns: facts.boot_wall_ns,
+    })
 }
 
 /// The level `level` names, refused where its name is not UTF-8, which macOS never gives.
-fn of_file_levels_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadError> {
+fn of_file_facts_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadError> {
     let name = std::str::from_utf8(level.name).map_err(|_| ReadError::Refused)?;
     Ok(NamedLevel {
         name: name.to_owned(),

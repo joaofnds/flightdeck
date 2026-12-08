@@ -17,7 +17,7 @@ use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::empty_panels;
 use crate::live_projection::files_projection::tests::{
-    append_run, appender_start, cpu_second_at, recording_path,
+    BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
 };
 use crate::live_source::Worker;
 use crate::time_range::Range;
@@ -649,6 +649,30 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
         quantities,
         [("Cached", "3.0 GiB".into()), ("Free", "5.0 GiB".into())]
     );
+}
+
+#[gpui::test]
+fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, the CPU page's uptime is that of the newest second
+    // the files hold, as its charts are (TASK-224 AC #2).
+    // Method: append three seconds ending a second ago through a run whose facts name the wall
+    // clock its Mac booted at, open CPU over a reader of no recording, tick it, and read the
+    // uptime its readouts give.
+    let recording = recording_path("files-chart-uptime");
+    let first = now_second() - 3;
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        first,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let page = page_from_files(cx, "cpu", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let uptime = page.read_with(cx, |page, _| {
+        page.shown_summary()["uptime_seconds"].as_u64()
+    });
+    assert_eq!(uptime, Some(first + 2 - BOOT_WALL_SECOND));
 }
 
 #[gpui::test]

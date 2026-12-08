@@ -149,10 +149,18 @@ pub fn readout_lines() -> Vec<Line> {
 }
 
 /// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
-/// worker's summary of a second keys them.
+/// worker's summary of a second keys them, with the Mac's uptime at that point.
 #[must_use]
 pub fn readout_summary(points: &Points, index: usize) -> Value {
-    readout_summary_of(points.levels(), |line| points.value(index, line))
+    let mut summary = readout_summary_of(points.levels(), |line| points.value(index, line));
+    // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
+    // or later.
+    let boot_second = points
+        .boot_wall_ns()
+        .map(|boot_wall_ns| boot_wall_ns / NANOSECONDS_PER_SECOND);
+    let uptime_seconds = boot_second.and_then(|boot| points.wall_second(index).checked_sub(boot));
+    summary["uptime_seconds"] = Value::from(uptime_seconds);
+    summary
 }
 
 /// The readings the readouts read, keyed as the worker's summary of a second keys them: the
