@@ -141,9 +141,9 @@ impl FileApps {
 }
 
 impl RankedApps {
-    /// The Apps under measure `measure` of `files`, which may hold other measures' Apps too,
-    /// ranked over the points that start within wall seconds `seconds`. Refuses a sum past an `i64`, which only files a hand or a
-    /// fault made reach.
+    /// The Apps under measure `measure` of `files`, which may hold other measures' Apps too, ranked
+    /// over the points that start within wall seconds `seconds`. Refuses a sum past an `i64`, which
+    /// only files a hand or a fault made reach.
     pub(super) fn of(
         measure: usize,
         files: &[Arc<FileApps>],

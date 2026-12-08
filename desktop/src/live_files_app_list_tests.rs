@@ -266,10 +266,10 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     // Goal: picking an App in the Apps page's picker redraws its totals charts from the files at
     // the page's next tick, even where the files gain no second, as when the collector stopped
     // (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files with a wake, as the app opens it, and tick it, which draws Surge, the first App, and
-    // begins a watch that follows the files. Pick Steady's row in the picker, tick the page once
-    // with no new second, and read the CPU totals chart's distinct readings.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files with a wake, as the app opens it, and tick it, which draws Surge, the
+    // first App, and begins a watch that follows the files. Pick Steady's row in the picker, tick
+    // the page once with no new second, and read the CPU totals chart's distinct readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_totals_draw_the_app", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
     let (signal, _signaled) = signal_channel();
@@ -320,9 +320,10 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chos
     // the first App they list, as when the worker answers a request sent before the files drew
     // one, the page takes that App as its choice again at its next tick, so the page and the
     // charts name one App (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files with a wake and tick it, which draws and chooses Surge, the first App, clear the
-    // page's choice as the worker's answer replaces the page's request, and tick it again.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files with a wake and tick it, which draws and chooses Surge, the first App,
+    // clear the page's choice as the worker's answer replaces the page's request, and tick it
+    // again.
     let recording =
         recording_of_two_apps_from("the_apps_page_keeps_the_app_the_files_drew", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -343,9 +344,9 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
     // Goal: the Apps page's picker lists the Apps the files hold at their newest second, so a
     // test build given `--files` lists them whether or not the worker gave the page a reading
     // (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files in a window whose worker reads nothing, open its picker, and look for each App's disk
-    // reading among the picker's rows.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files in a window whose worker reads nothing, open its picker, and look for
+    // each App's disk reading among the picker's rows.
     let recording = recording_of_two_apps_from("the_apps_page_s_picker_lists", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -369,9 +370,9 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
 fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppContext) {
     // Goal: the Apps page's cards read the App the user chose at the newest second the files
     // hold, whether or not the worker gave the page a reading (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files in a window whose worker reads nothing, choose Steady, the App of lower CPU, and
-    // read the cards' readings.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files in a window whose worker reads nothing, choose Steady, the App of lower
+    // CPU, and read the cards' readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_cards_read", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -394,9 +395,9 @@ fn the_apps_page_s_cards_read_the_files_while_the_worker_owes_its_first_answer(
     // Goal: the Apps page's cards read the chosen App from the files while the worker has not
     // answered the page's first request, rather than saying they are loading, since the files
     // already hold the readings (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files, choose Steady, put the page back where the worker owes its first answer, with no
-    // reading and no error from it, and read the cards' readings.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files, choose Steady, put the page back where the worker owes its first answer,
+    // with no reading and no error from it, and read the cards' readings.
     let recording =
         recording_of_two_apps_from("the_apps_page_s_cards_read_the_files_while", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -420,9 +421,9 @@ fn the_apps_page_s_cards_read_nothing_of_a_chosen_app_the_newest_second_lacks(
 ) {
     // Goal: where the App the user chose ran in no process of the newest second the files hold,
     // the Apps page's cards read no reading, rather than another App's (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files in a window whose worker reads nothing, choose an App neither is, and read the cards'
-    // readings.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files in a window whose worker reads nothing, choose an App neither is, and
+    // read the cards' readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_cards_read_nothing", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
 
@@ -445,8 +446,9 @@ fn the_apps_page_chooses_the_first_app_the_files_list_where_none_was_chosen(
     // Goal: where the user chose no App, the Apps page chooses the first the files list, the
     // App of highest CPU, and keeps its key, so the chosen App stays as the Apps reorder, as the
     // worker chooses it (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files in a window whose worker reads nothing, and read the App the page asks for.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files in a window whose worker reads nothing, and read the App the page asks
+    // for.
     let recording = recording_of_two_apps_from("the_apps_page_chooses_the_first", MORNING);
 
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
@@ -462,9 +464,9 @@ fn the_apps_page_keeps_the_app_the_user_chose_over_the_first_the_files_list(
 ) {
     // Goal: the App the user chose stays chosen when the files list another App first
     // (TASK-224.6 scenario 9).
-    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps page over the
-    // files in a window whose worker reads nothing, having chosen Steady, the App of lower CPU,
-    // before the files are read, and read the App the page asks for.
+    // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
+    // page over the files in a window whose worker reads nothing, having chosen Steady, the App of
+    // lower CPU, before the files are read, and read the App the page asks for.
     let recording = recording_of_two_apps_from("the_apps_page_keeps_the_app", MORNING);
 
     let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {

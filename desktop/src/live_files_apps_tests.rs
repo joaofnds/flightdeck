@@ -114,17 +114,20 @@ whole_mac_total_cases! {
 }
 
 macro_rules! app_chart_reading_cases {
-    ($($name:ident, $route:literal, $id:literal, $reading:expr, $values:expr, $expected:expr;)*) => {$(
+    ($(
+        $name:ident, $route:literal, $id:literal, $reading:expr, $values:expr, $expected:expr;
+    )*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: the reading of a chart by App the files draw names every App added up at the
             // newest second, from the files' own lines, and the whole Mac's total beside it where
             // the chart draws one (TASK-224.6 scenario 7).
             // Method: append six ticks ending a second ago, Steady's process at one reading each
-            // tick and Surge's at four times it in the last two, open the page over the files,
-            // tick it, and read the end of the chart's accessibility reading, after the second it names.
+            // tick and Surge's at four times it in the last two, open the page over the files, tick
+            // it, and read the end of the chart's accessibility reading, after the second it names.
             let first = now_second() - 6;
-            let recording = recording_of_apps_from((stringify!($name), 6), first, $reading, $values);
+            let recording =
+                recording_of_apps_from((stringify!($name), 6), first, $reading, $values);
             let page = page_from_files(cx, $route, recording);
 
             page.update(cx, LiveDashboard::tick);
@@ -253,8 +256,8 @@ macro_rules! top_apps_read_cases {
             // Surge's at two cores in the last two, and read the page with the charts `$shown`
             // names in view, or every chart where it names none, on a plot `$plot_pixels` wide
             // over `$range` a second after the newest.
-            let path =
-                recording_of_apps((stringify!($name), $ticks), USER_NS, [SECOND_NS / 2, 2 * SECOND_NS]);
+            let values = [SECOND_NS / 2, 2 * SECOND_NS];
+            let path = recording_of_apps((stringify!($name), $ticks), USER_NS, values);
             let mut chart = FilesChart::new(path);
             chart.plot_pixels = $plot_pixels;
             let shown: Option<&[&str]> = $shown;
