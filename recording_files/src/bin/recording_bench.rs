@@ -4,7 +4,8 @@
 //! hour's own name, and the day file built from 24 of those, written under each day's own name,
 //! so its sizes and read times are those of real files while its readings repeat. Each older day
 //! directory also holds an empty file under each name a day of minute files takes, so listing it
-//! costs what listing a real day does.
+//! costs what listing a real day does, but for the window `read --ago-days` reads, which holds
+//! its real minute files and hour files.
 //!
 //! `recording_bench generate --directory PATH [--processes N] [--changing PERCENT] [--days N]`
 //! `recording_bench read --directory PATH --range quarter-hour|hour|day|week|month|year
@@ -355,12 +356,11 @@ fn generate(directory: &Path, processes: u64, changing: u64, days: u64) -> io::R
         &mut day_template,
     )?;
     let day_ms = day_started.elapsed().as_secs_f64() * 1_000.0;
-    for hour in (today - 1) * 24..NEWEST_HOUR {
-        let bytes = restarted(&hour_template, Period::Hour, hour)?;
-        let name = format!("{:02}Z-{}.hour", hour % 24, hour * 3_600);
-        uncached_write(&day_directory(&recording, hour / 24)?.join(name), &bytes)?;
-    }
+    hours_write(&recording, &hour_template, (today - 1) * 24..NEWEST_HOUR)?;
     let windows = window_minutes(days);
+    // A window older than yesterday reads its ended hours from hour files at the ten-second level.
+    let window_hours = window_hours(&windows).filter(|&hour| hour < (today - 1) * 24);
+    hours_write(&recording, &hour_template, window_hours)?;
     for day in today - days..today {
         let bytes = restarted(&day_template, Period::Day, day)?;
         let directory = day_directory(&recording, day)?;
@@ -422,6 +422,27 @@ fn window_minutes(days: u64) -> Vec<Range<u64>> {
         .collect()
 }
 
+/// Writes the hour file of each wall hour of `hours`, `template` restarted at the hour.
+fn hours_write(
+    recording: &Path,
+    template: &[u8],
+    hours: impl Iterator<Item = u64>,
+) -> io::Result<()> {
+    for hour in hours {
+        let bytes = restarted(template, Period::Hour, hour)?;
+        let name = format!("{:02}Z-{}.hour", hour % 24, hour * 3_600);
+        uncached_write(&day_directory(recording, hour / 24)?.join(name), &bytes)?;
+    }
+    Ok(())
+}
+
+/// The wall hours the minutes of `windows` lie in.
+fn window_hours(windows: &[Range<u64>]) -> impl Iterator<Item = u64> + '_ {
+    windows
+        .iter()
+        .flat_map(|window| window.start / 60..window.end.div_ceil(60))
+}
+
 /// Writes the minute file of each minute of `windows`, of a Mac running `processes` processes of
 /// which `changing` percent change each second.
 fn windows_write(
@@ -440,8 +461,9 @@ fn windows_write(
 
 /// Fills day `day`'s directory with an empty file under each name its minute files take, but for
 /// the minutes of `windows`, which hold real ones, and where `hours`, under its hour files' names,
-/// as a real day's directory holds them, so listing it costs what listing a real day does.
-/// Yesterday's directory holds its real hour files, so it takes the minute names alone.
+/// but for the hours of `windows`, which hold real ones, as a real day's directory holds them, so
+/// listing it costs what listing a real day does. Yesterday's directory holds its real hour
+/// files, so it takes the minute names alone.
 fn names_fill(
     directory: &Path,
     (day, hours): (u64, bool),
@@ -456,7 +478,7 @@ fn names_fill(
             let name = format!("{hour:02}-{minute:02}Z-{}-0-1.minute", "cd".repeat(16));
             File::create(directory.join(name))?;
         }
-        if hours {
+        if hours && !window_hours(windows).any(|window_hour| window_hour == day * 24 + hour) {
             File::create(directory.join(format!("{hour:02}Z-1.hour")))?;
         }
     }
@@ -1163,8 +1185,12 @@ fn read(
     run: Run,
 ) -> io::Result<()> {
     let level = level_for(range_seconds, pixels);
-    // The lines' range ends with the open file's minute, which the Apps' reads take whole.
-    let lines_to = (NOW_MINUTE + 1) * 60 - ago_days * 86_400;
+    // The lines' range ends now with the open file's minute, which the Apps' reads take whole,
+    // and days back with the window's minute files, as no open file holds a minute there.
+    let lines_to = match ago_days {
+        0 => (NOW_MINUTE + 1) * 60,
+        _ => NOW_MINUTE * 60 - ago_days * 86_400,
+    };
     let lines = (lines_to - range_seconds..lines_to, pixels);
     if level <= Level::TenSeconds {
         let to = NOW_MINUTE * 60 - ago_days * 86_400;

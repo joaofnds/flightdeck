@@ -10,8 +10,8 @@ use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
 use super::{
-    NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, facts_m5_pro, lines_read, lines_shares,
-    minute_bytes, minute_parts_write, second_fill,
+    AGO_DAYS, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, facts_m5_pro, generate,
+    lines_read, lines_shares, minute_bytes, minute_parts_write, read, second_fill,
 };
 
 #[test]
@@ -223,4 +223,27 @@ fn a_range_shorter_than_its_threads_files_takes_one_share_a_file() {
             minute + 120..minute + 180
         ]
     );
+}
+
+#[test]
+fn a_read_of_a_window_days_back_draws_its_lines_without_a_gap() {
+    // Goal: `read --ago-days` times the lines of an older day's window, as a chart of it draws
+    // them, so they read from the files a real recording holds there and draw no gap, which
+    // would fail the run. Method: generate a recording of `AGO_DAYS` ended days of ten
+    // processes, and read the quarter hour ending `AGO_DAYS` days back at the second level and
+    // the hour ending then at the ten-second level, which takes the hours' hour files.
+    let directory = scratch::directory().join("recording_bench-ago");
+    generate(&directory, 10, 25, AGO_DAYS).unwrap();
+    let run = Run {
+        runs: 1,
+        cold: false,
+        threads: 1,
+        app_seconds: false,
+    };
+
+    let reads = [(900, OVERVIEW_PIXELS), (3_600, OVERVIEW_PIXELS / 2)].map(|(range, pixels)| {
+        read(&directory, (range, AGO_DAYS, pixels), run).map_err(|error| error.to_string())
+    });
+
+    assert_eq!(reads, [Ok(()), Ok(())]);
 }

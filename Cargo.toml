@@ -78,6 +78,11 @@ opt-level = 1
 [profile.dev.package.persistence]
 opt-level = 1
 
+# Its bench's tests generate a recording and build its hour and day files, which unoptimized took
+# 42 s of one core where optimized they take 6 s. Assertions and overflow checks stay on.
+[profile.dev.package.recording_files]
+opt-level = 1
+
 # Trap overflow and abort on a panic in the build people use, so its checks run there.
 [profile.release]
 overflow-checks = true
