@@ -317,6 +317,32 @@ fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
     assert_eq!(positions.get(1_438).copied(), Some(1_438.5 / 1_440.0));
 }
 
+#[test]
+fn a_minute_of_states_shows_the_worst_state_its_seconds_reached() {
+    // Goal: a chart of states over a day shows each minute in the worst state any of its seconds
+    // reached, and names the reading that reached it, since a state has no mean and a short spell
+    // of critical memory pressure is what the chart is for.
+    // Method: append a run whose second tick reads critical memory pressure between two normal
+    // ones, read the day at the Overview's plot width, which reads minutes, and draw the
+    // Overview's chart of memory pressure.
+    let path = recording_path("files-day-worst-state");
+    let recording = Recording::open(&path).unwrap();
+    append_states(&recording, MORNING, [0, 2, 0]);
+    let end = MORNING + 120;
+    let day = end - 86_400..end;
+    let mut points = Points::new(&page_lines("overview"));
+    Reader::new()
+        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, day, "live-memory-pressure");
+
+    let line = &panel.lines[0];
+    let reach = line.extremes.as_ref().unwrap()[1_438].unwrap();
+    assert_eq!(line.values[1_438], Some(2.0));
+    assert_eq!(reach.peak.second(), MORNING + 1);
+}
+
 /// The Overview's CPU chart drawn from `points` over wall seconds `seconds`.
 fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
     chart(points, seconds, "live-cpu")

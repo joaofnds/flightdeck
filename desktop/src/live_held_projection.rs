@@ -13,7 +13,7 @@ use viewer::store::{
 
 use super::{
     Coordinates, Domain, FAN_MEAN_KEY, LineReach, NANOSECONDS_PER_SECOND, OBSERVATIONS_MAX,
-    Observations, Panel, PerformanceLevel, Reading, Specification,
+    Observations, Panel, Peak, PerformanceLevel, Reading, Specification,
 };
 
 #[cfg(test)]
@@ -524,7 +524,7 @@ fn stretch_reach_measured(series: &Highest<MachinePlace>) -> Option<LineReach> {
 
     Some(LineReach {
         high: highest.value.to_f32()?,
-        peak: highest.place,
+        peak: Peak::Place(highest.place),
     })
 }
 
@@ -537,7 +537,7 @@ fn stretch_reach_category<State: Copy>(
 
     Some(LineReach {
         high: f32::from(level(highest.value)),
-        peak: highest.place,
+        peak: Peak::Place(highest.place),
     })
 }
 

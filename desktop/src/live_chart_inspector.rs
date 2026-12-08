@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL};
 use crate::dashboard::control;
-use crate::data::{LineExtremes, MachinePlace, Panel};
+use crate::data::{LineExtremes, MachinePlace, Panel, Peak};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_presentation::clock;
 
@@ -43,7 +43,17 @@ struct SampleSummary {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SampleMaximum {
     value: f32,
-    place: Option<MachinePlace>,
+    place: Option<Peak>,
+}
+
+impl SampleMaximum {
+    /// The reading a hold can name, one named with its boot, since a hold names no other.
+    fn held_place(&self) -> Option<MachinePlace> {
+        match self.place? {
+            Peak::Place(place) => Some(place),
+            Peak::Name(_) => None,
+        }
+    }
 }
 
 /// The most lines a chart's table gives a row.
@@ -257,13 +267,13 @@ impl LiveDashboard {
         for (line_index, summary) in inspector.summaries.iter().enumerate() {
             let held = summary
                 .maximum
-                .is_some_and(|maximum| maximum.place.is_some());
+                .is_some_and(|maximum| maximum.held_place().is_some());
             if held && self.chart_series_visible(panel, line_index) {
                 stops.push(inspector.maximum_stops[line_index].clone());
             }
         }
         let total = self.chart_inspector_total(panel, inspector);
-        if total.is_some_and(|total| total.place.is_some()) {
+        if total.is_some_and(|total| total.held_place().is_some()) {
             stops.push(inspector.maximum_stops[inspector.summaries.len()].clone());
         }
 
@@ -386,7 +396,7 @@ impl LiveDashboard {
 
             visible_count += 1;
             let summary = &inspector.summaries[line_index];
-            let place = summary.maximum.and_then(|maximum| maximum.place);
+            let place = summary.maximum.and_then(|maximum| maximum.held_place());
             let maximum = place.map(|place| {
                 let stop = &inspector.maximum_stops[line_index];
                 Self::chart_inspector_maximum(panel, &line.name, place, stop, cx)
@@ -405,7 +415,7 @@ impl LiveDashboard {
             table = table.child("No visible series. Enable one in the chart legend.");
         }
         if let Some(total) = self.chart_inspector_total(panel, inspector) {
-            let maximum = total.place.map(|place| {
+            let maximum = total.held_place().map(|place| {
                 let stop = &inspector.maximum_stops[inspector.summaries.len()];
                 Self::chart_inspector_maximum(panel, CHART_DATA_TOTAL, place, stop, cx)
             });
@@ -755,11 +765,12 @@ fn chart_data_highest(
     value: Option<f32>,
     view: Option<TimeWindow>,
 ) -> Option<SampleMaximum> {
-    let in_view = |place: &MachinePlace| view.is_some_and(|view| view.contains(place.second()));
+    let in_view = |peak: &Peak| view.is_some_and(|view| view.contains(peak.second()));
     let place = panel
         .places
         .as_ref()
-        .and_then(|places| places.get(index).copied());
+        .and_then(|places| places.get(index).copied())
+        .map(Peak::Place);
     let own = value
         .filter(|_| place.is_none_or(|place| in_view(&place)))
         .map(|value| SampleMaximum { value, place });
@@ -790,7 +801,7 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, Window, div, prelude::*, px};
 
     use crate::chart_axes::TimeWindow;
-    use crate::data::{LineReach, MachinePlace};
+    use crate::data::{LineReach, MachinePlace, Peak};
     use crate::live_projection::LOAD_AVERAGE_ID;
     use crate::live_projection::held_projection::tests::{
         HourSecond, battery_hour_with, cpu_hour, hour_read, panel_named, view_of_hour,
@@ -869,7 +880,7 @@ mod tests {
             None,
             Some(LineReach {
                 high: 95.0,
-                peak: place_at(9_000),
+                peak: Peak::Place(place_at(9_000)),
             }),
         ]);
 
@@ -1112,7 +1123,7 @@ mod tests {
         panel.lines[0].extremes = Some(vec![
             Some(LineReach {
                 high: 95.0,
-                peak: place_at(2_000),
+                peak: Peak::Place(place_at(2_000)),
             }),
             None,
         ]);
@@ -1132,7 +1143,7 @@ mod tests {
         panel.lines[0].extremes = Some(vec![
             Some(LineReach {
                 high: 95.0,
-                peak: place_at(1_005),
+                peak: Peak::Place(place_at(1_005)),
             }),
             None,
             None,

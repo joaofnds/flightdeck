@@ -6,7 +6,7 @@ use std::sync::Arc;
 use num_traits::ToPrimitive;
 use serde_json::Value;
 
-use crate::data::{Line, LineExtremes, LineReach, MachinePlace, Panel};
+use crate::data::{Line, LineExtremes, LineReach, MachinePlace, Panel, Peak};
 use crate::live_inventory::PerformanceLevel;
 
 #[path = "live_held_projection.rs"]
@@ -952,7 +952,7 @@ impl Observations for JoinedPoints<'_> {
         Ok(reach.and_then(|reach| {
             Some(LineReach {
                 high: reach.high.to_f32()?,
-                peak: reach.peak,
+                peak: Peak::Place(reach.peak),
             })
         }))
     }

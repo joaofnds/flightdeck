@@ -8,7 +8,7 @@ pub const PANEL_LIMIT: usize = 128;
 #[path = "panel_data.rs"]
 mod panel_data;
 pub use panel_data::{
-    LIVE_SAMPLE_LIMIT, Line, LineExtremes, LineReach, MachinePlace, Panel, Thinning,
+    LIVE_SAMPLE_LIMIT, Line, LineExtremes, LineReach, MachinePlace, Panel, Peak, Thinning,
 };
 
 #[derive(Deserialize)]

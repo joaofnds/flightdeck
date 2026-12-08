@@ -10,7 +10,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::charts::{self, GRID, Inspection, MUTED, PANEL};
-use crate::data::Panel;
+use crate::data::{Panel, Peak};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
 use crate::live_presentation::clock;
@@ -1392,7 +1392,12 @@ fn chart_hover_state(
     }
     let reach = state_reach(panel, chart_hover_fraction(bounds, position)?)?;
 
-    Some(crate::live_hover::Target::of_place(&reach.peak))
+    // The hover names a reading only with its boot, which a span's highest from the recording's
+    // files leaves out, so the pointer then names the second under it.
+    match reach.peak {
+        Peak::Place(place) => Some(crate::live_hover::Target::of_place(&place)),
+        Peak::Name(_) => None,
+    }
 }
 
 /// Inspects the hovered reading, else the selected second, else the newest reading.

@@ -10,8 +10,8 @@ use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::read::{Place, Points};
 
 use super::{
-    Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, PerformanceLevel,
-    Reading,
+    Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
+    PerformanceLevel, Reading,
 };
 use crate::data::MachinePlace;
 
@@ -324,8 +324,21 @@ impl Observations for FilesPoints<'_> {
         Ok(value.and_then(|value| value.to_f32()))
     }
 
-    /// Each point stands for its own second alone.
-    fn reach(&self, _: &Reading, _: usize) -> Result<Option<LineReach>, String> {
-        Ok(None)
+    /// The highest reading of the span a point stands for, named as the files name it, and none
+    /// for a reading of the second level, which stands for its own second alone.
+    fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
+        let key = reading.reach.unwrap_or(reading.key);
+        let Some(line) = line_of(reading.resource, key, reading.channel) else {
+            unreachable!("the files hold no {key} line");
+        };
+        let high = self.points.high(self.first + index, line);
+
+        // A high is finite and narrows as a value does.
+        Ok(high.and_then(|high| {
+            Some(LineReach {
+                high: high.value.to_f32()?,
+                peak: Peak::Name(high.name),
+            })
+        }))
     }
 }

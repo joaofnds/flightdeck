@@ -79,7 +79,29 @@ pub type LineExtremes = Vec<Option<LineReach>>;
 pub struct LineReach {
     pub high: f32,
     /// The reading that read `high`.
-    pub peak: MachinePlace,
+    pub peak: Peak,
+}
+
+/// The reading that read a line's highest value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Peak {
+    /// A reading named with the boot it was read in, which the store names and the recording's
+    /// files name for each second they hold.
+    Place(MachinePlace),
+    /// A reading the recording's files name for a span's highest, by its run, part and tick,
+    /// which leave out the boot.
+    Name(recording_files::read::ReadingName),
+}
+
+impl Peak {
+    /// The wall second the reading was taken in.
+    #[must_use]
+    pub fn second(&self) -> u64 {
+        match self {
+            Self::Place(place) => place.second(),
+            Self::Name(name) => name.wall_second,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

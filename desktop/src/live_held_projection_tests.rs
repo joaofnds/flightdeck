@@ -8,7 +8,7 @@ use viewer::store::{AppsSecond, AppsStretch, MachineSecond, MachineStretch, View
 
 use super::super::{JoinedPoints, RecentPoints, empty_panels, overview, panels};
 use super::{Observations, ViewPanelsPoints, overview_point_second, view_panels};
-use crate::data::Panel;
+use crate::data::{MachinePlace, Panel, Peak};
 use crate::live_projection::{
     CPU_TEMPERATURE_ID, FANS_ID, FREQUENCY_ID, GPU_MEMORY_ID, GPU_TEMPERATURE_ID, LOAD_AVERAGE_ID,
     OPEN_FILES_ID, THERMAL_STATE_ID,
@@ -23,8 +23,16 @@ use crate::live_store_fixtures::{
     with_storage_reading,
 };
 
+/// The reading `peak` names, which the store names with its boot.
+fn store_place(peak: Peak) -> MachinePlace {
+    let Peak::Place(place) = peak else {
+        panic!("the store names every reading with its boot");
+    };
+    place
+}
+
 /// `place` as a trend point's reach names a reading.
-fn reach_place(place: &crate::data::MachinePlace) -> serde_json::Value {
+fn reach_place(place: &MachinePlace) -> serde_json::Value {
     serde_json::json!([
         identity_text(Identity(place.run)).to_string(),
         identity_text(Identity(place.boot)).to_string(),
@@ -512,7 +520,8 @@ fn without_own_reaches(panels: Vec<std::rc::Rc<Panel>>) -> Vec<std::rc::Rc<Panel
                 for (index, reach) in extremes.iter_mut().enumerate() {
                     let place = places.as_ref().and_then(|places| places.get(index));
                     let own = reach.is_some_and(|reach| {
-                        Some(reach.high) == line.values[index] && Some(&reach.peak) == place
+                        Some(reach.high) == line.values[index]
+                            && Some(reach.peak) == place.copied().map(Peak::Place)
                     });
                     if own {
                         *reach = None;
@@ -1632,7 +1641,7 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
             "power_remainder_watts",
             "fan_mean_rpm",
         ];
-        let peak = crate::data::MachinePlace::default();
+        let peak = MachinePlace::default();
         let readings = overview(levels().as_ref())
             .into_iter()
             .flat_map(|specification| specification.lines);
@@ -1664,7 +1673,7 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
         // Method: a point whose reach names the machine's power, and read the stack's top line.
         let mut point = trend_point(&reading_at(9_020, 3));
         point["reach"] = serde_json::json!({"leaves": {"power_watts": [10.0, 95.0, 0]},
-            "places": [reach_place(&crate::data::MachinePlace::default())]});
+            "places": [reach_place(&MachinePlace::default())]});
         let newest = reading_at(10_000, 3);
         let mut selected = selection(&[], std::slice::from_ref(&newest));
         selected["earlier_trends"] = serde_json::json!([point]);
@@ -1800,7 +1809,7 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
         });
         let drawn = overview_of_older(&older);
         let line = &panel_named(&drawn, "live-cpu").lines[0];
-        let peak = line.extremes.as_ref().unwrap()[0].unwrap().peak;
+        let peak = store_place(line.extremes.as_ref().unwrap()[0].unwrap().peak);
         let newest = reading_at(10_000, 3);
         let mut point = trend_point(&older[0]);
         point["thermal_pressure"] = serde_json::json!(1);
@@ -1833,7 +1842,7 @@ mod when_a_chart_draws_one_reading_of_a_stretch {
         let mut point = trend_point(&older[0]);
         let drawn = overview_of_older(&older);
         let line = &panel_named(&drawn, "live-cpu").lines[0];
-        let peak = line.extremes.as_ref().unwrap()[0].unwrap().peak;
+        let peak = store_place(line.extremes.as_ref().unwrap()[0].unwrap().peak);
         point["reach"] = serde_json::json!({"leaves": {"cpu_percent": [10.0, 95.0, 0]},
             "places": [reach_place(&peak)]});
         let mut selected = selection(&[], std::slice::from_ref(&newest));
