@@ -6,10 +6,7 @@ use std::fs::File;
 use std::ops::Range;
 
 use super::plan::Plan;
-use super::{
-    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, day_opened, day_seconds,
-    minute_seconds,
-};
+use super::{DayListing, Gap, High, Points, Reader, ReadingName, Untaken, minute_seconds};
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
@@ -133,27 +130,11 @@ impl Reader {
             spans.gap(0..spans.lines.len(), &plan.open_seconds());
         }
         let mut taken = Vec::new();
-        for wall_day in plan.days() {
-            let day = match day_opened(root, wall_day) {
-                Ok(Some(day)) => day,
-                Ok(None) => continue,
-                Err(ReadError::Refused) => {
-                    spans.gap(0..spans.lines.len(), &day_seconds(wall_day));
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            for listing in 1..=DAY_LISTINGS {
-                let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;
-                if past_bound {
-                    spans.gap(0..spans.lines.len(), &day_seconds(wall_day));
-                }
-                let last = listing == DAY_LISTINGS;
-                let read = (&day, listed.as_slice());
-                if self.read_summaries_listed(read, (plan, last), &mut taken, &mut spans)? {
-                    break;
-                }
-            }
+        let refused = self.days_listed(root, plan, |reader, listing| {
+            reader.read_summaries_listed(listing, plan, &mut taken, &mut spans)
+        })?;
+        for seconds in &refused {
+            spans.gap(0..spans.lines.len(), seconds);
         }
         let minutes: Vec<_> = taken
             .iter()
@@ -178,16 +159,17 @@ impl Reader {
         Ok(())
     }
 
-    /// Takes into `spans` the files of `plan` that `listed`, a listing of `day`, names and
-    /// `taken` does not, and adds each to `taken`. False where a file was gone when opened, on a
-    /// listing before the `last`, so that the day is to be listed again.
+    /// Takes into `spans` the files of `plan` that `listing` names and `taken` does not, and adds
+    /// each to `taken`. False where a file was gone when opened, on a listing before the day's
+    /// last, so that the day is to be listed again.
     fn read_summaries_listed(
         &mut self,
-        (day, listed): (&Directory, &[FileName]),
-        (plan, last): (&Plan, bool),
+        listing: &DayListing<'_>,
+        plan: &Plan,
         taken: &mut Vec<FileName>,
         spans: &mut Spans,
     ) -> Result<bool, ReadError> {
+        let DayListing { day, listed, last } = *listing;
         let mut days = Vec::new();
         let mut day_sources = Vec::new();
         for name in plan.day_files(listed) {

@@ -414,6 +414,15 @@ struct SealedMinute {
     points: Points,
 }
 
+/// One listing of a day directory: the directory, the files of the recording it named, and
+/// whether it is the day's last listing, after which a file gone when opened is a gap rather than
+/// a reason to list the day again.
+struct DayListing<'a> {
+    day: &'a Directory,
+    listed: &'a [FileName],
+    last: bool,
+}
+
 /// What becomes of a listed file the reader could not take.
 enum Untaken {
     /// The read draws the file's seconds as a gap.
@@ -618,45 +627,70 @@ impl Reader {
     ) -> Result<(), ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
-        for wall_day in plan.days() {
-            let day = match day_opened(root, wall_day) {
-                Ok(Some(day)) => day,
-                Ok(None) => continue,
-                Err(ReadError::Refused) => {
-                    let gap = points.refused(&day_seconds(wall_day));
-                    points.extend(&gap, plan.seconds());
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            for listing in 1..=DAY_LISTINGS {
-                let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;
-                if past_bound {
-                    let gap = points.refused(&day_seconds(wall_day));
-                    points.extend(&gap, plan.seconds());
-                }
-                let read = (&day, listed.as_slice(), readings.as_slice());
-                let last = listing == DAY_LISTINGS;
-                if self.read_sealed_listed(read, (plan, last), points, &mut sealed)? {
-                    break;
-                }
-            }
+        let refused = self.days_listed(root, plan, |reader, listing| {
+            reader.read_sealed_listed(listing, (plan, &readings), points, &mut sealed)
+        })?;
+
+        for seconds in refused {
+            let gap = points.refused(&seconds);
+            points.extend(&gap, plan.seconds());
         }
         self.sealed = sealed;
         Ok(())
     }
 
-    /// Adds to `points` each second of `plan` that the minute files `listed` in `day` hold and
+    /// Hands each listing of the day directories of `plan` in `root` to `listed`, and lists a day
+    /// again where `listed` finds a file gone when opened, since a seal or retention may delete a
+    /// file between the listing and its open, up to `DAY_LISTINGS` listings of the day. Returns
+    /// the wall seconds of each day whose directory failed its checks or whose listing stopped at
+    /// its bound, which the read draws as a gap.
+    fn days_listed(
+        &mut self,
+        root: &Directory,
+        plan: &Plan,
+        mut listed: impl FnMut(&mut Self, &DayListing<'_>) -> Result<bool, ReadError>,
+    ) -> Result<Vec<Range<u64>>, ReadError> {
+        let mut refused = Vec::new();
+        for wall_day in plan.days() {
+            let day = match day_opened(root, wall_day) {
+                Ok(Some(day)) => day,
+                Ok(None) => continue,
+                Err(ReadError::Refused) => {
+                    refused.push(day_seconds(wall_day));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            for listing in 1..=DAY_LISTINGS {
+                let (names, past_bound) = self.days_listed_names(&day, wall_day)?;
+                if past_bound {
+                    refused.push(day_seconds(wall_day));
+                }
+                let listing = DayListing {
+                    day: &day,
+                    listed: &names,
+                    last: listing == DAY_LISTINGS,
+                };
+                if listed(self, &listing)? {
+                    break;
+                }
+            }
+        }
+        Ok(refused)
+    }
+
+    /// Adds to `points` each second of `plan` that the minute files of `listing` hold and
     /// `sealed` does not, the readings `readings` of each, and adds each file to `sealed`. False
-    /// where a file was gone when opened, on a listing before the `last`, so that the day is to be
-    /// listed again.
+    /// where a file was gone when opened, on a listing before the day's last, so that the day is
+    /// to be listed again.
     fn read_sealed_listed(
         &mut self,
-        (day, listed, readings): (&Directory, &[FileName], &[u16]),
-        (plan, last): (&Plan, bool),
+        listing: &DayListing<'_>,
+        (plan, readings): (&Plan, &[u16]),
         points: &mut Points,
         sealed: &mut Vec<SealedMinute>,
     ) -> Result<bool, ReadError> {
+        let DayListing { day, listed, last } = *listing;
         for name in plan.files(listed, &[]) {
             let FileName::Minute {
                 wall_minute,
@@ -779,7 +813,7 @@ impl Reader {
 
     /// The files of `day`, the directory of `wall_day`, that are the recording's, and whether the
     /// listing stopped at its bound.
-    fn read_sealed_names(
+    fn days_listed_names(
         &mut self,
         day: &Directory,
         wall_day: u64,
