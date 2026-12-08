@@ -26,10 +26,10 @@ use crate::live_cpu_history::files::history_seconds;
 use crate::live_executables::Executable;
 use crate::live_hover::Target;
 use crate::live_projection::{
-    APP_LIST_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown,
-    app_measures_join, newest_end, page_app_groups, page_app_measures, page_app_totals, page_apps,
-    page_group_measures, page_lines, page_panels, readout_app_measures, readout_apps_watts,
-    readout_lines, readout_summary, readout_summary_of,
+    APP_LIST_ROUTE, BesideLines, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn,
+    Shown, app_measures_join, newest_end, page_app_groups, page_app_measures, page_app_totals,
+    page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
+    readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_source::{AppKey, Presentation, Request, Worker};
@@ -648,8 +648,14 @@ impl FilesChart {
         } else {
             None
         };
-        let mut seconds =
-            self.read_range(range, now_second, (groups_of.as_ref(), &group_measures))?;
+        let mut seconds = self.read_range(
+            range,
+            now_second,
+            &GroupsRead {
+                app: groups_of.as_ref(),
+                measures: &group_measures,
+            },
+        )?;
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
@@ -664,7 +670,11 @@ impl FilesChart {
             .clone()
             .or_else(|| app_list.as_ref()?.first.clone());
         if app != groups_of {
-            seconds = self.read_range(range, now_second, (app.as_ref(), &group_measures))?;
+            let groups = GroupsRead {
+                app: app.as_ref(),
+                measures: &group_measures,
+            };
+            seconds = self.read_range(range, now_second, &groups)?;
         }
         let executables = second_executables(self.seconds_points())?;
         let apps = self
@@ -723,7 +733,7 @@ impl FilesChart {
         &mut self,
         range: Range,
         now_second: u64,
-        groups: GroupsRead<'_>,
+        groups: &GroupsRead<'_>,
     ) -> Result<std::ops::Range<u64>, FilesError> {
         let seconds = self.range_seconds(range, now_second);
         let first_read = self.read_files(&seconds, now_second, groups)?;
@@ -784,19 +794,23 @@ impl FilesChart {
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
-        (groups_of, group_measures): GroupsRead<'_>,
+        groups: &GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
         let mut app_measures = page_app_measures(self.route, self.read_charts());
-        let mut group_measures = group_measures.to_vec();
+        let mut group_measures = groups.measures.to_vec();
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
             app_measures_join(&mut app_measures, &readout_app_measures(self.route));
             app_measures_join(&mut group_measures, &readout_group_measures(self.route));
         }
-        let groups = groups_asked(groups_of, &group_measures);
-        points_holding(&mut self.points, (&lines, &app_measures, groups));
+        let asked = PointsAsked {
+            lines: &lines,
+            app_measures: &app_measures,
+            groups: groups_asked(groups.app, &group_measures),
+        };
+        points_holding(&mut self.points, &asked);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -807,7 +821,7 @@ impl FilesChart {
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
         if level > Level::Second {
-            self.read_newest_seconds(now_second, groups_of)?;
+            self.read_newest_seconds(now_second, groups.app)?;
         }
         Ok(first)
     }
@@ -821,7 +835,12 @@ impl FilesChart {
         now_second: u64,
     ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
         let app_measures = readout_app_measures(APP_LIST_ROUTE);
-        points_holding(&mut self.seconds, (&[], &app_measures, None));
+        let asked = PointsAsked {
+            lines: &[],
+            app_measures: &app_measures,
+            groups: None,
+        };
+        points_holding(&mut self.seconds, &asked);
         let read = now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1;
         self.seconds_reader
             .read_seconds(&self.recording, read, &mut self.seconds)
@@ -844,13 +863,17 @@ impl FilesChart {
         let lines = self.seconds_lines_read();
         let app_measures = readout_app_measures(self.route);
         let group_measures = readout_group_measures(self.route);
-        let groups = groups_asked(groups_of, &group_measures);
-        points_holding(&mut self.seconds, (&lines, &app_measures, groups));
+        let asked = PointsAsked {
+            lines: &lines,
+            app_measures: &app_measures,
+            groups: groups_asked(groups_of, &group_measures),
+        };
+        points_holding(&mut self.seconds, &asked);
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = points_of((&lines, &app_measures, groups));
+            self.seconds = points_of(&asked);
             return Ok(());
         };
         let first = self.points.wall_second(newest);
@@ -918,7 +941,11 @@ impl FilesChart {
         self.cores.cpus = cpus;
         let groups_of = self.points.grouped_app().cloned();
         let group_measures = self.points.group_measures().to_vec();
-        self.read_files(seconds, now_second, (groups_of.as_ref(), &group_measures))?;
+        let groups = GroupsRead {
+            app: groups_of.as_ref(),
+            measures: &group_measures,
+        };
+        self.read_files(seconds, now_second, &groups)?;
         match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
@@ -932,12 +959,16 @@ impl FilesChart {
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
         let Some(newest) = seconds.count().checked_sub(1) else {
-            return Ok(readout_summary_of((None, None), |_| None));
+            let beside = BesideLines {
+                levels: None,
+                apps_watts: None,
+            };
+            return Ok(readout_summary_of(&beside, |_| None));
         };
 
         let apps_watts =
             readout_apps_watts(self.route, seconds, newest).map_err(FilesError::Read)?;
-        Ok(readout_summary(seconds, (newest, apps_watts)))
+        Ok(readout_summary(seconds, newest, apps_watts))
     }
 
     /// The charts the last read read for.
@@ -1021,11 +1052,25 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
 
 /// The process groups a read asks for: the key of the App whose groups they are, and the measures
 /// of `MEASURES` it ranks them under.
-type GroupsAsked<'a> = (&'a (KeyKind, Vec<u8>), &'a [usize]);
+struct GroupsAsked<'a> {
+    app: &'a (KeyKind, Vec<u8>),
+    measures: &'a [usize],
+}
 
 /// The App whose process groups a read takes, none where it takes none, and the measures the
 /// charts draw them under.
-type GroupsRead<'a> = (Option<&'a (KeyKind, Vec<u8>)>, &'a [usize]);
+struct GroupsRead<'a> {
+    app: Option<&'a (KeyKind, Vec<u8>)>,
+    measures: &'a [usize],
+}
+
+/// What a read asks points to hold: the lines, the measures of `MEASURES` it ranks the Apps
+/// under, and the process groups it ranks, none where it ranks none.
+struct PointsAsked<'a> {
+    lines: &'a [Line],
+    app_measures: &'a [usize],
+    groups: Option<GroupsAsked<'a>>,
+}
 
 /// The process groups of App `app` a read asks for under `measures`, none where it names no App or
 /// asks for no measure.
@@ -1034,31 +1079,27 @@ fn groups_asked<'a>(
     measures: &'a [usize],
 ) -> Option<GroupsAsked<'a>> {
     app.filter(|_| !measures.is_empty())
-        .map(|app| (app, measures))
+        .map(|app| GroupsAsked { app, measures })
 }
 
-/// Makes `points` hold `lines`, rank the Apps under the measures `app_measures` and rank the
-/// process groups `groups` asks for, keeping them where they already do, so a read reuses their
-/// room.
-fn points_holding(points: &mut Points, asked: (&[Line], &[usize], Option<GroupsAsked<'_>>)) {
+/// Makes `points` hold what `asked` asks for, keeping them where they already do, so a read
+/// reuses their room.
+fn points_holding(points: &mut Points, asked: &PointsAsked<'_>) {
     let wanted = points_of(asked);
     if !points.reads_as(&wanted) {
         *points = wanted;
     }
 }
 
-/// Points that hold `lines`, rank the Apps under the measures `app_measures` and rank the process
-/// groups `groups` asks for.
-fn points_of(
-    (lines, app_measures, groups): (&[Line], &[usize], Option<GroupsAsked<'_>>),
-) -> Points {
-    let points = if app_measures.is_empty() {
-        Points::new(lines)
+/// Points that hold what `asked` asks for.
+fn points_of(asked: &PointsAsked<'_>) -> Points {
+    let points = if asked.app_measures.is_empty() {
+        Points::new(asked.lines)
     } else {
-        Points::with_apps(lines, app_measures)
+        Points::with_apps(asked.lines, asked.app_measures)
     };
-    match groups {
-        Some((app, measures)) => points.with_groups(app.clone(), measures),
+    match &asked.groups {
+        Some(groups) => points.with_groups(groups.app.clone(), groups.measures),
         None => points,
     }
 }

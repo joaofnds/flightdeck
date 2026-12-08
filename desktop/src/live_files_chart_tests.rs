@@ -52,10 +52,11 @@ macro_rules! readout_cases {
                 name: name.into(),
                 logical_cpus: 1,
             });
-            let summary = crate::live_projection::readout_summary_of(
-                (Some(&levels), Some(1.0)),
-                |_| Some(1.0),
-            );
+            let beside = crate::live_projection::BesideLines {
+                levels: Some(&levels),
+                apps_watts: Some(1.0),
+            };
+            let summary = crate::live_projection::readout_summary_of(&beside, |_| Some(1.0));
 
             let cards = crate::live_views::summary::cards_of_summary($route, &summary);
 

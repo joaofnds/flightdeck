@@ -215,10 +215,12 @@ pub fn readout_lines() -> Vec<Line> {
 /// worker's summary of a second keys them, with the power every App spent at that point
 /// `apps_watts` and the Mac's uptime there.
 #[must_use]
-pub fn readout_summary(points: &Points, (index, apps_watts): (usize, Option<f64>)) -> Value {
-    let mut summary = readout_summary_of((points.levels(), apps_watts), |line| {
-        points.value(index, line)
-    });
+pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -> Value {
+    let beside = BesideLines {
+        levels: points.levels(),
+        apps_watts,
+    };
+    let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
     // Whole seconds since boot, both clocks floored to the second, none where the boot is unknown
     // or later.
     let boot_second = points
@@ -229,21 +231,24 @@ pub fn readout_summary(points: &Points, (index, apps_watts): (usize, Option<f64>
     summary
 }
 
-/// The readings the readouts read, keyed as the worker's summary of a second keys them: the
-/// chip's performance levels `levels`, the power every App spent `apps_watts`, and each line's
-/// `value`.
+/// What the readouts read beside the files' lines: the chip's performance levels and the power
+/// every App spent, each none where the files hold none.
+pub struct BesideLines<'a> {
+    pub levels: Option<&'a [NamedLevel; 2]>,
+    pub apps_watts: Option<f64>,
+}
+
+/// The readings the readouts read, keyed as the worker's summary of a second keys them: what they
+/// read `beside` the lines, and each line's `value`.
 #[must_use]
-pub fn readout_summary_of(
-    (levels, apps_watts): (Option<&[NamedLevel; 2]>, Option<f64>),
-    value: impl Fn(Line) -> Option<f64>,
-) -> Value {
-    let levels = levels.map(|levels| {
+pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Option<f64>) -> Value {
+    let levels = beside.levels.map(|levels| {
         levels
             .each_ref()
             .map(|level| json!({"name": level.name.as_str(), "logical_cpus": level.logical_cpus}))
     });
     let mut summary = json!({ "performance_levels": levels });
-    summary[super::APPS_POWER_KEY] = Value::from(apps_watts);
+    summary[super::APPS_POWER_KEY] = Value::from(beside.apps_watts);
     for readout in &READOUTS {
         let number = value(readout.line());
         let number = match readout.form {
@@ -291,7 +296,7 @@ pub fn page_panels(
     let levels = files_levels(points);
     let specifications = page_specifications(route, levels.as_ref(), files_fan_count(points));
 
-    files_panels((&specifications, owners), points, &seconds, shown)
+    files_panels(&specifications, owners, points, &seconds, shown)
 }
 
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
@@ -341,7 +346,8 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
 /// them. A span the range's edge cuts draws nothing, since a range is any length the user picks
 /// or drags.
 fn files_panels(
-    (specifications, owners): (&[super::Specification], &[OwnersDrawn]),
+    specifications: &[super::Specification],
+    owners: &[OwnersDrawn],
     points: &Points,
     seconds: &Range<u64>,
     shown: Shown<'_>,
