@@ -17,6 +17,11 @@ use crate::data::MachinePlace;
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
 
+/// The Overview's plots' width at the default window, in a Retina display's device pixels
+/// (docs/recording-format.md, Which level a chart reads), at which the minutes its CPU chart draws
+/// read each second. The chart does not yet learn its own plot's width before it reads.
+pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
+
 /// The lines the Overview's CPU chart reads of the files.
 pub const FILES_LINES: [Line; 3] = [
     Line::CpuBusy,

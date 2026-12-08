@@ -388,7 +388,10 @@ plot covers, its range over its width in device pixels, and each second where ev
 (`recording_files::level::level_for`). A chart of `R` seconds over `P` pixels so reads `R / s`
 points at a level of span `s`, with `s <= R / P`, so at least `P` points; and since the next level up
 is at most ten times as wide, and was too wide, fewer than `10 P` points, up to the hour level, past
-which nothing coarser is kept. A span keeps its first and
+which nothing coarser is kept. A read takes the plot's width rather than a level and picks the
+level itself (`recording_files::read::Reader::read`), and a plot wider than 8,192 device pixels
+reads as one that wide (`PLOT_PIXELS_MAX`), so a read at the second level covers fewer than
+81,920 seconds, about 23 hours of minute files, whatever chart asks. A span keeps its first and
 its highest reading, so a peak stays exact at every level, and an App's span keeps integer sums with
 the counts beneath them, so a coarser span is the exact merge of the finer spans within it.
 

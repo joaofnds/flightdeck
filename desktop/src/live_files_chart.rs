@@ -8,13 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
 use recording_files::ReadError;
-use recording_files::level::Level;
 use recording_files::read::{Points, Reader};
 use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
-use crate::live_projection::{FILES_LINES, overview_cpu_panel};
+use crate::live_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, overview_cpu_panel};
 use crate::time_range::Anchor;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -304,7 +303,12 @@ impl FilesChart {
             .as_secs();
         let seconds = (now_second + 1).saturating_sub(viewer::CHARTED_SECONDS)..now_second + 1;
         self.reader
-            .read(&self.recording, seconds, Level::Second, &mut self.points)
+            .read(
+                &self.recording,
+                seconds,
+                OVERVIEW_PLOT_PIXELS,
+                &mut self.points,
+            )
             .map_err(FilesError::Read)?;
 
         let panel = overview_cpu_panel(&self.points).map_err(FilesError::Chart)?;

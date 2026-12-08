@@ -44,7 +44,7 @@ fn a_damaged_column_draws_the_lines_that_read_it_as_a_gap_of_its_minute() {
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(
@@ -73,7 +73,7 @@ fn a_truncated_minute_file_draws_every_line_as_a_gap_of_its_minute() {
     let mut points = Points::new(&[Line::CpuBusy, Line::MemoryWired]);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(
@@ -102,7 +102,7 @@ fn a_damaged_line_summary_draws_the_lines_of_its_code_as_a_gap_of_its_minute() {
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, RANGE, Level::TenSeconds, &mut points)
+        .read_at(&path, RANGE, Level::TenSeconds, &mut points)
         .unwrap();
 
     assert_eq!(
@@ -135,7 +135,7 @@ fn a_summary_that_names_a_run_its_minute_file_does_not_hold_draws_no_span_of_its
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, RANGE, Level::TenSeconds, &mut points)
+        .read_at(&path, RANGE, Level::TenSeconds, &mut points)
         .unwrap();
 
     assert_eq!(
@@ -167,7 +167,7 @@ fn a_truncated_hour_file_draws_every_line_as_a_gap_of_its_hour() {
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, start..MORNING + HOUR, Level::Minute, &mut points)
+        .read_at(&path, start..MORNING + HOUR, Level::Minute, &mut points)
         .unwrap();
 
     let gaps = lines.map(|line| Gap {
@@ -238,13 +238,13 @@ fn a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_fil
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, range.clone(), Level::Hour, &mut points)
+        .read_at(&path, range.clone(), Level::Hour, &mut points)
         .unwrap();
 
     std::fs::remove_file(&day).unwrap();
     let mut without_day = Points::new(&lines);
     Reader::new()
-        .read(&path, range, Level::Hour, &mut without_day)
+        .read_at(&path, range, Level::Hour, &mut without_day)
         .unwrap();
     let gaps = lines.map(|line| Gap {
         line,
@@ -273,7 +273,7 @@ fn a_minute_file_gone_after_its_listing_is_read_from_the_next_listing() {
 
     let mut whole = Points::new(&lines);
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut whole)
+        .read_at(&path, RANGE, Level::Second, &mut whole)
         .unwrap();
     let day = RANGE.start / DAY;
     assert_eq!(
@@ -341,7 +341,7 @@ fn an_hour_file_gone_after_its_listing_is_read_from_the_next_listing() {
 
     let mut whole = Points::new(&lines);
     Reader::new()
-        .read(&path, range, Level::Minute, &mut whole)
+        .read_at(&path, range, Level::Minute, &mut whole)
         .unwrap();
     assert_eq!(
         (points.gaps(), spans_drawn(&points, &lines)),
@@ -389,7 +389,7 @@ fn a_day_directory_past_its_bound_draws_the_minutes_it_listed_and_a_gap_of_its_d
         open_entries: OPEN_ENTRIES_MAX,
         day_entries: 2,
     })
-    .read(&path, RANGE, Level::Second, &mut points)
+    .read_at(&path, RANGE, Level::Second, &mut points)
     .unwrap();
 
     let whole = read_whole(&path, Level::Second, RANGE, &lines);
@@ -421,7 +421,7 @@ fn a_day_directory_past_its_bound_draws_the_spans_it_listed_and_a_gap_of_its_day
         open_entries: OPEN_ENTRIES_MAX,
         day_entries: 2,
     })
-    .read(&path, RANGE, Level::Minute, &mut points)
+    .read_at(&path, RANGE, Level::Minute, &mut points)
     .unwrap();
 
     let whole = read_whole(&path, Level::Minute, RANGE, &lines);
@@ -455,7 +455,7 @@ fn an_open_directory_past_its_bound_draws_the_files_it_listed_and_a_gap_of_the_r
         open_entries: 1,
         day_entries: DAY_ENTRIES_MAX,
     })
-    .read(&path, range.clone(), Level::Second, &mut points)
+    .read_at(&path, range.clone(), Level::Second, &mut points)
     .unwrap();
 
     let whole = read_whole(&path, Level::Second, range.clone(), &lines);
@@ -488,7 +488,7 @@ fn an_open_directory_past_its_bound_is_a_gap_of_the_day_its_files_may_hold() {
         open_entries: 1,
         day_entries: DAY_ENTRIES_MAX,
     })
-    .read(&path, end - 7 * DAY..end, Level::TenMinutes, &mut points)
+    .read_at(&path, end - 7 * DAY..end, Level::TenMinutes, &mut points)
     .unwrap();
 
     assert_eq!(points.gaps(), gaps_of(&lines, end - DAY..end));
@@ -523,7 +523,7 @@ fn read_with_file_gone(
     });
     let mut points = Points::new(lines);
 
-    reader.read(path, range, level, &mut points).unwrap();
+    reader.read_at(path, range, level, &mut points).unwrap();
 
     let steps = steps.lock().unwrap().clone();
     (points, steps)
@@ -728,7 +728,9 @@ pub(super) fn values_per_minute(points: &Points, line: Line) -> [usize; 3] {
 /// whose listings hand on every entry.
 fn read_whole(path: &Path, level: Level, range: Range<u64>, lines: &[Line]) -> Points {
     let mut points = Points::new(lines);
-    Reader::new().read(path, range, level, &mut points).unwrap();
+    Reader::new()
+        .read_at(path, range, level, &mut points)
+        .unwrap();
     points
 }
 

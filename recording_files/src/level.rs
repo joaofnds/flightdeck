@@ -42,12 +42,20 @@ impl Level {
     }
 }
 
+/// The widest plot a level is picked for, in device pixels, about fourteen times the 568 of the
+/// Overview's plots at the default window. A wider plot reads as one this wide, so a read at the
+/// second level covers fewer than 81,920 seconds, about 23 hours of minute files, whatever plot
+/// asks.
+pub const PLOT_PIXELS_MAX: u32 = 8_192;
+
 /// The level a chart of `range_seconds` drawn over `plot_pixels` pixels reads: the coarsest whose
 /// span is no wider than the time one pixel covers, and each second where even a second is wider.
-/// A summary keeps its span's first and highest reading, so a peak stays exact at every level.
+/// A plot wider than `PLOT_PIXELS_MAX` reads as one that wide. A summary keeps its span's first
+/// and highest reading, so a peak stays exact at every level.
 #[must_use]
 pub fn level_for(range_seconds: u64, plot_pixels: u32) -> Level {
     assert!(plot_pixels > 0, "a chart has at least one pixel");
+    let plot_pixels = plot_pixels.min(PLOT_PIXELS_MAX);
     let mut chosen = Level::Second;
     for level in Level::ALL {
         // A u64 times a u32 always fits a u128.

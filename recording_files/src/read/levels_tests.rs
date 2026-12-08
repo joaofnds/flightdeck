@@ -5,7 +5,7 @@ use std::path::Path;
 use super::tests::{cpu_second_at, machine_sorted};
 use super::{Points, Reader, ReadingName};
 use crate::directory::tests::Scratch;
-use crate::level::Level;
+use crate::level::{Level, PLOT_PIXELS_MAX};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{Line, SecondReadings, line_value};
@@ -42,7 +42,7 @@ fn ten_second_spans_of_sealed_minutes_keep_their_first_and_highest_reading() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(
+        .read_at(
             &path,
             MORNING..MORNING + 2 * MINUTE,
             Level::TenSeconds,
@@ -89,7 +89,7 @@ fn minute_spans_of_an_ended_hour_come_from_its_hour_file_across_runs() {
     let mut reader = Reader::new();
 
     reader
-        .read(&path, range, Level::Minute, &mut points)
+        .read_at(&path, range, Level::Minute, &mut points)
         .unwrap();
 
     assert_eq!(spans_drawn(&points, Line::CpuBusy), expected);
@@ -144,7 +144,7 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
     let drawn = reads.clone().map(|(level, range)| {
         let mut points = Points::new(&[Line::CpuBusy]);
         let mut reader = Reader::new();
-        reader.read(&path, range, level, &mut points).unwrap();
+        reader.read_at(&path, range, level, &mut points).unwrap();
         (spans_drawn(&points, Line::CpuBusy), reader.files_read())
     });
 
@@ -174,7 +174,7 @@ fn the_newest_span_grows_with_the_seconds_of_the_open_file() {
         process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
         parts_named(&path, &mut written);
         reader
-            .read(&path, range.clone(), Level::Minute, &mut points)
+            .read_at(&path, range.clone(), Level::Minute, &mut points)
             .unwrap();
         drawn.push(spans_drawn(&points, Line::CpuBusy));
         expected.push(spans_of(&written, Level::Minute, range.clone()));
@@ -182,6 +182,44 @@ fn the_newest_span_grows_with_the_seconds_of_the_open_file() {
 
     assert_eq!(drawn, expected);
     assert_ne!(expected[0][1], expected[1][1]);
+}
+
+#[test]
+fn a_read_takes_the_level_its_range_and_plot_width_give() {
+    // Goal: a chart names its plot's width rather than a level, so no read at the second level
+    // covers ten times its plot's pixels or more, which bounds the minute files a read decodes
+    // (TASK-224.1 review, security.md finding 5; docs/recording-format.md, Which level a chart
+    // reads). Method: record two minutes and seal them, then read them over a plot of 12 pixels,
+    // one of which covers ten seconds, and of 13, and read the widest range a second-level read
+    // of the widest plot would cover over a plot wider than that.
+    let scratch = Scratch::new("read-plot-width");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..130, &mut Vec::new());
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let range = MORNING..MORNING + 2 * MINUTE;
+    let widest = MORNING..MORNING + 10 * u64::from(PLOT_PIXELS_MAX);
+    let mut reader = Reader::new();
+
+    let read = [(range.clone(), 12), (range.clone(), 13), (widest, u32::MAX)].map(
+        |(range, plot_pixels)| {
+            let mut points = Points::new(&[Line::CpuBusy]);
+            reader.read(&path, range, plot_pixels, &mut points).unwrap();
+            (points.level(), spans_drawn(&points, Line::CpuBusy))
+        },
+    );
+
+    let mut at = |level| {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        reader
+            .read_at(&path, range.clone(), level, &mut points)
+            .unwrap();
+        (level, spans_drawn(&points, Line::CpuBusy))
+    };
+    let expected = [at(Level::TenSeconds), at(Level::Second)];
+    assert_eq!(read[..2], expected);
+    assert_eq!(read[2].0, Level::TenSeconds);
 }
 
 /// A Mac whose wall clock reads `wall_second`, booted a minute before.

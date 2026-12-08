@@ -2,13 +2,12 @@ use std::path::PathBuf;
 
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
-use recording_files::level::Level;
 use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
 use recording_files::machine::code;
 use recording_files::read::{Points, Reader};
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::{FILES_LINES, line_of, overview_cpu_panel};
+use super::{FILES_LINES, OVERVIEW_PLOT_PIXELS, line_of, overview_cpu_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::MachinePlace;
 use crate::live_projection::{JoinedPoints, RecentPoints, process_specifications, specifications};
@@ -36,7 +35,7 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
         .read(
             &path,
             newest + 1 - 960..newest + 1,
-            Level::Second,
+            OVERVIEW_PLOT_PIXELS,
             &mut points,
         )
         .unwrap();
@@ -106,7 +105,7 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
         .read(
             &path,
             newest + 1 - 3600..newest + 1,
-            Level::Second,
+            OVERVIEW_PLOT_PIXELS,
             &mut points,
         )
         .unwrap();
@@ -132,7 +131,7 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
         .read(
             &path,
             MORNING + 1 - 960..MORNING + 1,
-            Level::Second,
+            OVERVIEW_PLOT_PIXELS,
             &mut points,
         )
         .unwrap();

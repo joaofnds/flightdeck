@@ -25,7 +25,7 @@ fn a_minute_file_whose_stamp_the_period_no_longer_keeps_draws_nothing() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(
@@ -46,7 +46,7 @@ fn every_file_draws_where_the_period_does_not_read() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
@@ -65,7 +65,7 @@ fn every_file_draws_where_the_clock_is_lost() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
@@ -85,7 +85,7 @@ fn every_file_draws_where_the_clock_is_a_directory() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, RANGE, Level::Second, &mut points)
+        .read_at(&path, RANGE, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);

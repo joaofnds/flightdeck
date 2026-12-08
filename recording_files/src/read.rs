@@ -9,7 +9,7 @@ use crate::ReadError;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
-use crate::level::Level;
+use crate::level::{Level, level_for};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_value};
 use crate::minute::MinuteFile;
@@ -459,11 +459,26 @@ impl Reader {
         self.files_read
     }
 
-    /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
-    /// `level`, the level a chart's range and plot width give (`crate::level::level_for`): at the
-    /// second level each reading, from the minute files and the open files, and at a level of
-    /// summaries each span that starts within `seconds`, from the coarsest files that keep it.
+    /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` for a
+    /// chart whose plot is `plot_pixels` device pixels wide, at the level the range and the width
+    /// give (`crate::level::level_for`), so a read at the second level covers fewer seconds than
+    /// ten times the width, and never more than ten times `crate::level::PLOT_PIXELS_MAX`.
     pub fn read(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        plot_pixels: u32,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
+        let level = level_for(seconds.end.saturating_sub(seconds.start), plot_pixels);
+        self.read_at(recording, seconds, level, points)
+    }
+
+    /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
+    /// `level`: at the second level each reading, from the minute files and the open files, and at
+    /// a level of summaries each span that starts within `seconds`, from the coarsest files that
+    /// keep it.
+    fn read_at(
         &mut self,
         recording: &Path,
         seconds: Range<u64>,

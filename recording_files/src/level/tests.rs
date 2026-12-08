@@ -1,4 +1,4 @@
-use super::{Level, level_for};
+use super::{Level, PLOT_PIXELS_MAX, level_for};
 
 /// The Overview plot's width at the app's default window of 1320 by 900 points, 284 points, in
 /// the device pixels of a Retina display.
@@ -43,4 +43,6 @@ level_cases! {
         OVERVIEW_PIXELS => Level::TenMinutes;
     a_range_narrower_than_its_pixels_reads_each_second: 100, OVERVIEW_PIXELS => Level::Second;
     the_widest_range_reads_hour_spans: u64::MAX, 1 => Level::Hour;
+    a_plot_wider_than_the_widest_reads_as_the_widest: 10 * u64::from(PLOT_PIXELS_MAX), u32::MAX
+        => Level::TenSeconds;
 }
