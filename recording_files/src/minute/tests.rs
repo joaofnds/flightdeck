@@ -1290,6 +1290,44 @@ fn an_absences_column_rewritten_unchanged_reads() {
     assert!(decoded.is_ok());
 }
 
+/// The labels `decode_labels` reads from `open_minute(4, 3)` sealed, whose one label is cpu3's,
+/// with its labels column's values changed by `edit` and its count kept at one label, CRCs made to
+/// match, after `decode_machine` read CPU 3's reading.
+fn labels_read_with(edit: impl FnOnce(&mut Vec<u64>)) -> (Result<(), ()>, DecodedFile) {
+    let valid = sealed(&open_minute(4, 3));
+    let bytes = with_column_values(&valid, super::ids::LABELS, edit, |_| 1);
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut file = DecodedFile::new();
+    minute
+        .decode_machine(bytes.as_slice(), &mut file, &[CPU_USER.reading])
+        .unwrap();
+    let read = minute.decode_labels(bytes.as_slice(), &mut file);
+    (read.map_err(|_| ()), file)
+}
+
+#[test]
+fn a_labels_column_rewritten_unchanged_reads_its_label() {
+    // Goal: the damage case below fails on its damage alone, since rewriting the column as it was
+    // keeps cpu3's label. Method: rewrite the labels column unchanged and read its labels.
+    let (read, file) = labels_read_with(|_| {});
+
+    assert_eq!(read, Ok(()));
+    assert_eq!(file.tables.labels.len(), 1);
+    assert_eq!(file.tables.label_text, b"cpu3");
+}
+
+#[test]
+fn a_labels_column_failing_its_checks_after_a_label_leaves_no_label() {
+    // Goal: a line that reads a label the file lacks reads no value, so a labels column that
+    // fails its checks after a label it read leaves no label behind for a line to read. Method:
+    // rewrite the labels column with a value past its one label and read its labels.
+    let (read, file) = labels_read_with(|values| values.push(0));
+
+    assert_eq!(read, Err(()));
+    assert_eq!(file.tables.labels, []);
+    assert_eq!(file.tables.label_text, b"");
+}
+
 /// A test for each damage to the process absences column of `open_minute_withholding`, whose
 /// first row is process 1 at second 0 withheld in every reading and which has 48 process rows:
 /// the edit to its values and the change to the count of values its entry gives.

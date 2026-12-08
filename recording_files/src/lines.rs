@@ -582,6 +582,13 @@ fn line_value_battery_power(machine: &[MachineValue]) -> Option<f64> {
     Some(current_ma * voltage_mv / 1e6)
 }
 
+/// Whether `line` reads the labels of its readings too, as a level's clock reads the clock of
+/// each frequency state.
+#[must_use]
+pub fn line_reads_labels(line: Line) -> bool {
+    matches!(line, Line::CpuLevelFrequency(_))
+}
+
 /// The whole-Mac readings `line` reads of a second.
 #[must_use]
 pub fn line_readings(line: Line) -> &'static [u16] {

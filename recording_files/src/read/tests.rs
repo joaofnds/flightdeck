@@ -519,34 +519,46 @@ fn each_level_s_frequency_reads_the_clocks_its_seconds_name_out_of_series_order(
     let facts = levels_facts(b"Super", b"Performance");
     let mut process =
         Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
-    let lines = [
-        Line::CpuLevelFrequency(CpuLevel::Fastest),
-        Line::CpuLevelFrequency(CpuLevel::Slower),
-    ];
-    let mut written = Vec::new();
-    let mut second = Second::new();
-    for tick in 0..20 {
-        clocks_second_at(&mut second, &mac, tick);
-        assert_eq!(process.append(&second), Outcome::Written);
-        let machine = machine_sorted(&second);
-        let mut labels = second.labels.clone();
-        labels.sort_by_key(|label| label.series);
-        let readings = SecondReadings::new(&second.tick, &machine, Some([1, 2]), &labels);
-        written.push(lines.map(|line| line_value(line, &readings)));
-        mac.wait(1);
-    }
-    let newest = second.tick.wall_ns / SECOND_NS + 1;
-    let mut points = Points::new(&lines);
+    let written = record_clocks(&mut process, &mut mac, 0..20);
+    let newest = mac.reading().wall_ns / SECOND_NS;
+    let mut points = Points::new(&FREQUENCIES);
 
     Reader::new()
         .read_at(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
-    let drawn: Vec<_> = (0..points.count())
-        .map(|index| lines.map(|line| points.value(index, line)))
-        .collect();
     assert!(written[1].iter().all(Option::is_some));
-    assert_eq!(drawn, written);
+    assert_eq!(drawn_frequencies(&points), written);
+}
+
+#[test]
+fn each_level_s_frequency_reads_the_clocks_of_a_sealed_minute() {
+    // Goal: a sealed minute file keeps the labels that give each frequency state its clock, so
+    // a chart at the second level draws each level's frequency from it as from the open file.
+    // Method: record 90 seconds of three cores in two states each, seal the ended minute, and
+    // read both levels' frequency against what each second's lines read.
+    let scratch = Scratch::new("read-clocks-sealed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    let written = record_clocks(&mut process, &mut mac, 0..90);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = mac.reading().wall_ns / SECOND_NS;
+    let mut points = Points::new(&FREQUENCIES);
+
+    Reader::new()
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+
+    assert!(
+        files(&path)
+            .iter()
+            .any(|(_, name)| name.ends_with(".minute"))
+    );
+    assert!(written[1].iter().all(Option::is_some));
+    assert_eq!(drawn_frequencies(&points), written);
 }
 
 #[test]
@@ -616,7 +628,7 @@ fn asking_for_a_line_the_points_do_not_hold_stops_the_program() {
 
 /// The encoded facts of a Mac whose fastest level, named `fastest`, has one CPU and whose slower
 /// level, named `slower`, has two.
-fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {
+pub(super) fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {
     let facts = Facts {
         levels: Some([
             PerformanceLevel {
@@ -689,7 +701,7 @@ pub(super) fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
 /// GHz and the fastest core's at 3 and 4 GHz, since a level's cores share each state's clock.
 /// The clocks' labels come from the last core's last state to the first core's first, against
 /// the order of their series.
-fn clocks_second_at(second: &mut Second, mac: &Mac, tick: u64) {
+pub(super) fn clocks_second_at(second: &mut Second, mac: &Mac, tick: u64) {
     second_at(second, mac, tick, 0);
     second.machine.clear();
     second.labels.clear();
@@ -711,6 +723,37 @@ fn clocks_second_at(second: &mut Second, mac: &Mac, tick: u64) {
             });
         }
     }
+}
+
+/// Both levels' frequency lines.
+pub(super) const FREQUENCIES: [Line; 2] = [
+    Line::CpuLevelFrequency(CpuLevel::Fastest),
+    Line::CpuLevelFrequency(CpuLevel::Slower),
+];
+
+/// Appends a second of `clocks_second_at` of each tick of `ticks` to `process`, a second apart,
+/// and returns what each second's frequency lines read, the fastest level's single core first.
+fn record_clocks(process: &mut Process, mac: &mut Mac, ticks: Range<u64>) -> Vec<[Option<f64>; 2]> {
+    let mut written = Vec::new();
+    let mut second = Second::new();
+    for tick in ticks {
+        clocks_second_at(&mut second, mac, tick);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let machine = machine_sorted(&second);
+        let mut labels = second.labels.clone();
+        labels.sort_by_key(|label| label.series);
+        let readings = SecondReadings::new(&second.tick, &machine, Some([1, 2]), &labels);
+        written.push(FREQUENCIES.map(|line| line_value(line, &readings)));
+        mac.wait(1);
+    }
+    written
+}
+
+/// What each point's frequency lines read.
+fn drawn_frequencies(points: &Points) -> Vec<[Option<f64>; 2]> {
+    (0..points.count())
+        .map(|index| FREQUENCIES.map(|line| points.value(index, line)))
+        .collect()
 }
 
 /// The whole-Mac values of `second` in the order of their series, which a line reads them in.

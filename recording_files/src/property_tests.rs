@@ -480,6 +480,10 @@ fn decoded_valid(file: &DecodedFile) {
     for event in &file.events {
         assert!(in_table(event.process, file.tables.processes.len()));
     }
+    for label in &file.tables.labels {
+        assert!(label.text.start <= label.text.end);
+        assert!(usize::try_from(label.text.end).unwrap() <= file.tables.label_text.len());
+    }
     let mut ends = [0_u32; 4];
     for second in &file.seconds {
         let ranges = [
@@ -600,8 +604,9 @@ fn summaries_valid(
 }
 
 /// Reads a minute file as a chart's read does, through `minute`, the reader the files before it
-/// went through: the whole-Mac values of two of the file's readings, and each whole-Mac summary
-/// handed one at a time, which must be what the decoder of a whole column gives.
+/// went through: the whole-Mac values of two of the file's readings and its labels, of which a
+/// refusal leaves none, and each whole-Mac summary handed one at a time, which must be what the
+/// decoder of a whole column gives.
 fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
     if minute.reread(bytes).is_err() {
         return;
@@ -614,6 +619,12 @@ fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
         for value in &file.machine {
             assert!(asked.contains(&value.series.reading));
             assert!(!refused.contains(&value.series.reading));
+        }
+        if minute.decode_labels(bytes, &mut file).is_ok() {
+            decoded_valid(&file);
+        } else {
+            assert!(file.tables.labels.is_empty());
+            assert!(file.tables.label_text.is_empty());
         }
     }
     let summarized: Vec<Summarized> = minute.summarized().collect();

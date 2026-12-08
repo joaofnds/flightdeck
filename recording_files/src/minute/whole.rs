@@ -32,7 +32,8 @@ impl MinuteFile {
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;
-        self.coalitions_and_labels_read(source, file)?;
+        self.coalitions_read(source, file)?;
+        self.labels_read(source, file)?;
         if !self.machine_read(source, file, |_| true)?.is_empty() {
             return Err(ReadError::Refused);
         }
@@ -54,6 +55,23 @@ impl MinuteFile {
     ) -> Result<Vec<u16>, ReadError> {
         self.header_and_seconds_read(source, file)?;
         self.machine_read(source, file, |reading| readings.contains(&reading))
+    }
+
+    /// Adds the file's labels to `file`, which `decode_machine` filled, for a line that reads
+    /// them, as a level's clock reads each frequency state's. `file` holds no label where the
+    /// labels column fails its checks.
+    pub fn decode_labels(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        assert!(file.tables.labels.is_empty());
+        let read = self.labels_read(source, file);
+        if read.is_err() {
+            file.tables.labels.clear();
+            file.tables.label_text.clear();
+        }
+        read
     }
 
     /// Clears `file` and reads the file's header and seconds into it.
@@ -205,7 +223,7 @@ impl MinuteFile {
         }
     }
 
-    fn coalitions_and_labels_read(
+    fn coalitions_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
@@ -219,9 +237,18 @@ impl MinuteFile {
         for _coalition in 0..count {
             file.tables.coalitions.push(cursor.unsigned()?);
         }
-        if !cursor.is_empty() {
-            return Err(ReadError::Refused);
+        if cursor.is_empty() {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
         }
+    }
+
+    fn labels_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
         let (entry, bytes) = self.column(source, ids::LABELS)?;
         let count = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
         if count > LABELS_MAX {

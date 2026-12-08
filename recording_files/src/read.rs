@@ -11,7 +11,7 @@ use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, level_for};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
-use crate::lines::{Line, SecondReadings, line_readings, line_value};
+use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
@@ -205,9 +205,20 @@ impl Points {
 
     /// The whole-Mac readings the lines read.
     fn readings(&self) -> Vec<u16> {
+        self.readings_of(|_| true)
+    }
+
+    /// The whole-Mac readings of the lines that read their readings' labels too.
+    fn labelled(&self) -> Vec<u16> {
+        self.readings_of(line_reads_labels)
+    }
+
+    /// The whole-Mac readings of the lines `chosen` picks, sorted, each once.
+    fn readings_of(&self, chosen: impl Fn(Line) -> bool) -> Vec<u16> {
         let mut readings: Vec<u16> = self
             .lines
             .iter()
+            .filter(|&&line| chosen(line))
             .flat_map(|&line| line_readings(line).iter().copied())
             .collect();
         readings.sort_unstable();
@@ -704,9 +715,19 @@ impl Reader {
         self.files_read = self.files_read.strict_add(1);
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
-        let refused = self
+        let mut refused = self
             .minute
             .decode_machine(&file, &mut self.decoded, readings)?;
+        let labelled = points.labelled();
+        if !labelled.is_empty() {
+            match self.minute.decode_labels(&file, &mut self.decoded) {
+                Ok(()) => {}
+                // A line that reads a label it lacks reads no value, so a failed labels column
+                // costs the lines that read labels, as a failed column of their readings would.
+                Err(ReadError::Refused) => refused.extend(labelled),
+                Err(error) => return Err(error),
+            }
+        }
         points.of_file(&self.decoded, &refused)
     }
 

@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::tests::cpu_second_at;
+use super::tests::{FREQUENCIES, clocks_second_at, cpu_second_at, levels_facts};
 use super::{Gap, High, ListingBounds, Points, ReadStep, Reader};
 use crate::column::ColumnFile;
 use crate::directory::tests::Scratch;
@@ -58,6 +58,46 @@ fn a_damaged_column_draws_the_lines_that_read_it_as_a_gap_of_its_minute() {
         lines.map(|line| values_per_minute(&points, line)),
         [[59, 60, 60], [59, 0, 60]]
     );
+}
+
+#[test]
+fn a_damaged_labels_column_draws_the_lines_that_read_labels_as_a_gap_of_its_minute() {
+    // Goal: the labels column, which gives each frequency state its clock, costs only the lines
+    // that read labels where it fails its checks, for the seconds of its file, as any other
+    // column does (TASK-224 AC #9).
+    // Method: record 90 seconds of three cores' frequency states and wired memory from 10:01,
+    // seal the first minute, flip a byte of its labels column, and read the minute.
+    let scratch = Scratch::new("read-damaged-labels");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    let mut second = Second::new();
+    for tick in 0..90 {
+        clocks_second_at(&mut second, &mac, tick);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("memory_wired_bytes"),
+                instance: 0,
+            },
+            value: 1_000_000_000,
+        });
+        assert_eq!(process.append(&second), Outcome::Written);
+        mac.wait(1);
+    }
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    column_damaged(&minute_file(&path), ids::LABELS);
+    let lines = [FREQUENCIES[0], FREQUENCIES[1], Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read_at(&path, DAMAGED, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(points.gaps(), gaps_of(&FREQUENCIES, DAMAGED));
+    assert_eq!(points.count(), 60);
+    assert!((0..60).all(|index| points.value(index, Line::MemoryWired).is_some()));
 }
 
 #[test]
@@ -667,8 +707,13 @@ fn minute_summary_of_another_run(path: &Path) {
 /// Flips a byte of column `id` of the minute file of 10:01 in the recording at `path`, so the
 /// column's CRC no longer matches its bytes and the file's header still does.
 fn minute_column_damaged(path: &Path, id: u64) {
-    let file = minute_file(path);
-    let mut bytes = std::fs::read(&file).unwrap();
+    column_damaged(&minute_file(path), id);
+}
+
+/// Flips a byte of column `id` of the minute file `file`, so the column's CRC no longer matches
+/// its bytes and the file's header still does.
+fn column_damaged(file: &Path, id: u64) {
+    let mut bytes = std::fs::read(file).unwrap();
     let mut columns = ColumnFile::new();
     columns.read(bytes.as_slice(), MINUTE_MAGIC).unwrap();
     let entry = columns
@@ -679,7 +724,7 @@ fn minute_column_damaged(path: &Path, id: u64) {
         .unwrap();
     let damaged = usize::try_from(entry.offset + entry.stored_bytes / 2).unwrap();
     bytes[damaged] ^= 1;
-    std::fs::write(&file, bytes).unwrap();
+    std::fs::write(file, bytes).unwrap();
 }
 
 /// Each point's first wall second and what each line of `lines` reads there.
