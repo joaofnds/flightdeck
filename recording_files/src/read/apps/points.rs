@@ -1,5 +1,5 @@
 //! The points of a chart by App: of each App it draws, and of the others together as its Other
-//! line (docs/recording-format.md, Readers group processes into Apps).
+//! line (docs/recording-format.md, Summaries).
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;

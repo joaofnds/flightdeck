@@ -1,5 +1,5 @@
 //! Groups a file's processes into Apps and process groups, for the seal's summaries and for every
-//! reader, so the rule lives once (docs/recording-format.md, Readers group processes into Apps).
+//! reader, so the rule lives once (docs/recording-format.md, Apps are grouped in one place).
 //! An App is its outermost bundle's path, or its executable's name outside a bundle (`AppKey` in
 //! `model/src/programs.rs`). A process group is an App's processes of one executable name. A
 //! process whose program the file left out belongs to the ungrouped App.

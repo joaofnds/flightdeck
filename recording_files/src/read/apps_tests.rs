@@ -135,7 +135,7 @@ fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
 fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
     // Goal: an App whose share of some seconds was withheld, as across an exec, ranks by its
     // mean over the other seconds, so the withheld seconds do not pull it down
-    // (docs/recording-format.md, Readers group processes into Apps).
+    // (docs/recording-format.md, Summaries).
     // Method: record Steady at 0.5 s of CPU each second and Surge at 0.6 s every other second,
     // its share withheld in the seconds between, seal the ended minutes, and rank ten seconds.
     // Surge's sum is the smaller and its mean the larger.

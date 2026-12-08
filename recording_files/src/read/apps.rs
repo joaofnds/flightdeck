@@ -1,5 +1,5 @@
 //! The Apps a chart by App draws, ranked by their readings over the chart's range
-//! (docs/recording-format.md, Readers group processes into Apps). The read of a page's lines
+//! (docs/recording-format.md, Apps are grouped in one place). The read of a page's lines
 //! decodes each file's Apps in the step that decodes its lines, so the page opens each file once
 //! (decision 6), and the ranking and the drawn Apps' points come from those Apps in memory.
 use std::cmp::Ordering;
