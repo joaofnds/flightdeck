@@ -1,4 +1,9 @@
-pub(crate) fn append(text: &mut String, bytes: &[u8]) {
+//! How the text the recording keeps as bytes, an App's key or a process's name, shows.
+
+/// Appends `bytes` to `text` as they show: valid UTF-8 as itself, but a backslash doubled and
+/// each control character's bytes escaped, and each byte that is not UTF-8 escaped, an escape
+/// being `\x` and the byte's two hex digits.
+pub fn append(text: &mut String, bytes: &[u8]) {
     for chunk in bytes.utf8_chunks() {
         for character in chunk.valid().chars() {
             match character {
@@ -26,3 +31,7 @@ fn append_escape(text: &mut String, byte: u8) {
     text.push(char::from(HEX[usize::from(byte >> 4)]));
     text.push(char::from(HEX[usize::from(byte & 15)]));
 }
+
+#[cfg(test)]
+#[path = "byte_display_tests.rs"]
+mod tests;

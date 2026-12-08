@@ -35,6 +35,18 @@ impl<'bytes> AppKey<'bytes> {
             Self::Bundle(bytes) | Self::Executable(bytes) => bytes,
         }
     }
+
+    /// The App's name: its bundle's file name, the path's last part, or its executable's name.
+    #[must_use]
+    pub fn name(self) -> &'bytes [u8] {
+        match self {
+            Self::Bundle(path) => path
+                .rsplit(|byte| *byte == b'/')
+                .next()
+                .unwrap_or_else(|| unreachable!("a split yields at least one part")),
+            Self::Executable(name) => name,
+        }
+    }
 }
 
 /// What the index holds at most, taken at startup.

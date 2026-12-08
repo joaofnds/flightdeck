@@ -85,7 +85,7 @@ fn identity(bytes: &[u8]) -> Result<Value> {
     }
 
     let mut display = String::with_capacity(bytes.len() * 4);
-    crate::byte_display::append(&mut display, bytes);
+    model::byte_display::append(&mut display, bytes);
 
     Ok(json!({"bytes_hex":hex,"display":display}))
 }

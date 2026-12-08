@@ -126,6 +126,17 @@ fn numbers_each_program_of_a_source_without_a_dictionary_once() {
     assert_eq!(names, [&b"Safari"[..], b"com.apple.WebKit.WebContent"]);
 }
 
+#[test]
+fn names_a_bundle_s_app_by_its_bundle_s_file_name() {
+    let key = AppKey::Bundle(b"/Applications/Brave Browser.app");
+    assert_eq!(key.name(), b"Brave Browser.app");
+}
+
+#[test]
+fn names_an_executable_s_app_by_its_executable_s_name() {
+    assert_eq!(AppKey::Executable(b"git").name(), b"git");
+}
+
 mod when_the_index_is_full {
     use super::{Capacity, Program, Programs};
 

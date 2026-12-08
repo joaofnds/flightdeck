@@ -130,7 +130,7 @@ pub(super) fn display(bytes: &[u8]) -> Result<String> {
     validate_bytes(bytes)?;
 
     let mut text = String::with_capacity(bytes.len() * 4);
-    crate::byte_display::append(&mut text, bytes);
+    model::byte_display::append(&mut text, bytes);
     assert!(text.len() <= bytes.len() * 4);
 
     Ok(text)
@@ -148,10 +148,7 @@ pub(super) fn display_name(kind: KeyKind, bytes: &[u8]) -> Result<String> {
 
 fn app_name(key: AppKey<'_>) -> &[u8] {
     match key {
-        AppKey::Bundle(bytes) => bytes
-            .rsplit(|byte| *byte == b'/')
-            .next()
-            .unwrap_or_else(|| unreachable!()),
-        AppKey::Executable(bytes) => bytes,
+        AppKey::Bundle(bytes) => model::programs::AppKey::Bundle(bytes).name(),
+        AppKey::Executable(bytes) => model::programs::AppKey::Executable(bytes).name(),
     }
 }

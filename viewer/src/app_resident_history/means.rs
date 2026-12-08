@@ -166,7 +166,7 @@ impl Means {
     pub(super) fn json(&self, index: u16) -> Value {
         let entry = &self.entries[usize::from(index)];
         let mut display = String::with_capacity(entry.key.bytes.len() * 4);
-        crate::byte_display::append(&mut display, &entry.key.bytes);
+        model::byte_display::append(&mut display, &entry.key.bytes);
         let digits = b"0123456789abcdef";
         let bytes_hex: String = entry
             .key

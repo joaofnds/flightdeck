@@ -189,7 +189,7 @@ impl Key {
 
     pub(super) fn json(&self) -> Value {
         let mut display = String::with_capacity(self.bytes.len() * 4);
-        crate::byte_display::append(&mut display, &self.bytes);
+        model::byte_display::append(&mut display, &self.bytes);
         let digits = b"0123456789abcdef";
         let bytes_hex: String = self
             .bytes

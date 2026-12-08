@@ -93,7 +93,7 @@ impl RankedApp {
     #[must_use]
     pub fn display(&self) -> String {
         let mut display = String::with_capacity(self.bytes.len() * 4);
-        crate::byte_display::append(&mut display, &self.bytes);
+        model::byte_display::append(&mut display, &self.bytes);
         display
     }
 }

@@ -131,7 +131,7 @@ fn cell_bytes(value: &[u8]) -> Result<String> {
 
     let mut text = String::with_capacity(value.len());
 
-    crate::byte_display::append(&mut text, value);
+    model::byte_display::append(&mut text, value);
     assert!(text.len() <= value.len() * 4);
 
     Ok(text)

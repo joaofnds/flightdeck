@@ -265,7 +265,7 @@ fn stamp(value: &Stamp) -> Value {
 
 pub(crate) fn app(value: &AppView<'_>, index: usize, elapsed_ns: Option<u64>) -> Value {
     let mut key_display = String::with_capacity(value.bytes.len() * 4);
-    crate::byte_display::append(&mut key_display, value.bytes);
+    model::byte_display::append(&mut key_display, value.bytes);
 
     json!({
         "app_index": index, "display_name": value.display_name,
