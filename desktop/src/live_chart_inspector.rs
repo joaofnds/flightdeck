@@ -905,6 +905,40 @@ mod tests {
         assert_eq!(cells[4], crate::chart_axes::clock(9_000, true));
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_line_s_highest_reading_from_the_files_says_when_it_was_read_and_offers_no_hold() {
+        // Goal: a hold names a reading with its boot, which the files leave out of a span's
+        // highest reading, so the Data table says when such a reading was read and offers no
+        // hold of it, while a reading that names its boot offers one.
+        // Method: the same line said to reach 95 at wall second 9,000, once by a reading of the
+        // worker and once by one of the files, and read each summary's maximum.
+        let worker = reaching_panel(false);
+        let mut files = reaching_panel(false);
+        let name = recording_files::read::ReadingName {
+            wall_second: 9_000,
+            run: [1; 16],
+            part: 0,
+            tick: 1,
+        };
+        files.lines[0].extremes = Some(vec![
+            None,
+            Some(LineReach {
+                high: 95.0,
+                peak: Peak::Name(name),
+            }),
+        ]);
+
+        let maxima = [worker, files].map(|panel| chart_summaries(&panel, REACHING_VIEW)[0].maximum);
+
+        let held = maxima.map(|maximum| maximum.and_then(|maximum| maximum.held_place()));
+        assert_eq!(maxima.map(read_at), [Some(9_000), Some(9_000)]);
+        assert_eq!(
+            held.map(|place| place.map(|place| place.second())),
+            [Some(9_000), None]
+        );
+    }
+
     #[test]
     fn a_samples_maximum_is_the_highest_reading_it_covers_and_when_that_was_read() {
         // Goal: a chart's table of statistics gives the peak its mean hides and when it was read,

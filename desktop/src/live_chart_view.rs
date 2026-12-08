@@ -1552,6 +1552,49 @@ mod tests {
         assert_eq!(state_cell(&panel, 0.9), Some(2));
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_cell_whose_state_the_files_read_hovers_the_second_under_the_pointer() {
+        // Goal: the hover names a reading only with its boot, which the files leave out of a
+        // span's highest reading, so a cell whose state the files read names no reading, and the
+        // pointer names the second under it, while a cell whose reading names its boot names it.
+        // Method: a chart of states of two cells, the first's state read by a reading of the
+        // worker and the second's by one of the files, and hover each cell.
+        let mut panel: Panel = serde_json::from_value(json!({
+            "id": "pressure", "title": "Pressure", "unit": "", "kind": "timeline",
+            "lines": [{"name": "Pressure", "color": "#5794f2", "values": [1.0, 2.0]}],
+            "positions": [0.0, 1.0]}))
+        .unwrap();
+        let place = crate::data::MachinePlace {
+            wall_ns: 9_000_000_000_000,
+            ..crate::data::MachinePlace::default()
+        };
+        let name = recording_files::read::ReadingName {
+            wall_second: 9_001,
+            run: [1; 16],
+            part: 0,
+            tick: 1,
+        };
+        panel.lines[0].extremes = Some(vec![
+            Some(crate::data::LineReach {
+                high: 1.0,
+                peak: Peak::Place(place),
+            }),
+            Some(crate::data::LineReach {
+                high: 2.0,
+                peak: Peak::Name(name),
+            }),
+        ]);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(200.0)));
+        let plot = charts::plot_bounds(bounds);
+        let at_edge = |x| point(x, plot.center().y);
+
+        let hovered = [plot.left(), plot.right() - px(1.0)]
+            .map(|x| chart_hover_state(&panel, bounds, at_edge(x)).map(|target| target.second));
+
+        assert_eq!(hovered, [Some(9_000), None]);
+    }
+
     #[test]
     fn keyboard_steps_walk_from_the_stepped_second_within_the_recording() {
         // Goal: the second a step shows is the next step's input, held to the recording's edges.
