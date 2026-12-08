@@ -142,7 +142,7 @@ impl Spans {
     /// Puts in `points` each span that holds a reading of a line or of an App or a process group,
     /// oldest first, and each gap within the spans.
     fn points(self, points: &mut Points) {
-        assert_eq!(points.lines, self.lines);
+        assert_eq!(points.asked(), self.asked());
         assert_eq!(points.level, self.level);
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
