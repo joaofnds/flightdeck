@@ -657,17 +657,22 @@ fn apps_processes_push(second: &mut Second, reading: usize, values: [Option<u64>
         };
         let mut readings = [0; PROCESS_READINGS];
         readings[reading] = i64::try_from(value).unwrap();
-        second.processes.push(SecondProcess {
-            identity: ProcessIdentity {
-                pid: 100 + i32::try_from(program).unwrap(),
-                unique_id: 100 + u64::from(program),
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            program,
-            usage: Usage::read(readings),
-            attribution: Attribution::App,
-        });
+        second.processes.push(app_process(program, readings));
+    }
+}
+
+/// The one process of program `program`, attributed to its App, which read `values`.
+pub(super) fn app_process(program: u32, values: [i64; PROCESS_READINGS]) -> SecondProcess {
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 100 + i32::try_from(program).unwrap(),
+            unique_id: 100 + u64::from(program),
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program,
+        usage: Usage::read(values),
+        attribution: Attribution::App,
     }
 }
 

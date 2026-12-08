@@ -5,12 +5,14 @@ use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, PROCESS_READINGS,
-    PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
+    PROGRAM_UNREAD, RESIDENT_BYTES, Second, USER_NS,
 };
 use serde_json::{Value, json};
 
 use super::FilesChart;
-use super::apps_tests::{STEADY, SURGE, recording_of_apps, recording_of_processes, two_apps};
+use super::apps_tests::{
+    STEADY, SURGE, app_process, recording_of_apps, recording_of_processes, two_apps,
+};
 use super::tests::{
     MORNING, SECOND_NS, app_chosen, wall_second, window_from_files_after, window_from_files_on,
 };
@@ -714,17 +716,9 @@ fn recording_of_two_apps_each_minute(label: &str) -> PathBuf {
 /// `SURGE_READINGS`.
 fn two_apps_processes(second: &mut Second) {
     for (program, readings) in [(0, &STEADY_READINGS), (1, &SURGE_READINGS)] {
-        second.processes.push(SecondProcess {
-            identity: ProcessIdentity {
-                pid: 100 + i32::try_from(program).unwrap(),
-                unique_id: 100 + u64::from(program),
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            program,
-            usage: Usage::read(process_values(readings)),
-            attribution: Attribution::App,
-        });
+        second
+            .processes
+            .push(app_process(program, process_values(readings)));
     }
 }
 

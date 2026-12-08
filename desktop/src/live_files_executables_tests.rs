@@ -9,7 +9,7 @@ use recording_files::second::{
 use super::FilesChart;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, recording_of_processes};
-use super::groups_tests::{Readings, recording_of_programs, steady_groups};
+use super::groups_tests::{Readings, executable_filter, recording_of_programs, steady_groups};
 use super::tests::{MORNING, app_chosen, wall_second, window_from_files_after};
 use crate::live_dashboard::{LiveDashboard, Row};
 use crate::live_executables::COLUMNS;
@@ -235,7 +235,7 @@ fn naming_a_process_group_on_a_page_the_files_draw_leaves_none_of_every_group_s_
     });
 
     page.update(&mut context, |page, _| {
-        page.select_executable(Some("hex:7374656164792068656c706572".into()));
+        page.select_executable(Some(executable_filter(b"steady helper")));
     });
     page.update(&mut context, |_, cx| cx.notify());
     context.run_until_parked();
@@ -290,7 +290,11 @@ fn steady_table() -> Vec<TableRow> {
     ];
     vec![
         row("hex:737465616479", "steady", main),
-        row("hex:7374656164792068656c706572", "steady helper", helper),
+        row(
+            &executable_filter(b"steady helper"),
+            "steady helper",
+            helper,
+        ),
     ]
 }
 

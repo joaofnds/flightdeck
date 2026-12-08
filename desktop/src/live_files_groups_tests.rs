@@ -3,13 +3,12 @@ use std::path::PathBuf;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
-    Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS,
-    PAGEINS, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, THREADS,
-    USER_NS, Usage,
+    DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS, PAGEINS,
+    PROCESS_READINGS, RESIDENT_BYTES, Second, THREADS, USER_NS,
 };
 
 use super::app_list_tests::bundle_key;
-use super::apps_tests::{STEADY, SURGE, app_lines};
+use super::apps_tests::{STEADY, SURGE, app_lines, app_process};
 use super::tests::{MORNING, app_chosen, page_files_read, wall_second};
 use super::{Chosen, FilesChart};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
@@ -518,7 +517,7 @@ fn a_named_process_group_s_chart_in_view_draws_the_group() {
 }
 
 /// The page's filter of the process group of executable `name`, as the executable table keys it.
-fn executable_filter(name: &[u8]) -> String {
+pub(super) fn executable_filter(name: &[u8]) -> String {
     format!("hex:{}", app_key_bytes_hex(name))
 }
 
@@ -599,17 +598,7 @@ fn recording_of_programs_running(
             .iter()
             .filter(|(_, _, ticks)| ticks.contains(&tick));
         for &(program, values, _) in running {
-            second.processes.push(SecondProcess {
-                identity: ProcessIdentity {
-                    pid: 100 + i32::try_from(program).unwrap(),
-                    unique_id: 100 + u64::from(program),
-                    pid_version: 0,
-                    start_awake_ns: 0,
-                },
-                program,
-                usage: Usage::read(values),
-                attribution: Attribution::App,
-            });
+            second.processes.push(app_process(program, values));
         }
         assert_eq!(appender.append(&second, programs), Outcome::Written);
     }
