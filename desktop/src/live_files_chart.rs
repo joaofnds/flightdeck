@@ -284,8 +284,6 @@ pub(super) struct FilesChart {
     shown: Option<BTreeSet<String>>,
     /// The charts the last read read for, as `shown` named them.
     read_shown: Option<BTreeSet<String>>,
-    /// The lines `points` hold.
-    lines: Vec<Line>,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
@@ -293,8 +291,6 @@ pub(super) struct FilesChart {
     /// seconds that end at its newest reading, of the lines the readouts, the heatmap and the bars
     /// read. Unused where the charts read seconds, since `points` then hold them.
     seconds: Points,
-    /// The lines `seconds` hold.
-    seconds_lines: Vec<Line>,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
     /// What the readouts read of the newest second the last read drew, keyed as the worker's
@@ -381,11 +377,9 @@ impl FilesChart {
             read_pixels: OVERVIEW_PLOT_PIXELS,
             shown: None,
             read_shown: None,
-            lines: page_lines("overview", Shown::Every),
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
-            seconds_lines: readout_lines(),
             summary: None,
             cores: FilesCores::new(),
             signal: None,
@@ -516,7 +510,7 @@ impl FilesChart {
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
         }
-        points_holding(&mut self.points, &mut self.lines, lines);
+        points_holding(&mut self.points, &lines);
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -538,12 +532,12 @@ impl FilesChart {
     /// that minute, and the whole span only where the minute holds no reading.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
-        points_holding(&mut self.seconds, &mut self.seconds_lines, lines);
+        points_holding(&mut self.seconds, &lines);
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = Points::new(&self.seconds_lines);
+            self.seconds = Points::new(&lines);
             return Ok(());
         };
         let first = self.points.wall_second(newest);
@@ -699,12 +693,10 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
     }
 }
 
-/// Makes `points`, which hold `held`, hold `lines`, keeping them where they already do, so a
-/// read reuses their room.
-fn points_holding(points: &mut Points, held: &mut Vec<Line>, lines: Vec<Line>) {
-    if *held != lines {
-        *points = Points::new(&lines);
-        *held = lines;
+/// Makes `points` hold `lines`, keeping them where they already do, so a read reuses their room.
+fn points_holding(points: &mut Points, lines: &[Line]) {
+    if points.lines() != lines {
+        *points = Points::new(lines);
     }
 }
 

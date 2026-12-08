@@ -149,6 +149,12 @@ impl Points {
         self.level
     }
 
+    /// The lines the points hold, in the order a read takes them.
+    #[must_use]
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
     #[must_use]
     pub fn count(&self) -> usize {
         if self.level == Level::Second {
