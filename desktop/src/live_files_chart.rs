@@ -65,15 +65,16 @@ impl LiveDashboard {
     /// frame drew that they were not read for, reads them at once, since the files may not
     /// change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
-        let route = self.files_chart_route();
-        let Some(chart) = &mut self.files_chart else {
+        if self.files_chart_route().is_none() {
+            if let Some(chart) = &mut self.files_chart {
+                chart.watch_let_go();
+            }
             return;
-        };
-        let Some(route) = route else {
-            chart.watch_let_go();
-            return;
-        };
-        if chart.watch_follows() && chart.route == route && chart.read_for_frame() {
+        }
+        let current = self
+            .files_chart_shown()
+            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame());
+        if current {
             return;
         }
 
@@ -162,14 +163,9 @@ impl LiveDashboard {
     /// Puts the charts the files drew in place of the page's own, over the range the page shows
     /// laid against the files' newest second.
     pub(crate) fn files_chart_splice(&mut self) {
-        let route = self.files_chart_route();
-        let Some(chart) = &self.files_chart else {
+        let Some(chart) = self.files_chart_shown() else {
             return;
         };
-        // Charts drawn for another page wait for the read of this one.
-        if route != Some(chart.route) {
-            return;
-        }
 
         let mut panels = chart.panels.clone();
         if let Some(anchor) = self.files_anchor() {
@@ -192,24 +188,13 @@ impl LiveDashboard {
     /// a second keys them, which the page's readouts read in place of its own: none where the
     /// files draw none of the page's charts, and none before they first read for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
-        let route = self.files_chart_route()?;
-        let chart = self.files_chart.as_ref()?;
-        if route != chart.route {
-            return None;
-        }
-
-        chart.summary.as_ref()
+        self.files_chart_shown()?.summary.as_ref()
     }
 
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
-        let route = self.files_chart_route()?;
-        let chart = self.files_chart.as_ref()?;
-        if route != chart.route {
-            return None;
-        }
-
+        let chart = self.files_chart_shown()?;
         let newest = newest_end(&chart.points)? - 1;
         Some(Anchor {
             selected: newest,
@@ -221,13 +206,7 @@ impl LiveDashboard {
     /// How many seconds up to the newest they hold the files the page draws from reach back,
     /// none where they draw none of its charts.
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
-        let route = self.files_chart_route()?;
-        let chart = self.files_chart.as_ref()?;
-        if route != chart.route {
-            return None;
-        }
-
-        Some(chart.reach_seconds())
+        Some(self.files_chart_shown()?.reach_seconds())
     }
 
     /// The heatmap of the logical CPUs the files' CPU page drew, which the page shows in place
@@ -244,13 +223,22 @@ impl LiveDashboard {
 
     /// What the files' CPU page drew of its logical CPUs, none where the files draw no CPU page.
     fn files_cores(&self) -> Option<&FilesCores> {
-        let route = self.files_chart_route()?;
-        let chart = self.files_chart.as_ref()?;
-        if route != "cpu" || route != chart.route {
-            return None;
+        let chart = self.files_chart_shown()?;
+        if chart.route == "cpu" {
+            Some(&chart.cores)
+        } else {
+            None
         }
+    }
 
-        Some(&chart.cores)
+    /// The charts the files drew for the page shown, none where they draw none of its charts.
+    /// Charts drawn for another page are none too, since `switch_route` draws the new page before
+    /// the files are read for it, and they wait for that read.
+    fn files_chart_shown(&self) -> Option<&FilesChart> {
+        let route = self.files_chart_route()?;
+        self.files_chart
+            .as_ref()
+            .filter(|chart| chart.route == route)
     }
 
     /// The page whose charts the files draw, none where they draw none: Overview, CPU, Memory
