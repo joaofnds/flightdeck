@@ -917,7 +917,8 @@ const BATTERY: BatteryReading = BatteryReading {
     adapter_watts: None,
 };
 
-struct StubBattery;
+/// A battery that reads `BATTERY` until its read a minute in, and fails every read from then.
+pub(crate) struct StubBattery;
 
 impl BatterySource for StubBattery {
     fn read_into(&mut self, now_ns: u64, reading: &mut BatteryReading) -> Result<bool, Error> {

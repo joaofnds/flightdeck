@@ -1,12 +1,16 @@
 use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_PROCESSES_MAX};
+use recording_files::machine::code;
 use recording_files::second::{
-    Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, Second, SecondProcess,
+    Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
 };
 
 use super::fill::ProcessesRead;
 use super::{FilesDictionary, Room, SecondFill};
+use crate::battery::{Battery, READ_INTERVAL_NS};
 use crate::processes::{Process, Task, Usage};
 use crate::programs::ProgramDictionary;
+use crate::publication::tests::StubBattery;
+use crate::ring::ObservationTimes;
 use crate::ring::{
     IdentityAvailability, IdentityObservation, IdentityUnavailable, ProcessCreation,
     ProcessIdentity, ProgramBytes, ProgramReference, UsageAvailability,
@@ -484,6 +488,47 @@ fn rows_past_the_second_s_room_are_counted() {
 
     assert_eq!(second.processes.len(), SECOND_PROCESSES_MAX);
     assert_eq!(fill.process_rows_left_out(), 1);
+}
+
+#[test]
+fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_where_read() {
+    // Goal: every second holds the battery's reading while it is fresh, as the ring does, so a
+    // hold of any second finds it in that second's own file, and only the second whose tick read
+    // it names the battery among its sources (docs/recording-format.md, The battery).
+    // Method: a battery that reads at 0 and fails every later read; fill the ticks at 0, a
+    // nanosecond before the next read is due, and when it is due, and take each second's cycle
+    // count and whether it names the battery.
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut collector =
+        crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
+    collector.battery = Some(Battery::from_source(Box::new(StubBattery)));
+    let mut meter = crate::cost::Meter::default();
+    let mut fill = SecondFill::new(&collector);
+    let mut second = Second::new();
+
+    let mut seconds = Vec::new();
+    for (tick, continuous_ns) in [(0, 0), (1, READ_INTERVAL_NS - 1), (2, READ_INTERVAL_NS)] {
+        collector.read_battery(continuous_ns, &mut meter).unwrap();
+        let times = ObservationTimes {
+            wall_ns: continuous_ns,
+            continuous_ns,
+            awake_ns: continuous_ns,
+        };
+        fill.fill(&mut second, &collector, tick, &times, |_| {
+            unreachable!("no process is read")
+        });
+        let cycles = second
+            .machine
+            .iter()
+            .find(|value| value.series.reading == code("battery_cycle_count"))
+            .map(|value| value.value);
+        seconds.push((cycles, second.tick.sources & SOURCE_BATTERY != 0));
+    }
+
+    assert_eq!(
+        seconds,
+        [(Some(11), true), (Some(11), false), (None, false)]
+    );
 }
 
 #[test]
