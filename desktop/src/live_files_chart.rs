@@ -1,4 +1,5 @@
-//! The Overview's charts a test build given `--files` draws from the recording's files.
+//! The charts of Overview, CPU, Memory and GPU a test build given `--files` draws from the
+//! recording's files.
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
@@ -13,7 +14,9 @@ use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
-use crate::live_projection::{OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels};
+use crate::live_projection::{
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels,
+};
 use crate::time_range::Anchor;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -29,9 +32,9 @@ mod timings;
 mod watch;
 
 impl LiveDashboard {
-    /// Draws the Overview's charts from the files of `recording` while the page follows the
-    /// newest second.
-    pub(crate) fn draw_overview_from_files(&mut self, recording: PathBuf) {
+    /// Draws the charts of the pages the files draw from the files of `recording` while the
+    /// page follows the newest second.
+    pub(crate) fn draw_charts_from_files(&mut self, recording: PathBuf) {
         self.files_chart = Some(FilesChart::new(recording));
     }
 
@@ -45,17 +48,18 @@ impl LiveDashboard {
 
     /// At the window's tick, lets go of the watch on the files where the page draws no charts
     /// from them, and reads them where no watch follows them, since a watch's wake reads them
-    /// as they change.
+    /// as they change. A page the charts were not drawn for reads them at once, since the files
+    /// may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
-        let drawn = self.files_chart_drawn();
+        let route = self.files_chart_route();
         let Some(chart) = &mut self.files_chart else {
             return;
         };
-        if !drawn {
+        let Some(route) = route else {
             chart.watch_let_go();
             return;
-        }
-        if chart.watch_follows() {
+        };
+        if chart.watch_follows() && chart.route == route {
             return;
         }
 
@@ -66,7 +70,7 @@ impl LiveDashboard {
     /// them. A wake that arrives once the page draws none reads nothing, and the page's next
     /// tick lets go of the watch.
     pub(crate) fn files_chart_wake(&mut self, cx: &mut Context<Self>) {
-        if self.files_chart_drawn() {
+        if self.files_chart_route().is_some() {
             self.files_chart_read(cx);
         }
     }
@@ -75,12 +79,13 @@ impl LiveDashboard {
     /// watch failed, and draws the charts again where they hold a new second. Keeps why the
     /// charts may not be current, and lets go of it once the read and the watch succeed.
     fn files_chart_read(&mut self, cx: &mut Context<Self>) {
-        let Some(chart) = &mut self.files_chart else {
+        let route = self.files_chart_route();
+        let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
             return;
         };
 
         let watched = chart.watch_keep();
-        let read = chart.read(SystemTime::now());
+        let read = chart.read(route, SystemTime::now());
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -119,12 +124,14 @@ impl LiveDashboard {
     /// Puts the charts the files drew in place of the page's own, over the range the page shows
     /// laid against the files' newest second.
     pub(crate) fn files_chart_splice(&mut self) {
-        if !self.files_chart_drawn() {
-            return;
-        }
+        let route = self.files_chart_route();
         let Some(chart) = &self.files_chart else {
             return;
         };
+        // Charts drawn for another page wait for the read of this one.
+        if route != Some(chart.route) {
+            return;
+        }
 
         let mut panels = chart.panels.clone();
         for panel in &mut panels {
@@ -138,7 +145,7 @@ impl LiveDashboard {
             }
         }
         // The files' charts draw whether or not the recording `--recording` names gave the page
-        // a reading, and the Overview's charts of the whole Mac come before its charts by App.
+        // a reading, and a page's charts of the whole Mac come before its charts by App.
         for (index, panel) in panels.into_iter().enumerate() {
             match self.panels.iter_mut().find(|place| place.id == panel.id) {
                 Some(place) => *place = panel,
@@ -147,14 +154,20 @@ impl LiveDashboard {
         }
     }
 
-    /// Whether the page draws its charts from the files: Overview in a window macOS shows,
-    /// from the moment macOS reports it shown until it reports it hidden, while it names no
-    /// second, since the files' charts follow their newest second alone. A held second is a
-    /// second the page names, so a page that holds one draws its own. The files are the live
-    /// Mac of a test build given `--files`, whatever its reader of the recording `--recording`
-    /// names, which that build opens read-only, reads.
-    fn files_chart_drawn(&self) -> bool {
-        self.request.route == "overview" && self.presence.visible() && self.request.second.is_none()
+    /// The page whose charts the files draw, none where they draw none: Overview, CPU, Memory
+    /// or GPU in a window macOS shows, from the moment macOS reports it shown until it reports
+    /// it hidden, while it names no second, since the files' charts follow their newest second
+    /// alone. A held second is a second the page names, so a page that holds one draws its own.
+    /// The files are the live Mac of a test build given `--files`, whatever its reader of the
+    /// recording `--recording` names, which that build opens read-only, reads.
+    fn files_chart_route(&self) -> Option<&'static str> {
+        if !self.presence.visible() || self.request.second.is_some() {
+            return None;
+        }
+
+        FILES_ROUTES
+            .into_iter()
+            .find(|route| *route == self.request.route)
     }
 }
 
@@ -162,6 +175,8 @@ impl LiveDashboard {
 pub(super) struct FilesChart {
     recording: PathBuf,
     reader: Reader,
+    /// The page whose lines `points` holds and whose charts `panels` are.
+    route: &'static str,
     points: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
@@ -237,6 +252,7 @@ impl FilesChart {
         Self {
             recording,
             reader: Reader::new(),
+            route: "overview",
             points: Points::new(&page_lines("overview")),
             panels: Vec::new(),
             signal: None,
@@ -293,9 +309,15 @@ impl FilesChart {
         }
     }
 
-    /// Reads the seconds of the files a chart draws in full detail up to `now`, and draws the
-    /// charts of them up to the newest second they hold. Whether the charts changed.
-    fn read(&mut self, now: SystemTime) -> Result<bool, FilesError> {
+    /// Reads the seconds of the files a chart of page `route` draws in full detail up to `now`,
+    /// and draws the page's charts of them up to the newest second they hold, reading only the
+    /// lines that page draws. Whether the charts changed.
+    fn read(&mut self, route: &'static str, now: SystemTime) -> Result<bool, FilesError> {
+        if self.route != route {
+            self.route = route;
+            self.points = Points::new(&page_lines(route));
+            self.panels = Vec::new();
+        }
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
@@ -314,7 +336,7 @@ impl FilesChart {
         let drawn = newest_end(&self.points).map_or(seconds, |end| {
             end.saturating_sub(viewer::CHARTED_SECONDS)..end
         });
-        let panels = page_panels("overview", &self.points, drawn).map_err(FilesError::Chart)?;
+        let panels = page_panels(route, &self.points, drawn).map_err(FilesError::Chart)?;
         let changed = self.panels != panels;
         self.panels = panels;
         // A second is timed once, when it first becomes the charts' newest, since a later

@@ -258,37 +258,48 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     assert_eq!(panel.window, None);
 }
 
-#[test]
-fn the_overview_draws_each_of_its_charts_from_the_files() {
-    // Goal: every chart of the Overview draws from a recording whose readings exist only in its
-    // files, over the range it is given (TASK-224 AC #2).
-    // Method: append a run, read the newest sixteen minutes of the lines the Overview draws, and
-    // draw the page's charts.
-    let path = recording_path("files-overview");
-    let recording = Recording::open(&path).unwrap();
-    append_run(&recording, [1; 16], MORNING);
-    let minutes = MORNING + 3 - 960..MORNING + 3;
-    let mut points = Points::new(&page_lines("overview"));
-    Reader::new()
-        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
-        .unwrap();
+macro_rules! page_cases {
+    ($($name:ident, $route:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: every chart of a page the files draw draws from a recording whose readings
+            // exist only in its files, over the range it is given (TASK-224 AC #2).
+            // Method: append a run, read the newest sixteen minutes of the lines the page draws,
+            // and draw the page's charts.
+            let path = recording_path(concat!("files-page-", $route));
+            let recording = Recording::open(&path).unwrap();
+            append_run(&recording, [1; 16], MORNING);
+            let minutes = MORNING + 3 - 960..MORNING + 3;
+            let mut points = Points::new(&page_lines($route));
+            Reader::new()
+                .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+                .unwrap();
 
-    let panels = page_panels("overview", &points, minutes).unwrap();
+            let panels = page_panels($route, &points, minutes).unwrap();
 
-    let drawn: Vec<_> = panels
-        .iter()
-        .map(|panel| (panel.id.clone(), panel.window))
-        .collect();
-    let window = Some(TimeWindow {
-        first: MORNING + 3 - 960,
-        span: 960,
-    });
-    let charts: Vec<_> = empty_panels("overview")
-        .unwrap()
-        .iter()
-        .map(|panel| (panel.id.clone(), window))
-        .collect();
-    assert_eq!(drawn, charts);
+            let drawn: Vec<_> = panels
+                .iter()
+                .map(|panel| (panel.id.clone(), panel.window))
+                .collect();
+            let window = Some(TimeWindow {
+                first: MORNING + 3 - 960,
+                span: 960,
+            });
+            let charts: Vec<_> = empty_panels($route)
+                .unwrap()
+                .iter()
+                .map(|panel| (panel.id.clone(), window))
+                .collect();
+            assert_eq!(drawn, charts);
+        }
+    )*};
+}
+
+page_cases! {
+    the_overview_draws_each_of_its_charts_from_the_files, "overview";
+    the_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
+    the_memory_page_draws_each_of_its_charts_from_the_files, "memory";
+    the_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
 }
 
 #[test]

@@ -20,7 +20,9 @@ pub use held_projection::{
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 #[cfg(debug_assertions)]
-pub use files_projection::{OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels};
+pub use files_projection::{
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels,
+};
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
 

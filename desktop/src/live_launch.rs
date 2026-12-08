@@ -229,7 +229,8 @@ struct Start {
     named_range: Option<Range>,
     seconds: Option<u32>,
     hardware: bool,
-    /// In a test build, the recording whose files draw Overview's CPU chart.
+    /// In a test build, the recording whose files draw the charts of Overview, CPU, Memory and
+    /// GPU.
     #[cfg(debug_assertions)]
     files: Option<PathBuf>,
 }
@@ -428,7 +429,7 @@ fn create_dashboard(
         dashboard.reveal_hardware = start.hardware;
         #[cfg(debug_assertions)]
         if let Some(files) = start.files {
-            dashboard.draw_overview_from_files(files);
+            dashboard.draw_charts_from_files(files);
         }
         if !restored {
             dashboard.set_range(range, cx);

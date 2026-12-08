@@ -41,30 +41,50 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
     assert_eq!(all_cores, Some(vec![None, Some(15.0), Some(30.0)]));
 }
 
-#[gpui::test]
-fn a_shown_overview_draws_each_of_its_charts_from_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, every chart of the Overview draws from the files
-    // (TASK-224 AC #2).
-    // Method: append three seconds ending a second ago, open Overview over a reader of no
-    // recording, tick it, and ask which charts lie against the clock, which a chart does once it
-    // has readings.
-    let recording = recording_ending_now("files-chart-every");
-    let page = page_from_files(cx, "overview", recording);
+macro_rules! shown_page_cases {
+    ($($name:ident, $route:literal;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: in a test build given `--files`, every chart of a page the files draw draws
+            // from the files (TASK-224 AC #2).
+            // Method: append three seconds ending a second ago, open the page over a reader of no
+            // recording, tick it, and ask which charts lie against the clock, which a chart does
+            // once it has readings.
+            let recording = recording_ending_now(concat!("files-chart-every-", $route));
+            let page = page_from_files(cx, $route, recording);
 
+            page.update(cx, LiveDashboard::tick);
+
+            assert_eq!(drawn_charts(cx, &page), charts_with_readings($route));
+        }
+    )*};
+}
+
+shown_page_cases! {
+    a_shown_overview_draws_each_of_its_charts_from_the_files, "overview";
+    a_shown_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
+    a_shown_memory_page_draws_each_of_its_charts_from_the_files, "memory";
+    a_shown_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
+}
+
+#[gpui::test]
+fn a_page_moved_to_from_overview_draws_its_own_charts_from_the_files(cx: &mut TestAppContext) {
+    // Goal: the charts the files drew for one page never show on another, and the page moved to
+    // draws its own from the files at once, without waiting for the files to change.
+    // Method: append three seconds ending a second ago, open Overview over the files, give it a
+    // wake and tick it, which begins a watch that follows the files, then move to the CPU page
+    // and tick it again.
+    let recording = recording_ending_now("files-chart-moved");
+    let page = page_from_files(cx, "overview", recording);
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+    assert!(watching(cx, &page));
+
+    page.update(cx, |page, _| page.switch_route("cpu"));
     page.update(cx, LiveDashboard::tick);
 
-    let drawn: Vec<_> = page.read_with(cx, |page, _| {
-        let panels = page.panels.iter();
-        panels
-            .map(|panel| (panel.id.clone(), panel.window.is_some()))
-            .collect()
-    });
-    let charts: Vec<_> = empty_panels("overview")
-        .unwrap()
-        .iter()
-        .map(|panel| (panel.id.clone(), true))
-        .collect();
-    assert_eq!(drawn, charts);
+    assert_eq!(drawn_charts(cx, &page), charts_with_readings("cpu"));
 }
 
 #[gpui::test]
@@ -164,12 +184,12 @@ fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_page_other_than_overview_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: only Overview draws its charts from the files, so no other page reads them.
-    // Method: append three seconds ending a second ago, open the CPU page over the files, and
-    // tick it.
-    let recording = recording_ending_now("files-chart-cpu-page");
-    let page = page_from_files(cx, "cpu", recording);
+fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
+    // Goal: the files draw Overview, CPU, Memory and GPU, so another page reads none of them.
+    // Method: append three seconds ending a second ago, open the Storage page over the files,
+    // and tick it.
+    let recording = recording_ending_now("files-chart-storage-page");
+    let page = page_from_files(cx, "storage", recording);
 
     page.update(cx, LiveDashboard::tick);
 
@@ -336,10 +356,13 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let mut chart = FilesChart::new(path);
-    assert_eq!(chart.read(wall_second(MORNING + 3)), Ok(true));
+    assert_eq!(chart.read("overview", wall_second(MORNING + 3)), Ok(true));
     assert!(chart.drawn.take().is_some());
 
-    let changed = chart.read(wall_second(MORNING + 1 + viewer::CHARTED_SECONDS));
+    let changed = chart.read(
+        "overview",
+        wall_second(MORNING + 1 + viewer::CHARTED_SECONDS),
+    );
 
     assert_eq!(changed, Ok(true));
     assert!(chart.drawn.is_none());
@@ -530,9 +553,29 @@ fn page_from_files(
     let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
     cx.new(|_| {
         let mut page = LiveDashboard::new(worker, route.into(), None);
-        page.draw_overview_from_files(recording);
+        page.draw_charts_from_files(recording);
         page
     })
+}
+
+/// Each chart `page` shows, and whether it lies against the clock, which a chart does once it
+/// has readings.
+fn drawn_charts(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Vec<(String, bool)> {
+    page.read_with(cx, |page, _| {
+        let panels = page.panels.iter();
+        panels
+            .map(|panel| (panel.id.clone(), panel.window.is_some()))
+            .collect()
+    })
+}
+
+/// Each chart of page `route`, each with readings.
+fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
+    let panels = empty_panels(route).unwrap();
+    panels
+        .iter()
+        .map(|panel| (panel.id.clone(), true))
+        .collect()
 }
 
 /// The files `page` has opened to draw its charts.
