@@ -364,7 +364,7 @@ impl Reader {
     /// name, and reads its runs, which every summary of the file names, through the reader of
     /// that period. A day file whose runs fail is refused here, before the plan takes it in place
     /// of its hours.
-    pub(super) fn read_summaries_period(
+    fn read_summaries_period(
         &mut self,
         day: &Directory,
         name: &FileName,

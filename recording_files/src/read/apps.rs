@@ -571,7 +571,7 @@ fn read_apps_span_start(start: u64, level: Level, span: usize) -> u64 {
 /// The name of the reading of tick `tick` of part `part`, in a file whose first wall second is
 /// `start`, which orders as the readings of the file do.
 fn read_apps_name(start: u64, part: u32, tick: &Tick) -> Name {
-    let wall_second = tick.wall_ns / SECOND_NS;
+    let wall_second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
     // Both decoders refuse a tick outside its file's minute.
     assert!(wall_second.strict_sub(start) < 60);
     Name {
