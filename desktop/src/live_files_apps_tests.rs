@@ -75,6 +75,40 @@ chart_by_app_cases! {
         ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
 }
 
+#[test]
+fn the_cpu_page_ranks_its_chart_by_app_over_the_range_it_shows() {
+    // Goal: the CPU page's chart by App draws the Apps that led the range it shows, though the
+    // page reads the 15 minutes its heatmap shows too (TASK-224.6 review, spec finding F1).
+    // Method: append ticks 0 to 11 of one run, Steady's process at half a core each tick and
+    // Surge's at two cores in ticks 0 and 1 alone, and read the last four seconds a second after
+    // the newest, where Surge read nothing.
+    let path = recording_of_apps_surging(
+        ("cpu_ranks_shown_range", 12),
+        MORNING,
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+        0..2,
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            Range::Last(4),
+            wall_second(MORNING + 12),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        app_lines(&chart, "live-cpu-apps"),
+        Some(vec![
+            ("Other".into(), vec![None; 4]),
+            ("Steady".into(), vec![Some(50.0); 4])
+        ])
+    );
+}
+
 macro_rules! whole_mac_total_cases {
     ($($name:ident, $route:literal, $id:literal, $expected:expr;)*) => {$(
         #[test]
@@ -448,15 +482,28 @@ pub(super) fn recording_of_apps(
     recording_of_apps_from(label_and_ticks, MORNING, reading, values)
 }
 
+/// A recording of ticks 0 up to `ticks` of one run, a second apart from wall second `first`, as
+/// `recording_of_apps_surging` appends them with Surge in the last two ticks alone.
+fn recording_of_apps_from(
+    label_and_ticks: (&str, u64),
+    first: u64,
+    reading: usize,
+    values: [u64; 2],
+) -> PathBuf {
+    let ticks = label_and_ticks.1;
+    recording_of_apps_surging(label_and_ticks, first, reading, values, ticks - 2..ticks)
+}
+
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from wall second `first`, each
 /// reading the Mac's power, two CPUs at 50% and 25% busy and one disk reading 1 MB and writing
 /// 2 MB, in which Steady's process reads `steady` in process reading `reading` each tick, and
-/// Surge's reads `surge` in the last two ticks alone.
-fn recording_of_apps_from(
+/// Surge's reads `surge` in ticks `surging` alone.
+fn recording_of_apps_surging(
     (label, ticks): (&str, u64),
     first: u64,
     reading: usize,
     [steady, surge]: [u64; 2],
+    surging: std::ops::Range<u64>,
 ) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
@@ -466,8 +513,8 @@ fn recording_of_apps_from(
         tick_at(&mut second, first + tick, tick);
         second.machine.push(files_value("power_watts", 0, 17.5));
         second.machine.extend(whole_mac_busy_and_disk());
-        let surging = (tick + 2 >= ticks).then_some(surge);
-        for (program, value) in (0_u32..).zip([Some(steady), surging]) {
+        let surge = surging.contains(&tick).then_some(surge);
+        for (program, value) in (0_u32..).zip([Some(steady), surge]) {
             let Some(value) = value else {
                 continue;
             };

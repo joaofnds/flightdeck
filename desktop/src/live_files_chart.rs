@@ -660,7 +660,7 @@ impl FilesChart {
         }
         let executables = second_executables(self.seconds_points())?;
         let apps = self
-            .read_apps(route, app.as_ref(), &groups)
+            .read_apps(route, app.as_ref(), &groups, &seconds)
             .map_err(FilesError::Read)?;
         let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
@@ -746,13 +746,15 @@ impl FilesChart {
         }
     }
 
-    /// The charts by owner of page `route` of the owners the read took: on the Apps page those of
-    /// the totals of App `app`, the App the page chose, and those of its `groups`.
+    /// The charts by owner of page `route` of the owners the read took, ranked over wall seconds
+    /// `shown`, the range the charts show: on the Apps page those of the totals of App `app`, the
+    /// App the page chose, and those of its `groups`.
     fn read_apps(
         &self,
         route: &str,
         app: Option<&AppKey>,
         groups: &ChosenGroups,
+        shown: &std::ops::Range<u64>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
         if route == APP_LIST_ROUTE {
             let app = app.map(files_app_key);
@@ -760,7 +762,7 @@ impl FilesChart {
             drawn.extend(page_app_groups(&self.points, groups)?);
             Ok(drawn)
         } else {
-            page_apps(route, &self.points)
+            page_apps(route, &self.points, shown)
         }
     }
 

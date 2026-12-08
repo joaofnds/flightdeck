@@ -1,6 +1,7 @@
 //! The charts by App of the pages the files draw: each App that led the chart's range on a line of
 //! its own, and the others together as Other, from the Apps the read of the page's lines took.
 use std::borrow::Cow;
+use std::ops::Range;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
@@ -400,24 +401,33 @@ pub struct OwnersDrawn {
     help: String,
 }
 
-/// The charts by App of page `route`, of the Apps `points` ranked, none where the page draws
-/// none.
-pub fn page_apps(route: &str, points: &Points) -> Result<Vec<OwnersDrawn>, ReadError> {
+/// The charts by App of page `route`, of the Apps `points` rank over wall seconds `shown`, the
+/// range the charts show, none where the page draws none.
+pub fn page_apps(
+    route: &str,
+    points: &Points,
+    shown: &Range<u64>,
+) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
-        .map(|chart| page_apps_chart(chart, points))
+        .map(|chart| page_apps_chart(chart, points, shown))
         .collect()
 }
 
-/// The chart by App `chart` of the Apps `points` ranked. The Apps that led the range draw on lines
-/// of their own, highest first, after Other.
-fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<OwnersDrawn, ReadError> {
+/// The chart by App `chart` of the Apps `points` rank over wall seconds `shown`. The Apps that led
+/// the range shown draw on lines of their own, highest first, after Other, though the read may
+/// take in more, such as the heatmap's 15 minutes.
+fn page_apps_chart(
+    chart: &'static AppChart,
+    points: &Points,
+    shown: &Range<u64>,
+) -> Result<OwnersDrawn, ReadError> {
     let mut lines = vec![chart.reading(OwnerLine::Other, Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
         return Ok(OwnersDrawn::of(chart, lines, Vec::new()));
     }
 
-    let ranked = points.ranked_apps(measure)?;
+    let ranked = points.ranked_apps_in(measure, shown.clone())?;
     let drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()

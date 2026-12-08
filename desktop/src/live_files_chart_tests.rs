@@ -1711,7 +1711,7 @@ fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
 /// Each chart of page `route` the files draw, its chart by App too, each with readings.
 fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
     let points = Points::new(&[]);
-    let apps = page_apps(route, &points).unwrap();
+    let apps = page_apps(route, &points, &(0..1)).unwrap();
     let panels = page_panels(route, &points, &apps, 0..1, Shown::Every).unwrap();
     panels
         .iter()
