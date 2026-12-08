@@ -19,6 +19,7 @@ use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
+use crate::live_dashboard::LOADING;
 use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
@@ -35,11 +36,12 @@ const DAY_SECONDS: u64 = 86_400;
 const SECOND_NS: u64 = 1_000_000_000;
 
 macro_rules! readout_cases {
-    ($($name:ident, $route:literal;)*) => {$(
+    ($($name:ident, $route:literal, [$($unread:literal),*];)*) => {$(
         #[test]
         fn $name() {
             // Goal: every summary card of a page the files draw reads its reading from the files'
-            // lines, so a key the readouts leave out fails rather than reading Unavailable.
+            // lines, so a key the readouts leave out fails rather than reading Unavailable, and a
+            // card the files do not read yet is named.
             // Method: the readouts' summary of a second at which every line reads 1 and the chip
             // names both performance levels, and the cards of the page that read no reading.
             let levels = ["Super", "Performance"].map(|name| NamedLevel {
@@ -52,23 +54,25 @@ macro_rules! readout_cases {
 
             let unread: Vec<_> = cards
                 .into_iter()
-                .filter(|card| card.reading == "Unavailable")
+                .filter(|card| [LOADING, "Unavailable"].contains(&card.reading.as_str()))
                 .map(|card| card.label)
                 .collect();
-            assert_eq!(unread, Vec::<String>::new());
+            assert_eq!(unread, Vec::<&str>::from([$($unread),*]));
         }
     )*};
 }
 
 readout_cases! {
-    every_card_of_the_overview_reads_a_line_of_the_files, "overview";
-    every_card_of_the_cpu_page_reads_a_line_of_the_files, "cpu";
-    every_card_of_the_memory_page_reads_a_line_of_the_files, "memory";
-    every_card_of_the_gpu_page_reads_a_line_of_the_files, "gpu";
-    every_card_of_the_storage_page_reads_a_line_of_the_files, "storage";
-    every_card_of_the_energy_page_reads_a_line_of_the_files, "energy";
-    every_card_of_the_network_page_reads_a_line_of_the_files, "network";
-    every_card_of_the_battery_page_reads_a_line_of_the_files, "battery";
+    every_card_of_the_overview_reads_a_line_of_the_files, "overview", [];
+    every_card_of_the_cpu_page_reads_a_line_of_the_files, "cpu", [];
+    every_card_of_the_memory_page_reads_a_line_of_the_files, "memory", [];
+    every_card_of_the_gpu_page_reads_a_line_of_the_files, "gpu", [];
+    every_card_of_the_storage_page_reads_a_line_of_the_files, "storage", [];
+    // The power by App comes of the files in TASK-224.6.
+    every_card_of_the_energy_page_but_process_power_reads_a_line_of_the_files, "energy",
+        ["Process power"];
+    every_card_of_the_network_page_reads_a_line_of_the_files, "network", [];
+    every_card_of_the_battery_page_reads_a_line_of_the_files, "battery", [];
 }
 
 #[gpui::test]
