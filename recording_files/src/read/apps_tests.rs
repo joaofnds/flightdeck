@@ -8,7 +8,7 @@ use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
 use crate::names::{FileName, name_parse};
@@ -626,6 +626,48 @@ fn an_ended_hour_ranks_from_its_hour_file() {
 }
 
 #[test]
+fn an_open_file_left_beside_its_minute_file_adds_nothing_to_an_hour_file_s_apps() {
+    // Goal: an open file left after its seal renamed its minute file in, as when deleting it
+    // fails until the hour's file is built from the minute files, adds nothing to the Apps a read
+    // takes from that hour file, since a minute file replaces the open file of its minute, run
+    // and part whether or not the read took the minute file (docs/recording-format.md, Which file
+    // a reader takes).
+    // Method: record from 10:56 to past 11:00 as `an_ended_hour_ranks_from_its_hour_file` does,
+    // copy 10:58's open file before the seal, seal, which builds hour 10's file and deletes the
+    // open file, rank 10:58 at the minute level, put the copy back, and rank it again.
+    let scratch = Scratch::new("read-apps-hour-open-left");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING + 56 * MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..200), |tick| {
+        let surge_bytes = if (75..80).contains(&tick) {
+            10_000_000
+        } else {
+            0
+        };
+        [Ran::Using(300_000), Ran::Using(surge_bytes)]
+    });
+    let open = path.join("open");
+    let (name, bytes) = open_file_of_minute(&open, (MORNING + 58 * MINUTE) / MINUTE);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
+    assert!(!open.join(&name).exists());
+    let range = MORNING + 58 * MINUTE..MORNING + 59 * MINUTE;
+    let sealed = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        range.clone(),
+        Level::Minute,
+        DISK_READ,
+    );
+
+    std::fs::write(open.join(&name), bytes).unwrap();
+    let apps = ranked_apps(&mut Reader::new(), &path, range, Level::Minute, DISK_READ);
+
+    assert_eq!(readings(&apps), readings(&sealed));
+}
+
+#[test]
 fn an_ended_day_ranks_from_its_day_file_alone() {
     // Goal: a chart by App at the hour level reads an ended day from its day file, not from the
     // hour files it replaces (docs/recording-format.md, Which file a reader takes).
@@ -954,6 +996,28 @@ fn app_points(
     let mut points = Points::with_apps(&[], &[measure]);
     reader.read_at(path, seconds, level, &mut points).unwrap();
     points.app_points(measure, drawn).unwrap()
+}
+
+/// The name and bytes of the open file in `open` of wall minute `wall_minute`, the only one.
+fn open_file_of_minute(open: &Path, wall_minute: u64) -> (String, Vec<u8>) {
+    let mut named = names(open).into_iter().filter(|name| {
+        matches!(
+            name_parse("open", name),
+            Ok(FileName::Open { minute_of_day, .. }) if minute_of_day == wall_minute % (24 * 60)
+        )
+    });
+    let name = named.next().unwrap();
+    assert_eq!(named.next(), None);
+    let bytes = std::fs::read(open.join(&name)).unwrap();
+    (name, bytes)
+}
+
+/// The key and reading of each ranked App, highest first.
+fn readings(apps: &RankedOwners) -> Vec<(&str, OwnerReading)> {
+    keys(apps)
+        .into_iter()
+        .zip(apps.ranked().iter().map(|app| apps.reading(app)))
+        .collect()
 }
 
 /// The keys of the ranked Apps, highest first.

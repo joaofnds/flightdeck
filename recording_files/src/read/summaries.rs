@@ -240,28 +240,20 @@ impl Reader {
         }
         let mut taken = Vec::new();
         let mut kept = Vec::new();
+        let mut minutes = Vec::new();
         let refused = self.days_listed(root, plan, |reader, listing| {
+            minutes.extend(listing.listed.iter().filter_map(read_summaries_minute));
             reader.read_summaries_listed(listing, plan, (&mut taken, &mut kept), &mut spans)
         })?;
         self.summarized = kept;
         for seconds in &refused {
             spans.gap(0..spans.lines.len(), seconds);
         }
-        let minutes: Vec<_> = taken
-            .iter()
-            .filter_map(|name| match *name {
-                FileName::Minute {
-                    wall_minute,
-                    run,
-                    part,
-                    ..
-                } => Some((wall_minute, run, part)),
-                _ => None,
-            })
-            .collect();
 
         for (minute, file) in &opens {
-            // A minute file replaces the open file of its minute, run and part.
+            // A minute file replaces the open file of its minute, run and part whether or not
+            // the read took it, since an hour or a day file the read took in its place holds
+            // its seconds, which the open file would add again.
             if !minutes.contains(minute) {
                 spans.add_seconds(file);
             }
@@ -542,6 +534,19 @@ fn summaries_take(
         }
     }
     Ok(())
+}
+
+/// The minute, run and part of `name`, where it names a minute file.
+fn read_summaries_minute(name: &FileName) -> Option<(u64, [u8; 16], u32)> {
+    match *name {
+        FileName::Minute {
+            wall_minute,
+            run,
+            part,
+            ..
+        } => Some((wall_minute, run, part)),
+        _ => None,
+    }
 }
 
 /// The wall seconds of the sealed file `name`.
