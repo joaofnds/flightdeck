@@ -336,10 +336,15 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
     // Goal: the Energy page's fan chart draws a line for each fan the files read in its range,
     // as the worker's draws one for each fan its readings list, since the files keep no count of
     // fans.
-    // Method: append a run whose ticks read two fans, read the page's lines and draw it.
+    // Method: append a run whose ticks read two fans, but for its second tick, which read only
+    // fan 0, read the page's lines and draw it.
     let path = recording_path("files-energy-fans");
     let recording = Recording::open(&path).unwrap();
-    append_fans(&recording, MORNING, &[1_000.5, 1_400.5]);
+    append_fans(
+        &recording,
+        MORNING,
+        [&[1_000.5, 1_400.5], &[1_000.5], &[1_000.5, 1_400.5]],
+    );
     let minutes = MORNING + 3 - 960..MORNING + 3;
     let mut points = Points::new(&page_lines("energy", Shown::Every));
     Reader::new()
@@ -354,12 +359,12 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
 }
 
 /// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each reading the CPUs of
-/// `cpu_second_at` and a fan of each speed in `speeds`, fan 0 first.
-fn append_fans(recording: &Recording, first: u64, speeds: &[f64]) {
+/// `cpu_second_at` and a fan of each speed its entry of `speeds` lists, fan 0 first.
+fn append_fans(recording: &Recording, first: u64, speeds: [&[f64]; 3]) {
     let mut appender = appender_start(recording, [1; 16]);
     let mut second = Second::new();
 
-    for tick in 0..3 {
+    for (tick, speeds) in (0..).zip(speeds) {
         cpu_second_at(&mut second, first + tick, tick);
         for (fan, &speed) in (0..).zip(speeds) {
             second.machine.push(files_value("fan_rpm", fan, speed));
