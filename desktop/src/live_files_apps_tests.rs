@@ -109,6 +109,38 @@ fn the_cpu_page_ranks_its_chart_by_app_over_the_range_it_shows() {
     );
 }
 
+#[test]
+fn the_cpu_page_s_chart_by_app_draws_the_processes_of_no_app_as_other() {
+    // Goal: the CPU page's chart by App draws no line for the processes whose program the
+    // collector could not read, since they belong to no App, and counts them in Other, as the
+    // Top apps cards and the App list do (TASK-224.6 review, spec finding F3).
+    // Method: append ticks 0 to 5, each with Steady's process and one process of no program, each
+    // at half a core, and read the CPU page's last four seconds a second after the newest.
+    let processes = [
+        (100, 0, SECOND_NS / 2, Attribution::App),
+        (101, PROGRAM_UNREAD, SECOND_NS / 2, Attribution::App),
+    ];
+    let path = recording_of_processes("cpu_chart_draws_no_app_as_other", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        app_lines(&chart, "live-cpu-apps"),
+        Some(vec![
+            ("Other".into(), vec![Some(50.0); 4]),
+            ("Steady".into(), vec![Some(50.0); 4])
+        ])
+    );
+}
+
 macro_rules! whole_mac_total_cases {
     ($($name:ident, $route:literal, $id:literal, $expected:expr;)*) => {$(
         #[test]

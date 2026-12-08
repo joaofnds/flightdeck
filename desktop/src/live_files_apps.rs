@@ -431,6 +431,7 @@ fn page_apps_chart(
     let drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()
+        .filter(|app| app.kind != KeyKind::Ungrouped)
         .take(DRAWN_MAX)
         .map(|app| (app.kind, app.key.clone()))
         .collect();
@@ -523,7 +524,7 @@ pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
     let key = match kind {
         KeyKind::Bundle => model::programs::AppKey::Bundle(key),
         KeyKind::Executable => model::programs::AppKey::Executable(key),
-        KeyKind::Ungrouped => return "Ungrouped".to_owned(),
+        KeyKind::Ungrouped => unreachable!("the processes of no App name no App"),
     };
     let mut name = String::with_capacity(key.name().len());
     model::byte_display::append(&mut name, key.name());
