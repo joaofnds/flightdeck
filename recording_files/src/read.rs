@@ -8,30 +8,46 @@ use std::path::Path;
 use crate::ReadError;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
-use crate::facts::{Level, facts_decode};
+use crate::facts::{Level as PerformanceLevel, facts_decode};
+use crate::level::Level;
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_value};
 use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::period::{Period, PeriodFile};
 use crate::retention::RetentionPeriod;
 
+mod plan;
+mod summaries;
+
+use plan::Plan;
+
+#[cfg(test)]
+mod levels_tests;
 #[cfg(test)]
 mod tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
-const MINUTE_SECONDS: u64 = 60;
-const DAY_SECONDS: u64 = 86_400;
-const DAY_MINUTES: u64 = 1_440;
 
-/// The points of a chart's lines, oldest first.
+/// The points of a chart's lines, oldest first: at the second level, each reading, and at a
+/// level of summaries, each span the files hold a reading of.
 pub struct Points {
     lines: Vec<Line>,
+    level: Level,
+    /// Where each reading stands, at the second level.
     places: Vec<Place>,
-    /// Each point's value of each line, point by point, in the order of `lines`.
+    /// Each span's first wall second, at a level of summaries.
+    spans: Vec<u64>,
+    /// Each point's value of each line, point by point, in the order of `lines`: a reading, or a
+    /// span's first reading.
     values: Vec<Option<f64>>,
-    /// The levels the facts of the file that holds the newest point name, and that point's place.
-    levels: Option<(Place, [NamedLevel; 2])>,
+    /// Each span's highest reading of each line, in the order of `values`, at a level of
+    /// summaries.
+    highs: Vec<Option<High>>,
+    /// The levels the facts of the file that holds the newest reading name, and that reading's
+    /// name.
+    levels: Option<(ReadingName, [NamedLevel; 2])>,
 }
 
 /// One performance level of the chip, as a file's facts name it.
@@ -53,11 +69,34 @@ pub struct Place {
 }
 
 impl Place {
-    /// The order of readings: earliest wall second, then the run whose bits sort first, then the
-    /// lowest part, then the lowest tick.
-    fn order(&self) -> (u64, [u8; 16], u32, u64) {
-        (self.wall_ns / SECOND_NS, self.run, self.part, self.tick)
+    /// The name of the reading that stands here.
+    #[must_use]
+    pub fn name(&self) -> ReadingName {
+        ReadingName {
+            wall_second: self.wall_ns / SECOND_NS,
+            run: self.run,
+            part: self.part,
+            tick: self.tick,
+        }
     }
+}
+
+/// What names a reading across files: its wall second, then the run, part and tick that read
+/// it, the order in which readings sort and ties break (docs/recording-format.md, Two ticks in
+/// one wall second).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadingName {
+    pub wall_second: u64,
+    pub run: [u8; 16],
+    pub part: u32,
+    pub tick: u64,
+}
+
+/// A span's highest reading of a line and the name of the reading that read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct High {
+    pub value: f64,
+    pub name: ReadingName,
 }
 
 impl Points {
@@ -65,30 +104,69 @@ impl Points {
     pub fn new(lines: &[Line]) -> Self {
         Self {
             lines: lines.to_vec(),
+            level: Level::Second,
             places: Vec::new(),
+            spans: Vec::new(),
             values: Vec::new(),
+            highs: Vec::new(),
             levels: None,
         }
     }
 
+    /// The level the last read read at.
     #[must_use]
-    pub fn count(&self) -> usize {
-        self.places.len()
+    pub fn level(&self) -> Level {
+        self.level
     }
 
-    /// Where point `index` stands.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        if self.level == Level::Second {
+            self.places.len()
+        } else {
+            self.spans.len()
+        }
+    }
+
+    /// Where reading `index` stands, at the second level, since a span has no one place.
     #[must_use]
     pub fn place(&self, index: usize) -> &Place {
+        assert_eq!(self.level, Level::Second, "a span has no one place");
         &self.places[index]
+    }
+
+    /// The first wall second point `index` stands for: its reading's, or its span's first.
+    #[must_use]
+    pub fn wall_second(&self, index: usize) -> u64 {
+        if self.level == Level::Second {
+            self.places[index].wall_ns / SECOND_NS
+        } else {
+            self.spans[index]
+        }
+    }
+
+    /// The highest reading of `line`, which the points hold, in the span of point `index`, none
+    /// at the second level, where a point stands only for its reading.
+    #[must_use]
+    pub fn high(&self, index: usize, line: Line) -> Option<High> {
+        if self.level == Level::Second {
+            return None;
+        }
+        self.highs[self.position(index, line)]
     }
 
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
+        self.values[self.position(index, line)]
+    }
+
+    /// Where the value of `line`, which the points hold, at point `index` lies in `values`.
+    fn position(&self, index: usize, line: Line) -> usize {
         let Some(position) = self.lines.iter().position(|&each| each == line) else {
             unreachable!("the points hold the line");
         };
-        self.values[index.strict_mul(self.lines.len()).strict_add(position)]
+        index.strict_mul(self.lines.len()).strict_add(position)
     }
 
     /// The chip's two performance levels, the fastest first, as the facts of the file that
@@ -110,9 +188,12 @@ impl Points {
         readings
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self, level: Level) {
+        self.level = level;
         self.places.clear();
+        self.spans.clear();
         self.values.clear();
+        self.highs.clear();
         self.levels = None;
     }
 
@@ -143,7 +224,7 @@ impl Points {
             }
         }
         if let (Some(named), Some(&newest)) = (named, points.places.last()) {
-            points.levels = Some((newest, named));
+            points.levels = Some((newest.name(), named));
         }
         Ok(points)
     }
@@ -166,9 +247,9 @@ impl Points {
             let newer = self
                 .levels
                 .as_ref()
-                .is_none_or(|(held, _)| newest.order() > held.order());
+                .is_none_or(|(held, _)| newest.name() > *held);
             if newer {
-                self.levels = Some((newest, levels.clone()));
+                self.levels = Some((newest.name(), levels.clone()));
             }
         }
     }
@@ -176,7 +257,7 @@ impl Points {
     /// Puts the points in the order of their places.
     fn sort(&mut self) {
         let mut order: Vec<usize> = (0..self.count()).collect();
-        order.sort_by_key(|&index| self.places[index].order());
+        order.sort_by_key(|&index| self.places[index].name());
         let lines = self.lines.len();
         let places = order.iter().map(|&index| self.places[index]).collect();
         let values = order
@@ -195,6 +276,8 @@ impl Points {
 pub struct Reader {
     listing: Listing,
     minute: MinuteFile,
+    hour: PeriodFile,
+    day: PeriodFile,
     open: OpenFileReader,
     decoded: DecodedFile,
     /// The files the reader has opened.
@@ -222,6 +305,8 @@ impl Reader {
         Self {
             listing: Listing::new(),
             minute: MinuteFile::with_room(),
+            hour: PeriodFile::with_room(Period::Hour),
+            day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
             decoded: DecodedFile::new(),
             files_read: 0,
@@ -235,12 +320,15 @@ impl Reader {
         self.files_read
     }
 
-    /// Reads into `points` each second of wall seconds `seconds` that the recording at
-    /// `recording` holds, from its minute files and its open files.
+    /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
+    /// `level`, the level a chart's range and plot width give (`crate::level::level_for`): at the
+    /// second level each reading, from the minute files and the open files, and at a level of
+    /// summaries each span that starts within `seconds`, from the coarsest files that keep it.
     pub fn read(
         &mut self,
         recording: &Path,
         seconds: Range<u64>,
+        level: Level,
         points: &mut Points,
     ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
@@ -250,17 +338,21 @@ impl Reader {
             seconds.end.strict_sub(seconds.start) <= RetentionPeriod::SECONDS_MAX,
             "a read covers at most the longest retention period"
         );
-        points.clear();
+        points.clear(level);
+        let plan = Plan::new(&seconds, level);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
+        if level > Level::Second {
+            return self.read_summaries(&root, &plan, points);
+        }
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let opens = self.read_opens(&root, &seconds, points)?;
-        self.read_sealed(&root, &seconds, points)?;
+        let opens = self.read_opens(&root, &plan, points)?;
+        self.read_sealed(&root, &plan, points)?;
 
         for (minute, file) in &opens {
             // A minute file replaces the open file of its minute, run and part.
             if !self.sealed.iter().any(|sealed| sealed.minute == *minute) {
-                points.extend(file, &seconds);
+                points.extend(file, plan.seconds());
             }
         }
         points.sort();
@@ -272,14 +364,14 @@ impl Reader {
     fn read_opens(
         &mut self,
         root: &Directory,
-        seconds: &Range<u64>,
+        plan: &Plan,
         points: &Points,
     ) -> Result<Vec<(Minute, Points)>, ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
-        for name in self.read_opens_names(&open, seconds)? {
+        for name in self.read_opens_names(&open, plan)? {
             if let Some(file) = self.read_opens_file(&open, &name, points)? {
                 opens.push(file);
             }
@@ -327,18 +419,29 @@ impl Reader {
     fn read_sealed(
         &mut self,
         root: &Directory,
-        seconds: &Range<u64>,
+        plan: &Plan,
         points: &mut Points,
     ) -> Result<(), ReadError> {
         let readings = points.readings();
         let mut sealed = Vec::new();
-        for wall_day in read_sealed_days(seconds) {
+        for wall_day in plan.days() {
             let day = match root.open_directory(&date_name(wall_day)) {
                 Ok(day) => day,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            for (name, minute) in self.read_sealed_names(&day, wall_day, seconds)? {
+            let listed = self.read_sealed_names(&day, wall_day)?;
+            for name in plan.files(&listed, &[]) {
+                let FileName::Minute {
+                    wall_minute,
+                    run,
+                    part,
+                    ..
+                } = name
+                else {
+                    unreachable!("a read at the second level takes only minute files");
+                };
+                let minute = (wall_minute, run, part);
                 let kept = self
                     .sealed
                     .iter()
@@ -347,7 +450,7 @@ impl Reader {
                     Some(index) => self.sealed.swap_remove(index).points,
                     None => self.read_sealed_minute(&day, &name, points, &readings)?,
                 };
-                points.extend(&file, seconds);
+                points.extend(&file, plan.seconds());
                 sealed.push(SealedMinute {
                     name,
                     minute,
@@ -379,11 +482,11 @@ impl Reader {
         points.of_file(&self.decoded)
     }
 
-    /// The open files of `open` whose minute of the day falls within `seconds`.
+    /// The open files of `open` that may hold a second of `plan`.
     fn read_opens_names(
         &mut self,
         open: &Directory,
-        seconds: &Range<u64>,
+        plan: &Plan,
     ) -> Result<Vec<FileName>, ReadError> {
         let mut names = Vec::new();
         let listed = self
@@ -391,7 +494,7 @@ impl Reader {
             .list(open, OPEN_ENTRIES_MAX, |name| {
                 if let Ok(parsed @ FileName::Open { minute_of_day, .. }) = name_parse("open", name)
                 {
-                    if read_opens_names_within(minute_of_day, seconds) {
+                    if plan.takes_open(minute_of_day) {
                         names.push(parsed);
                     }
                 }
@@ -405,31 +508,19 @@ impl Reader {
         Ok(names)
     }
 
-    /// The minute files of `day`, the directory of `wall_day`, whose minute falls within
-    /// `seconds`.
+    /// The files of `day`, the directory of `wall_day`, that are the recording's.
     fn read_sealed_names(
         &mut self,
         day: &Directory,
         wall_day: u64,
-        seconds: &Range<u64>,
-    ) -> Result<Vec<(FileName, Minute)>, ReadError> {
+    ) -> Result<Vec<FileName>, ReadError> {
         let date = date_name(wall_day);
         let mut names = Vec::new();
         let listed = self
             .listing
             .list(day, DAY_ENTRIES_MAX, |name| {
-                if let Ok(
-                    parsed @ FileName::Minute {
-                        wall_minute,
-                        run,
-                        part,
-                        ..
-                    },
-                ) = name_parse(date.as_str(), name)
-                {
-                    if read_sealed_names_within(wall_minute, seconds) {
-                        names.push((parsed, (wall_minute, run, part)));
-                    }
+                if let Ok(parsed) = name_parse(date.as_str(), name) {
+                    names.push(parsed);
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
@@ -460,7 +551,7 @@ fn of_file_levels(facts: &[u8]) -> Result<Option<[NamedLevel; 2]>, ReadError> {
 }
 
 /// The level `level` names, refused where its name is not UTF-8, which macOS never gives.
-fn of_file_levels_level(level: Level<'_>) -> Result<NamedLevel, ReadError> {
+fn of_file_levels_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadError> {
     let name = std::str::from_utf8(level.name).map_err(|_| ReadError::Refused)?;
     Ok(NamedLevel {
         name: name.to_owned(),
@@ -508,26 +599,4 @@ fn read_opens_file_sort(file: &mut DecodedFile) {
 /// The minute, run and part of the seconds of `file`.
 fn read_opens_file_minute(file: &DecodedFile) -> Minute {
     (file.tables.wall_minute, file.tables.run, file.tables.part)
-}
-
-/// The wall days that hold a second of `seconds`.
-fn read_sealed_days(seconds: &Range<u64>) -> Range<u64> {
-    seconds.start / DAY_SECONDS..seconds.end.div_ceil(DAY_SECONDS)
-}
-
-/// Whether wall minute `wall_minute` holds a second of `seconds`.
-fn read_sealed_names_within(wall_minute: u64, seconds: &Range<u64>) -> bool {
-    let start = wall_minute.strict_mul(MINUTE_SECONDS);
-    start < seconds.end && start.strict_add(MINUTE_SECONDS) > seconds.start
-}
-
-/// Whether a wall minute that holds a second of `seconds` is minute `minute_of_day` of its day.
-fn read_opens_names_within(minute_of_day: u64, seconds: &Range<u64>) -> bool {
-    let first = seconds.start / MINUTE_SECONDS;
-    let minutes = seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(first);
-    let since_first = minute_of_day
-        .strict_add(DAY_MINUTES)
-        .strict_sub(first % DAY_MINUTES)
-        % DAY_MINUTES;
-    since_first < minutes
 }

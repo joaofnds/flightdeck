@@ -1,0 +1,193 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::Path;
+
+use super::tests::{cpu_second_at, machine_sorted};
+use super::{Points, Reader, ReadingName};
+use crate::directory::tests::Scratch;
+use crate::level::Level;
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path};
+use crate::lifecycle::{Outcome, no_steps};
+use crate::lines::{Line, SecondReadings, line_value};
+use crate::names::{FileName, name_parse};
+use crate::second::Second;
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 3_600;
+/// 2026-12-01 at 10:00 UTC.
+const MORNING: u64 = 1_796_119_200;
+
+/// A span's first wall second, its first reading and its highest reading with that reading's
+/// name.
+type Span = (u64, Option<f64>, Option<(f64, ReadingName)>);
+
+#[test]
+fn ten_second_spans_of_sealed_minutes_keep_their_first_and_highest_reading() {
+    // Goal: a chart at the ten-second level draws each span's first reading and reaches its
+    // highest, named by the second, run, part and tick that read it, so a hold reaches it
+    // (TASK-224 AC #3; GLOSSARY.md Peak). Method: record two minutes and seal them, then read
+    // the CPU busy share of those minutes at the ten-second level and compare it with the spans
+    // of the seconds written.
+    let scratch = Scratch::new("read-ten-seconds");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..130, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    parts_named(&path, &mut written);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(
+            &path,
+            MORNING..MORNING + 2 * MINUTE,
+            Level::TenSeconds,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(
+        spans_drawn(&points, Line::CpuBusy),
+        spans_of(&written, Level::TenSeconds, MORNING..MORNING + 2 * MINUTE)
+    );
+}
+
+#[test]
+fn minute_spans_of_an_ended_hour_come_from_its_hour_file_across_runs() {
+    // Goal: a chart at the minute level reads an ended hour from its hour file alone, and a span
+    // two runs share keeps the highest of both, named with the run that read it (docs/
+    // recording-format.md, Which file a reader takes). Method: record from 10:57:30 to 10:59:01,
+    // crash, and start a second run that records past 11:00 and reads 10:59's highest reading,
+    // so the seal builds hour 10's file from both runs' minute files; read 10:58 to 11:00 at the
+    // minute level and count the files opened.
+    let scratch = Scratch::new("read-hour-file");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING + 57 * MINUTE + 30);
+    let mut written = Vec::new();
+    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..92, &mut written);
+    drop(first);
+    mac.wait(5);
+    let mut second = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..80, &mut written);
+    second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    parts_named(&path, &mut written);
+    assert!(
+        files(&path).iter().any(|(directory, name)| matches!(
+            name_parse(directory, name),
+            Ok(FileName::Hour { .. })
+        ))
+    );
+    let range = MORNING + 58 * MINUTE..MORNING + HOUR;
+    let expected = spans_of(&written, Level::Minute, range.clone());
+    assert_eq!(highest_run(&expected[1]), [2; 16]);
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut reader = Reader::new();
+
+    reader
+        .read(&path, range, Level::Minute, &mut points)
+        .unwrap();
+
+    assert_eq!(spans_drawn(&points, Line::CpuBusy), expected);
+    assert_eq!(reader.files_read(), 1);
+}
+
+/// A Mac whose wall clock reads `wall_second`, booted a minute before.
+fn mac_at(wall_second: u64) -> Mac {
+    Mac::booted_at(wall_second - MINUTE)
+}
+
+/// The run that read the highest reading of `span`.
+fn highest_run(span: &Span) -> [u8; 16] {
+    span.2.expect("the span has a reading").1.run
+}
+
+/// Appends a second of each tick of `ticks` to `process`, a second apart, and adds each one's
+/// name and CPU busy share to `written`, where it has one: a run's first tick has no elapsed
+/// time.
+fn record(
+    process: &mut Process,
+    mac: &mut Mac,
+    ticks: Range<u64>,
+    written: &mut Vec<(ReadingName, f64)>,
+) {
+    let mut second = Second::new();
+    for tick in ticks {
+        cpu_second_at(&mut second, mac, tick);
+        assert_eq!(process.append(&second), Outcome::Written);
+        let machine = machine_sorted(&second);
+        let readings = SecondReadings::new(&second.tick, &machine, None, &[]);
+        let name = ReadingName {
+            wall_second: second.tick.wall_ns / SECOND_NS,
+            run: process.run,
+            part: 0,
+            tick,
+        };
+        if let Some(value) = line_value(Line::CpuBusy, &readings) {
+            written.push((name, value));
+        }
+        mac.wait(1);
+    }
+}
+
+/// Names each reading of `written` with the part of the minute file of its minute and run in
+/// the recording at `path`, since a run numbers its files' parts in turn. A reading still in an
+/// open file keeps its name.
+fn parts_named(path: &Path, written: &mut [(ReadingName, f64)]) {
+    let mut parts = BTreeMap::new();
+    for (directory, name) in files(path) {
+        let Ok(FileName::Minute {
+            wall_minute,
+            run,
+            part,
+            ..
+        }) = name_parse(&directory, &name)
+        else {
+            continue;
+        };
+        assert_eq!(parts.insert((run, wall_minute), part), None);
+    }
+    for (name, _) in written {
+        if let Some(&part) = parts.get(&(name.run, name.wall_second / MINUTE)) {
+            name.part = part;
+        }
+    }
+}
+
+/// The spans of `level` that start within `range`, each with the first and the highest of the
+/// readings `written` within it, the highest the earliest named of equal readings.
+fn spans_of(written: &[(ReadingName, f64)], level: Level, range: Range<u64>) -> Vec<Span> {
+    let span = level.span_seconds();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut sorted = written.to_vec();
+    sorted.sort_by_key(|(name, _)| *name);
+    for (name, value) in sorted {
+        let start = name.wall_second / span * span;
+        if !range.contains(&start) {
+            continue;
+        }
+        match spans.last_mut() {
+            Some((last, _, Some(high))) if *last == start => {
+                if value > high.0 {
+                    *high = (value, name);
+                }
+            }
+            _ => spans.push((start, Some(value), Some((value, name)))),
+        }
+    }
+    spans
+}
+
+/// Each point's first wall second, what `line` reads there and the highest it reached.
+fn spans_drawn(points: &Points, line: Line) -> Vec<Span> {
+    (0..points.count())
+        .map(|index| {
+            (
+                points.wall_second(index),
+                points.value(index, line),
+                points.high(index, line).map(|high| (high.value, high.name)),
+            )
+        })
+        .collect()
+}

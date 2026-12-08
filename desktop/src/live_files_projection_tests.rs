@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use recording_files::bounds::FACTS_BYTES_MAX;
-use recording_files::facts::{Facts, Level, facts_encode};
+use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
+use recording_files::level::Level;
 use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
 use recording_files::machine::code;
 use recording_files::read::{Points, Reader};
@@ -32,7 +33,12 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
     let newest = MORNING + 7;
     let mut points = Points::new(&FILES_LINES);
     Reader::new()
-        .read(&path, newest + 1 - 960..newest + 1, &mut points)
+        .read(
+            &path,
+            newest + 1 - 960..newest + 1,
+            Level::Second,
+            &mut points,
+        )
         .unwrap();
 
     let panel = overview_cpu_panel(&points).unwrap();
@@ -97,7 +103,12 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
     let newest = MORNING + 2;
     let mut points = Points::new(&FILES_LINES);
     Reader::new()
-        .read(&path, newest + 1 - 3600..newest + 1, &mut points)
+        .read(
+            &path,
+            newest + 1 - 3600..newest + 1,
+            Level::Second,
+            &mut points,
+        )
         .unwrap();
 
     let panel = overview_cpu_panel(&points).unwrap();
@@ -118,7 +129,12 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     let _recording = Recording::open(&path).unwrap();
     let mut points = Points::new(&FILES_LINES);
     Reader::new()
-        .read(&path, MORNING + 1 - 960..MORNING + 1, &mut points)
+        .read(
+            &path,
+            MORNING + 1 - 960..MORNING + 1,
+            Level::Second,
+            &mut points,
+        )
         .unwrap();
 
     let panel = overview_cpu_panel(&points).unwrap();
@@ -171,11 +187,11 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
 pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
     let facts = Facts {
         levels: Some([
-            Level {
+            PerformanceLevel {
                 name: b"Super",
                 logical_cpus: 1,
             },
-            Level {
+            PerformanceLevel {
                 name: b"Performance",
                 logical_cpus: 1,
             },

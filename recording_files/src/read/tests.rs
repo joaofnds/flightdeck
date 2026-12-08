@@ -6,7 +6,8 @@ use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::directory::tests::{Scratch, fifo_make};
-use crate::facts::{Facts, Level, facts_encode};
+use crate::facts::{Facts, Level as PerformanceLevel, facts_encode};
+use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Crash, OPEN_ENTRIES_MAX, Outcome, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
@@ -46,7 +47,7 @@ fn the_newest_sixteen_minutes_read_each_second_each_run_held_and_break_at_a_rest
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(drawn(&points, Line::CpuBusy), written);
@@ -87,7 +88,7 @@ fn an_open_file_s_second_that_holds_a_series_twice_draws_the_first() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(drawn(&points, Line::CpuBusy), written);
@@ -118,7 +119,7 @@ fn a_minute_file_and_the_open_file_it_replaces_give_each_second_once() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(crashed, Err(Crash));
@@ -147,7 +148,7 @@ fn an_open_file_the_appender_has_made_but_not_begun_holds_no_second() {
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Ok(()));
     assert_eq!(drawn(&points, Line::CpuBusy), written);
@@ -199,7 +200,7 @@ fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -228,7 +229,7 @@ fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -251,7 +252,7 @@ fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks(
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -272,7 +273,7 @@ fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -321,11 +322,11 @@ fn a_file_whose_level_names_are_not_text_fails_the_read_s_checks() {
     let mut written = Vec::new();
     let facts = Facts {
         levels: Some([
-            Level {
+            PerformanceLevel {
                 name: b"Super\xff",
                 logical_cpus: 1,
             },
-            Level {
+            PerformanceLevel {
                 name: b"Performance",
                 logical_cpus: 2,
             },
@@ -340,7 +341,7 @@ fn a_file_whose_level_names_are_not_text_fails_the_read_s_checks() {
     let newest = written.last().unwrap().0 / SECOND_NS + 1;
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read(&path, newest - 960..newest, &mut points);
+    let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
     assert_eq!(read, Err(ReadError::Refused));
 }
@@ -363,12 +364,12 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
     let mut reader = Reader::new();
     let mut points = Points::new(&[Line::CpuBusy]);
     reader
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
     let before = reader.files_read();
 
     reader
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(before, 3);
@@ -395,6 +396,7 @@ fn a_read_of_other_lines_reads_the_sealed_minutes_again() {
         .read(
             &path,
             newest - 960..newest,
+            Level::Second,
             &mut Points::new(&[Line::CpuBusy]),
         )
         .unwrap();
@@ -402,7 +404,7 @@ fn a_read_of_other_lines_reads_the_sealed_minutes_again() {
     let mut points = Points::new(&[Line::CpuBusy, Line::CpuLevelBusy(CpuLevel::Fastest)]);
 
     reader
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(reader.files_read() - before, 3);
@@ -426,7 +428,9 @@ fn a_read_across_midnight_opens_only_the_files_of_its_minutes() {
     let mut reader = Reader::new();
     let mut points = Points::new(&[Line::CpuBusy]);
 
-    reader.read(&path, start..start + 60, &mut points).unwrap();
+    reader
+        .read(&path, start..start + 60, Level::Second, &mut points)
+        .unwrap();
 
     let within: Vec<_> = written
         .into_iter()
@@ -467,7 +471,7 @@ fn each_level_line_reads_the_cpus_the_file_s_facts_give_that_level() {
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     let drawn: Vec<_> = (0..points.count())
@@ -523,7 +527,7 @@ fn each_level_s_frequency_reads_the_clocks_its_seconds_name_out_of_series_order(
     let mut points = Points::new(&lines);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     let drawn: Vec<_> = (0..points.count())
@@ -558,7 +562,7 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     let mut points = Points::new(&[Line::CpuBusy]);
 
     Reader::new()
-        .read(&path, newest - 960..newest, &mut points)
+        .read(&path, newest - 960..newest, Level::Second, &mut points)
         .unwrap();
 
     assert_eq!(points.count(), 120);
@@ -581,6 +585,7 @@ fn a_read_longer_than_the_longest_retention_period_stops_the_program() {
         .read(
             &path,
             MORNING..MORNING + 10 * 366 * 86_400 + 1,
+            Level::Second,
             &mut Points::new(&[Line::CpuBusy]),
         )
         .unwrap();
@@ -602,11 +607,11 @@ fn asking_for_a_line_the_points_do_not_hold_stops_the_program() {
 fn levels_facts(fastest: &[u8], slower: &[u8]) -> Vec<u8> {
     let facts = Facts {
         levels: Some([
-            Level {
+            PerformanceLevel {
                 name: fastest,
                 logical_cpus: 1,
             },
-            Level {
+            PerformanceLevel {
                 name: slower,
                 logical_cpus: 2,
             },
@@ -641,7 +646,7 @@ fn record(
 /// tick, so each second's busy share differs from the one before. Each CPU's four readings
 /// come together, in the order the collector fills them, which is not the order of their
 /// series.
-fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
+pub(super) fn cpu_second_at(second: &mut Second, mac: &Mac, tick: u64) {
     second_at(second, mac, tick, 0);
     second.machine.clear();
     let readings = [
@@ -697,7 +702,7 @@ fn clocks_second_at(second: &mut Second, mac: &Mac, tick: u64) {
 }
 
 /// The whole-Mac values of `second` in the order of their series, which a line reads them in.
-fn machine_sorted(second: &Second) -> Vec<MachineValue> {
+pub(super) fn machine_sorted(second: &Second) -> Vec<MachineValue> {
     let mut machine = second.machine.clone();
     machine.sort_by_key(|value| value.series);
     machine

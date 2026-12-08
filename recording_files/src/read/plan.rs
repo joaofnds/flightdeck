@@ -1,0 +1,158 @@
+//! Which files a chart's read takes (docs/recording-format.md, Which file a reader takes).
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use crate::level::Level;
+use crate::names::FileName;
+
+#[cfg(test)]
+mod tests;
+
+const MINUTE_SECONDS: u64 = 60;
+const HOUR_SECONDS: u64 = 3_600;
+const DAY_SECONDS: u64 = 86_400;
+const DAY_HOURS: u64 = 24;
+const DAY_MINUTES: u64 = 1_440;
+
+/// What a read of a chart takes: its level, and the wall seconds of the level's spans that
+/// start within its range.
+pub(crate) struct Plan {
+    level: Level,
+    seconds: Range<u64>,
+}
+
+impl Plan {
+    /// The plan of a read of wall seconds `range` at `level`. It takes each span of the level
+    /// that starts within the range, so the newest span, which grows each second until it ends,
+    /// is read whole, and a span the range's start cuts is not read.
+    pub(crate) fn new(range: &Range<u64>, level: Level) -> Self {
+        assert!(range.start <= range.end);
+        let span = level.span_seconds();
+        let start = range.start.div_ceil(span).strict_mul(span);
+        let end = range.end.div_ceil(span).strict_mul(span).max(start);
+        Self {
+            level,
+            seconds: start..end,
+        }
+    }
+
+    pub(crate) fn level(&self) -> Level {
+        self.level
+    }
+
+    /// The wall seconds of the spans the plan reads.
+    pub(crate) fn seconds(&self) -> &Range<u64> {
+        &self.seconds
+    }
+
+    /// The wall days whose directories hold the files of the plan's seconds.
+    pub(crate) fn days(&self) -> Range<u64> {
+        self.seconds.start / DAY_SECONDS..self.seconds.end.div_ceil(DAY_SECONDS)
+    }
+
+    /// Whether an open file of minute `minute_of_day` of its day may hold a second of the plan,
+    /// which only its header's wall minute settles, since its name gives no day.
+    pub(crate) fn takes_open(&self, minute_of_day: u64) -> bool {
+        let first = self.seconds.start / MINUTE_SECONDS;
+        let minutes = self.seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(first);
+        let since_first = minute_of_day
+            .strict_add(DAY_MINUTES)
+            .strict_sub(first % DAY_MINUTES)
+            % DAY_MINUTES;
+        since_first < minutes
+    }
+
+    /// Of the files `listed` in the plan's day directories, the day files a read takes: at the
+    /// ten-minute and hour levels, of each day the plan reaches, the one with the larger stamp.
+    pub(crate) fn day_files(&self, listed: &[FileName]) -> Vec<FileName> {
+        if self.level < Level::TenMinutes {
+            return Vec::new();
+        }
+        newest(listed, |name| match *name {
+            FileName::Day { wall_day, stamp } if self.reaches(wall_day, DAY_SECONDS) => {
+                Some((wall_day, stamp))
+            }
+            _ => None,
+        })
+    }
+
+    /// Of the files `listed` in the plan's day directories, the files a read takes, given
+    /// `days`, each day file `day_files` chose with the bits of the hours of the day its header
+    /// says its build read. A day file replaces the hours it read; of the other hours, at a
+    /// level of summaries, an hour file replaces its hour's minute files, the one with the
+    /// larger stamp of two; and the minute files give the rest.
+    pub(crate) fn files(&self, listed: &[FileName], days: &[(FileName, u64)]) -> Vec<FileName> {
+        let mut by_days = BTreeSet::new();
+        let mut files = Vec::new();
+        for &(day, bits) in days {
+            let FileName::Day { wall_day, .. } = day else {
+                unreachable!("day_files chooses only day files");
+            };
+            // A day file's header names at most the day's 24 hours, which its decoder checks.
+            assert_eq!(bits >> DAY_HOURS, 0);
+            let hours: Vec<u64> = (0..DAY_HOURS)
+                .filter(|&hour| bits >> hour & 1 == 1)
+                .map(|hour| wall_day.strict_mul(DAY_HOURS).strict_add(hour))
+                .filter(|&wall_hour| self.reaches(wall_hour, HOUR_SECONDS))
+                .collect();
+            if !hours.is_empty() {
+                files.push(day);
+                by_days.extend(hours);
+            }
+        }
+
+        let hours = if self.level >= Level::TenSeconds {
+            newest(listed, |name| match *name {
+                FileName::Hour { wall_hour, stamp }
+                    if self.reaches(wall_hour, HOUR_SECONDS) && !by_days.contains(&wall_hour) =>
+                {
+                    Some((wall_hour, stamp))
+                }
+                _ => None,
+            })
+        } else {
+            Vec::new()
+        };
+        let by_hours: BTreeSet<u64> = hours.iter().filter_map(wall_hour_of).collect();
+        files.extend(hours);
+
+        files.extend(listed.iter().filter(|name| match **name {
+            FileName::Minute { wall_minute, .. } => {
+                let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS);
+                self.reaches(wall_minute, MINUTE_SECONDS)
+                    && !by_days.contains(&wall_hour)
+                    && !by_hours.contains(&wall_hour)
+            }
+            _ => false,
+        }));
+        files
+    }
+
+    /// Whether period number `index` of `seconds` seconds holds a second of the plan.
+    fn reaches(&self, index: u64, seconds: u64) -> bool {
+        let start = index.strict_mul(seconds);
+        start < self.seconds.end && start.strict_add(seconds) > self.seconds.start
+    }
+}
+
+/// Of the files of `listed` that `period` gives a period and a stamp, the one with the larger
+/// stamp of each period.
+fn newest(listed: &[FileName], period: impl Fn(&FileName) -> Option<(u64, u64)>) -> Vec<FileName> {
+    let mut newest: BTreeMap<u64, (u64, FileName)> = BTreeMap::new();
+    for name in listed {
+        if let Some((index, stamp)) = period(name) {
+            let kept = newest.entry(index).or_insert((stamp, *name));
+            if stamp > kept.0 {
+                *kept = (stamp, *name);
+            }
+        }
+    }
+    newest.into_values().map(|(_, name)| name).collect()
+}
+
+fn wall_hour_of(name: &FileName) -> Option<u64> {
+    match *name {
+        FileName::Hour { wall_hour, .. } => Some(wall_hour),
+        _ => None,
+    }
+}

@@ -10,7 +10,7 @@ use crate::period::{Period, PeriodHeader, PeriodName};
 mod tests;
 
 /// What a file's name and its day directory's say of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileName {
     Minute {
         wall_minute: u64,

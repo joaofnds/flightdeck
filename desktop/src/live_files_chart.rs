@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::Context;
 use recording_files::ReadError;
+use recording_files::level::Level;
 use recording_files::read::{Points, Reader};
 use serde_json::Value;
 
@@ -303,7 +304,7 @@ impl FilesChart {
             .as_secs();
         let seconds = (now_second + 1).saturating_sub(viewer::CHARTED_SECONDS)..now_second + 1;
         self.reader
-            .read(&self.recording, seconds, &mut self.points)
+            .read(&self.recording, seconds, Level::Second, &mut self.points)
             .map_err(FilesError::Read)?;
 
         let panel = overview_cpu_panel(&self.points).map_err(FilesError::Chart)?;
