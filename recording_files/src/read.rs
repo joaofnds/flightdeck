@@ -13,7 +13,7 @@ use crate::level::{Level, level_for};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
 use crate::minute::MinuteFile;
-use crate::names::{FileName, Name, date_name, name_parse};
+use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodFile};
 use crate::retention::{Clock, RetentionPeriod};
@@ -474,6 +474,12 @@ impl Reader {
     /// chart whose plot is `plot_pixels` device pixels wide, at the level the range and the width
     /// give (`crate::level::level_for`), so a read at the second level covers fewer seconds than
     /// ten times the width, and never more than ten times `crate::level::PLOT_PIXELS_MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Where the plot has no pixel, where `seconds` ends before it starts or covers more than
+    /// `RetentionPeriod::SECONDS_MAX`, the longest a recording keeps a reading, or where it ends
+    /// after the last day a day directory can be named for, `crate::names::WALL_DAY_END`.
     pub fn read(
         &mut self,
         recording: &Path,
@@ -502,6 +508,10 @@ impl Reader {
         assert!(
             seconds.end.strict_sub(seconds.start) <= RetentionPeriod::SECONDS_MAX,
             "a read covers at most the longest retention period"
+        );
+        assert!(
+            seconds.end <= WALL_DAY_END.strict_mul(Period::Day.seconds()),
+            "a read ends by the last day a day directory can be named for"
         );
         points.clear(level);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;

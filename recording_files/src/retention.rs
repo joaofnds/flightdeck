@@ -198,7 +198,8 @@ pub struct RetentionPeriod {
 impl RetentionPeriod {
     pub const DEFAULT: Self = Self { seconds: 86_400 };
     const SECONDS_MIN: u64 = 60;
-    pub(crate) const SECONDS_MAX: u64 = 10 * 366 * 86_400;
+    /// The longest period, which bounds the range a read covers.
+    pub const SECONDS_MAX: u64 = 10 * 366 * 86_400;
 
     #[must_use]
     pub fn from_seconds(seconds: u64) -> Option<Self> {

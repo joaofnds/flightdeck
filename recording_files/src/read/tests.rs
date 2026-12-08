@@ -704,6 +704,26 @@ fn a_read_longer_than_the_longest_retention_period_stops_the_program() {
 }
 
 #[test]
+#[should_panic(expected = "a read ends by the last day a day directory can be named for")]
+fn a_read_past_the_last_day_a_directory_can_be_named_for_stops_the_program() {
+    // Goal: a read names the day directory of each day it reaches, so a range past the last day
+    // a name holds is a caller's bug, stopped before any of its work. Method: read the minute
+    // ending a second past that day.
+    let scratch = Scratch::new("read-past-named-days");
+    let path = recording_path(&scratch.0);
+    let end = crate::names::WALL_DAY_END * 86_400 + 1;
+
+    Reader::new()
+        .read_at(
+            &path,
+            end - 60..end,
+            Level::Second,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+}
+
+#[test]
 #[should_panic(expected = "the points hold the line")]
 fn asking_for_a_line_the_points_do_not_hold_stops_the_program() {
     // Goal: a chart that asks for a line it never read stops at the bug, rather than draw the

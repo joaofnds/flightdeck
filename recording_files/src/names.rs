@@ -554,11 +554,15 @@ pub fn period_temp_name(period: Period, name: PeriodName) -> Name {
     }
 }
 
+/// The first wall day no day directory can be named for, 10000-01-01, since a name holds four
+/// digits of its year.
+pub const WALL_DAY_END: u64 = 2_932_897;
+
 /// The name `YYYY-MM-DD` of the directory of `wall_day`, a day since 1970-01-01, UTC.
 #[must_use]
 pub fn date_name(wall_day: u64) -> Name {
     // Howard Hinnant's civil_from_days, from the epoch of 0000-03-01, for a day before 10000.
-    assert!(wall_day < 2_932_897);
+    assert!(wall_day < WALL_DAY_END);
     let shifted = wall_day.strict_add(719_468);
     let era = shifted / 146_097;
     let day_of_era = shifted.strict_sub(era.strict_mul(146_097));

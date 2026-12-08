@@ -52,7 +52,7 @@ use recording_files::level::{Level, PLOT_PIXELS_MAX, level_for};
 use recording_files::lines::{CpuLevel, Line};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
-use recording_files::names::{FileName, name_parse};
+use recording_files::names::{FileName, WALL_DAY_END, name_parse};
 use recording_files::open_file::{
     Appended, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
     Recovered,
@@ -61,6 +61,7 @@ use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
 };
 use recording_files::read::{Points, Reader};
+use recording_files::retention::RetentionPeriod;
 use recording_files::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, Label, MachineValue,
     PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series,
@@ -197,13 +198,11 @@ fn main() -> io::Result<()> {
                 flags.run(app_seconds)?,
             )
         }
-        "lines" => {
-            let (from, to) = (flags.number("--from", 0)?, flags.number("--to", 0)?);
-            if from >= to {
-                return Err(usage());
-            }
-            lines(&directory, (from..to, flags.pixels()?), flags.run(false)?)
-        }
+        "lines" => lines(
+            &directory,
+            (flags.lines_seconds()?, flags.pixels()?),
+            flags.run(false)?,
+        ),
         "seal" => seal(
             &directory,
             flags.number("--processes", 1_000)?,
@@ -230,10 +229,30 @@ impl Flags {
             .map_or(Ok(default), |value| value.parse().map_err(io::Error::other))
     }
 
-    /// The width of the plots a read draws, in device pixels, the Overview's by default.
+    /// The width of the plots a read draws, in device pixels, the Overview's by default, and at
+    /// least one.
     fn pixels(&self) -> io::Result<u32> {
-        u32::try_from(self.number("--pixels", u64::from(OVERVIEW_PIXELS))?)
-            .map_err(io::Error::other)
+        let pixels = u32::try_from(self.number("--pixels", u64::from(OVERVIEW_PIXELS))?)
+            .map_err(io::Error::other)?;
+        if pixels == 0 {
+            return Err(usage());
+        }
+        Ok(pixels)
+    }
+
+    /// The wall seconds `--from` to `--to`, a range the crate's reader takes: not empty, no
+    /// longer than the longest retention period, and ending by the last day the format names.
+    fn lines_seconds(&self) -> io::Result<Range<u64>> {
+        let (Some(from), Some(to)) = (self.value("--from"), self.value("--to")) else {
+            return Err(usage());
+        };
+        let from: u64 = from.parse().map_err(io::Error::other)?;
+        let to: u64 = to.parse().map_err(io::Error::other)?;
+        let named = to <= WALL_DAY_END * 86_400;
+        if from >= to || to - from > RetentionPeriod::SECONDS_MAX || !named {
+            return Err(usage());
+        }
+        Ok(from..to)
     }
 
     /// How a read is run: 20 times, cold, on one thread unless the flags say otherwise.
@@ -1191,16 +1210,24 @@ fn read(
     (range_seconds, ago_days, pixels): (u64, u64, u32),
     run: Run,
 ) -> io::Result<()> {
+    // A range days back starts after the first wall second.
+    let ago = ago_days
+        .checked_mul(86_400)
+        .filter(|ago| {
+            ago.checked_add(range_seconds)
+                .is_some_and(|back| back <= NOW_MINUTE * 60)
+        })
+        .ok_or_else(usage)?;
     let level = level_for(range_seconds, pixels);
     // The lines' range ends now with the open file's minute, which the Apps' reads take whole,
     // and days back with the window's minute files, as no open file holds a minute there.
-    let lines_to = match ago_days {
+    let lines_to = match ago {
         0 => (NOW_MINUTE + 1) * 60,
-        _ => NOW_MINUTE * 60 - ago_days * 86_400,
+        _ => NOW_MINUTE * 60 - ago,
     };
     let lines = (lines_to - range_seconds..lines_to, pixels);
     if level <= Level::TenSeconds {
-        let to = NOW_MINUTE * 60 - ago_days * 86_400;
+        let to = NOW_MINUTE * 60 - ago;
         return window_read(directory, (to - range_seconds, to, level), &lines, run);
     }
     if ago_days > 0 {

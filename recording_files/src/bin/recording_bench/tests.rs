@@ -6,14 +6,16 @@ use recording_files::facts::facts_decode;
 use recording_files::level::Level;
 use recording_files::lines::{Line, SecondReadings, line_each};
 use recording_files::minute::MinuteFile;
+use recording_files::names::WALL_DAY_END;
 use recording_files::open_file::DecodedFile;
 use recording_files::read::{Points, Reader};
+use recording_files::retention::RetentionPeriod;
 use recording_files::second::Second;
 
 use super::{
-    AGO_DAYS, ColdCopy, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date, facts_m5_pro,
-    generate, lines_read, lines_shares, minute_bytes, minute_parts_write, read, recording_copied,
-    second_fill,
+    AGO_DAYS, ColdCopy, Flags, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date,
+    facts_m5_pro, generate, lines_read, lines_shares, minute_bytes, minute_parts_write, read,
+    recording_copied, second_fill,
 };
 
 #[test]
@@ -361,4 +363,82 @@ fn tree(root: &Path) -> Vec<(String, u32, Vec<u8>)> {
     }
     entries.sort();
     entries
+}
+
+/// The end of the last wall second a day directory can be named for.
+const NAMED_END: u64 = WALL_DAY_END * 86_400;
+
+macro_rules! lines_seconds_cases {
+    ($($name:ident: $flags:expr => $parsed:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: `lines` parses its range against what the crate's reader takes, so a range
+                // it would refuse is a usage error rather than a panic. Method: the range of
+                // `lines` flags.
+                let flags = Flags(
+                    $flags
+                        .iter()
+                        .map(|&(flag, value): &(&str, u64)| (flag.to_owned(), value.to_string()))
+                        .collect(),
+                );
+
+                let parsed = flags.lines_seconds().map_err(|error| error.kind());
+
+                assert_eq!(parsed, $parsed);
+            }
+        )*
+    };
+}
+
+lines_seconds_cases! {
+    a_lines_range_without_its_first_second_is_refused:
+        [("--to", NAMED_END)] => Err(std::io::ErrorKind::Other);
+    a_lines_range_that_ends_where_it_starts_is_refused:
+        [("--from", NAMED_END), ("--to", NAMED_END)] => Err(std::io::ErrorKind::Other);
+    a_lines_range_longer_than_the_longest_retention_period_is_refused:
+        [("--from", NAMED_END - RetentionPeriod::SECONDS_MAX - 1), ("--to", NAMED_END)]
+            => Err(std::io::ErrorKind::Other);
+    a_lines_range_past_the_last_day_the_format_names_is_refused:
+        [("--from", NAMED_END - 60), ("--to", NAMED_END + 1)] => Err(std::io::ErrorKind::Other);
+    a_lines_range_of_the_longest_retention_period_to_the_last_named_day_is_read:
+        [("--from", NAMED_END - RetentionPeriod::SECONDS_MAX), ("--to", NAMED_END)]
+            => Ok(NAMED_END - RetentionPeriod::SECONDS_MAX..NAMED_END);
+}
+
+#[test]
+fn a_plot_of_no_pixels_is_refused() {
+    // Goal: the reader draws on a plot of at least one pixel, so the bench refuses a width of
+    // none as a usage error rather than a panic. Method: the pixels of `--pixels 0`.
+    let flags = Flags(vec![("--pixels".to_owned(), "0".to_owned())]);
+
+    assert_eq!(
+        flags.pixels().map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::Other)
+    );
+}
+
+#[test]
+fn a_read_days_back_before_the_first_wall_day_is_refused() {
+    // Goal: `read --ago-days` takes a window the generated recording's clock can reach, so a
+    // count of days back past the first wall day is a usage error rather than an overflow.
+    // Method: read a quarter hour from more days back than the newest hour lies from the epoch,
+    // of a recording that does not exist, which the read never reaches.
+    let run = Run {
+        runs: 1,
+        cold: false,
+        threads: 1,
+        app_seconds: false,
+    };
+
+    let read = read(
+        Path::new("/nonexistent"),
+        (900, NEWEST_HOUR / 24 + 1, OVERVIEW_PIXELS),
+        run,
+    );
+
+    assert_eq!(
+        read.map_err(|error| error.to_string()),
+        Err(super::usage().to_string())
+    );
 }
