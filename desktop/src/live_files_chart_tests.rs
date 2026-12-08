@@ -612,35 +612,43 @@ fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
     assert_eq!(outcome, Outcome::Written);
 }
 
-/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
-/// `cpu_second_at` and the CPU temperature and memory pressure of `readouts`.
-fn append_readouts<const COUNT: usize>(
-    recording: &Recording,
-    first: u64,
-    readouts: [(f64, i64); COUNT],
-) {
-    let mut appender = appender_start(recording, [1; 16]);
-    let mut second = Second::new();
+#[gpui::test]
+fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, the Memory page's cached and free memory read the
+    // newest second the files hold, as its charts do (TASK-224 AC #2).
+    // Method: append two seconds ending a second ago whose free, file-backed and purgeable
+    // memory change, open Memory over a reader of no recording, tick it, and read its cached and
+    // free quantities.
+    const GIBIBYTE: i64 = 1 << 30;
+    let recording = recording_path("files-chart-memory-quantities");
+    let memory = |free, file_backed, purgeable| {
+        [
+            ("memory_free_bytes", free * GIBIBYTE),
+            ("memory_file_backed_bytes", file_backed * GIBIBYTE),
+            ("memory_purgeable_bytes", purgeable * GIBIBYTE),
+        ]
+    };
+    append_machine(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 2,
+        [memory(9, 9, 9), memory(5, 2, 1)],
+    );
+    let page = page_from_files(cx, "memory", recording);
 
-    for (tick, (celsius, pressure)) in (0..).zip(readouts) {
-        cpu_second_at(&mut second, first + tick, tick);
-        let values = [
-            ("cpu_celsius", celsius.to_bits().cast_signed()),
-            ("memory_pressure", pressure),
-        ];
-        for (reading, value) in values {
-            second.machine.push(MachineValue {
-                series: Series {
-                    reading: code(reading),
-                    instance: 0,
-                },
-                value,
-            });
-        }
-        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
-        assert_eq!(outcome, Outcome::Written);
-    }
-    appender.close();
+    page.update(cx, LiveDashboard::tick);
+
+    let quantities = page.read_with(cx, |page, _| {
+        let quantities = crate::live_memory::quantities(&page.shown_summary());
+        quantities
+            .into_iter()
+            .filter(|quantity| ["Cached", "Free"].contains(&quantity.name))
+            .map(|quantity| (quantity.name, quantity.reading))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        quantities,
+        [("Cached", "3.0 GiB".into()), ("Free", "5.0 GiB".into())]
+    );
 }
 
 #[gpui::test]
@@ -668,6 +676,49 @@ fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
         (readings.temperatures[0], readings.utilization[0], failures)
     });
     assert_eq!(figure, (Some(61.5), Some(30.0), [None, None]));
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
+/// `cpu_second_at` and the CPU temperature and memory pressure of `readouts`.
+fn append_readouts<const COUNT: usize>(
+    recording: &Recording,
+    first: u64,
+    readouts: [(f64, i64); COUNT],
+) {
+    let seconds = readouts.map(|(celsius, pressure)| {
+        [
+            ("cpu_celsius", celsius.to_bits().cast_signed()),
+            ("memory_pressure", pressure),
+        ]
+    });
+    append_machine(recording, first, seconds);
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
+/// `cpu_second_at` and its own whole-Mac readings of `seconds`, each of instance zero.
+fn append_machine<const COUNT: usize, const READINGS: usize>(
+    recording: &Recording,
+    first: u64,
+    seconds: [[(&str, i64); READINGS]; COUNT],
+) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for (tick, readings) in (0..).zip(seconds) {
+        cpu_second_at(&mut second, first + tick, tick);
+        for (reading, value) in readings {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code(reading),
+                    instance: 0,
+                },
+                value,
+            });
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
 }
 
 /// A page `route` that draws Overview's charts from `recording`, as a test build given

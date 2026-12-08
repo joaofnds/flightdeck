@@ -109,9 +109,9 @@ impl Readout {
 }
 
 /// What the readouts of the pages the files draw read of a second: the summary cards, the
-/// Overview's cooling card, hardware figure and utilization panel, and the CPU temperature. A
-/// key's channels come in order.
-const READOUTS: [Readout; 25] = [
+/// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, and the
+/// Memory page's quantities. A key's channels come in order.
+const READOUTS: [Readout; 28] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
@@ -125,6 +125,9 @@ const READOUTS: [Readout; 25] = [
     Readout::whole("memory_wired_bytes"),
     Readout::whole("memory_compressed_bytes"),
     Readout::whole("memory_total_bytes"),
+    Readout::whole("memory_free_bytes"),
+    Readout::whole("memory_file_backed_bytes"),
+    Readout::whole("memory_purgeable_bytes"),
     Readout::whole("swap_used_bytes"),
     Readout::whole("swap_total_bytes"),
     Readout::whole("pressure"),
@@ -362,6 +365,9 @@ fn line_of_machine(key: &str) -> Option<Line> {
         "memory_pageins_per_second" => Line::Pageins,
         "memory_compressions_per_second" => Line::Compressions,
         "memory_decompressions_per_second" => Line::Decompressions,
+        "memory_free_bytes" => Line::MemoryFree,
+        "memory_file_backed_bytes" => Line::MemoryFileBacked,
+        "memory_purgeable_bytes" => Line::MemoryPurgeable,
         "power_watts" => Line::Power,
         "power_remainder_watts" => Line::PowerRemainder,
         "soc_celsius" => Line::SocCelsius,

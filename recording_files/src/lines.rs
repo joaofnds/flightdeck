@@ -68,6 +68,12 @@ pub enum Line {
     Pageins,
     Compressions,
     Decompressions,
+    /// Memory macOS has not given to any use.
+    MemoryFree,
+    /// Memory holding files' contents, which macOS can drop and read again.
+    MemoryFileBacked,
+    /// Memory apps gave back for macOS to reclaim when it runs short.
+    MemoryPurgeable,
     /// The system's power, in watts.
     Power,
     /// The system's power less the GPU's, in watts.
@@ -195,6 +201,9 @@ impl Line {
             Self::Pageins => 40,
             Self::Compressions => 41,
             Self::Decompressions => 42,
+            Self::MemoryFree => 43,
+            Self::MemoryFileBacked => 44,
+            Self::MemoryPurgeable => 45,
             Self::Power => 50,
             Self::PowerRemainder => 51,
             Self::SocCelsius => 52,
@@ -252,6 +261,9 @@ impl Line {
             | Self::Pageins
             | Self::Compressions
             | Self::Decompressions
+            | Self::MemoryFree
+            | Self::MemoryFileBacked
+            | Self::MemoryPurgeable
             | Self::Power
             | Self::PowerRemainder
             | Self::SocCelsius
@@ -298,7 +310,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 45] = [
+const ONE_SERIES: [Line; 48] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::OpenFiles,
@@ -322,6 +334,9 @@ const ONE_SERIES: [Line; 45] = [
     Line::Pageins,
     Line::Compressions,
     Line::Decompressions,
+    Line::MemoryFree,
+    Line::MemoryFileBacked,
+    Line::MemoryPurgeable,
     Line::Power,
     Line::PowerRemainder,
     Line::SocCelsius,
@@ -433,6 +448,9 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::Pageins
         | Line::Compressions
         | Line::Decompressions
+        | Line::MemoryFree
+        | Line::MemoryFileBacked
+        | Line::MemoryPurgeable
         | Line::Power
         | Line::SocCelsius
         | Line::ThermalPressure
@@ -617,6 +635,9 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::Pageins => const { &[code("memory_pageins")] },
         Line::Compressions => const { &[code("memory_compressions")] },
         Line::Decompressions => const { &[code("memory_decompressions")] },
+        Line::MemoryFree => const { &[code("memory_free_bytes")] },
+        Line::MemoryFileBacked => const { &[code("memory_file_backed_bytes")] },
+        Line::MemoryPurgeable => const { &[code("memory_purgeable_bytes")] },
         Line::Power => const { &[code("power_watts")] },
         Line::SocCelsius => const { &[code("soc_celsius")] },
         Line::ThermalPressure => const { &[code("thermal_pressure")] },

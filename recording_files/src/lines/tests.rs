@@ -798,7 +798,7 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
     codes.dedup();
 
     assert_eq!(codes.len(), lines.len());
-    assert_eq!(lines.len(), 56);
+    assert_eq!(lines.len(), 59);
     for line in [
         Line::LogicalCpuBusy(1),
         Line::FanSpeed(1),
@@ -881,9 +881,9 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
         }
     }
 
-    // The 50 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // The 53 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
-    assert_eq!(named, 50 + 5 + 3 + 2 + 2 + 1);
+    assert_eq!(named, 53 + 5 + 3 + 2 + 2 + 1);
 }
 
 #[test]
