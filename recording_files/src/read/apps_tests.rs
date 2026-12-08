@@ -25,28 +25,28 @@ const CPU: usize = 0;
 const MEMORY: usize = 1;
 const DISK_READ: usize = 4;
 const STEADY: &str = "/Applications/Steady.app";
-const SPIKE: &str = "/Applications/Spike.app";
+const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
 fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     // Goal: a chart by App over a range of sixteen minutes or less ranks its Apps by their mean
-    // over the range's seconds, so an App that spiked within the range ranks above one that
+    // over the range's seconds, so an App that surged within the range ranks above one that
     // used more over the whole recording (decision 9).
-    // Method: record two Apps for 130 seconds, Steady at 0.3 s of CPU each second and Spike at
+    // Method: record two Apps for 130 seconds, Steady at 0.3 s of CPU each second and Surge at
     // a second of CPU for five seconds only, seal the ended minutes, and rank the ten seconds
-    // around the spike.
+    // around the surge.
     let scratch = Scratch::new("read-apps-rank");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let spike_ns = if (75..80).contains(&tick) {
+        let surge_ns = if (75..80).contains(&tick) {
             SECOND_NS
         } else {
             0
         };
-        [Ran::Using(300_000_000), Ran::Using(spike_ns)]
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -55,26 +55,26 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
         .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
 fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
     // Goal: a chart by App lists only the Apps that ran within its range.
-    // Method: record Steady for 130 seconds and Spike for five of them, seal the ended
-    // minutes, and rank ten seconds after Spike stopped.
+    // Method: record Steady for 130 seconds and Surge for five of them, seal the ended
+    // minutes, and rank ten seconds after Surge stopped.
     let scratch = Scratch::new("read-apps-absent");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let spike = if (75..80).contains(&tick) {
+        let surge = if (75..80).contains(&tick) {
             Ran::Using(SECOND_NS)
         } else {
             Ran::Not
         };
-        [Ran::Using(300_000_000), spike]
+        [Ran::Using(300_000_000), surge]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -91,21 +91,21 @@ fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
     // Goal: an App whose share of some seconds was withheld, as across an exec, ranks by its
     // mean over the other seconds, so the withheld seconds do not pull it down
     // (docs/recording-format.md, Readers group processes into Apps).
-    // Method: record Steady at 0.5 s of CPU each second and Spike at 0.6 s every other second,
+    // Method: record Steady at 0.5 s of CPU each second and Surge at 0.6 s every other second,
     // its share withheld in the seconds between, seal the ended minutes, and rank ten seconds.
-    // Spike's sum is the smaller and its mean the larger.
+    // Surge's sum is the smaller and its mean the larger.
     let scratch = Scratch::new("read-apps-withheld");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let spike = if tick % 2 == 0 {
+        let surge = if tick % 2 == 0 {
             Ran::Using(600_000_000)
         } else {
             Ran::Withheld
         };
-        [Ran::Using(500_000_000), spike]
+        [Ran::Using(500_000_000), surge]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -114,15 +114,15 @@ fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
         .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
 fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
     // Goal: the newest minute, which no seal has taken yet, ranks its Apps as a sealed minute
-    // would, so a chart by App of the newest seconds ranks the App that spiked in them first
+    // would, so a chart by App of the newest seconds ranks the App that surged in them first
     // (decision 9, "the open minute's seconds count as well").
-    // Method: record 130 seconds, Spike at a second of CPU for five of the last ten only, seal
+    // Method: record 130 seconds, Surge at a second of CPU for five of the last ten only, seal
     // the ended minutes, which leaves the last ten seconds in an open file, and rank them.
     let scratch = Scratch::new("read-apps-open");
     let path = recording_path(&scratch.0);
@@ -130,12 +130,12 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let spike_ns = if (122..127).contains(&tick) {
+        let surge_ns = if (122..127).contains(&tick) {
             SECOND_NS
         } else {
             0
         };
-        [Ran::Using(300_000_000), Ran::Using(spike_ns)]
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -144,7 +144,7 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
         .read_apps(&path, first + 120..first + 130, Level::Second, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
     // Goal: a chart of memory by App ranks its Apps by their highest reading over the range,
     // so an App whose memory peaked ranks above one that held more on average (decision 9,
     // "the highest for memory").
-    // Method: record Steady at 500 MB resident each second and Spike at 100 MB but for three
+    // Method: record Steady at 500 MB resident each second and Surge at 100 MB but for three
     // seconds at 800 MB, seal the ended minutes, and rank ten seconds that hold the peak.
     let scratch = Scratch::new("read-apps-memory");
     let path = recording_path(&scratch.0);
@@ -160,12 +160,12 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (RESIDENT_BYTES, 0..130), |tick| {
-        let spike_bytes = if (75..78).contains(&tick) {
+        let surge_bytes = if (75..78).contains(&tick) {
             800 << 20
         } else {
             100 << 20
         };
-        [Ran::Using(500 << 20), Ran::Using(spike_bytes)]
+        [Ran::Using(500 << 20), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(MEMORY);
@@ -174,7 +174,43 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
         .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+#[test]
+fn memory_of_an_ended_hour_ranks_by_the_highest_reading_its_hour_file_keeps() {
+    // Goal: a chart of memory by App at the minute level ranks an ended hour's Apps by their
+    // highest reading, which the hour file keeps in its frames rather than its rankings
+    // (decision 9; docs/recording-format.md, Hour and day files).
+    // Method: record from 10:57 to past 11:00, Steady at 500 MB resident each second and Surge
+    // at 100 MB but for three seconds of 10:58 at 800 MB, seal, which builds hour 10's file, and
+    // rank 10:58 at the minute level.
+    let scratch = Scratch::new("read-apps-hour-memory");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING + 56 * MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (RESIDENT_BYTES, 0..200), |tick| {
+        let surge_bytes = if (75..78).contains(&tick) {
+            800 << 20
+        } else {
+            100 << 20
+        };
+        [Ran::Using(500 << 20), Ran::Using(surge_bytes)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
+    let mut apps = RankedApps::new(MEMORY);
+
+    Reader::new()
+        .read_apps(
+            &path,
+            MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
+            Level::Minute,
+            &mut apps,
+        )
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
@@ -182,8 +218,8 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
     // Goal: a chart by App over sixteen minutes or less ranks its Apps under every measure from
     // the seconds, though a minute file keeps each App's seconds only of the Overview's four
     // measures (decision 9; docs/recording-format.md, The minute file).
-    // Method: record Steady reading 300 kB from disk each second and Spike 1 MB for five seconds
-    // only, seal the ended minutes, and rank ten seconds that hold the spike at the second level
+    // Method: record Steady reading 300 kB from disk each second and Surge 1 MB for five seconds
+    // only, seal the ended minutes, and rank ten seconds that hold the surge at the second level
     // by the bytes read.
     let scratch = Scratch::new("read-apps-rows");
     let path = recording_path(&scratch.0);
@@ -191,12 +227,12 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..130), |tick| {
-        let spike_bytes = if (75..80).contains(&tick) {
+        let surge_bytes = if (75..80).contains(&tick) {
             1_000_000
         } else {
             0
         };
-        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+        [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(DISK_READ);
@@ -205,7 +241,7 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
         .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
@@ -213,8 +249,8 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
     // Goal: a chart by App over a range longer than sixteen minutes ranks its Apps from the
     // minute files' ten-second summaries, which keep every measure, while their seconds keep
     // only the Overview's four (decision 9).
-    // Method: record Steady reading 300 kB from disk each second and Spike 1 MB for five
-    // seconds only, seal the ended minutes, and rank ten seconds that hold the spike at the
+    // Method: record Steady reading 300 kB from disk each second and Surge 1 MB for five
+    // seconds only, seal the ended minutes, and rank ten seconds that hold the surge at the
     // ten-second level by the bytes read.
     let scratch = Scratch::new("read-apps-spans");
     let path = recording_path(&scratch.0);
@@ -222,12 +258,12 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..130), |tick| {
-        let spike_bytes = if (75..80).contains(&tick) {
+        let surge_bytes = if (75..80).contains(&tick) {
             1_000_000
         } else {
             0
         };
-        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+        [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(DISK_READ);
@@ -236,7 +272,7 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
         .read_apps(&path, first + 70..first + 80, Level::TenSeconds, &mut apps)
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
@@ -245,19 +281,19 @@ fn an_ended_hour_ranks_from_its_hour_file() {
     // which replaces the hour's minute files (docs/recording-format.md, Which file a reader
     // takes).
     // Method: record from 10:57 to past 11:00, Steady reading 300 kB from disk each second and
-    // Spike 10 MB for five seconds of 10:58 only, seal, which builds hour 10's file, and rank
+    // Surge 10 MB for five seconds of 10:58 only, seal, which builds hour 10's file, and rank
     // 10:58 at the minute level by the bytes read.
     let scratch = Scratch::new("read-apps-hour");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING + 56 * MINUTE);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..200), |tick| {
-        let spike_bytes = if (75..80).contains(&tick) {
+        let surge_bytes = if (75..80).contains(&tick) {
             10_000_000
         } else {
             0
         };
-        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+        [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
@@ -272,14 +308,14 @@ fn an_ended_hour_ranks_from_its_hour_file() {
         )
         .unwrap();
 
-    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
 fn an_ended_day_ranks_from_its_day_file_alone() {
     // Goal: a chart by App at the hour level reads an ended day from its day file, not from the
     // hour files it replaces (docs/recording-format.md, Which file a reader takes).
-    // Method: record hour 22 into its last seconds, Spike reading 100 MB from disk for five of
+    // Method: record hour 22 into its last seconds, Surge reading 100 MB from disk for five of
     // them, crash, record again from 23:58 past midnight, and seal, which builds the files of
     // hours 22 and 23 and the day's; then rank the day's last two hours at the hour level by
     // the bytes read, and count the files the read opened.
@@ -288,12 +324,12 @@ fn an_ended_day_ranks_from_its_day_file_alone() {
     let mut mac = Mac::booted_at(MIDNIGHT - HOUR - 2 * MINUTE - 30);
     let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut first, &mut mac, (DISK_READ_BYTES, 0..90), |tick| {
-        let spike_bytes = if (40..45).contains(&tick) {
+        let surge_bytes = if (40..45).contains(&tick) {
             100_000_000
         } else {
             0
         };
-        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+        [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     drop(first);
     mac.wait(58 * MINUTE);
@@ -315,7 +351,7 @@ fn an_ended_day_ranks_from_its_day_file_alone() {
         .read_apps(&path, MIDNIGHT - 2 * HOUR..MIDNIGHT, Level::Hour, &mut apps)
         .unwrap();
 
-    assert_eq!((keys(&apps), reader.files_read()), (vec![SPIKE, STEADY], 1));
+    assert_eq!((keys(&apps), reader.files_read()), (vec![SURGE, STEADY], 1));
 }
 
 /// What one of the Apps' processes did in a tick.
@@ -330,7 +366,7 @@ enum Ran {
     Not,
 }
 
-/// Records ticks `ticks`, each second of Steady's process and Spike's as `ran` gives them for
+/// Records ticks `ticks`, each second of Steady's process and Surge's as `ran` gives them for
 /// the tick, Steady's first, each reading only process reading `reading`.
 fn record_apps(
     process: &mut Process,
@@ -366,11 +402,11 @@ fn record_apps(
     }
 }
 
-/// Program 0 runs from Steady's bundle and program 1 from Spike's.
+/// Program 0 runs from Steady's bundle and program 1 from Surge's.
 fn two_apps(program: u32) -> Program<'static> {
     let (executable_name, app_path) = match program {
         0 => (b"steady".as_slice(), STEADY.as_bytes()),
-        _ => (b"spike".as_slice(), SPIKE.as_bytes()),
+        _ => (b"surge".as_slice(), SURGE.as_bytes()),
     };
     Program {
         executable_name,
