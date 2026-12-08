@@ -1,6 +1,7 @@
 //! The line of the recording's files each whole-Mac chart key draws, and the Overview's CPU
 //! chart drawn from those lines, which a test build given `--files` shows in place of the chart
 //! its other readings draw.
+use std::ops::Range;
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -29,24 +30,33 @@ pub const FILES_LINES: [Line; 3] = [
     Line::CpuLevelBusy(CpuLevel::Slower),
 ];
 
-/// The Overview's CPU chart of `points`, which hold `FILES_LINES`, following their newest point
-/// over the seconds a chart draws in full detail. Its levels are named as the facts of the file
-/// that holds the newest point name them.
-pub fn overview_cpu_panel(points: &Points) -> Result<Rc<Panel>, String> {
+/// The second after the newest reading of `points`, where a chart that follows the newest second
+/// ends, none where they hold no point.
+#[must_use]
+pub fn newest_end(points: &Points) -> Option<u64> {
+    let newest = points.count().checked_sub(1)?;
+    // Floors to the second the reading was taken in.
+    Some(points.place(newest).wall_ns / NANOSECONDS_PER_SECOND + 1)
+}
+
+/// The Overview's CPU chart over wall seconds `seconds`, the chart's range, of `points`, which
+/// hold `FILES_LINES` as a read that ends with the range gave them, leaving out the points before
+/// the range. Its levels are named as the facts of the file that holds the newest point name them.
+pub fn overview_cpu_panel(points: &Points, seconds: Range<u64>) -> Result<Rc<Panel>, String> {
     let levels = points.levels().map(|levels| {
         levels
             .each_ref()
             .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus))
     });
     let specification = super::cpu(levels.as_ref(), super::cpu_level_name);
-    let Some(newest) = points.count().checked_sub(1) else {
+    if points.count() == 0 {
         return Ok(Rc::new(super::empty_panel(&specification)?));
-    };
+    }
 
-    let domain = Domain::ending_at(points.place(newest).wall_ns / NANOSECONDS_PER_SECOND, None)?;
+    let domain = Domain::spanning(&seconds)?;
     // The points run oldest first, so those before the chart's first second come first.
     let first = (0..points.count())
-        .take_while(|&index| points.place(index).wall_ns / NANOSECONDS_PER_SECOND < domain.first)
+        .take_while(|&index| points.wall_second(index) < domain.first)
         .count();
     let drawn = FilesPoints { points, first };
     let coordinates = overview_cpu_panel_coordinates(&drawn, &domain)?;

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
-use crate::live_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, overview_cpu_panel};
+use crate::live_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, newest_end, overview_cpu_panel};
 use crate::time_range::Anchor;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -294,7 +294,7 @@ impl FilesChart {
     }
 
     /// Reads the seconds of the files a chart draws in full detail up to `now`, and draws the
-    /// chart of them. Whether the chart changed.
+    /// chart of them up to the newest second they hold. Whether the chart changed.
     fn read(&mut self, now: SystemTime) -> Result<bool, FilesError> {
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
@@ -305,13 +305,16 @@ impl FilesChart {
         self.reader
             .read(
                 &self.recording,
-                seconds,
+                seconds.clone(),
                 OVERVIEW_PLOT_PIXELS,
                 &mut self.points,
             )
             .map_err(FilesError::Read)?;
 
-        let panel = overview_cpu_panel(&self.points).map_err(FilesError::Chart)?;
+        let drawn = newest_end(&self.points).map_or(seconds, |end| {
+            end.saturating_sub(viewer::CHARTED_SECONDS)..end
+        });
+        let panel = overview_cpu_panel(&self.points, drawn).map_err(FilesError::Chart)?;
         let changed = self.panel.as_ref() != Some(&panel);
         self.panel = Some(panel);
         // A second is timed once, when it first becomes the chart's newest, since a later

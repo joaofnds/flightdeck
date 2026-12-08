@@ -30,17 +30,13 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
     append_run(&recording, [1; 16], MORNING);
     append_run(&recording, [2; 16], MORNING + 5);
     let newest = MORNING + 7;
+    let minutes = newest + 1 - 960..newest + 1;
     let mut points = Points::new(&FILES_LINES);
     Reader::new()
-        .read(
-            &path,
-            newest + 1 - 960..newest + 1,
-            OVERVIEW_PLOT_PIXELS,
-            &mut points,
-        )
+        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points).unwrap();
+    let panel = overview_cpu_panel(&points, minutes).unwrap();
 
     let lines: Vec<_> = panel
         .lines
@@ -89,12 +85,41 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
 }
 
 #[test]
+fn the_chart_draws_every_second_of_its_range() {
+    // Goal: a chart draws the seconds its range covers, so a range past the sixteen minutes a
+    // chart once drew in full detail shows every second read for it.
+    // Method: append a run twenty minutes before another, read the hour before the newest
+    // second, and draw the chart of that hour.
+    let path = recording_path("files-hour");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING - 1200);
+    append_run(&recording, [2; 16], MORNING);
+    let newest = MORNING + 2;
+    let hour = newest + 1 - 3600..newest + 1;
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, hour.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = overview_cpu_panel(&points, hour).unwrap();
+
+    assert_eq!(
+        panel.window,
+        Some(TimeWindow {
+            first: newest + 1 - 3600,
+            span: 3600
+        })
+    );
+    assert_eq!(panel.segments, Some(vec![0, 0, 0, 1, 1, 1]));
+}
+
+#[test]
 fn the_chart_leaves_out_the_points_before_its_first_second() {
     // Goal: a chart that follows the newest point draws the sixteen minutes up to it, whatever
     // older seconds the read gave, since the read ends at the clock and the newest point may
     // stand before it.
     // Method: append a run twenty minutes before another, read the hour before the newest
-    // second, and draw the chart.
+    // second, and draw the chart of the sixteen minutes up to it.
     let path = recording_path("files-older");
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING - 1200);
@@ -110,7 +135,7 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
         )
         .unwrap();
 
-    let panel = overview_cpu_panel(&points).unwrap();
+    let panel = overview_cpu_panel(&points, newest + 1 - 960..newest + 1).unwrap();
 
     assert_eq!(points.count(), 6);
     assert_eq!(
@@ -126,17 +151,13 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     // Method: read the newest sixteen minutes of a new recording, and draw the chart.
     let path = recording_path("files-empty");
     let _recording = Recording::open(&path).unwrap();
+    let minutes = MORNING + 1 - 960..MORNING + 1;
     let mut points = Points::new(&FILES_LINES);
     Reader::new()
-        .read(
-            &path,
-            MORNING + 1 - 960..MORNING + 1,
-            OVERVIEW_PLOT_PIXELS,
-            &mut points,
-        )
+        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points).unwrap();
+    let panel = overview_cpu_panel(&points, minutes).unwrap();
 
     let lines: Vec<_> = panel
         .lines

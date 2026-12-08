@@ -20,7 +20,7 @@ pub use held_projection::{
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 #[cfg(debug_assertions)]
-pub use files_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, overview_cpu_panel};
+pub use files_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, newest_end, overview_cpu_panel};
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
 
@@ -572,6 +572,19 @@ impl Domain {
             span,
             recent_first,
             stride,
+        })
+    }
+
+    /// The wall seconds `seconds`, a chart's range, each reading of them in full detail.
+    fn spanning(seconds: &std::ops::Range<u64>) -> Result<Self, String> {
+        let span = u16::try_from(seconds.end - seconds.start).map_err(|error| error.to_string())?;
+        assert!(span > 0);
+        Ok(Self {
+            first: seconds.start,
+            end: seconds.end,
+            span,
+            recent_first: seconds.start,
+            stride: 1,
         })
     }
 
