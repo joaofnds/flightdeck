@@ -6,7 +6,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileApps, apps_kept, read_apps_spans_period};
+use super::apps::{FileOwners, apps_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
     DayListing, FileFacts, Gap, High, Minute, Points, Reader, ReadingName, Untaken, facts_newer,
@@ -39,7 +39,7 @@ pub(super) struct Spans {
     app_measures: Vec<usize>,
     /// The Apps under each of `app_measures` of each file the read took, over the file's own
     /// points.
-    apps: Vec<Arc<FileApps>>,
+    apps: Vec<Arc<FileOwners>>,
 }
 
 impl Spans {

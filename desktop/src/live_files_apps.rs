@@ -7,7 +7,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::lines::Line;
 use recording_files::machine::Kind;
-use recording_files::read::{AppLine, AppPoints, Points};
+use recording_files::read::{OwnerLine, OwnerPoints, Points};
 use recording_files::summary::MEASURES;
 
 use super::super::{
@@ -244,10 +244,10 @@ impl AppChart {
     }
 
     /// The chart's line of `line`, the Apps' line `app` of those drawn, named `name`.
-    fn reading(&self, line: AppLine, name: Cow<'static, str>) -> Reading {
+    fn reading(&self, line: OwnerLine, name: Cow<'static, str>) -> Reading {
         let (key, color, channel) = match line {
-            AppLine::Other => (OTHER_KEY, APP_COLORS[0], None),
-            AppLine::Drawn(app) => (APP_KEY, APP_COLORS[app + 1], Some(app)),
+            OwnerLine::Other => (OTHER_KEY, APP_COLORS[0], None),
+            OwnerLine::Drawn(app) => (APP_KEY, APP_COLORS[app + 1], Some(app)),
         };
         Reading {
             name,
@@ -373,7 +373,7 @@ pub fn readout_apps_watts(
         .find(|place| apps.wall_second(*place) == second);
     // Nanojoules per second.
     Ok(place
-        .and_then(|place| apps.value(place, AppLine::Other))
+        .and_then(|place| apps.value(place, OwnerLine::Other))
         .map(|nanojoules| nanojoules / 1e9))
 }
 
@@ -390,7 +390,7 @@ pub fn measure_index(name: &str) -> usize {
 pub struct AppsDrawn {
     specification: Specification,
     /// None where the read took no App, as for a chart out of view.
-    points: Option<AppPoints>,
+    points: Option<OwnerPoints>,
     help: String,
 }
 
@@ -405,7 +405,7 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Vec<AppsDrawn>, ReadErr
 /// The chart by App `chart` of the Apps `points` ranked. The Apps that led the range draw on lines
 /// of their own, highest first, after Other.
 fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<AppsDrawn, ReadError> {
-    let mut lines = vec![chart.reading(AppLine::Other, Cow::Borrowed("Other"))];
+    let mut lines = vec![chart.reading(OwnerLine::Other, Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
         return Ok(AppsDrawn::of(chart, lines, None));
@@ -419,14 +419,14 @@ fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<AppsDraw
         .map(|app| (app.kind, app.key.clone()))
         .collect();
     for (index, (kind, key)) in drawn.iter().enumerate() {
-        lines.push(chart.reading(AppLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
+        lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
     }
     let app_points = points.app_points(measure, &drawn)?;
     Ok(AppsDrawn::of(chart, lines, Some(app_points)))
 }
 
 impl AppsDrawn {
-    fn of(chart: &'static AppChart, mut lines: Vec<Reading>, points: Option<AppPoints>) -> Self {
+    fn of(chart: &'static AppChart, mut lines: Vec<Reading>, points: Option<OwnerPoints>) -> Self {
         lines.extend(chart.total_reading());
         Self {
             specification: Specification {
@@ -513,7 +513,7 @@ pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
 /// The place in `points` of the point of each of `drawn` that stands for the same second or
 /// span, none where the Apps have none. Both run oldest first, and two readings of one wall
 /// second share that second's point.
-fn app_places(drawn: &FilesPoints<'_>, points: &AppPoints) -> Vec<Option<usize>> {
+fn app_places(drawn: &FilesPoints<'_>, points: &OwnerPoints) -> Vec<Option<usize>> {
     let mut places = Vec::with_capacity(drawn.count());
     let mut place = 0;
     for index in 0..drawn.count() {
@@ -531,7 +531,7 @@ fn app_places(drawn: &FilesPoints<'_>, points: &AppPoints) -> Vec<Option<usize>>
 /// or span.
 struct AppObservations<'drawn> {
     drawn: &'drawn FilesPoints<'drawn>,
-    points: &'drawn AppPoints,
+    points: &'drawn OwnerPoints,
     places: Vec<Option<usize>>,
 }
 
@@ -546,8 +546,8 @@ impl Observations for AppObservations<'_> {
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
         let line = match (reading.key, reading.channel) {
-            (OTHER_KEY, None) => AppLine::Other,
-            (APP_KEY, Some(app)) => AppLine::Drawn(app),
+            (OTHER_KEY, None) => OwnerLine::Other,
+            (APP_KEY, Some(app)) => OwnerLine::Drawn(app),
             // The whole Mac's total, a line of the page's own points.
             _ => return self.drawn.value(reading, index),
         };

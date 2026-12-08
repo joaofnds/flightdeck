@@ -21,19 +21,19 @@ use crate::{ReadError, Refusal};
 
 mod points;
 
-pub use points::{AppLine, AppPoints};
+pub use points::{OwnerLine, OwnerPoints};
 
 /// The Apps of a range ranked under one measure, each with its summary over the range.
-pub struct RankedApps {
+pub struct RankedOwners {
     measure: usize,
     /// The totals of the range's points.
     totals: SpanTotals,
-    apps: Vec<RankedApp>,
+    apps: Vec<RankedOwner>,
 }
 
 /// What an App read over a range under one measure.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AppReading {
+pub struct OwnerReading {
     /// A counter's mean change per second, or a gauge's highest reading, in the measure's unit,
     /// none where nothing ranks the App, as where every change of a counter was withheld.
     pub value: Option<f64>,
@@ -49,7 +49,7 @@ pub struct AppReading {
 
 /// An App of a range, and its summary over the range, which ranks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RankedApp {
+pub struct RankedOwner {
     pub kind: KeyKind,
     pub key: Vec<u8>,
     summary: AppSummary,
@@ -61,7 +61,7 @@ pub struct RankedApp {
 /// The Apps of one file under one measure: each App's summary over each point of the file, a
 /// second or a span, and the totals of each point's seconds. A read keeps it with the file's
 /// lines, so a later read of the same sealed file takes it rather than read the file again.
-pub(super) struct FileApps {
+pub(super) struct FileOwners {
     measure: usize,
     keys: Vec<(KeyKind, Vec<u8>)>,
     /// Each point by its first wall second.
@@ -80,7 +80,7 @@ struct FilePoint {
     known: Option<Vec<u64>>,
 }
 
-impl FileApps {
+impl FileOwners {
     /// The Apps whose keys are `keys`, under measure `measure`, before any point.
     fn new(measure: usize, keys: Vec<(KeyKind, Vec<u8>)>) -> Self {
         Self {
@@ -140,18 +140,18 @@ impl FileApps {
     }
 }
 
-impl RankedApps {
+impl RankedOwners {
     /// The Apps under measure `measure` of `files`, which may hold other measures' Apps too, ranked
     /// over the points that start within wall seconds `seconds`. Refuses a sum past an `i64`, which
     /// only files a hand or a fault made reach.
     pub(super) fn of(
         measure: usize,
-        files: &[Arc<FileApps>],
+        files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
         let kind = MEASURES[measure].kind;
         let mut totals = SpanTotals::default();
-        let mut apps: Vec<RankedApp> = Vec::new();
+        let mut apps: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
         for file in files.iter().filter(|file| file.measure == measure) {
             // Each of the file's Apps' place in `apps`, once it had a member in a point taken.
@@ -183,13 +183,13 @@ impl RankedApps {
 
     /// What `app`, one of these Apps, read over the range.
     #[must_use]
-    pub fn reading(&self, app: &RankedApp) -> AppReading {
+    pub fn reading(&self, app: &RankedOwner) -> OwnerReading {
         let kind = MEASURES[self.measure].kind;
         let value = rank_reading(kind, self.totals, &app.summary).map(|reading| match kind {
             Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
             Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
         });
-        AppReading {
+        OwnerReading {
             value,
             sum: app.summary.sum,
             known: app.known,
@@ -205,21 +205,21 @@ impl RankedApps {
 
     /// The Apps, highest first.
     #[must_use]
-    pub fn ranked(&self) -> &[RankedApp] {
+    pub fn ranked(&self) -> &[RankedOwner] {
         &self.apps
     }
 }
 
 /// The place in `apps` of the App `key`, which `places` holds by key, added where it holds none.
 fn of_place<'a>(
-    apps: &mut Vec<RankedApp>,
+    apps: &mut Vec<RankedOwner>,
     places: &mut BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
     key: &'a (KeyKind, Vec<u8>),
 ) -> usize {
     let next = apps.len();
     let place = *places.entry(key).or_insert(next);
     if place == next {
-        apps.push(RankedApp {
+        apps.push(RankedOwner {
             kind: key.0,
             key: key.1.clone(),
             summary: AppSummary::default(),
@@ -231,7 +231,7 @@ fn of_place<'a>(
 
 /// Orders `apps`, Apps of a measure of kind `kind` over seconds whose totals are `totals`, by
 /// what ranks them, highest first, then by key, and an App with nothing to rank it last.
-fn of_sort(kind: Kind, totals: SpanTotals, apps: &mut [RankedApp]) {
+fn of_sort(kind: Kind, totals: SpanTotals, apps: &mut [RankedOwner]) {
     apps.sort_by(|left, right| {
         let left_rank = rank_reading(kind, totals, &left.summary);
         let right_rank = rank_reading(kind, totals, &right.summary);
@@ -266,8 +266,8 @@ fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<
 /// failed their checks, which adds no App to the read, as a chart draws a failed column's seconds
 /// as a gap.
 pub(super) fn apps_kept(
-    apps: Result<FileApps, ReadError>,
-) -> Result<Option<Arc<FileApps>>, ReadError> {
+    apps: Result<FileOwners, ReadError>,
+) -> Result<Option<Arc<FileOwners>>, ReadError> {
     match apps {
         Ok(apps) => Ok(Some(Arc::new(apps))),
         Err(ReadError::Refused) => Ok(None),
@@ -278,13 +278,13 @@ pub(super) fn apps_kept(
 impl Reader {
     /// The Apps under measure `measure` of the file `self.decoded` holds whole, an open file or a
     /// minute file, each second a point, grouped from its rows by the seal's rule.
-    pub(super) fn read_apps_rows(&mut self, measure: usize) -> Result<FileApps, ReadError> {
+    pub(super) fn read_apps_rows(&mut self, measure: usize) -> Result<FileOwners, ReadError> {
         let decoded = &self.decoded;
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(&decoded.tables);
         let text = &decoded.tables.program_text;
         let keys = grouping.apps.iter();
-        let mut file = FileApps::new(
+        let mut file = FileOwners::new(
             measure,
             keys.map(|app| (app.kind, slice(text, &app.key).to_vec()))
                 .collect(),
@@ -318,14 +318,14 @@ impl Reader {
         &mut self,
         file: &File,
         measure: usize,
-    ) -> Result<FileApps, ReadError> {
+    ) -> Result<FileOwners, ReadError> {
         if !SECOND_MEASURES.contains(&measure) {
             // A minute file keeps each App's seconds only of the Overview's measures, so a read
             // of another groups the file's rows by App.
             self.minute.decode_whole(file, &mut self.decoded)?;
             return self.read_apps_rows(measure);
         }
-        let mut apps = FileApps::new(measure, self.minute.apps(file)?);
+        let mut apps = FileOwners::new(measure, self.minute.apps(file)?);
         let header = self.minute.header();
         let (start, part) = (minute_seconds(header.wall_minute).start, header.part);
         let ticks = &self.decoded.tables.ticks;
@@ -343,7 +343,7 @@ impl Reader {
         if !held {
             // A file sealed before the seal wrote the App seconds holds none, which reads as a
             // gap (docs/recording-format.md, Versions).
-            return Ok(FileApps::new(measure, Vec::new()));
+            return Ok(FileOwners::new(measure, Vec::new()));
         }
         read_apps_totals(ticks, &mut apps);
         Ok(apps)
@@ -355,8 +355,8 @@ impl Reader {
         &mut self,
         file: &File,
         measure: usize,
-    ) -> Result<FileApps, ReadError> {
-        let mut apps = FileApps::new(measure, self.minute.apps(file)?);
+    ) -> Result<FileOwners, ReadError> {
+        let mut apps = FileOwners::new(measure, self.minute.apps(file)?);
         let header = self.minute.header();
         let start = minute_seconds(header.wall_minute).start;
         let span_start = |span| read_apps_span_start(start, Level::TenSeconds, span);
@@ -388,8 +388,8 @@ pub(super) fn read_apps_spans_period(
     file: &File,
     level: Level,
     measure: usize,
-) -> Result<FileApps, ReadError> {
-    let mut apps = FileApps::new(measure, reader.apps(file)?);
+) -> Result<FileOwners, ReadError> {
+    let mut apps = FileOwners::new(measure, reader.apps(file)?);
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let span_start = |span| read_apps_span_start(start, level, span);
@@ -434,7 +434,7 @@ fn read_apps_name(start: u64, part: u32, tick: &Tick) -> Name {
 }
 
 /// Takes into `file` each tick of `ticks` as a second, with its elapsed time where it has one.
-fn read_apps_totals(ticks: &[Tick], file: &mut FileApps) {
+fn read_apps_totals(ticks: &[Tick], file: &mut FileOwners) {
     for tick in ticks {
         // A run's first tick, and the tick after a missed one, have no elapsed time, which adds
         // none to a counter's denominator.

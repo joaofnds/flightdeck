@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
-use recording_files::read::{Points, RankedApps};
+use recording_files::read::{Points, RankedOwners};
 use serde_json::Value;
 
 use super::FilesError;
@@ -27,7 +27,7 @@ pub fn second_apps(seconds: &Points) -> Result<Option<SecondApps>, FilesError> {
         return Ok(None);
     };
     let second = seconds.wall_second(newest);
-    let mut ranked: [Option<RankedApps>; 5] = [None, None, None, None, None];
+    let mut ranked: [Option<RankedOwners>; 5] = [None, None, None, None, None];
     for (place, metric) in ranked.iter_mut().zip(RANKED_METRICS) {
         let Some(measure) = metric_measure(metric) else {
             continue;
@@ -67,7 +67,7 @@ pub fn second_apps(seconds: &Points) -> Result<Option<SecondApps>, FilesError> {
 
 /// How many Apps `ranked` counts at its second and how many processes of no App, the most any of
 /// its measures counts, since a measure whose column failed its checks counts none.
-fn second_apps_members(ranked: &[Option<RankedApps>]) -> Result<(u32, u32), FilesError> {
+fn second_apps_members(ranked: &[Option<RankedOwners>]) -> Result<(u32, u32), FilesError> {
     let mut app_count = 0;
     let mut ungrouped_members = 0;
     for apps in ranked.iter().flatten() {
@@ -97,7 +97,7 @@ fn second_apps_members(ranked: &[Option<RankedApps>]) -> Result<(u32, u32), File
 /// processes of no App rank as no App.
 fn second_apps_rank(
     ranking: &mut Ranking,
-    apps: &RankedApps,
+    apps: &RankedOwners,
     app_count: u32,
 ) -> Result<(), FilesError> {
     let mut ranked: u32 = 0;

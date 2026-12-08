@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::FileApps;
+use super::FileOwners;
 use crate::ReadError;
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
@@ -15,7 +15,7 @@ use crate::summary::{AppSummary, MEASURES};
 
 /// The points of a chart by App under one measure, oldest first, each a span of the read's level
 /// that holds a second, or at the second level each wall second that holds a reading.
-pub struct AppPoints {
+pub struct OwnerPoints {
     measure: usize,
     level: Level,
     /// Each point's first wall second and its sums, oldest first.
@@ -24,7 +24,7 @@ pub struct AppPoints {
 
 /// One of a chart's lines by App.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppLine {
+pub enum OwnerLine {
     /// The drawn App at this place in the order the chart named them.
     Drawn(usize),
     /// Every App the chart does not draw, together.
@@ -40,7 +40,7 @@ struct AppPoint {
     other: Option<AppSummary>,
 }
 
-impl AppPoints {
+impl OwnerPoints {
     /// The points at `level` of the Apps `drawn` and of the others together, from the points of
     /// the Apps under measure `measure` of `files`, which may hold other measures' Apps too, that
     /// start within wall seconds `seconds`. Refuses a
@@ -52,7 +52,7 @@ impl AppPoints {
     pub(in super::super) fn of(
         (measure, level): (usize, Level),
         drawn: &[(KeyKind, Vec<u8>)],
-        files: &[Arc<FileApps>],
+        files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
         for (index, app) in drawn.iter().enumerate() {
@@ -115,15 +115,15 @@ impl AppPoints {
     /// elapsed time and a gauge's mean over its seconds, less those in which the line's share was
     /// withheld; none where the line has no member in the point, or no time is left.
     #[must_use]
-    pub fn value(&self, index: usize, line: AppLine) -> Option<f64> {
+    pub fn value(&self, index: usize, line: OwnerLine) -> Option<f64> {
         let kind = MEASURES[self.measure].kind;
         let (_, point) = &self.points[index];
         match line {
-            AppLine::Drawn(app) => {
+            OwnerLine::Drawn(app) => {
                 let summary = point.drawn[app].as_ref()?;
                 app_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
-            AppLine::Other => app_mean(kind, point.totals, (point.other.as_ref()?.sum, 0)),
+            OwnerLine::Other => app_mean(kind, point.totals, (point.other.as_ref()?.sum, 0)),
         }
     }
 }

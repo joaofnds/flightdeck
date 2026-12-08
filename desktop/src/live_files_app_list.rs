@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
-use recording_files::read::{AppReading, Points, RankedApp};
+use recording_files::read::{OwnerReading, Points, RankedOwner};
 use serde_json::{Value, json};
 
 use super::FilesError;
@@ -69,12 +69,12 @@ const _: () = assert!(recording_files::bounds::NAME_BYTES_MAX <= APP_KEY_BYTES_M
 struct ListedApp {
     kind: KeyKind,
     key: Vec<u8>,
-    readings: [Option<AppReading>; APP_LIST_MEASURES.len()],
+    readings: [Option<OwnerReading>; APP_LIST_MEASURES.len()],
 }
 
 impl ListedApp {
     /// `app` before any of its readings.
-    fn of(app: &RankedApp) -> Self {
+    fn of(app: &RankedOwner) -> Self {
         Self {
             kind: app.kind,
             key: app.key.clone(),
@@ -91,7 +91,7 @@ impl ListedApp {
         let disk = reading("disk_bytes");
         let mut key_display = String::with_capacity(self.key.len().strict_mul(4));
         model::byte_display::append(&mut key_display, &self.key);
-        let rate = |reading: Option<AppReading>, divisor: f64| {
+        let rate = |reading: Option<OwnerReading>, divisor: f64| {
             reading
                 .and_then(|reading| reading.value)
                 .map(|value| value / divisor)
@@ -129,7 +129,7 @@ impl ListedApp {
 /// A measure of an App's readings in the shape the worker's App list gives it: the readings of
 /// its processes the second knew added up, how many processes those were, and how many it did
 /// not know, all none where the second holds no reading of the App under it.
-fn measure(reading: Option<AppReading>) -> Result<Value, FilesError> {
+fn measure(reading: Option<OwnerReading>) -> Result<Value, FilesError> {
     let Some(reading) = reading else {
         return Ok(Value::Null);
     };
@@ -146,7 +146,7 @@ fn measure(reading: Option<AppReading>) -> Result<Value, FilesError> {
 
 /// The processes of an App `reading` read, those whose reading the second knew and those it did
 /// not.
-fn reading_members(reading: AppReading) -> u64 {
+fn reading_members(reading: OwnerReading) -> u64 {
     reading_known(reading.known).strict_add(reading.unknown)
 }
 

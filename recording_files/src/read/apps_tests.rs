@@ -3,7 +3,7 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::{AppLine, AppPoints, AppReading, Points, RankedApps, Reader};
+use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -162,18 +162,18 @@ fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
 
     let apps = points.ranked_apps_in(CPU, first + 5..first + 6).unwrap();
 
-    let readings: Vec<(&str, AppReading)> = apps
+    let readings: Vec<(&str, OwnerReading)> = apps
         .ranked()
         .iter()
         .map(|app| (std::str::from_utf8(&app.key).unwrap(), apps.reading(app)))
         .collect();
-    let steady = AppReading {
+    let steady = OwnerReading {
         value: Some(300_000_000.0),
         sum: 300_000_000,
         known: Some(1),
         unknown: 0,
     };
-    let surge = AppReading {
+    let surge = OwnerReading {
         value: None,
         sum: 0,
         known: Some(0),
@@ -781,7 +781,7 @@ fn ranked_apps(
     seconds: Range<u64>,
     level: Level,
     measure: usize,
-) -> RankedApps {
+) -> RankedOwners {
     let mut points = Points::with_apps(&[], &[measure]);
     reader.read_at(path, seconds, level, &mut points).unwrap();
     points.ranked_apps(measure).unwrap()
@@ -795,14 +795,14 @@ fn app_points(
     seconds: Range<u64>,
     level: Level,
     (measure, drawn): (usize, &[(KeyKind, Vec<u8>)]),
-) -> AppPoints {
+) -> OwnerPoints {
     let mut points = Points::with_apps(&[], &[measure]);
     reader.read_at(path, seconds, level, &mut points).unwrap();
     points.app_points(measure, drawn).unwrap()
 }
 
 /// The keys of the ranked Apps, highest first.
-fn keys(apps: &RankedApps) -> Vec<&str> {
+fn keys(apps: &RankedOwners) -> Vec<&str> {
     apps.ranked()
         .iter()
         .map(|app| std::str::from_utf8(&app.key).unwrap())
@@ -810,13 +810,13 @@ fn keys(apps: &RankedApps) -> Vec<&str> {
 }
 
 /// Each point's first wall second, the first drawn App's value and the Other line's.
-fn drawn_and_other(points: &AppPoints) -> Vec<(u64, Option<f64>, Option<f64>)> {
+fn drawn_and_other(points: &OwnerPoints) -> Vec<(u64, Option<f64>, Option<f64>)> {
     (0..points.count())
         .map(|index| {
             (
                 points.wall_second(index),
-                points.value(index, AppLine::Drawn(0)),
-                points.value(index, AppLine::Other),
+                points.value(index, OwnerLine::Drawn(0)),
+                points.value(index, OwnerLine::Other),
             )
         })
         .collect()

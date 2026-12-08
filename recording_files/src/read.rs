@@ -24,8 +24,8 @@ mod apps;
 mod plan;
 mod summaries;
 
-pub use apps::{AppLine, AppPoints, AppReading, RankedApp, RankedApps};
-use apps::{FileApps, apps_kept};
+use apps::{FileOwners, apps_kept};
+pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use plan::Plan;
 
 #[cfg(test)]
@@ -72,7 +72,7 @@ pub struct Points {
     app_measures: Vec<usize>,
     /// The Apps under each of `app_measures` of each file the read took, over the file's own
     /// points.
-    apps: Vec<Arc<FileApps>>,
+    apps: Vec<Arc<FileOwners>>,
     /// The wall seconds the read took, of which the Apps' points count.
     seconds: Range<u64>,
 }
@@ -185,9 +185,9 @@ impl Points {
     /// # Panics
     ///
     /// Where the points were not made to rank the Apps under `measure`.
-    pub fn ranked_apps(&self, measure: usize) -> Result<RankedApps, ReadError> {
+    pub fn ranked_apps(&self, measure: usize) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        RankedApps::of(measure, &self.apps, &self.seconds)
+        RankedOwners::of(measure, &self.apps, &self.seconds)
     }
 
     /// The Apps of wall seconds `seconds`, of those the read took, ranked under `measure`, such
@@ -200,10 +200,10 @@ impl Points {
         &self,
         measure: usize,
         seconds: Range<u64>,
-    ) -> Result<RankedApps, ReadError> {
+    ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
         let seconds = seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end);
-        RankedApps::of(measure, &self.apps, &seconds)
+        RankedOwners::of(measure, &self.apps, &seconds)
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -217,9 +217,9 @@ impl Points {
         &self,
         measure: usize,
         drawn: &[(KeyKind, Vec<u8>)],
-    ) -> Result<AppPoints, ReadError> {
+    ) -> Result<OwnerPoints, ReadError> {
         self.apps_measure_assert(measure);
-        AppPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
+        OwnerPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
     }
 
     /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
