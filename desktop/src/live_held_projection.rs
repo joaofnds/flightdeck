@@ -414,7 +414,10 @@ fn view_panels_coordinates(
 
 /// How high `reading` reached over `stretch`, as `second_value` reads one second. A
 /// category has no height between its levels, so it reaches its highest level alone.
-fn stretch_reach(reading: &Reading, stretch: &MachineStretch) -> Result<Option<LineReach>, String> {
+pub(super) fn stretch_reach(
+    reading: &Reading,
+    stretch: &MachineStretch,
+) -> Result<Option<LineReach>, String> {
     let key = reading.reach.unwrap_or(reading.key);
     let reach = match (reading.resource, key, reading.channel) {
         (None, "cpu_percent", None) => stretch_reach_measured(&stretch.cpu_percent),
@@ -542,7 +545,10 @@ fn stretch_reach_category<State: Copy>(
 }
 
 /// What `reading` reads of `second`, as it reads the trend point of that second.
-fn second_value(reading: &Reading, second: &MachineSecond) -> Result<Option<f32>, String> {
+pub(super) fn second_value(
+    reading: &Reading,
+    second: &MachineSecond,
+) -> Result<Option<f32>, String> {
     let memory = second.memory.as_ref();
     let network = second.network.as_ref();
     let value = match (reading.resource, reading.key, reading.channel) {
