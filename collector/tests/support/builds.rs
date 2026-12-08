@@ -65,6 +65,10 @@ pub fn open_file_of_an_ended_hour(path: &Path) {
         });
         assert_eq!(outcome, Outcome::Written);
     }
+    // A process that another test of this process starts shares the lock's descriptor until it
+    // runs its program, so the lock can outlive `recording` and refuse the process the test starts
+    // next. Without its file, that process locks a new one.
+    std::fs::remove_file(path.join("lock")).unwrap();
 }
 
 /// A run that never stops.

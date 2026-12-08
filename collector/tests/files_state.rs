@@ -22,6 +22,7 @@ mod tests {
 
     use collector::files::told::PROTOCOL;
     use recording_files::full_disk::{Disk, fill};
+    use recording_files::lifecycle::Recording;
     use recording_files::parts::Parts;
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
@@ -88,6 +89,38 @@ mod tests {
             format!("{PROTOCOL}\nrecording\n")
         );
         assert!(Path::new(&copy).exists());
+    }
+
+    #[test]
+    fn a_recording_left_with_an_open_file_frees_its_lock_while_other_tests_start_processes() {
+        // Goal: the recording a test starts from is free for the process the test starts next,
+        // even while the other tests of this process start processes of their own, as CI's run
+        // of this file failed once when one was not (the lock refused the process).
+        // Method: make such recordings while four threads start processes without pause, and
+        // open each recording once it is made.
+        let scratch = Scratch::new("files-state-lock-freed");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+
+        let refused = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        Command::new("/usr/bin/true").status().unwrap();
+                    }
+                });
+            }
+            let refused = (0..50)
+                .filter(|index| {
+                    let recording = scratch.path.join(index.to_string());
+                    open_file_of_an_ended_hour(&recording);
+                    Recording::open(&recording).is_err()
+                })
+                .count();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            refused
+        });
+
+        assert_eq!(refused, 0);
     }
 
     /// The one open file of `recording`.
