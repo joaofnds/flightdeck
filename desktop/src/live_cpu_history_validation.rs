@@ -365,7 +365,7 @@ impl CPUObservation {
 }
 
 impl CPUSample {
-    fn validate_interval(&self) -> Result<(), String> {
+    pub(super) fn validate_interval(&self) -> Result<(), String> {
         if self.cpu_count == 0 {
             return Err("Available CPU history interval has no CPUs".into());
         }

@@ -30,8 +30,13 @@ const HOVER_SOURCE: &str = "cpu-history-plot";
 const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
 
 impl LiveDashboard {
-    /// The history of the logical CPUs the heatmap shows: the reading's.
+    /// The history of the logical CPUs the heatmap shows: the files', where they draw the CPU
+    /// page, else the reading's.
     pub(crate) fn shown_cpu_history(&self) -> Option<&Arc<Presentation<CPUHistory>>> {
+        if let Some(history) = self.files_cpu_history() {
+            return Some(history);
+        }
+
         self.snapshot.as_ref()?.cpu_history.as_ref()
     }
 

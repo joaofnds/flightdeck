@@ -1827,6 +1827,22 @@ impl LiveDashboard {
     pub(crate) fn files_summary(&self) -> Option<&serde_json::Value> {
         None
     }
+
+    /// A release build draws no heatmap from the files.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_cpu_history(
+        &self,
+    ) -> Option<
+        &std::sync::Arc<crate::live_source::Presentation<crate::live_cpu_history::CPUHistory>>,
+    > {
+        None
+    }
+
+    /// A release build draws no bars from the files.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_cpu_detail(&self) -> Option<&crate::live_cpu::CPUActivity> {
+        None
+    }
 }
 #[path = "live_hold.rs"]
 mod hold;

@@ -319,8 +319,13 @@ impl LiveDashboard {
         cpu_activity_bars(panel, &activity.cpus, &groups)
     }
 
-    /// The logical CPUs the bars show: the reading's.
+    /// The logical CPUs the bars show: the files', where they draw the CPU page, else the
+    /// reading's.
     pub(crate) fn shown_cpu_detail(&self) -> Option<&CPUActivity> {
+        if let Some(activity) = self.files_cpu_detail() {
+            return Some(activity);
+        }
+
         self.reading_snapshot()?.cpu_detail.as_deref()
     }
 

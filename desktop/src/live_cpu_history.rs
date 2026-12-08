@@ -255,13 +255,7 @@ impl CPUHistory {
             .iter()
             .map(|row| json!({"cpu":row.cpu,"busy_percent":row.busy_percent[observation_index]}))
             .collect::<Vec<_>>();
-        let observation = activity_observation(&sample.observation);
-        let payload = json!({"observation":observation,
-            "previous_observation":sample.previous_observation.as_ref().map(activity_observation),
-            "interval_available":sample.interval_available,"unavailable_reason":null,
-            "cpus":cpus});
-
-        CPUActivity::decode(payload, &observation).map(Some)
+        sample.activity(&cpus).map(Some)
     }
 
     pub fn value(&self, inspection: CPUInspection) -> Option<f64> {
@@ -437,6 +431,18 @@ impl CPUHistoryWire {
 }
 
 impl CPUSample {
+    /// The bars of this reading, whose logical CPUs read `cpus`, each written as the reader
+    /// writes a logical CPU.
+    fn activity(&self, cpus: &[Value]) -> Result<CPUActivity, String> {
+        let observation = activity_observation(&self.observation);
+        let payload = json!({"observation":observation,
+            "previous_observation":self.previous_observation.as_ref().map(activity_observation),
+            "interval_available":self.interval_available,"unavailable_reason":null,
+            "cpus":cpus});
+
+        CPUActivity::decode(payload, &observation)
+    }
+
     fn from_store(observation: viewer::store::CpuHistoryObservation) -> Self {
         Self {
             observation: CPUObservation::from_store(observation.identity),
@@ -501,6 +507,10 @@ fn activity_observation(observation: &CPUObservation) -> Value {
     json!({"run":observation.run,"boot":observation.boot,"publication":observation.publication,
         "run_tick":observation.run_tick,"wall_ns":observation.wall_ns})
 }
+
+#[cfg(debug_assertions)]
+#[path = "live_cpu_history_files.rs"]
+pub(crate) mod files;
 
 #[path = "live_cpu_history_validation.rs"]
 mod validation;

@@ -676,6 +676,48 @@ fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut 
 }
 
 #[gpui::test]
+fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, the CPU page's bars read the logical CPUs of the
+    // newest second the files hold, and its heatmap those of each second before it, as its
+    // charts do (TASK-224 AC #2).
+    // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
+    // tick, open CPU over a reader of no recording, tick it, and read each CPU's busy share in the
+    // bars and in the heatmap's rows. A run's first tick has no busy share.
+    let recording = recording_path("files-chart-cores");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0); 3],
+    );
+    let page = page_from_files(cx, "cpu", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let cores = page.read_with(cx, |page, _| {
+        let bars = page.shown_cpu_detail().map(|activity| {
+            let cpus = activity.cpus.iter();
+            cpus.map(|cpu| cpu.busy_percent).collect::<Vec<_>>()
+        });
+        let rows = page.shown_cpu_history().map(|history| {
+            let rows = history.cpus().iter();
+            rows.map(|row| row.busy_percent().to_vec())
+                .collect::<Vec<_>>()
+        });
+        (bars, rows)
+    });
+    assert_eq!(
+        cores,
+        (
+            Some(vec![Some(20.0), Some(40.0)]),
+            Some(vec![
+                vec![None, Some(10.0), Some(20.0)],
+                vec![None, Some(20.0), Some(40.0)],
+            ]),
+        )
+    );
+}
+
+#[gpui::test]
 fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
     cx: &mut TestAppContext,
 ) {

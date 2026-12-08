@@ -1,0 +1,114 @@
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::read::{Points, Reader};
+use recording_files::second::Second;
+
+use super::{history_lines, history_seconds};
+use crate::live_cpu_history::CPUHistory;
+use crate::live_projection::files_projection::tests::{
+    appender_start, cpu_second_at, recording_path,
+};
+
+const SECOND_NS: u64 = 1_000_000_000;
+/// 2026-12-01 at 10:00 UTC.
+const MORNING: u64 = 1_796_119_200;
+
+#[test]
+fn two_runs_of_one_wall_second_stand_in_the_order_of_their_clocks() {
+    // Goal: a heatmap draws two collector runs whose ticks share a wall second, which the files
+    // order by run, in the order their clocks took them.
+    // Method: append three ticks of run 1 half a second into each second, then three of run 2
+    // a tenth of a second into each second from the third, so run 2's first tick comes before run
+    // 1's last within one wall second, and read the heatmap of CPU 0.
+    let path = recording_path("history-files-two-runs");
+    let recording = Recording::open(&path).unwrap();
+    append_ticks(
+        &recording,
+        [1; 16],
+        &[(MORNING, 500), (MORNING + 1, 500), (MORNING + 2, 500)],
+    );
+    append_ticks(
+        &recording,
+        [2; 16],
+        &[(MORNING + 2, 100), (MORNING + 3, 100), (MORNING + 4, 100)],
+    );
+
+    let rows = heatmap_rows(&path, MORNING + 4);
+
+    assert_eq!(
+        rows[0],
+        [None, Some(10.0), None, Some(20.0), Some(10.0), Some(20.0)]
+    );
+}
+
+#[test]
+fn a_reading_whose_tick_before_lies_two_seconds_back_has_no_busy_share() {
+    // Goal: a reading whose interval spans a second no reading stands in shows no busy share,
+    // since the heatmap draws an interval within the seconds of its two readings, and the
+    // heatmap still draws the readings around it.
+    // Method: append three ticks of one run, the second a moment past the start of the second
+    // after the one past the first, and read the heatmap of CPU 0.
+    let path = recording_path("history-files-late-tick");
+    let recording = Recording::open(&path).unwrap();
+    append_ticks(
+        &recording,
+        [1; 16],
+        &[(MORNING, 990), (MORNING + 2, 10), (MORNING + 3, 0)],
+    );
+
+    let rows = heatmap_rows(&path, MORNING + 3);
+
+    assert_eq!(rows[0], [None, None, Some(20.0)]);
+}
+
+#[test]
+fn the_first_reading_runs_from_a_reading_before_the_heatmap_s_seconds() {
+    // Goal: the heatmap's 900 seconds leave out the second before them, whose reading the first
+    // of them still runs from, and a reading whose tick before the files do not hold has no busy
+    // share.
+    // Method: append ticks 0 and 1 of one run, 900 and 899 seconds before the newest, and tick 5
+    // at the newest, and read the heatmap of CPU 0.
+    let path = recording_path("history-files-lead-in");
+    let recording = Recording::open(&path).unwrap();
+    let newest = MORNING + 900;
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for (wall_second, tick) in [(MORNING, 0), (MORNING + 1, 1), (newest, 5)] {
+        cpu_second_at(&mut second, wall_second, tick);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+
+    let rows = heatmap_rows(&path, newest);
+
+    assert_eq!(rows[0], [Some(10.0), None]);
+}
+
+/// Appends ticks 0 onward of run `run`, each at the milliseconds into the wall second `ticks`
+/// gives it.
+fn append_ticks(recording: &Recording, run: [u8; 16], ticks: &[(u64, u64)]) {
+    let mut appender = appender_start(recording, run);
+    let mut second = Second::new();
+    for (tick, &(wall_second, milliseconds)) in (0..).zip(ticks) {
+        cpu_second_at(&mut second, wall_second, tick);
+        second.tick.wall_ns += milliseconds * SECOND_NS / 1000;
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// The busy share of each CPU in each reading of the heatmap the files of `path` give up to
+/// wall second `now_second`.
+fn heatmap_rows(path: &std::path::Path, now_second: u64) -> Vec<Vec<Option<f64>>> {
+    let mut points = Points::new(&history_lines());
+    Reader::new()
+        .read_seconds(path, history_seconds(now_second), &mut points)
+        .unwrap();
+    let history = CPUHistory::from_files(&points).unwrap().unwrap();
+    history
+        .cpus()
+        .iter()
+        .map(|row| row.busy_percent().to_vec())
+        .collect()
+}

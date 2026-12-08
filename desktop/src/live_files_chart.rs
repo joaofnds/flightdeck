@@ -14,16 +14,22 @@ use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
+use crate::live_cpu::CPUActivity;
+use crate::live_cpu_history::CPUHistory;
 use crate::live_projection::{
     FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels, readout_lines,
     readout_summary, readout_summary_of,
 };
+use crate::live_source::Presentation;
 use crate::time_range::Anchor;
+use cores::FilesCores;
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
+#[path = "live_files_cores.rs"]
+mod cores;
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
@@ -168,6 +174,29 @@ impl LiveDashboard {
         chart.summary.as_ref()
     }
 
+    /// The heatmap of the logical CPUs the files' CPU page drew, which the page shows in place
+    /// of its own: none where the files draw no CPU page, and none before they first read for it.
+    pub(crate) fn files_cpu_history(&self) -> Option<&Arc<Presentation<CPUHistory>>> {
+        self.files_cores()?.heatmap.as_ref()
+    }
+
+    /// The bars of the newest reading of the heatmap the files drew, which the CPU page shows in
+    /// place of its own, as `files_cpu_history` is shown.
+    pub(crate) fn files_cpu_detail(&self) -> Option<&CPUActivity> {
+        self.files_cores()?.activity.as_ref()
+    }
+
+    /// What the files' CPU page drew of its logical CPUs, none where the files draw no CPU page.
+    fn files_cores(&self) -> Option<&FilesCores> {
+        let route = self.files_chart_route()?;
+        let chart = self.files_chart.as_ref()?;
+        if route != "cpu" || route != chart.route {
+            return None;
+        }
+
+        Some(&chart.cores)
+    }
+
     /// The page whose charts the files draw, none where they draw none: Overview, CPU, Memory
     /// or GPU in a window macOS shows, from the moment macOS reports it shown until it reports
     /// it hidden, while it names no second, since the files' charts follow their newest second
@@ -202,6 +231,8 @@ pub(super) struct FilesChart {
     /// What the readouts read of the newest second the last read drew, keyed as the worker's
     /// summary of a second keys them, none before the first read of the page.
     summary: Option<Value>,
+    /// The CPU page's heatmap and bars, which read nothing on another page.
+    cores: FilesCores,
     /// What wakes the page when the files change, none before the app gives it.
     signal: Option<Signal>,
     /// The watch on the files while the page draws the charts from them, none otherwise, and none
@@ -280,6 +311,7 @@ impl FilesChart {
             readouts_reader: Reader::new(),
             readouts: Points::new(&readout_lines()),
             summary: None,
+            cores: FilesCores::new(),
             signal: None,
             watch: None,
             drawn: None,
@@ -343,6 +375,7 @@ impl FilesChart {
             self.points = Points::new(&page_lines(route));
             self.panels = Vec::new();
             self.summary = None;
+            self.cores = FilesCores::new();
         }
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
@@ -364,7 +397,9 @@ impl FilesChart {
         });
         let panels = page_panels(route, &self.points, drawn).map_err(FilesError::Chart)?;
         let summary = self.readouts_read(now_second)?;
-        let changed = self.panels != panels || self.summary.as_ref() != Some(&summary);
+        let cores_changed = route == "cpu" && self.cores.read(&self.recording, now_second)?;
+        let changed =
+            self.panels != panels || self.summary.as_ref() != Some(&summary) || cores_changed;
         self.panels = panels;
         self.summary = Some(summary);
         // A second is timed once, when it first becomes the charts' newest, since a later
