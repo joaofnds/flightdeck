@@ -34,6 +34,7 @@ use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, level_for};
+use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
 use recording_files::open_file::{
@@ -44,9 +45,9 @@ use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
 };
 use recording_files::second::{
-    Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS,
-    ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series, THREADS, Tick,
-    USER_NS, Usage,
+    Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, Label, MachineValue,
+    PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series,
+    THREADS, Tick, USER_NS, Usage,
 };
 use recording_files::summary::{AppSecond, MEASURES, Summarized};
 use recording_files::varint::{Cursor, Writer};
@@ -700,66 +701,191 @@ fn process_at(process: u64, tick: u64, changing: u64, programs: u64) -> SecondPr
     }
 }
 
-/// A Mac17,8's whole-Mac readings: 18 CPUs' ticks, 42 interfaces' counters, 18 cores' times in
-/// 20 frequency states, 10 GPU states, memory, power, temperatures, fans and load.
+/// A Mac17,8's whole-Mac readings, each reading its collector writes: 18 CPUs' ticks, 42
+/// interfaces' counters, each core's time in each of its frequency states, labeled with the
+/// state's clock, 15 GPU states, memory, power, temperatures, fans, load, one disk, open files,
+/// GPU memory and the collector's own counts, and the battery once a minute, as the collector
+/// reads it.
 fn machine_fill(second: &mut Second, tick: u64) {
-    let mut push = |reading: u16, instance: u32, value: i64| {
-        second.machine.push(MachineValue {
-            series: Series { reading, instance },
-            value,
-        });
-    };
     let random = mixed(tick);
+    machine_fill_cpus(second, random);
+    machine_fill_interfaces(second, random);
+    machine_fill_cores(second, random);
+    for state in 0..15 {
+        machine_push(second, (50, state), signed(u64::from(state) * 1_000));
+    }
+    for reading in 10..29 {
+        machine_push(
+            second,
+            (reading, 0),
+            signed(48 << 30) - signed(random % 1_000_000),
+        );
+    }
+    for reading in [2, 3, 4, 5] {
+        let watts = 12.5 + f64::from(u32::try_from(random % 100).unwrap_or(0)) / 10.0;
+        machine_push(second, (reading, 0), f64::to_bits(watts).cast_signed());
+    }
+    machine_push(second, (55, 0), f64::to_bits(1_800.0).cast_signed());
+    machine_push(second, (55, 1), f64::to_bits(1_750.0).cast_signed());
+    for reading in [90, 91, 92] {
+        machine_push(second, (reading, 0), f64::to_bits(3.5).cast_signed());
+    }
+    machine_push(second, (1, 0), signed(random % 400_000_000));
+    machine_fill_disk(second, random);
+    for (name, value) in [
+        ("open_files", 8_000 + signed(random % 1_000)),
+        ("open_files_limit", 368_640),
+        ("thermal_pressure", 0),
+        ("gpu_memory_in_use_bytes", 500 << 20),
+        ("gpu_memory_allocated_bytes", 3 << 30),
+        ("processes_refused", 0),
+        ("processes_gone", 0),
+        ("dropped_starts", 0),
+        ("dropped_execs", 0),
+        ("dropped_exits", 0),
+        ("machine_values_left_out", 0),
+        ("process_rows_left_out", 0),
+    ] {
+        machine_push(second, (code(name), 0), value);
+    }
+    if tick.is_multiple_of(60) {
+        machine_fill_battery(second);
+    }
+}
+
+/// Each of the 18 CPUs' ticks, of which a random share are busy.
+fn machine_fill_cpus(second: &mut Second, random: u64) {
     for cpu in 0..18 {
         let busy = signed((random >> cpu) % 60);
-        push(30, cpu, busy);
-        push(31, cpu, busy / 3);
-        push(32, cpu, 0);
-        push(33, cpu, 100 - busy);
+        machine_push(second, (30, cpu), busy);
+        machine_push(second, (31, cpu), busy / 3);
+        machine_push(second, (32, cpu), 0);
+        machine_push(second, (33, cpu), 100 - busy);
     }
+}
+
+/// Each of 42 interfaces' counters and its index and name, of which the first 3 carry traffic.
+fn machine_fill_interfaces(second: &mut Second, random: u64) {
     for interface in 0..42 {
         let active = interface < 3;
+        label_push(
+            second,
+            (code("interface_received_bytes"), interface),
+            u64::from(interface) + 2,
+            format!("en{interface}").as_bytes(),
+        );
         for reading in 40..47 {
             let value = if active {
                 signed((random >> reading) % 90_000)
             } else {
                 0
             };
-            push(reading, interface, value);
+            machine_push(second, (reading, interface), value);
         }
     }
+    machine_push(second, (code("interfaces_left_out"), 0), 0);
+}
+
+/// Each core's time in each of its frequency states, labeled with the state's clock: cores 0 to 11
+/// are Performance cores and 12 to 17 Super cores, as an M5 Pro numbers them, and each spends the
+/// second in one random state.
+fn machine_fill_cores(second: &mut Second, random: u64) {
     for core in 0..18 {
-        for state in 0..20 {
-            let value = if u64::from(state) == random % 20 {
+        let clocks_khz: &[u64] = if core < 12 {
+            &PERFORMANCE_CLOCKS_KHZ
+        } else {
+            &SUPER_CLOCKS_KHZ
+        };
+        let active = random % u64::try_from(clocks_khz.len()).unwrap_or(1);
+        for (state, &clock_khz) in (0..).zip(clocks_khz) {
+            let series = (
+                code("core_state_active_ns"),
+                core * CORE_STATE_STRIDE + state,
+            );
+            label_push(second, series, clock_khz, b"");
+            let value = if u64::from(state) == active {
                 400_000_000
             } else {
                 0
             };
-            push(51, core * 256 + state, signed(value));
+            machine_push(second, series, value);
         }
     }
-    for state in 0..10 {
-        push(50, state, signed(u64::from(state) * 1_000));
+}
+
+/// The battery's readings, which the collector reads once a minute, on AC power and not charging.
+fn machine_fill_battery(second: &mut Second) {
+    for (name, value) in [
+        ("battery_charge_current", 2_900),
+        ("battery_charge_maximum", 6_000),
+        ("battery_full_charge_capacity", 6_100),
+        ("battery_design_capacity", 6_250),
+        ("battery_cycle_count", 120),
+        ("battery_charging", 0),
+        ("battery_external_power", 1),
+        ("battery_voltage_mv", 12_600),
+        ("battery_current_ma", 0),
+        ("battery_adapter_watts", 140),
+    ] {
+        machine_push(second, (code(name), 0), value);
     }
-    for reading in 10..29 {
-        push(reading, 0, signed(48 << 30) - signed(random % 1_000_000));
+}
+
+/// The clocks of a Performance core's frequency states and a Super core's, as an M5 Pro's
+/// collector labels them.
+const PERFORMANCE_CLOCKS_KHZ: [u64; 15] = [
+    1_344_000, 1_644_000, 1_992_000, 2_304_000, 2_652_000, 2_964_000, 3_240_000, 3_504_000,
+    3_696_000, 3_876_000, 4_044_000, 4_176_000, 4_284_000, 4_308_000, 4_380_000,
+];
+const SUPER_CLOCKS_KHZ: [u64; 20] = [
+    1_308_000, 1_620_000, 1_980_000, 2_292_000, 2_580_000, 2_880_000, 3_180_000, 3_432_000,
+    3_648_000, 3_828_000, 3_984_000, 4_104_000, 4_188_000, 4_236_000, 4_284_000, 4_308_000,
+    4_332_000, 4_428_000, 4_512_000, 4_608_000,
+];
+
+/// The readings and labels of the internal disk, which reads and writes a little each second.
+fn machine_fill_disk(second: &mut Second, random: u64) {
+    label_push(second, (code("disk_read_bytes"), 0), 1, b"APPLE SSD");
+    label_push(second, (code("disk_written_bytes"), 0), 2, b"");
+    let reads = signed(random % 100 + 1);
+    let writes = signed((random >> 9) % 300 + 1);
+    for (name, value) in [
+        ("disk_read_bytes", reads * 4_096),
+        ("disk_written_bytes", writes * 4_096),
+        ("disk_reads", reads),
+        ("disk_writes", writes),
+        ("disk_read_ns", reads * 60_000),
+        ("disk_write_ns", writes * 40_000),
+        ("disk_read_errors", 0),
+        ("disk_write_errors", 0),
+        ("disk_failed", 0),
+    ] {
+        machine_push(second, (code(name), 0), value);
     }
-    for reading in [2, 3, 4, 5] {
-        push(
-            reading,
-            0,
-            f64::to_bits(12.5 + f64::from(u32::try_from(random % 100).unwrap_or(0)) / 10.0)
-                .cast_signed(),
-        );
-    }
-    push(55, 0, f64::to_bits(1_800.0).cast_signed());
-    push(55, 1, f64::to_bits(1_750.0).cast_signed());
-    for reading in [90, 91, 92] {
-        push(reading, 0, f64::to_bits(3.5).cast_signed());
-    }
-    push(1, 0, signed(random % 400_000_000));
-    push(80, 0, signed(random % 10_000_000));
-    push(81, 0, signed((random >> 7) % 30_000_000));
+    machine_push(
+        second,
+        (code("disks_scan_state"), 0),
+        signed(DisksScan::Complete.value()),
+    );
+    machine_push(second, (code("disks_left_out"), 0), 0);
+}
+
+fn machine_push(second: &mut Second, (reading, instance): (u16, u32), value: i64) {
+    second.machine.push(MachineValue {
+        series: Series { reading, instance },
+        value,
+    });
+}
+
+fn label_push(second: &mut Second, (reading, instance): (u16, u32), number: u64, text: &[u8]) {
+    let start = u32::try_from(second.label_text.len()).unwrap_or(u32::MAX);
+    second.label_text.extend_from_slice(text);
+    let end = u32::try_from(second.label_text.len()).unwrap_or(u32::MAX);
+    second.labels.push(Label {
+        series: Series { reading, instance },
+        number,
+        text: start..end,
+    });
 }
 
 /// The facts of the Mac the generated seconds stand for, an M5 Pro whose 6 Super and 12
