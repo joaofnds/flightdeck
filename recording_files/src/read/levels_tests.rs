@@ -6,7 +6,7 @@ use super::tests::{cpu_second_at, machine_sorted};
 use super::{Points, Reader, ReadingName};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path};
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::{Line, SecondReadings, line_value};
 use crate::names::{FileName, name_parse};
@@ -152,6 +152,38 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
     assert_eq!(drawn, expected);
 }
 
+#[test]
+fn the_newest_span_grows_with_the_seconds_of_the_open_file() {
+    // Goal: a chart that follows the newest second draws the newest span from the seconds no
+    // minute file holds yet, and redraws it as they arrive (TASK-224 AC #3; GLOSSARY.md Point).
+    // Method: record 10:00 to 10:01:15 and seal 10:00, read 10:00 to 10:02 at the minute level,
+    // record 25 seconds more and read again.
+    let scratch = Scratch::new("read-open-span");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let range = MORNING..MORNING + 2 * MINUTE;
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut reader = Reader::new();
+    let mut drawn = Vec::new();
+    let mut expected = Vec::new();
+
+    for ticks in [0..75, 75..100] {
+        record(&mut process, &mut mac, ticks, &mut written);
+        process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+        parts_named(&path, &mut written);
+        reader
+            .read(&path, range.clone(), Level::Minute, &mut points)
+            .unwrap();
+        drawn.push(spans_drawn(&points, Line::CpuBusy));
+        expected.push(spans_of(&written, Level::Minute, range.clone()));
+    }
+
+    assert_eq!(drawn, expected);
+    assert_ne!(expected[0][1], expected[1][1]);
+}
+
 /// A Mac whose wall clock reads `wall_second`, booted a minute before.
 fn mac_at(wall_second: u64) -> Mac {
     Mac::booted_at(wall_second - MINUTE)
@@ -190,27 +222,38 @@ fn record(
     }
 }
 
-/// Names each reading of `written` with the part of the minute file of its minute and run in
-/// the recording at `path`, since a run numbers its files' parts in turn. A reading still in an
-/// open file keeps its name.
+/// Names each reading of `written` with the part of the minute file or the open file of its
+/// minute and run in the recording at `path`, since a run numbers its files' parts in turn.
 fn parts_named(path: &Path, written: &mut [(ReadingName, f64)]) {
     let mut parts = BTreeMap::new();
+    let mut open_parts = BTreeMap::new();
     for (directory, name) in files(path) {
-        let Ok(FileName::Minute {
+        if let Ok(FileName::Minute {
             wall_minute,
             run,
             part,
             ..
         }) = name_parse(&directory, &name)
-        else {
-            continue;
-        };
-        assert_eq!(parts.insert((run, wall_minute), part), None);
+        {
+            assert_eq!(parts.insert((run, wall_minute), part), None);
+        }
+    }
+    for name in names(&path.join("open")) {
+        if let Ok(FileName::Open {
+            minute_of_day,
+            run,
+            part,
+        }) = name_parse("open", &name)
+        {
+            assert_eq!(open_parts.insert((run, minute_of_day), part), None);
+        }
     }
     for (name, _) in written {
-        if let Some(&part) = parts.get(&(name.run, name.wall_second / MINUTE)) {
-            name.part = part;
-        }
+        let wall_minute = name.wall_second / MINUTE;
+        let part = parts
+            .get(&(name.run, wall_minute))
+            .or_else(|| open_parts.get(&(name.run, wall_minute % (DAY / MINUTE))));
+        name.part = *part.expect("a file holds each reading written");
     }
 }
 
