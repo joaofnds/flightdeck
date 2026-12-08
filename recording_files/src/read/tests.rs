@@ -533,6 +533,29 @@ fn a_read_of_seconds_reads_each_second_whatever_the_width_of_a_chart() {
 }
 
 #[test]
+fn a_read_of_the_seconds_of_an_hour_reads_each_of_them() {
+    // Goal: a readout of the seconds of the widest span, an hour, as a card of a chart over
+    // thirty days reads them, reads every second of it.
+    // Method: record 150 seconds and seal the two ended minutes, then read the hour that ends
+    // with the newest second as seconds.
+    let scratch = Scratch::new("read-seconds-hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..150, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_seconds(&path, newest - 3_600..newest, &mut points)
+        .unwrap();
+
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
 #[should_panic(expected = "a read of seconds covers at most an hour")]
 fn a_read_of_seconds_longer_than_an_hour_is_refused() {
     // Goal: a read of seconds stays within the widest span a summary covers, so a readout never

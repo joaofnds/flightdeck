@@ -2,7 +2,7 @@ use std::sync::mpsc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 
-use super::{Command, HOLD_UNCHARTED, MEASUREMENTS_OFF, POLL, failure, install};
+use super::{Command, HOLD_UNCHARTED, MEASUREMENTS_OFF, POLL, failure, install, range_word};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::Worker;
 
@@ -104,6 +104,33 @@ fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
         .read_with(&harness.driver.context, |dashboard, _| dashboard.range);
     assert_eq!(range, crate::time_range::Range::minutes(1440));
     harness.teardown();
+}
+
+/// The most minutes the socket's range word takes, the longest a recording keeps.
+const RANGE_MINUTES_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
+
+macro_rules! range_word_cases {
+    ($($name:ident: $minutes:expr => $taken:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the socket's range word takes each length from a minute to the longest a
+            // recording keeps, as the picker's custom range reaches, and refuses any other.
+            // Method: read the range word of one length at an edge of what it takes.
+            let minutes = $minutes.to_string();
+
+            let range = range_word(&["range", &minutes]);
+
+            assert_eq!(range.ok(), $taken);
+        }
+    )*};
+}
+
+range_word_cases! {
+    range_refuses_no_minutes: 0 => None;
+    range_takes_a_minute: 1 => Some(crate::time_range::Range::minutes(1));
+    range_takes_the_longest_a_recording_keeps:
+        RANGE_MINUTES_MAX => Some(crate::time_range::Range::minutes(RANGE_MINUTES_MAX));
+    range_refuses_a_minute_past_the_longest_a_recording_keeps: RANGE_MINUTES_MAX + 1 => None;
 }
 
 struct ControlHarness {
