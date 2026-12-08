@@ -1,6 +1,6 @@
 use super::{
     CpuLevel, LINE_CODES_COUNT, Line, LoadWindow, SecondReadings, line_each, line_readings,
-    line_value,
+    line_reads_labels, line_value,
 };
 use crate::machine::{CORE_STATE_STRIDE, Kind, code};
 use crate::second::{Label, MachineValue, Series, Tick};
@@ -812,9 +812,10 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
 
 #[test]
 fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
-    // Goal: a reader decodes only the readings `line_readings` names, so each line reads the
-    // same value from those alone as from the whole second.
-    // Method: each line of the full second, read again from the values of its readings.
+    // Goal: a reader decodes only the readings `line_readings` names, and their labels only for a
+    // line `line_reads_labels` names, so each line reads the same value from those alone as from
+    // the whole second. Method: each line of the full second, read again from the values of its
+    // readings, and their labels where the catalog says the line reads them.
     let (machine, labels) = full_second();
     let whole = SecondReadings::new(&FOLLOWING, &machine, Some([1, 1]), &labels);
 
@@ -824,7 +825,12 @@ fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
             .filter(|value| line_readings(line).contains(&value.series.reading))
             .copied()
             .collect();
-        let alone = SecondReadings::new(&FOLLOWING, &own, Some([1, 1]), &labels);
+        let own_labels = if line_reads_labels(line) {
+            labels.as_slice()
+        } else {
+            &[]
+        };
+        let alone = SecondReadings::new(&FOLLOWING, &own, Some([1, 1]), own_labels);
 
         assert_eq!(
             line_value(line, &alone),
@@ -832,6 +838,32 @@ fn each_line_reads_the_readings_its_catalog_names_and_no_other() {
             "{line:?}"
         );
     }
+}
+
+#[test]
+fn a_line_that_reads_labels_shares_no_reading_with_a_line_that_does_not() {
+    // Goal: a reader that cannot decode a minute's labels draws the readings of the lines that
+    // read labels as a gap, so no line that reads no label reads one of those readings and loses
+    // its values with them. Method: the readings of every line of the full second.
+    let lines = full_second_lines();
+    let labelled: Vec<u16> = lines
+        .iter()
+        .filter(|&&line| line_reads_labels(line))
+        .flat_map(|&line| line_readings(line).iter().copied())
+        .collect();
+
+    let sharing: Vec<Line> = lines
+        .into_iter()
+        .filter(|&line| !line_reads_labels(line))
+        .filter(|&line| {
+            line_readings(line)
+                .iter()
+                .any(|reading| labelled.contains(reading))
+        })
+        .collect();
+
+    assert_ne!(labelled, Vec::new());
+    assert_eq!(sharing, Vec::new());
 }
 
 #[test]
