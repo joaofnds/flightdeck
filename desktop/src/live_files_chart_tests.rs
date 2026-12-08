@@ -774,6 +774,33 @@ fn the_cpu_page_opens_each_file_once_for_its_charts_cards_heatmap_and_bars() {
 }
 
 #[test]
+fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars() {
+    // Goal: the CPU page's heatmap and bars show only readings the recording holds, so once a
+    // new recording replaces the one they were drawn from, they draw nothing rather than the
+    // old recording's newest second.
+    // Method: read the CPU page of a recording of five minutes, replace the recording with an
+    // empty one, and read the page again.
+    let path = recording_each_minute("files-chart-cpu-emptied", 5);
+    let mut chart = FilesChart::new(path.clone());
+    let now = wall_second(MORNING + 4 * 60);
+    let first = chart.read("cpu", Range::History, now);
+    let drawn = |chart: &FilesChart| {
+        (
+            chart.cores.heatmap.is_some(),
+            chart.cores.activity.is_some(),
+        )
+    };
+    let before = drawn(&chart);
+    std::fs::remove_dir_all(&path).unwrap();
+    Recording::open(&path).unwrap();
+
+    let read = chart.read("cpu", Range::History, now);
+
+    assert_eq!((first, before), (Ok(true), (true, true)));
+    assert_eq!((read, drawn(&chart)), (Ok(true), (false, false)));
+}
+
+#[test]
 fn a_narrow_plot_reads_a_day_at_ten_minutes() {
     // Goal: a chart reads the widest span no wider than one pixel's time of its own plot, so a
     // day over a plot 100 pixels wide reads ten-minute spans where 568 pixels read minutes.
