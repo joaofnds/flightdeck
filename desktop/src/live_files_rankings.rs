@@ -121,10 +121,7 @@ fn second_apps_rank(
             })?;
             ranking.entries.push(Entry {
                 app: Arc::new(App {
-                    key: AppKey {
-                        kind: app_kind(app.kind).into(),
-                        bytes_hex: app_key_bytes_hex(&app.key),
-                    },
+                    key: page_app_key(app.kind, &app.key),
                     name: app_name(app.kind, &app.key),
                 }),
                 amount,
@@ -191,6 +188,15 @@ pub(super) fn files_app_key(key: &AppKey) -> Result<(KeyKind, Vec<u8>), String> 
     };
 
     Ok((kind, app_key_bytes(&key.bytes_hex)?))
+}
+
+/// The key of the App whose key the files keep as kind `kind` and bytes `key`, as the pages key
+/// an App.
+pub(super) fn page_app_key(kind: KeyKind, key: &[u8]) -> AppKey {
+    AppKey {
+        kind: app_kind(kind).into(),
+        bytes_hex: app_key_bytes_hex(key),
+    }
 }
 
 /// The kind of App key `kind` as the pages name it.

@@ -73,7 +73,7 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
         .unwrap();
 
     assert_eq!(
-        chart.app_list,
+        chart.app_list.map(|list| list.listed),
         Some(json!({
             "apps": [
                 app_row(0, (SURGE, "Surge.app"), &SURGE_READINGS),
@@ -112,7 +112,7 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap_or_default();
+    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
     let names: Vec<&Value> = list["apps"]
         .as_array()
         .into_iter()
@@ -168,7 +168,7 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap();
+    let list = chart.app_list.unwrap().listed;
     assert_eq!(
         (
             list_names(&list),
@@ -204,7 +204,7 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
         )
         .unwrap();
 
-    let list = chart.app_list.unwrap();
+    let list = chart.app_list.unwrap().listed;
     let cpu = |row: &Value| {
         (
             row["display_name"].clone(),

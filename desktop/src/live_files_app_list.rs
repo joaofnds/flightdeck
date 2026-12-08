@@ -12,10 +12,18 @@ use super::rankings::{app_kind, reading_known};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
 use crate::live_source::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
+/// The Apps page's list, and the key of its first App, the App of highest CPU, whose totals the
+/// page draws where it chose none, as the worker chooses it: none where the list holds no App.
+#[derive(Debug, PartialEq)]
+pub struct AppList {
+    pub listed: Value,
+    pub first: Option<(KeyKind, Vec<u8>)>,
+}
+
 /// The Apps of the newest second `seconds` hold, a read at the second level, highest CPU first,
 /// each with its readings, and the processes of no App counted apart: none where they hold no
 /// second.
-pub fn second_app_list(seconds: &Points) -> Result<Option<Value>, FilesError> {
+pub fn second_app_list(seconds: &Points) -> Result<Option<AppList>, FilesError> {
     let Some(newest) = seconds.count().checked_sub(1) else {
         return Ok(None);
     };
@@ -50,11 +58,13 @@ pub fn second_app_list(seconds: &Points) -> Result<Option<Value>, FilesError> {
         .enumerate()
         .map(|(index, app)| app.row(index))
         .collect::<Result<_, _>>()?;
-    Ok(Some(json!({
+    let listed = json!({
         "apps": rows,
         "app_count": apps.len(),
         "ungrouped_members": ungrouped_members,
-    })))
+    });
+    let first = apps.first().map(|app| (app.kind, app.key.clone()));
+    Ok(Some(AppList { listed, first }))
 }
 
 // CPU time comes first, so the list holds the Apps in its order, highest first, and an App with no
