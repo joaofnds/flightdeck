@@ -16,7 +16,9 @@
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
 //! Each run of `read` reads the Overview's lines through the crate's reader, `read::Reader`, as a
-//! chart does, then the Apps through the bench's own reads, which TASK-224.6 moves into the crate.
+//! chart does, then the Apps through the bench's own reads, which list and plan the files by
+//! rules of their own, while the crate's reader reads a page's Apps in its read of the lines
+//! (`read::Points::with_apps`).
 //! `--cold` and `--threads` apply to the Apps' reads only: the reader reads its files on one
 //! thread through the page cache, so its runs after the first read them warm.
 //! `lines` reads the Overview's lines of wall seconds `--from` to `--to` of any recording, one
