@@ -1257,6 +1257,11 @@ first read of 128 KiB, which would take a minute file's tables and summaries wit
 summary of the current hour so far, which would make the current hour one file, and day files kept
 in a directory of their own, which would make a long range one listing.
 
+On a recording the collector wrote, of about 576 processes on this Mac, an hour at the second
+level read the Overview's 18 lines cold in 67.3 ms at p50 and 68.3 ms at p95 on one thread, and in
+15.7 and 16.8 ms on eight (recording-research.md, A chart's lines on a recording the collector
+wrote).
+
 ## What the recording process allocates
 
 The recording process keeps only the open file's writer, the seal and the listing. Hour and day
@@ -1450,9 +1455,13 @@ control, `collector/src/recording`, until the switch deletes that module.
    at p95. A reader that takes a range's files on eight threads reads the same day in 21 ms at p95
    through `F_NOCACHE`, since about half of a cold read on one thread waits for the disk one read
    at a time (recording-research.md, The recording's files measured). An hour of each App's seconds
-   with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). Recommendation:
-   the app's reader takes a range's files on several threads, confirmed on a recording the
-   collector wrote.
+   with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). On a recording
+   the collector wrote, an hour of the Overview's lines at the second level read cold in 68.3 ms at
+   p95 on one thread and 16.8 ms on eight, and a range of seven hour and minute files in about
+   12 ms on any number (recording-research.md, A chart's lines on a recording the collector wrote).
+   A day on such a recording is not yet measured, since none holds one. Recommendation: the app's
+   reader takes a range's files on several threads, split at the bounds of the files its level
+   reads.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). A window of 15 minutes reads them
    in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms decoding
@@ -1472,4 +1481,4 @@ control, `collector/src/recording`, until the switch deletes that module.
    set bounds nothing (*measured* on 2026-12-05 on the build of 133d163a beside the installed app's
    collector, recording-research.md, A chart's 15-minute and 1-hour windows). How long a seal waits
    on the disk behind the reads was not measured. The hour's read is open question 4's, and it stays
-   open with it: no reads were made on a recording the collector wrote.
+   open with it.
