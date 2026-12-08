@@ -68,7 +68,7 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -108,7 +108,7 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
             "apps",
             Range::History,
             wall_second(MORNING + 30),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -139,7 +139,7 @@ fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
         "apps",
         Range::History,
         wall_second(MORNING + 4 * 60 + 1),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     let opened = (chart.reader.files_read(), chart.seconds_reader.files_read());
@@ -164,7 +164,7 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -200,7 +200,7 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -253,7 +253,7 @@ fn the_apps_page_reads_no_line_of_the_whole_mac() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -275,7 +275,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
         "apps",
         Range::Last(4),
         wall_second(MORNING + 6),
-        app_chosen(Some(&steady)),
+        &app_chosen(Some(&steady)),
     );
 
     assert_eq!(read, Ok(true));
@@ -306,7 +306,7 @@ fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -339,7 +339,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
             "apps",
             Range::History,
             wall_second(MORNING + 30),
-            app_chosen(Some(&bundle_key(SURGE))),
+            &app_chosen(Some(&bundle_key(SURGE))),
         )
         .unwrap();
 
@@ -366,7 +366,7 @@ fn the_apps_page_draws_the_first_app_the_files_list_where_the_collector_stopped(
             "apps",
             Range::History,
             wall_second(MORNING + 66),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 

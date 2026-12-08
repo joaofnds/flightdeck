@@ -91,8 +91,8 @@ pub fn second_executables(seconds: &Points) -> Result<Vec<Executable>, FilesErro
             });
             let reading = ranked.reading(group);
             let executable = &mut groups[index];
-            executable.instances = executable.instances.max(reading_members(reading)?);
-            *(column.subtotal)(executable) = subtotal(reading)?;
+            executable.instances = executable.instances.max(reading_members(&reading)?);
+            *(column.subtotal)(executable) = subtotal(&reading)?;
         }
     }
 
@@ -119,7 +119,7 @@ fn second_executables_group(
 
 /// A group's reading as the worker's table adds it up: the readings of its processes the second
 /// knew, how many those were, and how many it did not know.
-fn subtotal(reading: OwnerReading) -> Result<Subtotal, FilesError> {
+fn subtotal(reading: &OwnerReading) -> Result<Subtotal, FilesError> {
     let known = reading_sum(reading.sum)?;
     Ok(Subtotal {
         known,
@@ -131,6 +131,6 @@ fn subtotal(reading: OwnerReading) -> Result<Subtotal, FilesError> {
 
 /// The processes of a group `reading` read, those whose reading the second knew and those it did
 /// not.
-fn reading_members(reading: OwnerReading) -> Result<u32, FilesError> {
+fn reading_members(reading: &OwnerReading) -> Result<u32, FilesError> {
     counted(reading_known(reading.known).strict_add(reading.unknown))
 }

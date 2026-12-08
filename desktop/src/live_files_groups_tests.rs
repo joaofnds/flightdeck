@@ -34,7 +34,7 @@ fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -66,7 +66,7 @@ fn the_apps_page_ranks_the_process_groups_over_the_range_it_shows() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 5),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -92,13 +92,13 @@ fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
     let mut chart = FilesChart::new(path);
     let now = wall_second(MORNING + 6);
     chart
-        .read("apps", Range::Last(4), now, app_chosen(None))
+        .read("apps", Range::Last(4), now, &app_chosen(None))
         .unwrap();
     let drawn = chart.app.clone().unwrap();
     let before = page_files_read(&chart);
 
     chart
-        .read("apps", Range::Last(4), now, app_chosen(Some(&drawn)))
+        .read("apps", Range::Last(4), now, &app_chosen(Some(&drawn)))
         .unwrap();
 
     assert_eq!(page_files_read(&chart) - before, 1);
@@ -125,7 +125,7 @@ fn a_named_process_group_draws_its_own_charts_in_place_of_every_group_s() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            group_chosen(&app, &helper),
+            &group_chosen(&app, &helper),
         )
         .unwrap();
 
@@ -165,7 +165,7 @@ fn a_named_process_group_s_chart_draws_that_group_alone_by_its_name() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            group_chosen(&app, &helper),
+            &group_chosen(&app, &helper),
         )
         .unwrap();
 
@@ -192,7 +192,7 @@ fn a_named_process_group_the_files_keep_under_no_name_draws_no_chart_by_process_
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            group_chosen(&app, "unavailable"),
+            &group_chosen(&app, "unavailable"),
         )
         .unwrap();
 
@@ -215,11 +215,11 @@ fn a_read_of_every_group_is_not_the_read_for_a_frame_that_names_one() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&app)),
+            &app_chosen(Some(&app)),
         )
         .unwrap();
 
-    assert!(!chart.read_for_frame(group_chosen(&app, &helper)));
+    assert!(!chart.read_for_frame(&group_chosen(&app, &helper)));
 }
 
 macro_rules! group_chart_cases {
@@ -238,7 +238,7 @@ macro_rules! group_chart_cases {
             let steady = bundle_key(STEADY);
 
             chart
-                .read("apps", Range::Last(4), wall_second(MORNING + 6), app_chosen(Some(&steady)))
+                .read("apps", Range::Last(4), wall_second(MORNING + 6), &app_chosen(Some(&steady)))
                 .unwrap();
 
             let expected = vec![("steady".to_owned(), vec![Some($drawn); 4])];
@@ -285,7 +285,7 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -334,7 +334,7 @@ fn the_seven_groups_of_highest_memory_draw_on_the_memory_chart_whatever_their_cp
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -374,7 +374,7 @@ fn the_disk_chart_by_process_group_draws_reads_above_the_axis_and_writes_below()
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -417,7 +417,7 @@ fn the_apps_page_draws_the_groups_of_the_first_app_it_lists_where_none_was_chose
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(None),
+            &app_chosen(None),
         )
         .unwrap();
 
@@ -439,7 +439,7 @@ fn the_apps_page_draws_the_groups_of_an_app_chosen_after_it_drew_another_s() {
     let mut chart = FilesChart::new(path);
     let now = wall_second(MORNING + 6);
     chart
-        .read("apps", Range::Last(4), now, app_chosen(None))
+        .read("apps", Range::Last(4), now, &app_chosen(None))
         .unwrap();
 
     chart
@@ -447,7 +447,7 @@ fn the_apps_page_draws_the_groups_of_an_app_chosen_after_it_drew_another_s() {
             "apps",
             Range::Last(4),
             now,
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -474,12 +474,12 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
     let resident = "live-process-groups-resident".to_owned();
     chart.shown = Some([cpu.clone()].into());
     chart
-        .read("apps", Range::Last(4), now, app_chosen(Some(&steady)))
+        .read("apps", Range::Last(4), now, &app_chosen(Some(&steady)))
         .unwrap();
     chart.shown = Some([cpu, resident.clone()].into());
 
     chart
-        .read("apps", Range::Last(4), now, app_chosen(Some(&steady)))
+        .read("apps", Range::Last(4), now, &app_chosen(Some(&steady)))
         .unwrap();
 
     let expected = ["steady", "steady helper"].map(|name| (name.to_owned(), vec![Some(0.0); 4]));
@@ -508,7 +508,7 @@ fn a_named_process_group_s_chart_in_view_draws_the_group() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            group_chosen(&app, &helper),
+            &group_chosen(&app, &helper),
         )
         .unwrap();
 

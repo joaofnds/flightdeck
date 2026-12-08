@@ -166,7 +166,7 @@ impl LiveDashboard {
             return;
         }
         let current = self.files_chart_shown().is_some_and(|chart| {
-            chart.watch_follows() && chart.read_for_frame(Chosen::of(&self.request))
+            chart.watch_follows() && chart.read_for_frame(&Chosen::of(&self.request))
         });
         if current {
             return;
@@ -196,7 +196,7 @@ impl LiveDashboard {
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(route, range, now, Chosen::of(&self.request));
+        let read = chart.read(route, range, now, &Chosen::of(&self.request));
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -242,7 +242,7 @@ impl LiveDashboard {
         {
             chart.plot_pixels = pixels.max(1);
         }
-        if !chart.read_for_frame(Chosen::of(&self.request)) {
+        if !chart.read_for_frame(&Chosen::of(&self.request)) {
             cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
@@ -388,7 +388,6 @@ impl LiveDashboard {
 
 /// What the page chose, as its request names it: the App, and of the App's processes the
 /// executable whose group it names.
-#[derive(Clone, Copy)]
 struct Chosen<'a> {
     app: Option<&'a AppKey>,
     executable: Option<&'a str>,
@@ -628,7 +627,7 @@ impl FilesChart {
         route: &'static str,
         range: Range,
         now: SystemTime,
-        chosen: Chosen<'_>,
+        chosen: &Chosen<'_>,
     ) -> Result<bool, FilesError> {
         self.read_for(route, chosen)?;
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
@@ -691,7 +690,7 @@ impl FilesChart {
 
     /// Keeps as what the read reads for page `route`, what the page `chosen`, the charts the last
     /// frame drew and its plot width, and reads how far back the files keep readings.
-    fn read_for(&mut self, route: &'static str, chosen: Chosen<'_>) -> Result<(), FilesError> {
+    fn read_for(&mut self, route: &'static str, chosen: &Chosen<'_>) -> Result<(), FilesError> {
         self.read_route(route);
         self.read_shown.clone_from(&self.shown);
         self.read_pixels = self.plot_pixels;
@@ -948,7 +947,7 @@ impl FilesChart {
 
     /// Whether the last read read for the charts and the plot width the last frame drew, and for
     /// what the page `chosen`.
-    fn read_for_frame(&self, chosen: Chosen<'_>) -> bool {
+    fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
         self.read_shown == self.shown
             && self.read_pixels == self.plot_pixels
             && self.read_app.as_ref() == chosen.app

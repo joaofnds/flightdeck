@@ -80,7 +80,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_at_the_newest_second_from
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -104,7 +104,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_where_its_charts_read_spa
             "apps",
             Range::History,
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(STEADY))),
+            &app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -132,7 +132,7 @@ fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() 
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            app_chosen(Some(&bundle_key(SURGE))),
+            &app_chosen(Some(&bundle_key(SURGE))),
         )
         .unwrap();
 

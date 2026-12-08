@@ -40,7 +40,7 @@ pub fn second_app_list(seconds: &Points) -> Result<Option<AppList>, FilesError> 
         for app in ranked.ranked() {
             let reading = ranked.reading(app);
             if app.kind == KeyKind::Ungrouped {
-                ungrouped_members = ungrouped_members.max(reading_members(reading));
+                ungrouped_members = ungrouped_members.max(reading_members(&reading));
                 continue;
             }
             let index = *places
@@ -95,13 +95,13 @@ impl ListedApp {
     /// The App's row at place `index` of the list, as the worker's App list gives an App: its
     /// key and name, its processes, each measure the list reads, and the rates the page shows.
     fn row(&self, index: usize) -> Result<Value, FilesError> {
-        let reading = |name| self.readings[list_place(name)];
+        let reading = |name| self.readings[list_place(name)].as_ref();
         let cpu = reading("cpu_ns");
         let energy = reading("energy_nj");
         let disk = reading("disk_bytes");
         let mut key_display = String::with_capacity(self.key.len().strict_mul(4));
         model::byte_display::append(&mut key_display, &self.key);
-        let rate = |reading: Option<OwnerReading>, divisor: f64| {
+        let rate = |reading: Option<&OwnerReading>, divisor: f64| {
             reading
                 .and_then(|reading| reading.value)
                 .map(|value| value / divisor)
@@ -115,7 +115,7 @@ impl ListedApp {
                 "bytes_hex": app_key_bytes_hex(&self.key),
                 "display": key_display,
             },
-            "members": self.readings.iter().flatten().copied().map(reading_members).max(),
+            "members": self.readings.iter().flatten().map(reading_members).max(),
             "cpu_ns": measure(cpu)?,
             "energy_nj": measure(energy)?,
             "disk_io_bytes": measure(disk)?,
@@ -139,7 +139,7 @@ impl ListedApp {
 /// A measure of an App's readings in the shape the worker's App list gives it: the readings of
 /// its processes the second knew added up, how many processes those were, and how many it did
 /// not know, all none where the second holds no reading of the App under it.
-fn measure(reading: Option<OwnerReading>) -> Result<Value, FilesError> {
+fn measure(reading: Option<&OwnerReading>) -> Result<Value, FilesError> {
     let Some(reading) = reading else {
         return Ok(Value::Null);
     };
@@ -154,7 +154,7 @@ fn measure(reading: Option<OwnerReading>) -> Result<Value, FilesError> {
 
 /// The processes of an App `reading` read, those whose reading the second knew and those it did
 /// not.
-fn reading_members(reading: OwnerReading) -> u64 {
+fn reading_members(reading: &OwnerReading) -> u64 {
     reading_known(reading.known).strict_add(reading.unknown)
 }
 

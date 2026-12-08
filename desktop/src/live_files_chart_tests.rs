@@ -649,7 +649,7 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
         "overview",
         Range::History,
         wall_second(MORNING + 3),
-        app_chosen(None),
+        &app_chosen(None),
     );
     assert_eq!(first_read, Ok(true));
     assert!(chart.drawn.take().is_some());
@@ -658,7 +658,7 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
         "overview",
         Range::Last(2),
         wall_second(MORNING + 3),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(changed, Ok(true));
@@ -816,7 +816,7 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
         "overview",
         Range::minutes(43_200),
         wall_second(MORNING + 29 * 60),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -840,7 +840,7 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
         "overview",
         Range::minutes(43_200),
         wall_second(MORNING + 49 * 60),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -871,7 +871,7 @@ fn every_page_the_files_draw_opens_each_file_once() {
                 route,
                 Range::History,
                 wall_second(MORNING + 4 * 60),
-                app_chosen(Some(&steady)),
+                &app_chosen(Some(&steady)),
             );
             (route, read, page_files_read(&chart))
         })
@@ -891,7 +891,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     let path = recording_each_minute("files-chart-cpu-emptied", 5);
     let mut chart = FilesChart::new(path.clone());
     let now = wall_second(MORNING + 4 * 60);
-    let first = chart.read("cpu", Range::History, now, app_chosen(None));
+    let first = chart.read("cpu", Range::History, now, &app_chosen(None));
     let drawn = |chart: &FilesChart| {
         (
             chart.cores.heatmap.is_some(),
@@ -902,7 +902,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     std::fs::remove_dir_all(&path).unwrap();
     Recording::open(&path).unwrap();
 
-    let read = chart.read("cpu", Range::History, now, app_chosen(None));
+    let read = chart.read("cpu", Range::History, now, &app_chosen(None));
 
     assert_eq!((first, before), (Ok(true), (true, true)));
     assert_eq!((read, drawn(&chart)), (Ok(true), (false, false)));
@@ -922,7 +922,7 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
         "overview",
         Range::minutes(1440),
         wall_second(MORNING + 29 * 60),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -943,7 +943,7 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
         "overview",
         Range::minutes(1435),
         wall_second(MORNING + 29 * 60),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -964,7 +964,7 @@ fn a_range_whose_newest_reading_trails_the_clock_draws_its_oldest_second() {
         "overview",
         Range::Last(4),
         wall_second(MORNING + 6),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -987,7 +987,7 @@ fn a_page_following_the_mac_opens_its_file_once_though_the_newest_reading_trails
         "overview",
         Range::Last(4),
         wall_second(MORNING + 6),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -1007,7 +1007,7 @@ fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it(
         "overview",
         Range::Last(4),
         wall_second(MORNING + 9),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
@@ -1056,11 +1056,11 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
         "overview",
         Range::History,
         wall_second(MORNING),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert!(read.is_err());
-    assert!(chart.read_for_frame(app_chosen(None)));
+    assert!(chart.read_for_frame(&app_chosen(None)));
 }
 
 macro_rules! refused_request_cases {
@@ -1081,7 +1081,7 @@ macro_rules! refused_request_cases {
                 executable: $executable,
             };
 
-            let read = chart.read("apps", Range::History, wall_second(now_second()), chosen);
+            let read = chart.read("apps", Range::History, wall_second(now_second()), &chosen);
 
             assert!(matches!(read, Err(FilesError::Request(_))), "{read:?}");
         }
@@ -1112,7 +1112,7 @@ macro_rules! refused_reading_cases {
             let path = recording_of_programs(stringify!($name), steady_groups, &processes);
             let mut chart = FilesChart::new(path);
 
-            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6), app_chosen(None));
+            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6), &app_chosen(None));
 
             assert!(matches!(read, Err(FilesError::Read(ReadError::Refused))), "{read:?}");
         }
@@ -1160,7 +1160,7 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
             last,
         },
         wall_second(MORNING + 29 * 60),
-        app_chosen(None),
+        &app_chosen(None),
     );
 
     assert_eq!(read, Ok(true));
