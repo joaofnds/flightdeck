@@ -223,10 +223,15 @@ pub struct SpanTotals {
 }
 
 impl SpanTotals {
-    /// Takes in the totals of other seconds, `other`.
-    pub fn add(&mut self, other: SpanTotals) {
-        self.seconds = self.seconds.strict_add(other.seconds);
-        self.elapsed_ns = self.elapsed_ns.strict_add(other.elapsed_ns);
+    /// Takes in the totals of other seconds, `other`. Refuses totals past a `u64`, which only
+    /// files a hand or a fault made reach.
+    pub fn add(&mut self, other: SpanTotals) -> Result<(), Refusal> {
+        self.seconds = self.seconds.checked_add(other.seconds).ok_or(Refusal)?;
+        self.elapsed_ns = self
+            .elapsed_ns
+            .checked_add(other.elapsed_ns)
+            .ok_or(Refusal)?;
+        Ok(())
     }
 }
 

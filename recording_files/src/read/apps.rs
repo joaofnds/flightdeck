@@ -136,9 +136,33 @@ impl FileOwners {
         })
     }
 
+    /// The owners, refused where one was withheld for longer than a point holds, a counter's
+    /// elapsed time or a gauge's seconds, which only a file a hand or a fault made holds. Owners
+    /// within their points stay within the sum of any points, so a ranking and a chart take the
+    /// withheld time from the time a range holds without a check that could fail.
+    fn within_points(self) -> Result<Self, ReadError> {
+        let kind = MEASURES[self.measure].kind;
+        let within = self.points.values().all(|point| {
+            let held = match kind {
+                Kind::Counter => point.totals.elapsed_ns,
+                Kind::Gauge | Kind::Float => point.totals.seconds,
+            };
+            point
+                .apps
+                .iter()
+                .flatten()
+                .all(|summary| summary.withheld <= held)
+        });
+        if within {
+            Ok(self)
+        } else {
+            Err(ReadError::Refused)
+        }
+    }
+
     /// Takes in the totals of the point that starts at wall second `second`.
-    fn totals_add(&mut self, second: u64, totals: SpanTotals) {
-        self.point(second).totals.add(totals);
+    fn totals_add(&mut self, second: u64, totals: SpanTotals) -> Result<(), Refusal> {
+        self.point(second).totals.add(totals)
     }
 
     /// Takes in App `app`'s summary over the span that starts at wall second `second`.
@@ -181,7 +205,7 @@ impl RankedOwners {
             // Each of the file's Apps' place in `apps`, once it had a member in a point taken.
             let mut file_places = vec![None; file.keys.len()];
             for (_, point) in file.taken(seconds) {
-                totals.add(point.totals);
+                totals.add(point.totals)?;
                 for (app, summary) in point.apps.iter().enumerate() {
                     let Some(summary) = summary else {
                         continue;
@@ -293,12 +317,12 @@ fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<
 }
 
 /// `apps`, kept to be shared by the read and its cache, or none where the file's App columns
-/// failed their checks, which adds no App to the read, as a chart draws a failed column's seconds
-/// as a gap.
+/// failed their checks or withheld an owner for longer than a point holds, which adds no App to
+/// the read, as a chart draws a failed column's seconds as a gap.
 pub(super) fn apps_kept(
     apps: Result<FileOwners, ReadError>,
 ) -> Result<Option<Arc<FileOwners>>, ReadError> {
-    match apps {
+    match apps.and_then(FileOwners::within_points) {
         Ok(apps) => Ok(Some(Arc::new(apps))),
         Err(ReadError::Refused) => Ok(None),
         Err(error) => Err(error),
@@ -349,7 +373,7 @@ impl Reader {
                 }
             }
         }
-        read_apps_totals(&decoded.tables.ticks, &mut file);
+        read_apps_totals(&decoded.tables.ticks, &mut file)?;
         Ok(file)
     }
 
@@ -382,7 +406,7 @@ impl Reader {
             // gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::new(measure, Vec::new()));
         }
-        read_apps_totals(ticks, &mut apps);
+        read_apps_totals(ticks, &mut apps)?;
         Ok(apps)
     }
 
@@ -403,7 +427,7 @@ impl Reader {
         let start = minute_seconds(header.wall_minute).start;
         let span_start = |span| read_apps_span_start(start, Level::TenSeconds, span);
         for (span, totals) in header.spans[..SPANS].iter().enumerate() {
-            owners.totals_add(span_start(span), *totals);
+            owners.totals_add(span_start(span), *totals)?;
         }
         let mut refused = Ok(());
         self.minute.app_summaries_rows(
@@ -439,7 +463,7 @@ pub(super) fn read_apps_spans_period(
     let start = reader.header().start.strict_mul(period.seconds());
     let span_start = |span| read_apps_span_start(start, level, span);
     for (span, totals) in reader.header().totals(period, level).iter().enumerate() {
-        owners.totals_add(span_start(span), *totals);
+        owners.totals_add(span_start(span), *totals)?;
     }
     let mut refused = Ok(());
     reader.owner_summaries_rows(
@@ -539,7 +563,8 @@ fn read_apps_name(start: u64, part: u32, tick: &Tick) -> Name {
 }
 
 /// Takes into `file` each tick of `ticks` as a second, with its elapsed time where it has one.
-fn read_apps_totals(ticks: &[Tick], file: &mut FileOwners) {
+/// Refuses seconds whose totals pass a `u64`.
+fn read_apps_totals(ticks: &[Tick], file: &mut FileOwners) -> Result<(), Refusal> {
     for tick in ticks {
         // A run's first tick, and the tick after a missed one, have no elapsed time, which adds
         // none to a counter's denominator.
@@ -550,6 +575,7 @@ fn read_apps_totals(ticks: &[Tick], file: &mut FileOwners) {
                 seconds: 1,
                 elapsed_ns,
             },
-        );
+        )?;
     }
+    Ok(())
 }

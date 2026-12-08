@@ -3,6 +3,7 @@ use std::path::Path;
 
 use model::programs::Program;
 
+use super::gaps_tests::minute_file_of;
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
@@ -15,6 +16,7 @@ use crate::second::{
     Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, USER_NS, Usage,
 };
+use crate::test_files::minute_with_header;
 
 /// 2026-12-01 at 10:00 UTC.
 pub(super) const MORNING: u64 = 1_796_119_200;
@@ -236,6 +238,90 @@ fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
         .map(|app| apps.reading(app).known)
         .collect();
     assert_eq!(known, [None]);
+}
+
+#[test]
+fn a_minute_whose_app_was_withheld_past_its_span_s_time_adds_no_app() {
+    // Goal: a minute file whose App was withheld for longer than its span's elapsed time, which
+    // only a hand or a fault makes, adds no App to the read, as a file whose App columns failed
+    // their checks adds none, rather than stopping the program (TASK-224.6 review, finding S1).
+    // Method: record Steady withheld in seconds 10 to 19 and Surge running for 130 seconds, seal
+    // the ended minutes, move the first minute's second span's elapsed time to its third, every
+    // CRC made to match, and rank the second span at the ten-second level.
+    let scratch = Scratch::new("read-apps-withheld-past-span");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let steady = if (10..20).contains(&tick) {
+            Ran::Withheld
+        } else {
+            Ran::Using(300_000_000)
+        };
+        [steady, Ran::Using(100_000_000)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let file = minute_file_of(&path, first / MINUTE);
+    let crafted = minute_with_header(&std::fs::read(&file).unwrap(), |header| {
+        header.spans[2].elapsed_ns += header.spans[1].elapsed_ns;
+        header.spans[1].elapsed_ns = 0;
+    });
+    std::fs::write(&file, crafted).unwrap();
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 10..first + 20,
+        Level::TenSeconds,
+        CPU,
+    );
+
+    assert_eq!(keys(&apps), Vec::<&str>::new());
+}
+
+#[test]
+fn an_open_file_whose_elapsed_times_pass_a_u64_adds_no_app() {
+    // Goal: an open file whose ticks of one second add up to an elapsed time past a u64, which
+    // only a hand or a fault makes, adds no App to the read rather than stopping the program
+    // (TASK-224.6 review, finding S1).
+    // Method: record Steady's first tick, then two ticks in the next wall second, each with the
+    // largest elapsed time, and rank the read's Apps.
+    let scratch = Scratch::new("read-apps-elapsed-past-u64");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..1), |_| {
+        [Ran::Using(300_000_000), Ran::Not]
+    });
+    let mut second = Second::new();
+    for tick in 1..3 {
+        second_at(&mut second, &mac, tick, 0);
+        second.tick.elapsed_ns = Some(u64::MAX);
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100,
+                unique_id: 100,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program: 0,
+            usage: Usage::read([0; PROCESS_READINGS]),
+            attribution: Attribution::App,
+        });
+        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+    }
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first..first + 2,
+        Level::Second,
+        CPU,
+    );
+
+    assert_eq!(keys(&apps), Vec::<&str>::new());
 }
 
 #[test]

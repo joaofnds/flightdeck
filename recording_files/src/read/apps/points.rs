@@ -75,7 +75,7 @@ impl OwnerPoints {
                     drawn: vec![None; drawn.len()],
                     other: None,
                 });
-                point.totals.add(taken.totals);
+                point.totals.add(taken.totals)?;
                 for (line, summary) in lines.iter().zip(&taken.apps) {
                     let Some(summary) = summary else {
                         continue;
