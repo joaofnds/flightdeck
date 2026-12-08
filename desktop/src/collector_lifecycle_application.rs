@@ -33,8 +33,8 @@ struct Collection {
     /// - the worker's, which runs the page's tick as the worker leaves it an update, or ends a
     ///   keyed question with no reading, so a reading the Store answered, and the View it came
     ///   with, reach the page as they land rather than at the timer's next tick;
-    /// - in a test build, the files', which reads the files the page draws its CPU chart from as
-    ///   they change, so a second the recording appends reaches the chart as it lands.
+    /// - in a test build, the files', which reads the files the page draws its charts from as
+    ///   they change, so a second the recording appends reaches the charts as it lands.
     wakes: Vec<Wake>,
 }
 
@@ -238,7 +238,7 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     Ok(())
 }
 
-/// In a test build, the wake that reads the files the page draws its CPU chart from, which the
+/// In a test build, the wake that reads the files the page draws its charts from, which the
 /// page's watch on them signals as they change.
 #[cfg(debug_assertions)]
 fn files_wake_start(

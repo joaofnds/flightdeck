@@ -20,7 +20,7 @@ pub use held_projection::{
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
 #[cfg(debug_assertions)]
-pub use files_projection::{FILES_LINES, OVERVIEW_PLOT_PIXELS, newest_end, overview_cpu_panel};
+pub use files_projection::{OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels};
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
 
@@ -1421,21 +1421,31 @@ fn gpu_temperature() -> Specification {
 }
 
 fn specifications(route: &str, points: &JoinedPoints<'_>) -> Result<Vec<Specification>, String> {
+    if route == "energy" {
+        return energy(points);
+    }
+
     let levels = points
         .last()
         .and_then(crate::live_inventory::performance_levels);
-    Ok(match route {
-        "overview" => overview(levels.as_ref()),
-        "cpu" => cpu_specifications(levels.as_ref()),
+    Ok(route_specifications(route, levels.as_ref()))
+}
+
+/// The charts of `route` on a Mac whose performance levels `levels` name. The Energy page's fan
+/// chart draws as many fans as its readings hold, so `energy` gives its charts.
+fn route_specifications(route: &str, levels: Option<&[PerformanceLevel; 2]>) -> Vec<Specification> {
+    assert_ne!(route, "energy");
+    match route {
+        "overview" => overview(levels),
+        "cpu" => cpu_specifications(levels),
         "memory" => memory_specifications(),
         "gpu" => gpu_specifications(),
-        "energy" => energy(points)?,
         "network" => network(),
         "storage" => storage_specifications(),
         "battery" => resource_projection::battery(),
         "apps" => app_specifications(),
         _ => Vec::new(),
-    })
+    }
 }
 
 fn energy(points: &JoinedPoints<'_>) -> Result<Vec<Specification>, String> {

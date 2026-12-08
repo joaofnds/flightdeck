@@ -1,6 +1,6 @@
-//! The line of the recording's files each whole-Mac chart key draws, and the Overview's CPU
-//! chart drawn from those lines, which a test build given `--files` shows in place of the chart
-//! its other readings draw.
+//! The line of the recording's files each whole-Mac chart key draws, and the charts of a page
+//! drawn from those lines, which a test build given `--files` shows in place of the charts its
+//! other readings draw.
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -20,16 +20,9 @@ use crate::data::MachinePlace;
 pub(crate) mod tests;
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
-/// (docs/recording-format.md, Which level a chart reads), at which the minutes its CPU chart draws
-/// read each second. The chart does not yet learn its own plot's width before it reads.
+/// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
+/// read each second. A chart does not yet learn its own plot's width before it reads.
 pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
-
-/// The lines the Overview's CPU chart reads of the files.
-pub const FILES_LINES: [Line; 3] = [
-    Line::CpuBusy,
-    Line::CpuLevelBusy(CpuLevel::Fastest),
-    Line::CpuLevelBusy(CpuLevel::Slower),
-];
 
 /// The second after the newest point of `points`, its reading's second or its span's last, where
 /// a chart that follows the newest second ends, none where they hold no point.
@@ -39,35 +32,85 @@ pub fn newest_end(points: &Points) -> Option<u64> {
     Some(points.wall_second(newest) + points.level().span_seconds())
 }
 
-/// The Overview's CPU chart over wall seconds `seconds`, the chart's range, of `points`, which
-/// hold `FILES_LINES` as a read that ends with the range gave them, leaving out the points before
-/// the range. Its levels are named as the facts of the file that holds the newest point name them.
-pub fn overview_cpu_panel(points: &Points, seconds: Range<u64>) -> Result<Rc<Panel>, String> {
-    let levels = points.levels().map(|levels| {
+/// The pages whose charts draw from the files.
+pub const FILES_ROUTES: [&str; 4] = ["overview", "cpu", "memory", "gpu"];
+
+/// The lines the charts of page `route`, one of `FILES_ROUTES`, read of the files: each line a
+/// chart draws and each its peaks stand for, once.
+#[must_use]
+pub fn page_lines(route: &str) -> Vec<Line> {
+    assert!(FILES_ROUTES.contains(&route));
+    let mut lines = Vec::new();
+    for specification in super::route_specifications(route, None) {
+        for reading in &specification.lines {
+            for key in [Some(reading.key), reading.reach].into_iter().flatten() {
+                let Some(line) = line_of(reading.resource, key, reading.channel) else {
+                    unreachable!("the files hold no {key} line");
+                };
+                if !lines.contains(&line) {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+    lines
+}
+
+/// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
+/// range, of `points`, which hold the page's lines as a read that ends with the range gave them.
+pub fn page_panels(
+    route: &str,
+    points: &Points,
+    seconds: Range<u64>,
+) -> Result<Vec<Rc<Panel>>, String> {
+    assert!(FILES_ROUTES.contains(&route));
+    let levels = files_levels(points);
+    let specifications = super::route_specifications(route, levels.as_ref());
+
+    files_panels(&specifications, points, &seconds)
+}
+
+/// The performance levels as the facts of the file that holds the newest of `points` name them.
+fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
+    points.levels().map(|levels| {
         levels
             .each_ref()
             .map(|level| PerformanceLevel::named(&level.name, level.logical_cpus))
-    });
-    let specification = super::cpu(levels.as_ref(), super::cpu_level_name);
+    })
+}
+
+/// The charts of `specifications` over wall seconds `seconds` of `points`, leaving out the points
+/// before the range.
+fn files_panels(
+    specifications: &[super::Specification],
+    points: &Points,
+    seconds: &Range<u64>,
+) -> Result<Vec<Rc<Panel>>, String> {
+    let mut panels = Vec::with_capacity(specifications.len());
     if points.count() == 0 {
-        return Ok(Rc::new(super::empty_panel(&specification)?));
+        for specification in specifications {
+            panels.push(Rc::new(super::empty_panel(specification)?));
+        }
+        return Ok(panels);
     }
 
-    let domain = Domain::spanning(&seconds, points.level().span_seconds());
-    // The points run oldest first, so those before the chart's first second come first.
+    let domain = Domain::spanning(seconds, points.level().span_seconds());
+    // The points run oldest first, so those before the charts' first second come first.
     let first = (0..points.count())
         .take_while(|&index| points.wall_second(index) < domain.first)
         .count();
     let drawn = FilesPoints { points, first };
-    let coordinates = overview_cpu_panel_coordinates(&drawn, &domain)?;
-
-    let panel = super::panels_panel(&specification, &domain, &drawn, &coordinates)?;
-    Ok(Rc::new(panel))
+    let coordinates = files_panels_coordinates(&drawn, &domain)?;
+    for specification in specifications {
+        let panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
+        panels.push(Rc::new(panel));
+    }
+    Ok(panels)
 }
 
 /// Where each of `points` sits in `domain`, its segment and, where it is a reading, the reading
 /// it is. The newest point is selected.
-fn overview_cpu_panel_coordinates(
+fn files_panels_coordinates(
     points: &FilesPoints<'_>,
     domain: &Domain,
 ) -> Result<Coordinates, String> {
@@ -77,7 +120,7 @@ fn overview_cpu_panel_coordinates(
         positions.push(domain.position(points.wall_ns(index)?)?);
     }
     let (segments, places) = if points.points.level() == Level::Second {
-        let (segments, places) = overview_cpu_panel_coordinates_readings(points);
+        let (segments, places) = files_panels_coordinates_readings(points);
         (segments, Some(places.into()))
     } else {
         // A span can hold the readings of several runs, and the chart breaks its line where no
@@ -101,9 +144,7 @@ fn overview_cpu_panel_coordinates(
 /// The segment of each of `points`, readings of the second level, numbered from zero and one more
 /// at each change of run, since a chart breaks its line where neighbouring points' segments
 /// differ, and the reading each is.
-fn overview_cpu_panel_coordinates_readings(
-    points: &FilesPoints<'_>,
-) -> (Vec<u64>, Vec<MachinePlace>) {
+fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec<MachinePlace>) {
     let count = points.count();
     let mut segments = Vec::with_capacity(count);
     let mut places = Vec::with_capacity(count);
@@ -111,7 +152,7 @@ fn overview_cpu_panel_coordinates_readings(
     let mut previous: Option<&Place> = None;
     for index in 0..count {
         let place = points.place(index);
-        places.push(overview_cpu_panel_coordinates_readings_place(place));
+        places.push(files_panels_coordinates_readings_place(place));
         if previous.is_none_or(|previous| previous.run != place.run) {
             segment_count += 1;
         }
@@ -123,17 +164,17 @@ fn overview_cpu_panel_coordinates_readings(
 
 /// The reading at `place`, named as the charts name a reading: its boot and run as two words
 /// each, the more significant first, and its tick as the run's publication.
-fn overview_cpu_panel_coordinates_readings_place(place: &Place) -> MachinePlace {
+fn files_panels_coordinates_readings_place(place: &Place) -> MachinePlace {
     MachinePlace {
-        boot: overview_cpu_panel_coordinates_readings_place_words(place.boot.to_be_bytes()),
-        run: overview_cpu_panel_coordinates_readings_place_words(place.run),
+        boot: files_panels_coordinates_readings_place_words(place.boot.to_be_bytes()),
+        run: files_panels_coordinates_readings_place_words(place.run),
         publication: place.tick,
         wall_ns: place.wall_ns,
     }
 }
 
 /// The sixteen bytes `bytes` as two big-endian words, the first eight bytes first.
-fn overview_cpu_panel_coordinates_readings_place_words(bytes: [u8; 16]) -> [u64; 2] {
+fn files_panels_coordinates_readings_place_words(bytes: [u8; 16]) -> [u64; 2] {
     let (high, low) = bytes.split_at(8);
     [high, low].map(|half| {
         let Ok(half) = <[u8; 8]>::try_from(half) else {

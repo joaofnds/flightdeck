@@ -428,7 +428,7 @@ fn create_dashboard(
         dashboard.reveal_hardware = start.hardware;
         #[cfg(debug_assertions)]
         if let Some(files) = start.files {
-            dashboard.draw_cpu_from_files(files);
+            dashboard.draw_overview_from_files(files);
         }
         if !restored {
             dashboard.set_range(range, cx);

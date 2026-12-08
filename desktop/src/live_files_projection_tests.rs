@@ -1,4 +1,6 @@
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
@@ -7,10 +9,12 @@ use recording_files::machine::code;
 use recording_files::read::{Points, Reader};
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::{FILES_LINES, OVERVIEW_PLOT_PIXELS, line_of, newest_end, overview_cpu_panel};
+use super::{OVERVIEW_PLOT_PIXELS, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
-use crate::data::{MachinePlace, Thinning};
-use crate::live_projection::{JoinedPoints, RecentPoints, process_specifications, specifications};
+use crate::data::{MachinePlace, Panel, Thinning};
+use crate::live_projection::{
+    JoinedPoints, RecentPoints, empty_panels, process_specifications, specifications,
+};
 use crate::live_routes::ROUTES;
 use recording_files::lines::Line;
 
@@ -31,12 +35,12 @@ fn the_overview_s_cpu_chart_draws_each_second_the_files_hold_and_breaks_at_a_res
     append_run(&recording, [2; 16], MORNING + 5);
     let newest = MORNING + 7;
     let minutes = newest + 1 - 960..newest + 1;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points, minutes).unwrap();
+    let panel = cpu_panel(&points, minutes);
 
     let lines: Vec<_> = panel
         .lines
@@ -96,12 +100,12 @@ fn the_chart_draws_every_second_of_its_range() {
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
     let hour = newest + 1 - 3600..newest + 1;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(&path, hour.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points, hour).unwrap();
+    let panel = cpu_panel(&points, hour);
 
     assert_eq!(
         panel.window,
@@ -125,7 +129,7 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
     append_run(&recording, [1; 16], MORNING - 1200);
     append_run(&recording, [2; 16], MORNING);
     let newest = MORNING + 2;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(
             &path,
@@ -135,7 +139,7 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
         )
         .unwrap();
 
-    let panel = overview_cpu_panel(&points, newest + 1 - 960..newest + 1).unwrap();
+    let panel = cpu_panel(&points, newest + 1 - 960..newest + 1);
 
     assert_eq!(points.count(), 6);
     assert_eq!(
@@ -158,12 +162,12 @@ fn a_day_draws_a_point_for_each_minute_the_files_hold() {
     append_run(&recording, [2; 16], MORNING + 59);
     let end = MORNING + 120;
     let day = end - 86_400..end;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points, day).unwrap();
+    let panel = cpu_panel(&points, day);
 
     let lines: Vec<_> = panel
         .lines
@@ -216,7 +220,7 @@ fn a_chart_of_minutes_that_follows_the_newest_second_ends_with_the_newest_minute
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let end = MORNING + 120;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(&path, end - 86_400..end, OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
@@ -234,12 +238,12 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
     let path = recording_path("files-empty");
     let _recording = Recording::open(&path).unwrap();
     let minutes = MORNING + 1 - 960..MORNING + 1;
-    let mut points = Points::new(&FILES_LINES);
+    let mut points = Points::new(&page_lines("overview"));
     Reader::new()
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panel = overview_cpu_panel(&points, minutes).unwrap();
+    let panel = cpu_panel(&points, minutes);
 
     let lines: Vec<_> = panel
         .lines
@@ -252,6 +256,46 @@ fn a_range_the_files_hold_no_second_of_draws_the_chart_with_no_readings() {
         [("All cores", 0), ("Core level 1", 0), ("Core level 0", 0)]
     );
     assert_eq!(panel.window, None);
+}
+
+#[test]
+fn the_overview_draws_each_of_its_charts_from_the_files() {
+    // Goal: every chart of the Overview draws from a recording whose readings exist only in its
+    // files, over the range it is given (TASK-224 AC #2).
+    // Method: append a run, read the newest sixteen minutes of the lines the Overview draws, and
+    // draw the page's charts.
+    let path = recording_path("files-overview");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    let minutes = MORNING + 3 - 960..MORNING + 3;
+    let mut points = Points::new(&page_lines("overview"));
+    Reader::new()
+        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panels = page_panels("overview", &points, minutes).unwrap();
+
+    let drawn: Vec<_> = panels
+        .iter()
+        .map(|panel| (panel.id.clone(), panel.window))
+        .collect();
+    let window = Some(TimeWindow {
+        first: MORNING + 3 - 960,
+        span: 960,
+    });
+    let charts: Vec<_> = empty_panels("overview")
+        .unwrap()
+        .iter()
+        .map(|panel| (panel.id.clone(), window))
+        .collect();
+    assert_eq!(drawn, charts);
+}
+
+/// The Overview's CPU chart drawn from `points` over wall seconds `seconds`.
+fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
+    let panels = page_panels("overview", points, seconds).unwrap();
+    let cpu = panels.into_iter().find(|panel| panel.id == "live-cpu");
+    cpu.unwrap()
 }
 
 /// The place of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
