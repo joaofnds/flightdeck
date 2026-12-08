@@ -447,7 +447,9 @@ impl FilesChart {
 
     /// What the readouts read of the newest second the charts drew, the newest of the seconds of
     /// their newest point up to `now_second`, keyed as the worker's summary of a second keys
-    /// them. Every reading is none where the charts drew no point.
+    /// them. Every reading is none where the charts drew no point. A point that spans ten
+    /// minutes or an hour has its newest second in its newest minute unless the run stopped, so
+    /// the readouts read that minute, and the whole span only where the minute holds no reading.
     fn readouts_read(&mut self, now_second: u64) -> Result<Value, FilesError> {
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
@@ -455,14 +457,17 @@ impl FilesChart {
             return Ok(readout_summary_of(None, |_| None));
         };
         let first = self.points.wall_second(newest);
+        let last = end.min(now_second + 1);
+        let newest_minute = ((last - 1) / 60 * 60).max(first);
 
         self.readouts_reader
-            .read_seconds(
-                &self.recording,
-                first..end.min(now_second + 1),
-                &mut self.readouts,
-            )
+            .read_seconds(&self.recording, newest_minute..last, &mut self.readouts)
             .map_err(FilesError::Read)?;
+        if self.readouts.count() == 0 && newest_minute > first {
+            self.readouts_reader
+                .read_seconds(&self.recording, first..last, &mut self.readouts)
+                .map_err(FilesError::Read)?;
+        }
         Ok(match self.readouts.count().checked_sub(1) {
             Some(newest) => readout_summary(&self.readouts, newest),
             None => readout_summary_of(None, |_| None),

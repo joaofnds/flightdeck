@@ -28,6 +28,7 @@ use crate::time_range::{HISTORY_SECONDS, Range};
 const MORNING: u64 = 1_796_119_200;
 const HOUR_SECONDS: u64 = 3600;
 const DAY_SECONDS: u64 = 86_400;
+const SECOND_NS: u64 = 1_000_000_000;
 
 macro_rules! readout_cases {
     ($($name:ident, $route:literal;)*) => {$(
@@ -650,6 +651,74 @@ fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
         files_error(cx, &page),
         Some(FilesError::Watch(io::ErrorKind::Other))
     );
+}
+
+#[test]
+fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
+    // Goal: the readouts of a range whose newest point spans an hour read the newest minute of
+    // it rather than every minute the hour holds, since the newest second lies in that minute.
+    // Method: keep 30 days in a recording of a reading at the start of each of 30 minutes, read
+    // it over 30 days as the newest of them ends, and count the files the readouts opened.
+    let path = recording_each_minute("files-chart-hour-readouts", 30);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read(
+        "overview",
+        Range::minutes(43_200),
+        wall_second(MORNING + 29 * 60),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.readouts_reader.files_read(), 1);
+    assert_eq!(
+        chart.newest_wall_ns(),
+        Some((MORNING + 29 * 60) * SECOND_NS)
+    );
+}
+
+#[test]
+fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
+    // Goal: the readouts of a point that spans an hour find its newest reading where the newest
+    // minute up to now holds none, as when the run stopped.
+    // Method: keep 30 days in a recording of a reading at the start of each of 30 minutes, and
+    // read it over 30 days 20 minutes after the newest of them.
+    let path = recording_each_minute("files-chart-hour-readouts-stopped", 30);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read(
+        "overview",
+        Range::minutes(43_200),
+        wall_second(MORNING + 49 * 60),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(
+        chart.newest_wall_ns(),
+        Some((MORNING + 29 * 60) * SECOND_NS)
+    );
+}
+
+/// A recording that keeps 30 days, of one run with a reading at the start of each of the first
+/// `minutes` minutes from `MORNING`.
+fn recording_each_minute(label: &str, minutes: u64) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let month = RetentionPeriod::from_seconds(30 * DAY_SECONDS).unwrap();
+    month.write(&Directory::open(&path).unwrap()).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for minute in 0..minutes {
+        // The CPUs of tick 1, a minute after the tick before.
+        cpu_second_at(&mut second, MORNING + minute * 60, 1);
+        second.tick.tick = minute;
+        second.tick.continuous_ns = (minute * 60 + 1) * SECOND_NS;
+        second.tick.awake_ns = second.tick.continuous_ns;
+        second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    path
 }
 
 /// A recording of one run of three seconds, the newest a second before now.
