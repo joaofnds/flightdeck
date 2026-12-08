@@ -192,8 +192,9 @@ macro_rules! whole_mac_total_cases {
             // newest.
             let path = recording_of_apps((stringify!($name), 6), USER_NS, [1, 1]);
             let mut chart = FilesChart::new(path);
+            let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), wall_second(MORNING + 6), &app_chosen(None)).unwrap();
+            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
 
             let expected: Vec<(&str, f32)> = $expected;
             assert_eq!(
@@ -272,8 +273,9 @@ macro_rules! ranking_help_cases {
             // last four seconds, and read the chart's help.
             let path = recording_of_apps((stringify!($name), 6), $reading, [1 << 20, 1 << 22]);
             let mut chart = FilesChart::new(path);
+            let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), wall_second(MORNING + 6), &app_chosen(None)).unwrap();
+            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
 
             let panel = chart.panels.iter().find(|panel| panel.id == $id).unwrap();
             let ranked = concat!("The eight Apps with the ", $ranked_by, " over the range shown");
@@ -371,8 +373,9 @@ macro_rules! top_apps_cases {
             // after the newest, whose newest second ranks Surge above Steady.
             let path = recording_of_apps((stringify!($name), 6), $reading, [$steady, $surge]);
             let mut chart = FilesChart::new(path);
+            let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), wall_second(MORNING + 6), &app_chosen(None)).unwrap();
+            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
 
             let (surge_amount, surge_rate) = $surge_ranked;
             let (steady_amount, steady_rate) = $steady_ranked;

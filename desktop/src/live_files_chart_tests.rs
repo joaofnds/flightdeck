@@ -1112,8 +1112,9 @@ macro_rules! refused_reading_cases {
             });
             let path = recording_of_programs(stringify!($name), steady_groups, &processes);
             let mut chart = FilesChart::new(path);
+            let now = wall_second(MORNING + 6);
 
-            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6), &app_chosen(None));
+            let read = chart.read($route, Range::Last(4), now, &app_chosen(None));
 
             assert!(matches!(read, Err(FilesError::Read(ReadError::Refused))), "{read:?}");
         }

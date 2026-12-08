@@ -632,19 +632,10 @@ impl FilesChart {
         self.read_for(route, chosen)?;
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns();
-        let now_second = now
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
-            .as_secs();
+        let now_second = since_epoch(now)?.as_secs();
         let group_measures = page_group_measures(self.read_charts(), &groups);
-        // The Apps page draws the App it chose, or where it chose none the first App of the newest
-        // second, which it lists before its charts read, so that they read each file once with
-        // that App's process groups.
         let groups_of = if route == APP_LIST_ROUTE {
-            match chosen.app {
-                Some(app) => Some(files_app_key(app).map_err(FilesError::Request)?),
-                None => self.newest_app_listed_first(now_second)?,
-            }
+            self.read_groups_app(chosen.app, now_second)?
         } else {
             None
         };
@@ -824,6 +815,20 @@ impl FilesChart {
             self.read_newest_seconds(now_second, groups.app)?;
         }
         Ok(first)
+    }
+
+    /// The App whose process groups the Apps page's charts read: the App the page chose, `app`,
+    /// or where it chose none the first App of the newest second up to `now_second`, which it
+    /// lists before its charts read, so that they read each file once with that App's groups.
+    fn read_groups_app(
+        &mut self,
+        app: Option<&AppKey>,
+        now_second: u64,
+    ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
+        match app {
+            Some(app) => Ok(Some(files_app_key(app).map_err(FilesError::Request)?)),
+            None => self.newest_app_listed_first(now_second),
+        }
     }
 
     /// The first App the files list at their newest second up to `now_second`, the App of highest
@@ -1034,10 +1039,13 @@ impl FilesChart {
 
 /// When a frame drew the charts, in nanoseconds since the epoch.
 fn rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
-    let rendered = rendered
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?;
-    u64::try_from(rendered.as_nanos())
+    u64::try_from(since_epoch(rendered)?.as_nanos())
+        .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
+}
+
+/// How long after the epoch `time` is, refused where the clock reads before it.
+fn since_epoch(time: SystemTime) -> Result<Duration, FilesError> {
+    time.duration_since(UNIX_EPOCH)
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
 }
 
