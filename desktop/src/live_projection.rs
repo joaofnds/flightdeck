@@ -1340,12 +1340,12 @@ fn gpu_power() -> Specification {
 }
 
 /// What a chart by App leaves out, and where to find it.
-pub(crate) const APP_STATISTICS_HELP: &str = "Each point is the App's mean over the seconds it \
+pub const APP_STATISTICS_HELP: &str = "Each point is the App's mean over the seconds it \
     covers. An App that ran only for a short peak may have no line here: hold the highest reading \
     from the Data table of the Mac's chart and read the top Apps of that reading.";
 
 /// The key of a summary of a second under which it keeps the power every App spent, in watts.
-pub(crate) const APPS_POWER_KEY: &str = "apps_power_watts";
+pub const APPS_POWER_KEY: &str = "apps_power_watts";
 
 /// The colors of an App chart's lines, Other first and then each of its eight leaders.
 pub const APP_COLORS: [&str; 9] = [
