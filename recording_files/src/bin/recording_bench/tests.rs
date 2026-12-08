@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use recording_files::facts::facts_decode;
@@ -10,8 +11,9 @@ use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
 use super::{
-    AGO_DAYS, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, facts_m5_pro, generate,
-    lines_read, lines_shares, minute_bytes, minute_parts_write, read, second_fill,
+    AGO_DAYS, ColdCopy, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date, facts_m5_pro,
+    generate, lines_read, lines_shares, minute_bytes, minute_parts_write, read, recording_copied,
+    second_fill,
 };
 
 #[test]
@@ -246,4 +248,117 @@ fn a_read_of_a_window_days_back_draws_its_lines_without_a_gap() {
     });
 
     assert_eq!(reads, [Ok(()), Ok(())]);
+}
+
+#[test]
+fn a_cold_copy_beside_the_recording_holds_its_files_of_the_range_s_days_private_to_the_user() {
+    // Goal: each cold run writes its copy again, so it copies the files its read may take and no
+    // more, beside the recording however its path is written, and keeps them private to the user
+    // as the recording does (docs/recording-format.md, Layout). Method: a recording of three
+    // days' minute files, each day with a stray file, with its open, clock, period and lock
+    // files, copied through a path ending in a slash for a minute of the middle day.
+    let parent = scratch::directory().join("recording_bench-cold");
+    let recording = cold_recording(&parent);
+    let middle = NEWEST_HOUR / 24 - 1;
+    let minute = middle * 86_400 + 36_000;
+    let written = format!("{}/", recording.display());
+
+    let copy = recording_copied(Path::new(&written), &(minute..minute + 60)).unwrap();
+
+    let copied = tree(copy.path());
+    let path = copy.path().to_path_buf();
+    copy.removed().unwrap();
+    let day = date(middle);
+    let entries = [
+        (day.clone(), 0o700, Vec::new()),
+        (format!("{day}/{MINUTE_NAME}"), 0o600, b"minute".to_vec()),
+        ("clock".to_owned(), 0o600, b"clock".to_vec()),
+        ("open".to_owned(), 0o700, Vec::new()),
+        (format!("open/{OPEN_NAME}"), 0o600, b"open".to_vec()),
+        ("period".to_owned(), 0o600, b"period".to_vec()),
+    ];
+    assert_eq!(
+        (path, copied),
+        (parent.join("recording.cold"), entries.to_vec())
+    );
+}
+
+#[test]
+fn a_cold_copy_that_fails_leaves_nothing_beside_the_recording() {
+    // Goal: a copy that fails part way is removed, so it neither stays beside the user's
+    // recording nor fails every later cold run. Method: a recording of three days whose middle
+    // day's minute file its owner cannot read, copied for a minute of that day.
+    let parent = scratch::directory().join("recording_bench-cold-failed");
+    let recording = cold_recording(&parent);
+    let middle = NEWEST_HOUR / 24 - 1;
+    let file = recording.join(date(middle)).join(MINUTE_NAME);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let minute = middle * 86_400 + 36_000;
+
+    let copied = recording_copied(&recording, &(minute..minute + 60)).and_then(ColdCopy::removed);
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let left: Vec<_> = fs::read_dir(&parent)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        (copied.map_err(|error| error.kind()), left),
+        (
+            Err(std::io::ErrorKind::PermissionDenied),
+            vec!["recording".into()]
+        )
+    );
+}
+
+/// The name of each day's minute file in a recording `cold_recording` writes, at 10:00.
+const MINUTE_NAME: &str = "10-00Z-abababababababababababababababab-0-60.minute";
+/// The name of the open file in a recording `cold_recording` writes.
+const OPEN_NAME: &str = "10-00Z-abababababababababababababababab-0.open";
+
+/// A recording in `parent` of the two days before the newest hour's and its day, each holding a
+/// minute file and a stray file, with an open file, a clock, a period and a lock file.
+fn cold_recording(parent: &Path) -> PathBuf {
+    let recording = parent.join("recording");
+    fs::create_dir_all(recording.join("open")).unwrap();
+    for day in NEWEST_HOUR / 24 - 2..=NEWEST_HOUR / 24 {
+        let directory = recording.join(date(day));
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join(MINUTE_NAME), b"minute").unwrap();
+        fs::write(directory.join("notes.txt"), b"notes").unwrap();
+    }
+    fs::write(recording.join("open").join(OPEN_NAME), b"open").unwrap();
+    for name in ["clock", "period"] {
+        fs::write(recording.join(name), name).unwrap();
+    }
+    fs::write(recording.join("recording.lock"), b"").unwrap();
+    recording
+}
+
+/// Each entry under `root`, by its path from `root`, with its permission bits and, for a file,
+/// its bytes, sorted by path.
+fn tree(root: &Path) -> Vec<(String, u32, Vec<u8>)> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let relative = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let mode = metadata.permissions().mode() & 0o777;
+            if metadata.is_dir() {
+                pending.push(path);
+                entries.push((relative, mode, Vec::new()));
+            } else {
+                entries.push((relative, mode, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    entries.sort();
+    entries
 }

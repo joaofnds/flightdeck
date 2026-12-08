@@ -22,9 +22,9 @@
 //! `lines` reads the Overview's lines of wall seconds `--from` to `--to` of any recording, one
 //! the collector wrote included, through the crate's reader. With `--threads N` each of N threads
 //! reads a share of the range with a reader of its own, the shares meeting at the bounds of the
-//! files the level reads. With `--cold yes` each run reads a copy of the recording made beside it
-//! before the run's timing starts, written past the page cache, so its reads find the files on
-//! the disk, as after `purge` but without root.
+//! files the level reads. With `--cold yes` each run reads a copy of the files the range may take
+//! made beside the recording before the run's timing starts, written past the page cache, so its
+//! reads find the files on the disk, as after `purge` but without root.
 //!
 //! A read of the Apps at the second level takes each App's seconds the seal wrote into each minute
 //! file with `--app-seconds yes`, and otherwise decodes every process row.
@@ -33,10 +33,11 @@
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
 //! the recording process's share of the format without acquisition.
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -549,10 +550,16 @@ fn day_directory(recording: &Path, day: u64) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Writes `bytes` to a new file through a descriptor that bypasses the buffer cache, so a later
-/// read finds them on the disk rather than in memory.
+/// Writes `bytes` to a new file private to the user, as a recording's files are, through a
+/// descriptor that bypasses the buffer cache, so a later read finds them on the disk rather than
+/// in memory.
 fn uncached_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(path)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
     uncached(&file)?;
     file.write_all(bytes)?;
     file.sync_all()
@@ -1742,11 +1749,11 @@ fn lines(recording: &Path, (seconds, pixels): (Range<u64>, u32), run: Run) -> io
     let mut files = 0;
     for _run in 0..run.runs {
         let copy = if run.cold {
-            Some(recording_copied(recording)?)
+            Some(recording_copied(recording, &seconds)?)
         } else {
             None
         };
-        let read_from = copy.as_deref().unwrap_or(recording);
+        let read_from = copy.as_ref().map_or(recording, ColdCopy::path);
         let started = Instant::now();
         let reads = shared(&mut shares, run.threads, |shares| {
             shares
@@ -1755,8 +1762,8 @@ fn lines(recording: &Path, (seconds, pixels): (Range<u64>, u32), run: Run) -> io
                 .collect::<Vec<_>>()
         });
         let elapsed = started.elapsed().as_secs_f64();
-        if let Some(copy) = &copy {
-            fs::remove_dir_all(copy)?;
+        if let Some(copy) = copy {
+            copy.removed()?;
         }
         let mut values = 0;
         files = 0;
@@ -1803,28 +1810,81 @@ fn lines_share_pixels(share: &Range<u64>, level: Level) -> io::Result<u32> {
     Ok(pixels)
 }
 
-/// A copy of the recording at `recording` made beside it, under its name and `.cold`, with its
-/// files and those of its directories written past the page cache, so a read of the copy finds
-/// them on the disk. Fails where the copy's path already exists, so it never writes into a
-/// directory it did not make.
-fn recording_copied(recording: &Path) -> io::Result<PathBuf> {
-    let mut name = recording.as_os_str().to_owned();
-    name.push(".cold");
-    let copy = PathBuf::from(name);
-    fs::create_dir(&copy)?;
-    for entry in fs::read_dir(recording)? {
-        let entry = entry?;
-        let target = copy.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            fs::create_dir(&target)?;
-            for inner in fs::read_dir(entry.path())? {
-                let inner = inner?;
-                if inner.file_type()?.is_file() {
-                    uncached_write(&target.join(inner.file_name()), &fs::read(inner.path())?)?;
-                }
+/// A copy of a recording a cold run reads, removed when dropped.
+struct ColdCopy(Option<PathBuf>);
+
+impl ColdCopy {
+    fn path(&self) -> &Path {
+        let Some(path) = &self.0 else {
+            unreachable!("a copy is removed only as it is consumed or dropped");
+        };
+        path
+    }
+
+    /// Removes the copy, failing where it cannot.
+    fn removed(mut self) -> io::Result<()> {
+        let Some(path) = self.0.take() else {
+            unreachable!("a copy is removed only as it is consumed or dropped");
+        };
+        fs::remove_dir_all(path)
+    }
+}
+
+impl Drop for ColdCopy {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take()
+            && let Err(error) = fs::remove_dir_all(&path)
+        {
+            eprintln!("the cold copy {} was not removed: {error}", path.display());
+        }
+    }
+}
+
+/// A copy of the recording at `recording` made beside it, under its name and `.cold`, of the files
+/// a read of wall seconds `seconds` may take: its clock and period, its open files, and the files
+/// of the days `seconds` reaches. Each file is written past the page cache, so a read of the copy
+/// finds it on the disk, and the copy is private to the user, as the recording is. Fails where
+/// the copy's path already exists, so it never writes into a directory it did not make, and a
+/// copy that fails part way is removed.
+fn recording_copied(recording: &Path, seconds: &Range<u64>) -> io::Result<ColdCopy> {
+    let (Some(parent), Some(name)) = (recording.parent(), recording.file_name()) else {
+        return Err(io::Error::other("a recording's path names its directory"));
+    };
+    let mut copy_name = name.to_owned();
+    copy_name.push(".cold");
+    let path = parent.join(copy_name);
+    DirBuilder::new().mode(0o700).create(&path)?;
+    let copy = ColdCopy(Some(path));
+    for name in ["clock", "period"] {
+        let from = recording.join(name);
+        match fs::symlink_metadata(&from) {
+            Ok(metadata) if metadata.is_file() => {
+                uncached_write(&copy.path().join(name), &fs::read(&from)?)?;
             }
-        } else if entry.file_type()?.is_file() {
-            uncached_write(&target, &fs::read(entry.path())?)?;
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // Both divisions floor, to the day each of the first and the last second lies in.
+    let days = (seconds.start / 86_400..=(seconds.end - 1) / 86_400).map(date);
+    for directory in std::iter::once("open".to_owned()).chain(days) {
+        let listing = match fs::read_dir(recording.join(&directory)) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let target = copy.path().join(&directory);
+        DirBuilder::new().mode(0o700).create(&target)?;
+        for entry in listing {
+            let entry = entry?;
+            let named = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name_parse(&directory, name).is_ok());
+            if named && entry.file_type()?.is_file() {
+                uncached_write(&target.join(entry.file_name()), &fs::read(entry.path())?)?;
+            }
         }
     }
     Ok(copy)
