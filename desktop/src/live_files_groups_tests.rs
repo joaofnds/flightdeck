@@ -308,6 +308,55 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
 }
 
 #[test]
+fn the_seven_groups_of_highest_memory_draw_on_the_memory_chart_whatever_their_cpu() {
+    // Goal: the resident memory chart by process group draws the seven groups of highest resident
+    // memory over the range, though others took more CPU, since each chart ranks the groups under
+    // its own measure, a gauge by its highest reading (TASK-224 AC #8; TASK-224.6 review, spec
+    // finding F2).
+    // Method: append ticks 0 to 5 of nine processes of Steady, each its own executable, program
+    // `i` taking `i + 1` hundredths of a core and holding `9 - i` GiB, choose Steady, and read
+    // the resident memory chart's lines over the last four seconds.
+    let processes: Vec<(u32, Readings)> = (0..9)
+        .map(|program| {
+            let mut values = cpu(10_000_000 * (i64::from(program) + 1));
+            values[RESIDENT_BYTES] = (9 - i64::from(program)) << 30;
+            (program, values)
+        })
+        .collect();
+    let path = recording_of_programs(
+        "the_seven_groups_of_highest_memory_draw",
+        nine_groups,
+        &processes,
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(Some(&bundle_key(STEADY))),
+        )
+        .unwrap();
+
+    let expected = [
+        ("charlie", 3.0),
+        ("delta", 4.0),
+        ("echo", 5.0),
+        ("foxtrot", 6.0),
+        ("golf", 7.0),
+        ("hotel", 8.0),
+        ("india", 9.0),
+        ("Other", 3.0),
+    ]
+    .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-resident"),
+        Some(expected.into())
+    );
+}
+
+#[test]
 fn the_disk_chart_by_process_group_draws_reads_above_the_axis_and_writes_below() {
     // Goal: the disk chart by process group draws each group's reads and its writes on lines of
     // their own, the writes below the axis, as the worker's does (TASK-224.6 scenario 10).

@@ -33,6 +33,9 @@ struct GroupChart {
     unit: &'static str,
     /// The measures the chart draws a line of each group under.
     measures: &'static [GroupMeasure],
+    /// The measure of `MEASURES` the chart ranks the groups under where it draws every group, to
+    /// draw the highest on lines of their own.
+    rank: &'static str,
     /// Whether the groups stack, as they do where they add up to the App's total. Disk draws reads
     /// above the axis and writes below, so it does not.
     stacked: bool,
@@ -71,6 +74,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         unit: "%",
         // Nanoseconds of CPU time per second, of which one core's 1e9 is 100%.
         measures: &[GroupMeasure::of("cpu_ns", 1e7)],
+        rank: "cpu_ns",
         stacked: true,
     },
     GroupChart {
@@ -79,6 +83,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         title: "Resident memory by process",
         unit: "GiB",
         measures: &[GroupMeasure::of("resident_bytes", 1_073_741_824.0)],
+        rank: "resident_bytes",
         stacked: true,
     },
     GroupChart {
@@ -87,6 +92,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         title: "Footprint by process",
         unit: "GiB",
         measures: &[GroupMeasure::of("footprint_bytes", 1_073_741_824.0)],
+        rank: "footprint_bytes",
         stacked: true,
     },
     GroupChart {
@@ -106,6 +112,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
                 ..GroupMeasure::of("disk_written_bytes", 1e6)
             },
         ],
+        rank: "disk_bytes",
         stacked: false,
     },
     GroupChart {
@@ -115,6 +122,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         unit: "W",
         // Nanojoules per second.
         measures: &[GroupMeasure::of("energy_nj", 1e9)],
+        rank: "energy_nj",
         stacked: true,
     },
     GroupChart {
@@ -123,6 +131,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         title: "Idle wakeups by process",
         unit: "/s",
         measures: &[GroupMeasure::of("idle_wakeups", 1.0)],
+        rank: "idle_wakeups",
         stacked: true,
     },
     GroupChart {
@@ -131,6 +140,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         title: "Page-ins by process",
         unit: "pages/s",
         measures: &[GroupMeasure::of("pageins", 1.0)],
+        rank: "pageins",
         stacked: true,
     },
     GroupChart {
@@ -139,6 +149,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         title: "Threads by process",
         unit: "threads",
         measures: &[GroupMeasure::of("threads", 1.0)],
+        rank: "threads",
         stacked: true,
     },
 ];
@@ -157,27 +168,26 @@ const _: () = assert!(DRAWN_MAX <= GROUP_COLORS.len());
 const OTHER_COLOR: &str = "#898995";
 
 const GROUP_HELP: &str = "The chosen App's processes, grouped by executable. The seven groups \
-    with the highest mean CPU over the range shown draw lines of their own, by name, and Other \
-    adds up the rest. Each point is the group's mean over the seconds it covers.";
+    that rank highest under the chart's measure over the range shown, by their mean, or by their \
+    highest reading for memory and threads, draw lines of their own, by name, and Other adds up \
+    the rest. Each point is the group's mean over the seconds it covers.";
 const NAMED_GROUP_HELP: &str = "The chosen App's processes that run the chosen executable, added \
     up. Each point is the group's mean over the seconds it covers.";
 
-/// The measure every chart by process group ranks the groups it draws by.
-const RANK_MEASURE: &str = "cpu_ns";
-
 /// The measures of `MEASURES` the Apps page ranks the chosen App's process groups under for the
-/// `shown` charts of the `chosen` groups, none where it shows none of those charts. CPU ranks the
-/// groups every group's charts draw, so it comes with any of them.
+/// `shown` charts of the `chosen` groups, none where it shows none of those charts. Each chart of
+/// every group ranks the groups it draws under its own rank measure, so that comes with it.
 #[must_use]
 pub fn page_group_measures(shown: Shown<'_>, chosen: &ChosenGroups) -> Vec<usize> {
     let mut measures = match chosen {
-        ChosenGroups::Every => page_group_measures_shown(shown, |chart| chart.id),
+        ChosenGroups::Every => {
+            let mut measures = page_group_measures_shown(shown, |chart| chart.id);
+            measures.extend(page_group_measures_ranked(shown));
+            measures
+        }
         ChosenGroups::Named(_) => page_group_measures_shown(shown, |chart| chart.named_id),
         ChosenGroups::Unnamed => Vec::new(),
     };
-    if matches!(chosen, ChosenGroups::Every) && !measures.is_empty() {
-        measures.push(measure_index(RANK_MEASURE));
-    }
     measures.sort_unstable();
     measures.dedup();
     measures
@@ -195,6 +205,12 @@ fn page_group_measures_shown(
         .collect()
 }
 
+/// The rank measures of the charts of every group `shown` shows.
+fn page_group_measures_ranked(shown: Shown<'_>) -> Vec<usize> {
+    let charts = GROUP_CHARTS.iter().filter(|chart| shown.shows(chart.id));
+    charts.map(|chart| measure_index(chart.rank)).collect()
+}
+
 /// The Apps page's charts by process group of the `chosen` groups of the App whose groups `points`
 /// rank over wall seconds `shown`, the range the charts show, each with no reading where they rank
 /// none of its measures.
@@ -203,20 +219,20 @@ pub fn page_app_groups(
     chosen: &ChosenGroups,
     shown: &Range<u64>,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
-    let rank = measure_index(RANK_MEASURE);
-    let groups = match chosen {
-        ChosenGroups::Every if points.group_measures().contains(&rank) => {
-            page_app_groups_drawn(points, rank, shown)?
-        }
-        ChosenGroups::Every => GroupsDrawn::every(Vec::new(), false),
-        ChosenGroups::Named(name) => GroupsDrawn::named(name),
-        ChosenGroups::Unnamed => return Ok(Vec::new()),
-    };
-
-    GROUP_CHARTS
-        .iter()
-        .map(|chart| chart.drawn(points, &groups))
-        .collect()
+    let mut charts = Vec::with_capacity(GROUP_CHARTS.len());
+    for chart in &GROUP_CHARTS {
+        let rank = measure_index(chart.rank);
+        let groups = match chosen {
+            ChosenGroups::Every if points.group_measures().contains(&rank) => {
+                page_app_groups_drawn(points, rank, shown)?
+            }
+            ChosenGroups::Every => GroupsDrawn::every(Vec::new(), false),
+            ChosenGroups::Named(name) => GroupsDrawn::named(name),
+            ChosenGroups::Unnamed => return Ok(Vec::new()),
+        };
+        charts.push(chart.drawn(points, &groups)?);
+    }
+    Ok(charts)
 }
 
 /// The process groups the charts draw.
