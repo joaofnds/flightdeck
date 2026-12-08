@@ -84,6 +84,33 @@ fn the_first_reading_runs_from_a_reading_before_the_heatmap_s_seconds() {
     assert_eq!(rows[0], [Some(10.0), None]);
 }
 
+#[test]
+fn a_heatmap_whose_newest_reading_is_a_run_s_first_draws_the_readings_before_it() {
+    // Goal: in the second after the collector restarts, the heatmap still draws its CPUs, whose
+    // count the new run's first reading does not name, since the files keep a CPU's ticks as
+    // their change since the tick before, and that reading draws as a gap.
+    // Method: append three ticks of run 1, then run 2's first tick two seconds later, and read
+    // the heatmap.
+    let path = recording_path("history-files-restart");
+    let recording = Recording::open(&path).unwrap();
+    append_ticks(
+        &recording,
+        [1; 16],
+        &[(MORNING, 500), (MORNING + 1, 500), (MORNING + 2, 500)],
+    );
+    append_ticks(&recording, [2; 16], &[(MORNING + 4, 500)]);
+
+    let rows = heatmap_rows(&path, MORNING + 4);
+
+    assert_eq!(
+        rows,
+        [
+            [None, Some(10.0), Some(20.0), None],
+            [None, Some(20.0), Some(40.0), None]
+        ]
+    );
+}
+
 /// Appends ticks 0 onward of run `run`, each at the milliseconds into the wall second `ticks`
 /// gives it.
 fn append_ticks(recording: &Recording, run: [u8; 16], ticks: &[(u64, u64)]) {

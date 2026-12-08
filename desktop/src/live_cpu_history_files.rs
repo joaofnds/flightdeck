@@ -40,9 +40,10 @@ pub(crate) fn history_seconds(now_second: u64) -> Range<u64> {
 
 impl CPUHistory {
     /// The heatmap of the 900 seconds that end at the newest reading `points` hold, which read
-    /// `cores_lines` over `history_seconds`, none where they hold no reading. A reading's
-    /// interval runs from the reading of the tick before it in its run, so a reading whose
-    /// interval the files do not hold, or the heatmap cannot draw, shows no busy share.
+    /// `cores_lines` over `history_seconds`, none where they hold no reading, read for the newest
+    /// reading that names its CPUs. A reading's interval runs from the reading of the tick before
+    /// it in its run, so a reading whose interval the files do not hold, or the heatmap cannot
+    /// draw, shows no busy share.
     pub(crate) fn from_files(points: &Points) -> Result<Option<Self>, String> {
         let Some(newest) = points.count().checked_sub(1) else {
             return Ok(None);
@@ -64,7 +65,13 @@ impl CPUHistory {
 
         let indices = files_indices(points, first);
         let observations = files_samples(points, &indices)?;
-        let Some(selected) = observations.last() else {
+        // A run's first reading names no CPU, so the heatmap is read for the newest reading that
+        // names some, and the readings after it draw as gaps.
+        let named = observations
+            .iter()
+            .rev()
+            .find(|sample| sample.cpu_count > 0);
+        let Some(selected) = named.or(observations.last()) else {
             unreachable!("the newest reading lies in the seconds that end at it");
         };
         let observation = selected.observation.clone();
