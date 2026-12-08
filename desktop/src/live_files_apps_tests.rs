@@ -492,7 +492,7 @@ fn dashed_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<
 
 /// The name and values of each line of `chart`'s chart `id` but its dashed reference, none where
 /// it drew no such chart.
-fn app_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<f32>>)>> {
+pub(super) fn app_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<f32>>)>> {
     let panel = chart.panels.iter().find(|panel| panel.id == id)?;
     let lines = panel.lines.iter().filter(|line| line.dashed != Some(true));
     Some(

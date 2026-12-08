@@ -1,0 +1,336 @@
+use std::path::PathBuf;
+
+use model::programs::Program;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{
+    Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, IDLE_WAKEUPS,
+    PAGEINS, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, THREADS,
+    USER_NS, Usage,
+};
+
+use super::FilesChart;
+use super::app_list_tests::bundle_key;
+use super::apps_tests::{STEADY, SURGE, app_lines};
+use super::tests::{MORNING, wall_second};
+use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
+use crate::time_range::Range;
+
+#[test]
+fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
+    // Goal: the Apps page's charts by process group draw from the files each group of the chosen
+    // App on a line of its own, named by its executable, and no other App's, as the worker's
+    // process group charts do (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of Steady's main process at half a core and its helper at a
+    // quarter, and Surge's at two cores, choose Steady, read the Apps page's last four seconds a
+    // second after the newest, and read the CPU chart's lines.
+    let path = recording_of_groups(
+        "the_apps_page_draws_the_chosen_app_s_process_groups",
+        &[(0, 500_000_000), (1, 250_000_000), (2, 2_000_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            Some(&bundle_key(STEADY)),
+        )
+        .unwrap();
+
+    let expected = [("steady", 50.0), ("steady helper", 25.0)]
+        .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-cpu"),
+        Some(expected.into())
+    );
+}
+
+macro_rules! group_chart_cases {
+    ($($name:ident, $reading:expr, $value:expr, $id:literal, $drawn:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: each chart by process group draws its measure in its own unit, as the worker's
+            // charts do (TASK-224.6 scenario 10).
+            // Method: append ticks 0 to 5 of Steady's main process reading `$value` in process
+            // reading `$reading` each second, choose Steady, and read chart `$id`'s lines over the
+            // last four seconds.
+            let mut readings = [0; PROCESS_READINGS];
+            readings[$reading] = $value;
+            let path = recording_of_programs(stringify!($name), steady_groups, &[(0, readings)]);
+            let mut chart = FilesChart::new(path);
+
+            chart
+                .read("apps", Range::Last(4), wall_second(MORNING + 6), Some(&bundle_key(STEADY)))
+                .unwrap();
+
+            let expected = vec![("steady".to_owned(), vec![Some($drawn); 4])];
+            assert_eq!(app_lines(&chart, $id), Some(expected));
+        }
+    )*};
+}
+
+group_chart_cases! {
+    the_resident_memory_chart_by_process_group_draws_gibibytes, RESIDENT_BYTES, 1 << 30,
+        "live-process-groups-resident", 1.0;
+    the_footprint_chart_by_process_group_draws_gibibytes, FOOTPRINT_BYTES, 1 << 31,
+        "live-process-groups-footprint", 2.0;
+    the_power_chart_by_process_group_draws_watts, ENERGY_NJ, 1_500_000_000,
+        "live-process-groups-power", 1.5;
+    the_idle_wakeups_chart_by_process_group_draws_wakeups_a_second, IDLE_WAKEUPS, 40,
+        "live-process-groups-wakeups", 40.0;
+    the_page_ins_chart_by_process_group_draws_pages_a_second, PAGEINS, 12,
+        "live-process-groups-pageins", 12.0;
+    the_threads_chart_by_process_group_draws_threads, THREADS, 9,
+        "live-process-groups-threads", 9.0;
+}
+
+#[test]
+fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest() {
+    // Goal: an App of more than seven process groups draws the seven of highest mean CPU over the
+    // range on lines of their own, by name, and the rest together as Other, last, as the worker
+    // draws them (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of nine processes of Steady, each its own executable, program
+    // `i` taking `i + 1` hundredths of a core, named so that their names run against their CPU,
+    // choose Steady, and read the CPU chart's lines over the last four seconds.
+    let processes: Vec<(u32, Readings)> = (0..9)
+        .map(|program| (program, cpu(10_000_000 * (i64::from(program) + 1))))
+        .collect();
+    let path = recording_of_programs(
+        "the_seven_groups_of_highest_mean_cpu_draw_by_name",
+        nine_groups,
+        &processes,
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            Some(&bundle_key(STEADY)),
+        )
+        .unwrap();
+
+    let expected = [
+        ("alpha", 9.0),
+        ("bravo", 8.0),
+        ("charlie", 7.0),
+        ("delta", 6.0),
+        ("echo", 5.0),
+        ("foxtrot", 4.0),
+        ("golf", 3.0),
+        ("Other", 3.0),
+    ]
+    .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-cpu"),
+        Some(expected.into())
+    );
+}
+
+#[test]
+fn the_disk_chart_by_process_group_draws_reads_above_the_axis_and_writes_below() {
+    // Goal: the disk chart by process group draws each group's reads and its writes on lines of
+    // their own, the writes below the axis, as the worker's does (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of Steady's main process reading 2 MB and writing 1 MB a
+    // second and its helper reading half a megabyte, choose Steady, and read the disk chart's
+    // lines over the last four seconds.
+    let path = recording_of_programs(
+        "the_disk_chart_by_process_group_draws_reads_above",
+        steady_groups,
+        &[(0, disk(2_000_000, 1_000_000)), (1, disk(500_000, 0))],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            Some(&bundle_key(STEADY)),
+        )
+        .unwrap();
+
+    let panel = chart
+        .panels
+        .iter()
+        .find(|panel| panel.id == "live-process-groups-disk");
+    let lines = panel.map(|panel| {
+        let lines = panel.lines.iter();
+        lines
+            .map(|line| (line.name.as_str(), line.negative, line.values.clone()))
+            .collect::<Vec<_>>()
+    });
+    let expected = [
+        ("steady read", Some(false), 2.0),
+        ("steady helper read", Some(false), 0.5),
+        ("steady written", Some(true), 1.0),
+        ("steady helper written", Some(true), 0.0),
+    ]
+    .map(|(name, negative, value)| (name, negative, vec![Some(value); 4]));
+    assert_eq!(lines, Some(expected.into()));
+}
+
+#[test]
+fn the_apps_page_draws_the_groups_of_the_first_app_it_lists_where_none_was_chosen() {
+    // Goal: where the page chose no App, the Apps page's charts by process group draw the groups
+    // of the App it lists first, the one of highest CPU, whose totals it draws, from a page's
+    // first read, before it drew any App (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of Steady's two processes and Surge's, which takes the most
+    // CPU, and read the Apps page's last four seconds a second after the newest with no App
+    // chosen.
+    let path = recording_of_groups(
+        "the_apps_page_draws_the_groups_of_the_first_app_it_lists",
+        &[(0, 500_000_000), (1, 250_000_000), (2, 2_000_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .unwrap();
+
+    let expected = vec![("surge".to_owned(), vec![Some(200.0); 4])];
+    assert_eq!(app_lines(&chart, "live-process-groups-cpu"), Some(expected));
+}
+
+#[test]
+fn the_apps_page_draws_the_groups_of_an_app_chosen_after_it_drew_another_s() {
+    // Goal: choosing an App draws its process groups in place of those of the App the page drew
+    // before, rather than keeping the groups the last read took (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of Steady's two processes and Surge's, read the Apps page's
+    // last four seconds a second after the newest with no App chosen, which draws Surge's, then
+    // read them again with Steady chosen.
+    let path = recording_of_groups(
+        "the_apps_page_draws_the_groups_of_an_app_chosen_after",
+        &[(0, 500_000_000), (1, 250_000_000), (2, 2_000_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let now = wall_second(MORNING + 6);
+    chart.read("apps", Range::Last(4), now, None).unwrap();
+
+    chart
+        .read("apps", Range::Last(4), now, Some(&bundle_key(STEADY)))
+        .unwrap();
+
+    let names = app_lines(&chart, "live-process-groups-cpu")
+        .map(|lines| lines.into_iter().map(|(name, _)| name).collect::<Vec<_>>());
+    assert_eq!(names, Some(vec!["steady".into(), "steady helper".into()]));
+}
+
+#[test]
+fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
+    // Goal: a chart by process group out of view at one read draws its groups at the read after
+    // it scrolls into view, since the read then takes its measure (TASK-224.6 scenario 10).
+    // Method: append ticks 0 to 5 of Steady's two processes, whose resident memory reads zero,
+    // read the Apps page with only the CPU chart by group in view and Steady chosen, then with
+    // the resident memory chart in view too, and read that chart's lines.
+    let path = recording_of_groups(
+        "a_chart_by_process_group_draws_its_groups_once_it_scrolls",
+        &[(0, 500_000_000), (1, 250_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let now = wall_second(MORNING + 6);
+    let steady = bundle_key(STEADY);
+    let cpu = "live-process-groups-cpu".to_owned();
+    let resident = "live-process-groups-resident".to_owned();
+    chart.shown = Some([cpu.clone()].into());
+    chart
+        .read("apps", Range::Last(4), now, Some(&steady))
+        .unwrap();
+    chart.shown = Some([cpu, resident.clone()].into());
+
+    chart
+        .read("apps", Range::Last(4), now, Some(&steady))
+        .unwrap();
+
+    let expected = ["steady", "steady helper"].map(|name| (name.to_owned(), vec![Some(0.0); 4]));
+    assert_eq!(app_lines(&chart, &resident), Some(expected.into()));
+}
+
+/// A recording of processes of the programs `steady_groups` names, as `recording_of_programs`
+/// appends them, each of `processes` its program and the CPU time it took in user mode each
+/// second.
+fn recording_of_groups(label: &str, processes: &[(u32, i64)]) -> PathBuf {
+    let processes: Vec<(u32, Readings)> = processes
+        .iter()
+        .map(|&(program, user_ns)| (program, cpu(user_ns)))
+        .collect();
+    recording_of_programs(label, steady_groups, &processes)
+}
+
+/// What a process read each second, in the places of a process's readings.
+type Readings = [i64; PROCESS_READINGS];
+
+/// The readings of a process that took `user_ns` of CPU time in user mode.
+fn cpu(user_ns: i64) -> Readings {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = user_ns;
+    values
+}
+
+/// The readings of a process that read `read` bytes from disk and wrote `written`.
+fn disk(read: i64, written: i64) -> Readings {
+    let mut values = [0; PROCESS_READINGS];
+    values[DISK_READ_BYTES] = read;
+    values[DISK_WRITTEN_BYTES] = written;
+    values
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, each with a process of
+/// each of `processes`, its program, as `programs` names them, and what it read each second.
+fn recording_of_programs(
+    label: &str,
+    programs: fn(u32) -> Program<'static>,
+    processes: &[(u32, Readings)],
+) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        tick_at(&mut second, MORNING + tick, tick);
+        for &(program, values) in processes {
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 100 + i32::try_from(program).unwrap(),
+                    unique_id: 100 + u64::from(program),
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program,
+                usage: Usage::read(values),
+                attribution: Attribution::App,
+            });
+        }
+        assert_eq!(appender.append(&second, programs), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+/// Programs 0 and 1 run from Steady's bundle, as its main executable and its helper, and program
+/// 2 from Surge's.
+fn steady_groups(program: u32) -> Program<'static> {
+    let (executable_name, app_path) = match program {
+        0 => (b"steady".as_slice(), STEADY.as_bytes()),
+        1 => (b"steady helper".as_slice(), STEADY.as_bytes()),
+        _ => (b"surge".as_slice(), SURGE.as_bytes()),
+    };
+    Program {
+        executable_name,
+        app_path: Some(app_path),
+    }
+}
+
+/// Each of programs 0 to 8 runs from Steady's bundle as its own executable, named so that a
+/// higher program sorts earlier by name.
+fn nine_groups(program: u32) -> Program<'static> {
+    const NAMES: [&[u8]; 9] = [
+        b"india", b"hotel", b"golf", b"foxtrot", b"echo", b"delta", b"charlie", b"bravo", b"alpha",
+    ];
+    Program {
+        executable_name: NAMES[usize::try_from(program).unwrap()],
+        app_path: Some(STEADY.as_bytes()),
+    }
+}

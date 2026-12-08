@@ -506,7 +506,7 @@ fn app_totals(chart: &FilesChart) -> Totals {
 }
 
 /// The key of the App of the bundle at `path`.
-fn bundle_key(path: &str) -> AppKey {
+pub(super) fn bundle_key(path: &str) -> AppKey {
     AppKey {
         kind: "bundle".into(),
         bytes_hex: app_key_bytes_hex(path.as_bytes()),

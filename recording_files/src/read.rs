@@ -309,6 +309,21 @@ impl Points {
         &self.app_measures
     }
 
+    /// The key of the App whose process groups the points rank, none where they rank none.
+    #[must_use]
+    pub fn groups_of(&self) -> Option<&(KeyKind, Vec<u8>)> {
+        self.groups.as_ref().map(|groups| &groups.app)
+    }
+
+    /// The measures of `crate::summary::MEASURES` the points rank an App's process groups under,
+    /// none where they rank none.
+    #[must_use]
+    pub fn group_measures(&self) -> &[usize] {
+        self.groups
+            .as_ref()
+            .map_or(&[], |groups| groups.measures.as_slice())
+    }
+
     fn apps_measure_assert(&self, measure: usize) {
         assert!(
             self.app_measures.contains(&measure),
