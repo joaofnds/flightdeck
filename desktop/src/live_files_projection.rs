@@ -119,10 +119,6 @@ impl Readout {
         }
     }
 
-    const fn whole(key: &'static str) -> Self {
-        Self::machine(key).kept_as(Form::Whole)
-    }
-
     const fn kept_as(self, form: Form) -> Self {
         Self { form, ..self }
     }
@@ -162,17 +158,17 @@ const READOUTS: [Readout; 38] = [
     Readout::machine("gpu_celsius"),
     Readout::machine("gpu_active_percent"),
     Readout::machine("gpu_watts"),
-    Readout::whole("gpu_memory_in_use_bytes"),
-    Readout::whole("memory_app_bytes"),
-    Readout::whole("memory_wired_bytes"),
-    Readout::whole("memory_compressed_bytes"),
-    Readout::whole("memory_total_bytes"),
-    Readout::whole("memory_free_bytes"),
-    Readout::whole("memory_file_backed_bytes"),
-    Readout::whole("memory_purgeable_bytes"),
-    Readout::whole("swap_used_bytes"),
-    Readout::whole("swap_total_bytes"),
-    Readout::whole("pressure"),
+    Readout::machine("gpu_memory_in_use_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_app_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_wired_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_compressed_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_total_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_free_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_file_backed_bytes").kept_as(Form::Whole),
+    Readout::machine("memory_purgeable_bytes").kept_as(Form::Whole),
+    Readout::machine("swap_used_bytes").kept_as(Form::Whole),
+    Readout::machine("swap_total_bytes").kept_as(Form::Whole),
+    Readout::machine("pressure").kept_as(Form::Whole),
     Readout::machine("power_watts"),
     Readout::within("storage", "read_bps"),
     Readout::within("storage", "write_bps"),
@@ -185,7 +181,7 @@ const READOUTS: [Readout; 38] = [
     Readout::machine("soc_celsius"),
     Readout::channel("fan_rpm", 0),
     Readout::channel("fan_rpm", 1),
-    Readout::whole("thermal_pressure"),
+    Readout::machine("thermal_pressure").kept_as(Form::Whole),
     Readout::within("battery", "charge_percent"),
     Readout::within("battery", "power_watts"),
     Readout::within("battery", "charging").kept_as(Form::Flag),
