@@ -556,8 +556,8 @@ impl Reader {
     ///
     /// Where `seconds` ends before it starts or covers more than `RetentionPeriod::SECONDS_MAX`,
     /// where it ends after `crate::names::WALL_DAY_END`, or where a read at the second level
-    /// covers ten times `crate::level::PLOT_PIXELS_MAX` seconds or more, which no chart reads
-    /// there.
+    /// covers more than ten times `crate::level::PLOT_PIXELS_MAX` seconds, which no chart reads
+    /// there, though it reads a second before its range.
     pub fn read_at(
         &mut self,
         recording: &Path,
@@ -578,8 +578,8 @@ impl Reader {
         );
         if level == Level::Second {
             assert!(
-                seconds.end.strict_sub(seconds.start) < u64::from(PLOT_PIXELS_MAX).strict_mul(10),
-                "a read of seconds covers fewer than any chart's widest plot reads"
+                seconds.end.strict_sub(seconds.start) <= u64::from(PLOT_PIXELS_MAX).strict_mul(10),
+                "a read of seconds covers at most what any chart's widest plot reads"
             );
         }
         points.clear(level);

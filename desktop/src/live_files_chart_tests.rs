@@ -541,10 +541,10 @@ fn a_second_drawn_before_the_watch_saw_its_append_by_the_clock_has_no_draw_time(
 #[test]
 fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     // Goal: each second is timed once, when it first becomes the chart's newest, so a read that
-    // changes the chart only by letting its oldest seconds go, as while a stopped run's next
-    // run has yet to append, is not timed against a later change to the files.
-    // Method: read a run of three seconds, let a frame take the second it drew, and read again
-    // once the run's first second has left the seconds a chart draws.
+    // changes the chart only by letting its oldest seconds go, as a shorter range does, is not
+    // timed against a later change to the files.
+    // Method: read a run of three seconds, let a frame take the second it drew, and read the
+    // last two seconds of the run.
     let path = recording_path("files-chart-newest-drawn");
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
@@ -553,11 +553,7 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     assert_eq!(first_read, Ok(true));
     assert!(chart.drawn.take().is_some());
 
-    let changed = chart.read(
-        "overview",
-        Range::History,
-        wall_second(MORNING + 1 + HISTORY_SECONDS),
-    );
+    let changed = chart.read("overview", Range::Last(2), wall_second(MORNING + 3));
 
     assert_eq!(changed, Ok(true));
     assert!(chart.drawn.is_none());
@@ -815,6 +811,81 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
 
     assert_eq!(read, Ok(true));
     assert_eq!(chart.points.level(), Level::TenMinutes);
+}
+
+#[test]
+fn a_range_whose_newest_reading_trails_the_clock_draws_its_oldest_second() {
+    // Goal: the charts draw the range that ends at the newest reading, and read all of it,
+    // though that reading was taken a second before the clock's second, as it is while the files
+    // follow the Mac.
+    // Method: append ticks 0 to 5 of one run, a second apart, and read the last four seconds a
+    // second after the newest, so the range runs from tick 2 to tick 5.
+    let path = recording_of_ticks("files-chart-trailing-newest", 6);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6));
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(
+        all_cores_drawn(&chart),
+        [Some(30.0), Some(45.0), Some(60.0), Some(75.0)]
+    );
+}
+
+#[test]
+fn a_page_following_the_mac_opens_its_file_once_though_the_newest_reading_trails_the_clock() {
+    // Goal: while the charts follow the Mac, whose newest reading lands a second after the clock's,
+    // one read takes every second the range that ends at that reading draws.
+    // Method: append ticks 0 to 5 of one run, a second apart, in one file, read the last four
+    // seconds a second after the newest, and count the files the page opened.
+    let path = recording_of_ticks("files-chart-trailing-once", 6);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6));
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(page_files_read(&chart), 1);
+}
+
+#[test]
+fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it() {
+    // Goal: the charts draw the range that ends at the newest reading however long ago the
+    // recording stopped, while that range still holds the clock's.
+    // Method: append ticks 0 to 5 of one run, a second apart, and read the last four seconds
+    // four seconds after the newest, so the range runs from tick 2 to tick 5.
+    let path = recording_of_ticks("files-chart-stopped-newest", 6);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 9));
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(
+        all_cores_drawn(&chart),
+        [Some(30.0), Some(45.0), Some(60.0), Some(75.0)]
+    );
+}
+
+/// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`.
+fn recording_of_ticks(label: &str, ticks: u64) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    for tick in 0..ticks {
+        append_at(&mut appender, MORNING + tick, tick);
+    }
+    appender.close();
+    path
+}
+
+/// The busy share of all cores the Overview's CPU chart of `chart` drew.
+fn all_cores_drawn(chart: &FilesChart) -> Vec<Option<f32>> {
+    let Some(panel) = chart.panels.iter().find(|panel| panel.id == "live-cpu") else {
+        unreachable!("the Overview draws its CPU chart");
+    };
+    let Some(line) = panel.lines.iter().find(|line| line.name == "All cores") else {
+        unreachable!("the CPU chart draws all cores");
+    };
+    line.values.clone()
 }
 
 #[test]

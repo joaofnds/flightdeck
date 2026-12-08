@@ -439,14 +439,14 @@ fn spans_drawn(points: &Points, line: Line) -> Vec<Span> {
 }
 
 #[test]
-#[should_panic(expected = "a read of seconds covers fewer than any chart's widest plot reads")]
+#[should_panic(expected = "a read of seconds covers at most what any chart's widest plot reads")]
 fn a_read_of_seconds_wider_than_any_chart_reads_panics() {
     // Goal: a read at the second level stays within the seconds the widest plot reads there, so
     // a caller that names the level cannot read a month of seconds into memory.
-    // Method: read ten times the widest plot's pixels of seconds at the second level.
+    // Method: read a second more than ten times the widest plot's pixels at the second level.
     let scratch = Scratch::new("read-seconds-too-wide");
     let path = recording_path(&scratch.0);
-    let seconds = u64::from(PLOT_PIXELS_MAX) * 10;
+    let seconds = u64::from(PLOT_PIXELS_MAX) * 10 + 1;
 
     Reader::new()
         .read_at(

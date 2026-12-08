@@ -35,6 +35,9 @@ use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
+/// How far the files' newest reading trails the clock's second while they follow the Mac, since
+/// the tick of a second lands in them during the next.
+const NEWEST_TRAIL_SECONDS: u64 = 1;
 
 #[path = "live_files_cores.rs"]
 mod cores;
@@ -469,12 +472,20 @@ impl FilesChart {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
-        let seconds = self.range_seconds(now_second);
-        self.read_files(&seconds, now_second)?;
+        let mut seconds = self.range_seconds(now_second);
+        let first_read = self.read_files(&seconds, now_second)?;
+        if let Some(end) = newest_end(&self.points) {
+            let drawn = self.range_seconds(end - 1);
+            // The newest reading trails the clock by more than a tick takes to land, as once the
+            // recording stopped, so the range that ends at it begins before the read did.
+            if drawn.start < first_read {
+                self.read_files(&drawn, now_second)?;
+            }
+            seconds = drawn;
+        }
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
-        let drawn = newest_end(&self.points).map_or(seconds, |end| self.range_seconds(end - 1));
-        let panels = page_panels(route, &self.points, drawn, self.read_charts())
+        let panels = page_panels(route, &self.points, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
         let summary = self.readouts();
         let changed =
@@ -498,31 +509,33 @@ impl FilesChart {
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
     /// and the plot give, and the seconds the readouts, the heatmap and the bars read: in the
     /// charts' read where it reads seconds, so the page opens each file once, and apart where it
-    /// reads spans.
+    /// reads spans. The read takes in the second before the range too, where the range that ends
+    /// at the newest reading begins while it trails the clock. The first second read of the
+    /// charts' range.
     fn read_files(
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
-    ) -> Result<(), FilesError> {
+    ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
         }
         points_holding(&mut self.points, &mut self.lines, lines);
+        let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
-            self.seconds_read(seconds.start, seconds.end)
+            self.seconds_read(first, seconds.end)
         } else {
-            seconds.clone()
+            first..seconds.end
         };
         self.reader
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
-        if level == Level::Second {
-            return Ok(());
+        if level > Level::Second {
+            self.read_newest_seconds(now_second)?;
         }
-
-        self.read_newest_seconds(now_second)
+        Ok(first)
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
@@ -571,7 +584,8 @@ impl FilesChart {
     /// the heatmap's 900 seconds that end there too.
     fn seconds_read(&self, first: u64, end: u64) -> std::ops::Range<u64> {
         if self.route == "cpu" {
-            first.min(history_seconds(end - 1).start)..end
+            let history = history_seconds(end - 1);
+            first.min(history.start.saturating_sub(NEWEST_TRAIL_SECONDS))..end
         } else {
             first..end
         }
