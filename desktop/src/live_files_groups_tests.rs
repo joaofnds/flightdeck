@@ -8,11 +8,12 @@ use recording_files::second::{
     USER_NS, Usage,
 };
 
-use super::FilesChart;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, app_lines};
-use super::tests::{MORNING, wall_second};
+use super::tests::{MORNING, app_chosen, wall_second};
+use super::{Chosen, FilesChart};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
+use crate::live_source::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 #[test]
@@ -34,7 +35,7 @@ fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            Some(&bundle_key(STEADY)),
+            app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -44,6 +45,124 @@ fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
         app_lines(&chart, "live-process-groups-cpu"),
         Some(expected.into())
     );
+}
+
+#[test]
+fn a_named_process_group_draws_its_own_charts_in_place_of_every_group_s() {
+    // Goal: where the Apps page names one process group of the chosen App, the files draw that
+    // group's charts in place of the charts of every group, as the worker draws a named group's
+    // (TASK-224.6 scenario 12).
+    // Method: append ticks 0 to 5 of Steady's main process and its helper, choose Steady, name
+    // the helper's group, read the Apps page's last four seconds, and list the charts by process
+    // group the files drew.
+    let path = recording_of_groups(
+        "a_named_process_group_draws_its_own_charts",
+        &[(0, 500_000_000), (1, 250_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let app = bundle_key(STEADY);
+    let helper = executable_filter(b"steady helper");
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            group_chosen(&app, &helper),
+        )
+        .unwrap();
+
+    let suffixes = [
+        "cpu",
+        "resident",
+        "footprint",
+        "disk",
+        "power",
+        "wakeups",
+        "pageins",
+        "threads",
+    ];
+    assert_eq!(
+        group_chart_ids(&chart),
+        suffixes.map(|suffix| format!("live-process-group-{suffix}"))
+    );
+}
+
+#[test]
+fn a_named_process_group_s_chart_draws_that_group_alone_by_its_name() {
+    // Goal: a named group's chart draws the group's own readings on one line named by the group,
+    // as the worker's charts of a named group do (TASK-224.6 scenario 12).
+    // Method: append ticks 0 to 5 of Steady's main process at half a core and its helper at a
+    // quarter, choose Steady, name the helper's group, read the Apps page's last four seconds,
+    // and read the named group's CPU chart's lines.
+    let path = recording_of_groups(
+        "a_named_process_group_s_chart_draws_that_group_alone",
+        &[(0, 500_000_000), (1, 250_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let app = bundle_key(STEADY);
+    let helper = executable_filter(b"steady helper");
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            group_chosen(&app, &helper),
+        )
+        .unwrap();
+
+    let expected = vec![("steady helper".to_owned(), vec![Some(25.0); 4])];
+    assert_eq!(app_lines(&chart, "live-process-group-cpu"), Some(expected));
+}
+
+#[test]
+fn a_named_process_group_the_files_keep_under_no_name_draws_no_chart_by_process_group() {
+    // Goal: where the page names a group whose executable's identity was unavailable, the files
+    // draw no chart by process group, as the worker draws none for it (TASK-224.6 scenario 13).
+    // Method: append ticks 0 to 5 of Steady's main process, choose Steady, name the group by the
+    // filter of an unavailable executable, read the Apps page's last four seconds, and list the
+    // charts by process group the files drew.
+    let path = recording_of_groups(
+        "a_named_process_group_the_files_keep_under_no_name",
+        &[(0, 500_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let app = bundle_key(STEADY);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            group_chosen(&app, "unavailable"),
+        )
+        .unwrap();
+
+    assert_eq!(group_chart_ids(&chart), Vec::<String>::new());
+}
+
+#[test]
+fn a_read_of_every_group_is_not_the_read_for_a_frame_that_names_one() {
+    // Goal: the page reads the files again once it names a process group, so the named group's
+    // charts take the place of every group's at the next frame (TASK-224.6 scenario 14).
+    // Method: read the Apps page with Steady chosen and no group named, then ask whether that
+    // read was for a frame that names the helper's group.
+    let path = recording_of_groups("a_read_of_every_group_is_not_the_read", &[(0, 500_000_000)]);
+    let mut chart = FilesChart::new(path);
+    let app = bundle_key(STEADY);
+    let helper = executable_filter(b"steady helper");
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(Some(&app)),
+        )
+        .unwrap();
+
+    assert!(!chart.read_for_frame(group_chosen(&app, &helper)));
 }
 
 macro_rules! group_chart_cases {
@@ -59,9 +178,10 @@ macro_rules! group_chart_cases {
             readings[$reading] = $value;
             let path = recording_of_programs(stringify!($name), steady_groups, &[(0, readings)]);
             let mut chart = FilesChart::new(path);
+            let steady = bundle_key(STEADY);
 
             chart
-                .read("apps", Range::Last(4), wall_second(MORNING + 6), Some(&bundle_key(STEADY)))
+                .read("apps", Range::Last(4), wall_second(MORNING + 6), app_chosen(Some(&steady)))
                 .unwrap();
 
             let expected = vec![("steady".to_owned(), vec![Some($drawn); 4])];
@@ -108,7 +228,7 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            Some(&bundle_key(STEADY)),
+            app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -148,7 +268,7 @@ fn the_disk_chart_by_process_group_draws_reads_above_the_axis_and_writes_below()
             "apps",
             Range::Last(4),
             wall_second(MORNING + 6),
-            Some(&bundle_key(STEADY)),
+            app_chosen(Some(&bundle_key(STEADY))),
         )
         .unwrap();
 
@@ -187,7 +307,12 @@ fn the_apps_page_draws_the_groups_of_the_first_app_it_lists_where_none_was_chose
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     let expected = vec![("surge".to_owned(), vec![Some(200.0); 4])];
@@ -207,10 +332,17 @@ fn the_apps_page_draws_the_groups_of_an_app_chosen_after_it_drew_another_s() {
     );
     let mut chart = FilesChart::new(path);
     let now = wall_second(MORNING + 6);
-    chart.read("apps", Range::Last(4), now, None).unwrap();
+    chart
+        .read("apps", Range::Last(4), now, app_chosen(None))
+        .unwrap();
 
     chart
-        .read("apps", Range::Last(4), now, Some(&bundle_key(STEADY)))
+        .read(
+            "apps",
+            Range::Last(4),
+            now,
+            app_chosen(Some(&bundle_key(STEADY))),
+        )
         .unwrap();
 
     let names = app_lines(&chart, "live-process-groups-cpu")
@@ -236,16 +368,67 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
     let resident = "live-process-groups-resident".to_owned();
     chart.shown = Some([cpu.clone()].into());
     chart
-        .read("apps", Range::Last(4), now, Some(&steady))
+        .read("apps", Range::Last(4), now, app_chosen(Some(&steady)))
         .unwrap();
     chart.shown = Some([cpu, resident.clone()].into());
 
     chart
-        .read("apps", Range::Last(4), now, Some(&steady))
+        .read("apps", Range::Last(4), now, app_chosen(Some(&steady)))
         .unwrap();
 
     let expected = ["steady", "steady helper"].map(|name| (name.to_owned(), vec![Some(0.0); 4]));
     assert_eq!(app_lines(&chart, &resident), Some(expected.into()));
+}
+
+#[test]
+fn a_named_process_group_s_chart_in_view_draws_the_group() {
+    // Goal: a named group's chart in view draws the group's readings, since the read takes the
+    // measures of the named group's charts the frame drew (TASK-224.6 scenario 12).
+    // Method: append ticks 0 to 5 of Steady's main process at half a core and its helper at a
+    // quarter, choose Steady, name the helper's group, read the Apps page with only the named
+    // group's CPU chart in view, and read that chart's lines.
+    let path = recording_of_groups(
+        "a_named_process_group_s_chart_in_view_draws_the_group",
+        &[(0, 500_000_000), (1, 250_000_000)],
+    );
+    let mut chart = FilesChart::new(path);
+    let app = bundle_key(STEADY);
+    let helper = executable_filter(b"steady helper");
+    let cpu = "live-process-group-cpu";
+    chart.shown = Some([cpu.to_owned()].into());
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            group_chosen(&app, &helper),
+        )
+        .unwrap();
+
+    let expected = vec![("steady helper".to_owned(), vec![Some(25.0); 4])];
+    assert_eq!(app_lines(&chart, cpu), Some(expected));
+}
+
+/// The page's filter of the process group of executable `name`, as the executable table keys it.
+fn executable_filter(name: &[u8]) -> String {
+    format!("hex:{}", app_key_bytes_hex(name))
+}
+
+/// What a page chose that chose App `app` and named the process group of the executable filter
+/// `executable` keys.
+fn group_chosen<'a>(app: &'a AppKey, executable: &'a str) -> Chosen<'a> {
+    Chosen {
+        app: Some(app),
+        executable: Some(executable),
+    }
+}
+
+/// The ids of the charts by process group the files drew, of every group or of a named one.
+fn group_chart_ids(chart: &FilesChart) -> Vec<String> {
+    let ids = chart.panels.iter().map(|panel| panel.id.clone());
+    ids.filter(|id| id.starts_with("live-process-group"))
+        .collect()
 }
 
 /// A recording of processes of the programs `steady_groups` names, as `recording_of_programs`

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::FilesChart;
 use super::apps_tests::{STEADY, SURGE, recording_of_apps, recording_of_processes, two_apps};
 use super::tests::{
-    MORNING, SECOND_NS, wall_second, window_from_files_after, window_from_files_on,
+    MORNING, SECOND_NS, app_chosen, wall_second, window_from_files_after, window_from_files_on,
 };
 use super::watch::tests::signal_channel;
 use crate::live_dashboard::{LiveDashboard, Picker};
@@ -62,7 +62,12 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     assert_eq!(
@@ -97,7 +102,12 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
     chart.plot_pixels = 90;
 
     chart
-        .read("apps", Range::History, wall_second(MORNING + 30), None)
+        .read(
+            "apps",
+            Range::History,
+            wall_second(MORNING + 30),
+            app_chosen(None),
+        )
         .unwrap();
 
     let list = chart.app_list.unwrap_or_default();
@@ -124,7 +134,12 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     let list = chart.app_list.unwrap();
@@ -155,7 +170,12 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     let list = chart.app_list.unwrap();
@@ -203,7 +223,12 @@ fn the_apps_page_reads_no_line_of_the_whole_mac() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     assert_eq!(chart.points.lines(), &[]);
@@ -224,7 +249,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
         "apps",
         Range::Last(4),
         wall_second(MORNING + 6),
-        Some(&steady),
+        app_chosen(Some(&steady)),
     );
 
     assert_eq!(read, Ok(true));
@@ -251,7 +276,12 @@ fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
         .unwrap();
 
     let cpu = app_totals(&chart).into_iter().next();

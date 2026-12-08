@@ -25,13 +25,13 @@ use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_hover::Target;
 use crate::live_projection::{
-    APP_LIST_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join,
-    newest_end, page_app_groups, page_app_measures, page_app_totals, page_apps,
+    APP_LIST_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown,
+    app_measures_join, newest_end, page_app_groups, page_app_measures, page_app_totals, page_apps,
     page_group_measures, page_lines, page_panels, readout_app_measures, readout_apps_watts,
     readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
-use crate::live_source::{AppKey, Presentation};
+use crate::live_source::{AppKey, Presentation, Request};
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use app_list::second_app_list;
 use cores::{CoresDrawn, FilesCores};
@@ -95,7 +95,7 @@ impl LiveDashboard {
             return;
         }
         let current = self.files_chart_shown().is_some_and(|chart| {
-            chart.watch_follows() && chart.read_for_frame(self.request.app.as_ref())
+            chart.watch_follows() && chart.read_for_frame(Chosen::of(&self.request))
         });
         if current {
             return;
@@ -125,7 +125,7 @@ impl LiveDashboard {
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(route, range, now, self.request.app.as_ref());
+        let read = chart.read(route, range, now, Chosen::of(&self.request));
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -171,7 +171,7 @@ impl LiveDashboard {
         {
             chart.plot_pixels = pixels.max(1);
         }
-        if !chart.read_for_frame(self.request.app.as_ref()) {
+        if !chart.read_for_frame(Chosen::of(&self.request)) {
             cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
@@ -313,6 +313,34 @@ impl LiveDashboard {
     }
 }
 
+/// What the page chose, as its request names it: the App, and of the App's processes the
+/// executable whose group it names.
+#[derive(Clone, Copy)]
+struct Chosen<'a> {
+    app: Option<&'a AppKey>,
+    executable: Option<&'a str>,
+}
+
+impl<'a> Chosen<'a> {
+    fn of(request: &'a Request) -> Self {
+        Self {
+            app: request.app.as_ref(),
+            executable: request.executable.as_deref(),
+        }
+    }
+}
+
+/// The process groups of the chosen App whose charts the Apps page draws, as executable filter
+/// `executable` names them, every group where it is none.
+fn chosen_groups(executable: Option<&str>) -> Result<ChosenGroups, String> {
+    let Some(filter) = executable else {
+        return Ok(ChosenGroups::Every);
+    };
+
+    let name = crate::live_process_history::name_bytes(filter)?;
+    Ok(name.map_or(ChosenGroups::Unnamed, ChosenGroups::Named))
+}
+
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
@@ -340,6 +368,9 @@ pub(super) struct FilesChart {
     read_shown: Option<BTreeSet<String>>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
+    /// The executable whose group of the App's processes the page named that the last read read
+    /// for, none where it named none.
+    read_executable: Option<String>,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
@@ -445,6 +476,7 @@ impl FilesChart {
             shown: None,
             read_shown: None,
             read_app: None,
+            read_executable: None,
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
@@ -509,31 +541,30 @@ impl FilesChart {
 
     /// Reads the seconds of the files the charts of page `route` show over `range` up to `now`,
     /// and draws the page's charts of them over the range up to the newest second they hold,
-    /// reading only the lines that page draws, with its readouts, heatmap and bars. Whether the
-    /// charts changed.
+    /// reading only the lines that page draws, with its readouts, heatmap and bars, of what the
+    /// page `chosen`. Whether the charts changed.
     fn read(
         &mut self,
         route: &'static str,
         range: Range,
         now: SystemTime,
-        app: Option<&AppKey>,
+        chosen: Chosen<'_>,
     ) -> Result<bool, FilesError> {
-        self.read_route(route);
-        self.read_shown.clone_from(&self.shown);
-        self.read_pixels = self.plot_pixels;
-        self.read_app = app.cloned();
-        self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
+        self.read_for(route, chosen)?;
+        let groups = chosen_groups(chosen.executable).map_err(FilesError::Chart)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
+        let group_measures = page_group_measures(self.read_charts(), &groups);
         // The Apps page draws the groups of the App it chose, or where it chose none of the App it
         // drew last, which the first App it lists replaces below where it is another.
         let groups_of = (route == APP_LIST_ROUTE)
-            .then(|| app.or(self.app.as_ref()).map(files_app_key))
+            .then(|| chosen.app.or(self.app.as_ref()).map(files_app_key))
             .flatten();
-        let mut seconds = self.read_range(range, now_second, groups_of.as_ref())?;
+        let asked = groups_asked(groups_of.as_ref(), &group_measures);
+        let mut seconds = self.read_range(range, now_second, asked)?;
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
@@ -543,14 +574,15 @@ impl FilesChart {
             (Some(summary), second_apps(self.seconds_points())?, None)
         };
         let app = (route == APP_LIST_ROUTE)
-            .then(|| app_drawn(app, app_list.as_ref()))
+            .then(|| app_drawn(chosen.app, app_list.as_ref()))
             .flatten();
         let app_groups = app.as_ref().map(files_app_key);
         if app_groups != groups_of {
-            seconds = self.read_range(range, now_second, app_groups.as_ref())?;
+            let asked = groups_asked(app_groups.as_ref(), &group_measures);
+            seconds = self.read_range(range, now_second, asked)?;
         }
         let apps = self
-            .read_apps(route, app.as_ref())
+            .read_apps(route, app.as_ref(), &groups)
             .map_err(FilesError::Read)?;
         let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
@@ -564,6 +596,26 @@ impl FilesChart {
         self.rankings = rankings;
         self.app_list = app_list;
         self.app = app;
+        self.drawn_time(newest_wall_ns_before);
+        Ok(changed)
+    }
+
+    /// Keeps as what the read reads for page `route`, what the page `chosen`, the charts the last
+    /// frame drew and its plot width, and reads how far back the files keep readings.
+    fn read_for(&mut self, route: &'static str, chosen: Chosen<'_>) -> Result<(), FilesError> {
+        self.read_route(route);
+        self.read_shown.clone_from(&self.shown);
+        self.read_pixels = self.plot_pixels;
+        self.read_app = chosen.app.cloned();
+        self.read_executable = chosen.executable.map(str::to_owned);
+        self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
+
+        Ok(())
+    }
+
+    /// Times the charts' newest second where the read made it newer than the second at wall
+    /// nanosecond `newest_wall_ns_before`, the newest before it.
+    fn drawn_time(&mut self, newest_wall_ns_before: Option<u64>) {
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
@@ -575,20 +627,18 @@ impl FilesChart {
                 changed_ns: self.watch.as_ref().and_then(FilesWatch::changed_ns),
             });
         }
-        Ok(changed)
     }
 
-    /// Reads the files of the charts' `range` up to `now_second`, and the process groups of App
-    /// `groups_of` where it names one, and gives the range's wall seconds, which end at the newest
-    /// second the files hold.
+    /// Reads the files of the charts' `range` up to `now_second`, and the process groups `groups`
+    /// asks for, and gives the range's wall seconds, which end at the newest second the files hold.
     fn read_range(
         &mut self,
         range: Range,
         now_second: u64,
-        groups_of: Option<&(KeyKind, Vec<u8>)>,
+        groups: Option<GroupsAsked<'_>>,
     ) -> Result<std::ops::Range<u64>, FilesError> {
         let seconds = self.range_seconds(range, now_second);
-        let first_read = self.read_files(&seconds, now_second, groups_of)?;
+        let first_read = self.read_files(&seconds, now_second, groups)?;
         let Some(end) = newest_end(&self.points) else {
             return Ok(seconds);
         };
@@ -597,7 +647,7 @@ impl FilesChart {
         // The newest reading trails the clock by more than a tick takes to land, as once the
         // recording stopped, so the range that ends at it begins before the read did.
         if drawn.start < first_read {
-            self.read_files(&drawn, now_second, groups_of)?;
+            self.read_files(&drawn, now_second, groups)?;
         }
         Ok(drawn)
     }
@@ -616,12 +666,17 @@ impl FilesChart {
     }
 
     /// The charts by owner of page `route` of the owners the read took: on the Apps page those of
-    /// the totals of App `app`, the App the page chose, and those of its process groups.
-    fn read_apps(&self, route: &str, app: Option<&AppKey>) -> Result<Vec<OwnersDrawn>, ReadError> {
+    /// the totals of App `app`, the App the page chose, and those of its `groups`.
+    fn read_apps(
+        &self,
+        route: &str,
+        app: Option<&AppKey>,
+        groups: &ChosenGroups,
+    ) -> Result<Vec<OwnersDrawn>, ReadError> {
         if route == APP_LIST_ROUTE {
             let app = app.map(files_app_key);
             let mut drawn = page_app_totals(&self.points, app.as_ref())?;
-            drawn.extend(page_app_groups(&self.points)?);
+            drawn.extend(page_app_groups(&self.points, groups)?);
             Ok(drawn)
         } else {
             page_apps(route, &self.points)
@@ -632,14 +687,13 @@ impl FilesChart {
     /// and the plot give, and the seconds the readouts, the heatmap and the bars read: in the
     /// charts' read where it reads seconds, so the page opens each file once, and apart where it
     /// reads spans. The read takes in the second before the range too, where the range that ends
-    /// at the newest reading begins while it trails the clock. It takes the process groups of App
-    /// `groups_of` too, where it names one and the page shows a chart of them. The first second
-    /// read of the charts' range.
+    /// at the newest reading begins while it trails the clock. It takes the process groups `groups`
+    /// asks for too. The first second read of the charts' range.
     fn read_files(
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
-        groups_of: Option<&(KeyKind, Vec<u8>)>,
+        groups: Option<GroupsAsked<'_>>,
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
@@ -648,10 +702,6 @@ impl FilesChart {
             lines_join(&mut lines, self.seconds_lines_read());
             app_measures_join(&mut app_measures, &readout_app_measures(self.route));
         }
-        let group_measures = page_group_measures(self.read_charts());
-        let groups = groups_of
-            .filter(|_| !group_measures.is_empty())
-            .map(|app| (app, group_measures.as_slice()));
         points_holding(&mut self.points, (&lines, &app_measures, groups));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
@@ -747,7 +797,9 @@ impl FilesChart {
 
         self.cores.cpus = cpus;
         let groups_of = self.points.groups_of().cloned();
-        self.read_files(seconds, now_second, groups_of.as_ref())?;
+        let group_measures = self.points.group_measures().to_vec();
+        let asked = groups_asked(groups_of.as_ref(), &group_measures);
+        self.read_files(seconds, now_second, asked)?;
         match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
@@ -775,11 +827,12 @@ impl FilesChart {
     }
 
     /// Whether the last read read for the charts and the plot width the last frame drew, and for
-    /// `chosen`, the App the page chose.
-    fn read_for_frame(&self, chosen: Option<&AppKey>) -> bool {
+    /// what the page `chosen`.
+    fn read_for_frame(&self, chosen: Chosen<'_>) -> bool {
         self.read_shown == self.shown
             && self.read_pixels == self.plot_pixels
-            && self.read_app.as_ref() == chosen
+            && self.read_app.as_ref() == chosen.app
+            && self.read_executable.as_deref() == chosen.executable
     }
 
     /// The seconds of `range` where `last` is the newest second.
@@ -864,6 +917,16 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
 /// The process groups a read asks for: the key of the App whose groups they are, and the measures
 /// of `MEASURES` it ranks them under.
 type GroupsAsked<'a> = (&'a (KeyKind, Vec<u8>), &'a [usize]);
+
+/// The process groups of App `app` a read asks for under `measures`, none where it names no App or
+/// asks for no measure.
+fn groups_asked<'a>(
+    app: Option<&'a (KeyKind, Vec<u8>)>,
+    measures: &'a [usize],
+) -> Option<GroupsAsked<'a>> {
+    app.filter(|_| !measures.is_empty())
+        .map(|app| (app, measures))
+}
 
 /// Makes `points` hold `lines`, rank the Apps under the measures `app_measures` and rank the
 /// process groups `groups` asks for, keeping them where they already do, so a read reuses their

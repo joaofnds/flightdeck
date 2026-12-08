@@ -19,7 +19,7 @@ use super::{FilesPoints, Shown, line_of};
 #[path = "live_files_groups.rs"]
 mod groups;
 
-pub use groups::{page_app_groups, page_group_measures};
+pub use groups::{ChosenGroups, page_app_groups, page_group_measures};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
 const DRAWN_MAX: usize = 8;
