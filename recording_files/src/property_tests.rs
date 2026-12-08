@@ -599,6 +599,106 @@ fn summaries_valid(
     }
 }
 
+/// Reads a minute file as a chart's read does, through `minute`, the reader the files before it
+/// went through: the whole-Mac values of two of the file's readings, and each whole-Mac summary
+/// handed one at a time, which must be what the decoder of a whole column gives.
+fn minute_read_path(minute: &mut MinuteFile, bytes: &[u8]) {
+    if minute.reread(bytes).is_err() {
+        return;
+    }
+    let asked = [LINE_READINGS[0], LINE_READINGS[4]];
+    let mut file = DecodedFile::new();
+    if let Ok(refused) = minute.decode_machine(bytes, &mut file, &asked) {
+        decoded_valid(&file);
+        assert!(refused.iter().all(|reading| asked.contains(reading)));
+        for value in &file.machine {
+            assert!(asked.contains(&value.series.reading));
+            assert!(!refused.contains(&value.series.reading));
+        }
+    }
+    let summarized: Vec<Summarized> = minute.summarized().collect();
+    for summarized in [Summarized::reading(30).unwrap()]
+        .into_iter()
+        .chain(summarized)
+    {
+        let mut handed = Vec::new();
+        let each = minute.summaries_each(bytes, summarized, |instance, span, summary| {
+            handed.push((instance, span, *summary));
+        });
+        let whole = minute.summaries(bytes, summarized).map(|summaries| {
+            summaries
+                .into_iter()
+                .flat_map(|(instance, spans)| {
+                    spans
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(span, summary)| (instance, span, summary))
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(each.map(|()| handed), whole);
+    }
+}
+
+/// Reads an hour or a day file as a chart's read does, through `reader`, the reader the files
+/// before it went through: its runs, and each level's whole-Mac summaries handed one at a time,
+/// which must be what the decoder of a whole column gives.
+fn period_read_path(reader: &mut PeriodFile, bytes: &[u8]) {
+    if reader.reread(bytes).is_err() {
+        return;
+    }
+    let period = reader.period();
+    let Ok(runs) = reader.runs(bytes) else {
+        return;
+    };
+    for &level in period.levels() {
+        let held: Vec<Summarized> = reader.summarized(level).collect();
+        let read = [
+            Summarized::reading(30).unwrap(),
+            Summarized::reading(2).unwrap(),
+        ];
+        for summarized in read.into_iter().chain(held) {
+            period_summaries_each_valid(reader, bytes, (level, summarized), runs.len());
+        }
+    }
+}
+
+/// Checks that the summaries of `summarized` at `level` that `reader` hands one at a time, of a
+/// period of `runs` runs, fall in its spans and runs and are what the decoder of a whole column
+/// gives, and that a refused column hands none.
+fn period_summaries_each_valid(
+    reader: &mut PeriodFile,
+    bytes: &[u8],
+    (level, summarized): (crate::level::Level, Summarized),
+    runs: usize,
+) {
+    let period = reader.period();
+    let mut handed = Vec::new();
+    let each = reader.summaries_each(bytes, level, summarized, |instance, span, summary| {
+        handed.push((instance, span, *summary));
+    });
+    if each.is_ok() {
+        for (_, span, summary) in &handed {
+            assert!(*span < period.spans(level));
+            for named in [summary.first, summary.high].into_iter().flatten() {
+                name_in_period(period, named.name, runs);
+            }
+        }
+    }
+    let whole = reader.summaries(bytes, level, summarized).map(|summaries| {
+        summaries
+            .into_iter()
+            .flat_map(|(instance, spans)| {
+                spans
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(span, summary)| (instance, span, summary))
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(each.map(|()| handed), whole);
+}
+
 /// Checks that a kept reading's name falls in the period and in its run table.
 fn name_in_period(period: Period, name: crate::summary::Name, runs: usize) {
     assert!(u64::from(name.offset) < period.seconds());
@@ -761,6 +861,7 @@ fn tables_read(file: &mut PeriodFile, bytes: &[u8]) {
 fn period_files_survive(period: Period, valid: &[u8], seed: u64) {
     let mut random = Random(seed);
     let magic = period.magic();
+    let mut reader = PeriodFile::with_room(period);
 
     for case in 0..CASES {
         let bytes = match random.below(3) {
@@ -769,7 +870,10 @@ fn period_files_survive(period: Period, valid: &[u8], seed: u64) {
             _ => frames_row_mutated(valid, magic, &mut random),
         };
 
-        survives(case, &bytes, |bytes| period_readers(period, bytes));
+        survives(case, &bytes, |bytes| {
+            period_readers(period, bytes);
+            period_read_path(&mut reader, bytes);
+        });
     }
     for (case, (id, bytes)) in column_files_swept(valid, magic).iter().enumerate() {
         survives(u64::try_from(case).unwrap(), bytes, |bytes| {
@@ -802,6 +906,7 @@ fn period_column_reader(period: Period, bytes: &[u8], id: u64) {
                         }
                     }
                 }
+                period_summaries_each_valid(&mut file, bytes, (level, summarized), runs);
                 return;
             }
             let measure = (usize::try_from((id >> 8) & 0xFF).unwrap(), section == 3);
@@ -890,6 +995,7 @@ fn the_minute_file_readers_survive_any_bytes() {
     // Method: read random, cut, flipped and rewritten mutated files through every reader.
     let valid = minute_file();
     let mut random = Random(0x31A7);
+    let mut minute = MinuteFile::with_room();
 
     for case in 0..CASES {
         let bytes = if random.below(2) == 0 {
@@ -898,7 +1004,10 @@ fn the_minute_file_readers_survive_any_bytes() {
             column_file_mutated(&valid, MINUTE_MAGIC, &mut random)
         };
 
-        survives(case, &bytes, minute_readers);
+        survives(case, &bytes, |bytes| {
+            minute_readers(bytes);
+            minute_read_path(&mut minute, bytes);
+        });
     }
 }
 
@@ -909,9 +1018,13 @@ fn the_minute_file_readers_survive_every_column_s_edge_values() {
     // Method: sweep the first bytes of every column through edge values, and every value count
     // one off, and read each file through every reader.
     let files = column_files_swept(&minute_file(), MINUTE_MAGIC);
+    let mut minute = MinuteFile::with_room();
 
     for (case, (_, bytes)) in files.iter().enumerate() {
-        survives(u64::try_from(case).unwrap(), bytes, minute_readers);
+        survives(u64::try_from(case).unwrap(), bytes, |bytes| {
+            minute_readers(bytes);
+            minute_read_path(&mut minute, bytes);
+        });
     }
 }
 
@@ -941,6 +1054,8 @@ fn the_readers_survive_files_past_their_first_read() {
     assert!(minute.len() > crate::bounds::FIRST_READ_BYTES);
     assert!(hour.len() > crate::bounds::FIRST_READ_BYTES);
     let mut random = Random(0xB16F);
+    let mut minute_reader = MinuteFile::with_room();
+    let mut hour_reader = PeriodFile::with_room(Period::Hour);
 
     for case in 0..CASES / 40 {
         let bytes = match random.below(3) {
@@ -948,9 +1063,15 @@ fn the_readers_survive_files_past_their_first_read() {
             1 => column_file_mutated(&minute, MINUTE_MAGIC, &mut random),
             _ => minute_header_mutated(&minute, &mut random),
         };
-        survives(case, &bytes, minute_readers);
+        survives(case, &bytes, |bytes| {
+            minute_readers(bytes);
+            minute_read_path(&mut minute_reader, bytes);
+        });
         let bytes = column_file_mutated(&hour, Period::Hour.magic(), &mut random);
-        survives(case, &bytes, |bytes| period_readers(Period::Hour, bytes));
+        survives(case, &bytes, |bytes| {
+            period_readers(Period::Hour, bytes);
+            period_read_path(&mut hour_reader, bytes);
+        });
     }
 }
 

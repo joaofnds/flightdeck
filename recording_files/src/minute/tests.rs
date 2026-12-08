@@ -388,6 +388,49 @@ fn a_whole_mac_reading_a_column_of_which_fails_its_checks_holds_no_value() {
 }
 
 #[test]
+fn a_whole_mac_read_takes_only_the_readings_it_is_asked_for() {
+    // Goal: a chart reads only what it draws, so a read of the power reading holds no value of
+    // the CPU's, and a CPU column that fails its checks leaves the power line whole rather than
+    // name a reading the chart never asked for (TASK-224.1 review, testing.md finding 5).
+    // Method: seal a minute of CPU 3's user ticks and the power reading, write it again with a
+    // byte past the values of CPU 3's column, whose CRC still matches, and decode the power
+    // reading alone.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::columns_written;
+    let power = Series {
+        reading: POWER,
+        instance: 0,
+    };
+    let bytes = sealed(&open_minute_with(4, 3, |offset, second| {
+        let value = i64::try_from(offset).unwrap();
+        second.machine.push(MachineValue {
+            series: power,
+            value,
+        });
+    }));
+    let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.id == ids::machine(CPU_USER))
+        .unwrap();
+    column.bytes.push(0);
+    let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let mut read = DecodedFile::new();
+
+    let refused = MinuteFile::read(altered.as_slice())
+        .unwrap()
+        .decode_machine(altered.as_slice(), &mut read, &[POWER])
+        .unwrap();
+
+    let series: std::collections::BTreeSet<Series> =
+        read.machine.iter().map(|value| value.series).collect();
+    assert_eq!(
+        (refused, series, read.machine.len()),
+        (vec![], std::collections::BTreeSet::from([power]), 4)
+    );
+}
+
+#[test]
 fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
     // Goal: a reading this build knows that no second of the minute read is a gap to a page,
     // not damage (commit c7281434).

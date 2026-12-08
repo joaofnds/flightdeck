@@ -178,6 +178,49 @@ fn a_truncated_hour_file_draws_every_line_as_a_gap_of_its_hour() {
 }
 
 #[test]
+fn an_hour_file_summary_column_that_fails_past_its_first_summaries_draws_none_of_them() {
+    // Goal: an hour file's summary column whose checks fail after its first summaries decoded
+    // draws none of the file's spans of that line, since the file cannot be trusted for it, and
+    // names its seconds as a gap of that line alone (TASK-224 AC #9). Method: record 10:58 to
+    // 11:00:30 and seal, so the seal builds hour 10's file, write it again with a byte past the
+    // values of its minute-level CPU busy column, every CRC made to match, and read 10:58 to
+    // 11:00 at the minute level, which only the hour file holds.
+    use crate::period::{Period, ids as period_ids};
+    use crate::summary::Summarized;
+    let scratch = Scratch::new("read-hour-column-past-values");
+    let start = MORNING + 58 * MINUTE;
+    let path = recorded_from(&scratch.0, start, 150);
+    let file = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
+    let magic = Period::Hour.magic();
+    let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), magic);
+    let busy = Summarized::line(Line::CpuBusy.code()).unwrap();
+    let id = period_ids::machine(Level::Minute, busy, 0);
+    columns
+        .iter_mut()
+        .find(|column| column.id == id)
+        .unwrap()
+        .bytes
+        .push(0);
+    std::fs::write(&file, columns_written(&(columns, fields), magic).unwrap()).unwrap();
+
+    let points = read_whole(
+        &path,
+        Level::Minute,
+        start..MORNING + HOUR,
+        &[Line::CpuBusy],
+    );
+
+    let drawn = (0..points.count())
+        .filter(|&index| points.value(index, Line::CpuBusy).is_some())
+        .count();
+    let gap = Gap {
+        line: Line::CpuBusy,
+        seconds: start..MORNING + HOUR,
+    };
+    assert_eq!((points.gaps(), drawn), ([gap].as_slice(), 0));
+}
+
+#[test]
 fn a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files() {
     // Goal: a day file whose bytes fail their checks names its day as a gap, and the read draws
     // the day's hours from the hour files the day file would have replaced, as it would with no
