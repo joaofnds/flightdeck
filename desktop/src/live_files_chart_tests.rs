@@ -21,7 +21,8 @@ use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
 use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
-    BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
+    BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
+    recording_path,
 };
 use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
 use crate::live_source::Worker;
@@ -114,11 +115,11 @@ macro_rules! shown_page_cases {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: in a test build given `--files`, every chart of a page the files draw draws
-            // from the files (TASK-224 AC #2).
-            // Method: append three seconds ending a second ago, open the page over a reader of no
-            // recording, tick it, and ask which charts lie against the clock, which a chart does
-            // once it has readings.
-            let recording = recording_ending_now(concat!("files-chart-every-", $route));
+            // the readings of the files (TASK-224 AC #2).
+            // Method: append three seconds ending a second ago, each holding every reading a page
+            // draws, open the page over a reader of no recording, tick it, and ask which charts
+            // hold a reading.
+            let recording = recording_of_every_reading(concat!("files-chart-every-", $route));
             let page = page_from_files(cx, $route, recording);
 
             page.update(cx, LiveDashboard::tick);
@@ -181,7 +182,7 @@ fn a_page_moved_to_from_overview_draws_its_own_charts_from_the_files(cx: &mut Te
     // Method: append three seconds ending a second ago, open Overview over the files, give it a
     // wake and tick it, which begins a watch that follows the files, then move to the CPU page
     // and tick it again.
-    let recording = recording_ending_now("files-chart-moved");
+    let recording = recording_of_every_reading("files-chart-moved");
     let page = page_from_files(cx, "overview", recording);
     let (signal, _signaled) = signal_channel();
     page.update(cx, |page, _| page.files_chart_wake_with(signal));
@@ -1121,6 +1122,14 @@ fn recording_ending_now_at(label: &str) -> (PathBuf, u64) {
     (path, now_second - 1)
 }
 
+/// A recording of one run of three seconds, the newest a second before now, each holding every
+/// reading a page draws.
+fn recording_of_every_reading(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    append_every_reading(&Recording::open(&path).unwrap(), now_second() - 3);
+    path
+}
+
 /// The clock at the start of wall second `second`.
 fn wall_second(second: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(second)
@@ -1486,15 +1495,22 @@ fn page_from_files(
     })
 }
 
-/// Each chart `page` shows, and whether it lies against the clock, which a chart does once it
-/// has readings.
+/// Each chart `page` shows, and whether it holds a reading.
 fn drawn_charts(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Vec<(String, bool)> {
     page.read_with(cx, |page, _| {
         let panels = page.panels.iter();
         panels
-            .map(|panel| (panel.id.clone(), panel.window.is_some()))
+            .map(|panel| (panel.id.clone(), panel_holds_a_reading(panel)))
             .collect()
     })
+}
+
+/// Whether a line of `panel` holds a reading.
+fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
+    panel
+        .lines
+        .iter()
+        .any(|line| line.values.iter().any(Option::is_some))
 }
 
 /// Each chart of page `route`, each with readings.

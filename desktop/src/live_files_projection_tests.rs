@@ -278,13 +278,14 @@ macro_rules! page_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[test]
         fn $name() {
-            // Goal: every chart of a page the files draw draws from a recording whose readings
+            // Goal: every chart of a page the files draw draws the readings of a recording that
             // exist only in its files, over the range it is given (TASK-224 AC #2).
-            // Method: append a run, read the newest sixteen minutes of the lines the page draws,
-            // and draw the page's charts.
+            // Method: append a run whose ticks each hold every reading a page draws, read the
+            // newest sixteen minutes of the lines the page draws, draw the page's charts, and
+            // name each chart that holds no reading.
             let path = recording_path(concat!("files-page-", $route));
             let recording = Recording::open(&path).unwrap();
-            append_run(&recording, [1; 16], MORNING);
+            append_every_reading(&recording, MORNING);
             let minutes = MORNING + 3 - 960..MORNING + 3;
             let mut points = Points::new(&page_lines($route, Shown::Every));
             Reader::new()
@@ -306,7 +307,15 @@ macro_rules! page_cases {
                 .iter()
                 .map(|panel| (panel.id.clone(), window))
                 .collect();
+            let unread: Vec<_> = panels
+                .iter()
+                .filter(|panel| {
+                    panel.lines.iter().all(|line| line.values.iter().all(Option::is_none))
+                })
+                .map(|panel| panel.id.as_str())
+                .collect();
             assert_eq!(drawn, charts);
+            assert_eq!(unread, Vec::<&str>::new());
         }
     )*};
 }
@@ -456,17 +465,48 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
     appender.close();
 }
 
+/// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each holding every reading of
+/// `files_second`, of a chip of six Super and twelve Performance CPUs.
+pub(crate) fn append_every_reading(recording: &Recording, first: u64) {
+    let mut appender = appender_start_of_levels(recording, [1; 16], [6, 12]);
+    let (_, machine, labels) = files_second();
+    let mut second = Second::new();
+
+    for tick in 0..3 {
+        second.clear();
+        second.tick = Tick {
+            tick,
+            wall_ns: (first + tick) * SECOND_NS,
+            continuous_ns: (tick + 1) * SECOND_NS,
+            awake_ns: (tick + 1) * SECOND_NS,
+            elapsed_ns: (tick > 0).then_some(SECOND_NS),
+            sources: 0,
+        };
+        second.machine.extend_from_slice(&machine);
+        second.labels.extend_from_slice(&labels);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
 /// An appender of run `run` of a chip whose facts name one Super and one Performance CPU.
 pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
+    appender_start_of_levels(recording, run, [1, 1])
+}
+
+/// An appender of run `run` of a chip whose facts name `cpus[0]` Super and `cpus[1]` Performance
+/// CPUs.
+fn appender_start_of_levels(recording: &Recording, run: [u8; 16], cpus: [u32; 2]) -> Appender {
     let facts = Facts {
         levels: Some([
             PerformanceLevel {
                 name: b"Super",
-                logical_cpus: 1,
+                logical_cpus: cpus[0],
             },
             PerformanceLevel {
                 name: b"Performance",
-                logical_cpus: 1,
+                logical_cpus: cpus[1],
             },
         ]),
         boot_wall_ns: Some(BOOT_WALL_SECOND * SECOND_NS),
