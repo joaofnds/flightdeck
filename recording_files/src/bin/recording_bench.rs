@@ -1920,8 +1920,9 @@ fn recording_copied(recording: &Path, seconds: &Range<u64>) -> io::Result<ColdCo
 /// The shares of wall seconds `seconds` that `threads` threads reading at `level` each take, in
 /// order and together the whole range: about equal, each meeting the next at a bound of the files
 /// `level` reads, a minute for the second level, an hour for the ten-second and minute levels and
-/// a day above (read/plan.rs), so each file is read by one thread. A range of fewer such files
-/// than `threads` takes one share a file.
+/// a day above (read/plan.rs), so each file is read by one thread, and each at least one of the
+/// level's spans long, so a thread reads it at that level. A range of fewer such files than
+/// `threads` takes one share a file.
 fn lines_shares(seconds: &Range<u64>, level: Level, threads: usize) -> Vec<Range<u64>> {
     assert!(seconds.start < seconds.end);
     assert!(threads > 0);
@@ -1936,7 +1937,8 @@ fn lines_shares(seconds: &Range<u64>, level: Level, threads: usize) -> Vec<Range
     for thread in 1..threads {
         // Both divisions floor, so a share starts at the bound before its equal share's start.
         let start = (seconds.start + length * thread / threads) / file_seconds * file_seconds;
-        if start > starts[starts.len() - 1] {
+        let spanned = |from: u64, to: u64| to >= from + level.span_seconds();
+        if spanned(starts[starts.len() - 1], start) && spanned(start, seconds.end) {
             starts.push(start);
         }
     }

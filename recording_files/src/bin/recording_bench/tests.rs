@@ -212,6 +212,37 @@ fn six_hours_read_each_ten_seconds_share_their_hours_among_threads() {
     assert_eq!(starts, [0, 1_800, 5_400, 9_000, 12_600, 16_200]);
 }
 
+macro_rules! short_share_cases {
+    ($($name:ident: $seconds:expr, $level:expr => $shares:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a thread reads its share at the level of the whole range, which a share
+                // shorter than one of that level's spans cannot be read at, so no cut leaves one.
+                // Method: split a range among more threads than its files, with a bound of its
+                // files less than a span from one of its ends.
+                let shares = lines_shares(&$seconds, $level, 64);
+
+                assert_eq!(
+                    shares.iter().map(|share| (share.start, share.end)).collect::<Vec<_>>(),
+                    $shares
+                );
+            }
+        )*
+    };
+}
+
+const HOUR_START: u64 = NEWEST_HOUR * 3_600;
+const MIDNIGHT: u64 = NEWEST_HOUR / 24 * 86_400;
+
+short_share_cases! {
+    ten_minutes_five_seconds_before_an_hour_read_each_ten_seconds_take_one_share:
+        HOUR_START - 5..HOUR_START + 595, Level::TenSeconds
+            => [(HOUR_START - 5, HOUR_START + 595)];
+    a_day_to_half_an_hour_past_midnight_read_each_hour_takes_one_share:
+        MIDNIGHT - 86_400..MIDNIGHT + 1_800, Level::Hour => [(MIDNIGHT - 86_400, MIDNIGHT + 1_800)];
+}
+
 #[test]
 fn a_range_shorter_than_its_threads_files_takes_one_share_a_file() {
     // Goal: no thread is handed an empty share. Method: split three minutes among 8 threads.
