@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::tests::cpu_second_at;
-use super::{Gap, Points, Reader};
+use super::{Gap, High, Points, Reader};
 use crate::column::ColumnFile;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -10,11 +10,16 @@ use crate::lifecycle::harness::{Mac, Process, files, recording_path};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
 use crate::machine::code;
-use crate::minute::{MINUTE_MAGIC, ids};
+use crate::minute::{MINUTE_MAGIC, SPANS, ids};
 use crate::names::{FileName, name_parse};
 use crate::second::{MachineValue, Second, Series};
+use crate::summary::{series_summary_decode, series_summary_encode};
+use crate::test_files::{columns_of, columns_written};
+use crate::varint::{Cursor, Writer};
 
 const MINUTE: u64 = 60;
+const HOUR: u64 = 3_600;
+const DAY: u64 = 86_400;
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
 /// Three minutes from 10:00, the middle one the minute the tests damage.
@@ -82,15 +87,146 @@ fn a_truncated_minute_file_draws_every_line_as_a_gap_of_its_minute() {
     );
 }
 
+#[test]
+fn a_damaged_line_summary_draws_the_lines_of_its_code_as_a_gap_of_its_minute() {
+    // Goal: at a level of summaries, a summary column whose bytes fail their checks costs only
+    // the lines of its code, for the seconds of its file (TASK-224 AC #9). Method: record and
+    // seal three minutes, flip a byte of the middle minute's ten-second summaries of the CPU busy
+    // share, so the column's CRC fails, and read the three minutes at the ten-second level.
+    let scratch = Scratch::new("read-damaged-summary");
+    let path = recorded(&scratch.0);
+    minute_column_damaged(&path, cpu_busy_summaries());
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read(&path, RANGE, Level::TenSeconds, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        (
+            points.gaps(),
+            lines.map(|line| values_per_minute(&points, line))
+        ),
+        (
+            [Gap {
+                line: Line::CpuBusy,
+                seconds: DAMAGED
+            }]
+            .as_slice(),
+            [[6, 0, 6], [6, 6, 6]]
+        )
+    );
+}
+
+#[test]
+fn a_summary_that_names_a_run_its_minute_file_does_not_hold_draws_no_span_of_its_file() {
+    // Goal: a summary whose reading names a run its file does not hold fails the file's checks
+    // for its line, so none of the file's spans of that line is drawn, the spans before it
+    // included, since the file cannot be trusted for that line (TASK-224 AC #9). Method: record
+    // and seal three minutes, write the middle minute again with the highest CPU busy share of
+    // its fourth ten-second span named by a second run, and read the three minutes at the
+    // ten-second level.
+    let scratch = Scratch::new("read-summary-run");
+    let path = recorded(&scratch.0);
+    minute_summary_of_another_run(&path);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, RANGE, Level::TenSeconds, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        (points.gaps(), values_per_minute(&points, Line::CpuBusy)),
+        (
+            [Gap {
+                line: Line::CpuBusy,
+                seconds: DAMAGED
+            }]
+            .as_slice(),
+            [6, 0, 6]
+        )
+    );
+}
+
+#[test]
+fn a_truncated_hour_file_draws_every_line_as_a_gap_of_its_hour() {
+    // Goal: an hour file whose bytes lie past its end costs the seconds of its hour within the
+    // range and never fails the read (TASK-224 AC #9). Method: record 10:58 to 11:00:30 and seal,
+    // so the seal builds hour 10's file, cut the hour file in half, and read 10:58 to 11:00 at the
+    // minute level, which only the hour file holds.
+    let scratch = Scratch::new("read-truncated-hour");
+    let start = MORNING + 58 * MINUTE;
+    let path = recorded_from(&scratch.0, start, 150);
+    truncated(&file_named(&path, |name| {
+        matches!(name, FileName::Hour { .. })
+    }));
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read(&path, start..MORNING + HOUR, Level::Minute, &mut points)
+        .unwrap();
+
+    let gaps = lines.map(|line| Gap {
+        line,
+        seconds: start..MORNING + HOUR,
+    });
+    assert_eq!((points.gaps(), points.count()), (gaps.as_slice(), 0));
+}
+
+#[test]
+fn a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files() {
+    // Goal: a day file whose bytes fail their checks names its day as a gap, and the read draws
+    // the day's hours from the hour files the day file would have replaced, as it would with no
+    // day file (TASK-224 AC #9; docs/recording-format.md, Which file a reader takes). Method:
+    // record 23:58 to 00:03 and seal, so the seal builds hour 23's file and the day's, cut the
+    // day file in half, and read 22:00 to 01:00 at the hour level; then delete the day file and
+    // read again.
+    let scratch = Scratch::new("read-truncated-day");
+    let midnight = (MORNING / DAY + 1) * DAY;
+    let path = recorded_from(&scratch.0, midnight - 2 * MINUTE, 5 * MINUTE);
+    let day = file_named(&path, |name| matches!(name, FileName::Day { .. }));
+    truncated(&day);
+    let range = midnight - 2 * HOUR..midnight + HOUR;
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let mut points = Points::new(&lines);
+
+    Reader::new()
+        .read(&path, range.clone(), Level::Hour, &mut points)
+        .unwrap();
+
+    std::fs::remove_file(&day).unwrap();
+    let mut without_day = Points::new(&lines);
+    Reader::new()
+        .read(&path, range, Level::Hour, &mut without_day)
+        .unwrap();
+    let gaps = lines.map(|line| Gap {
+        line,
+        seconds: midnight - 2 * HOUR..midnight,
+    });
+    assert_eq!(
+        (points.gaps(), spans_drawn(&points, &lines)),
+        (gaps.as_slice(), spans_drawn(&without_day, &lines))
+    );
+    assert_ne!(spans_drawn(&points, &lines), Vec::new());
+}
+
 /// A recording in `directory` of a run that read CPU ticks, wired memory and two interfaces'
 /// received bytes each second from 10:00 to 10:03:10, its first three minutes sealed.
 fn recorded(directory: &Path) -> std::path::PathBuf {
+    recorded_from(directory, MORNING, 190)
+}
+
+/// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
+/// wall second `start`, sealed as far as one pass of the seal reaches.
+fn recorded_from(directory: &Path, start: u64, ticks: u64) -> std::path::PathBuf {
     let path = recording_path(directory);
     // A booted Mac's wall clock reads a minute past the second it is given.
-    let mut mac = Mac::booted_at(MORNING - MINUTE);
+    let mut mac = Mac::booted_at(start - MINUTE);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let mut second = Second::new();
-    for tick in 0..190 {
+    for tick in 0..ticks {
         cpu_second_at(&mut second, &mac, tick);
         second.machine.push(MachineValue {
             series: Series {
@@ -123,18 +259,67 @@ fn received_bytes(instance: u32) -> Series {
 /// The path of the minute file of 10:01 in the recording at `path`.
 fn minute_file(path: &Path) -> std::path::PathBuf {
     let damaged_minute = DAMAGED.start / MINUTE;
+    file_named(
+        path,
+        |name| matches!(name, FileName::Minute { wall_minute, .. } if *wall_minute == damaged_minute),
+    )
+}
+
+/// The path of the one file of the recording at `path` whose name `wanted` takes.
+fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> std::path::PathBuf {
     let found: Vec<std::path::PathBuf> = files(path)
         .into_iter()
-        .filter(|(directory, name)| {
-            matches!(
-                name_parse(directory, name),
-                Ok(FileName::Minute { wall_minute, .. }) if wall_minute == damaged_minute
-            )
-        })
+        .filter(|(directory, name)| name_parse(directory, name).is_ok_and(|name| wanted(&name)))
         .map(|(directory, name)| path.join(directory).join(name))
         .collect();
     assert_eq!(found.len(), 1);
     found[0].clone()
+}
+
+/// Cuts the file at `path` in half.
+fn truncated(path: &Path) {
+    let bytes = std::fs::read(path).unwrap();
+    std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+}
+
+/// The id of a minute file's column of the ten-second summaries of the CPU busy share.
+fn cpu_busy_summaries() -> u64 {
+    ids::line_summary(ids::TEN_SECONDS, Line::CpuBusy.code())
+}
+
+/// Writes the minute file of 10:01 in the recording at `path` again with the highest CPU busy
+/// share of its fourth ten-second span named by run 1, which a minute file, holding one run,
+/// never names, every CRC made to match.
+fn minute_summary_of_another_run(path: &Path) {
+    let file = minute_file(path);
+    let (mut columns, fields) = columns_of(&std::fs::read(&file).unwrap(), MINUTE_MAGIC);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.id == cpu_busy_summaries())
+        .unwrap();
+    let mut cursor = Cursor::new(&column.bytes);
+    let instance = cursor.unsigned().unwrap();
+    let mut spans: Vec<_> = (0..SPANS)
+        .map(|_| series_summary_decode(&mut cursor).unwrap().0)
+        .collect();
+    assert!(cursor.is_empty());
+    let mut high = spans[3].high.unwrap();
+    high.name.run = 1;
+    spans[3].high = Some(high);
+    let mut raw = vec![0; 4_096];
+    let mut writer = Writer::new(&mut raw);
+    writer.unsigned(instance).unwrap();
+    for span in &spans {
+        series_summary_encode(span, &mut writer).unwrap();
+    }
+    let length = writer.length();
+    raw.truncate(length);
+    column.bytes = raw;
+    std::fs::write(
+        &file,
+        columns_written(&(columns, fields), MINUTE_MAGIC).unwrap(),
+    )
+    .unwrap();
 }
 
 /// Flips a byte of column `id` of the minute file of 10:01 in the recording at `path`, so the
@@ -153,6 +338,23 @@ fn minute_column_damaged(path: &Path, id: u64) {
     let damaged = usize::try_from(entry.offset + entry.stored_bytes / 2).unwrap();
     bytes[damaged] ^= 1;
     std::fs::write(&file, bytes).unwrap();
+}
+
+/// What a line reads at a point and the highest it reached there.
+type Drawn = (Option<f64>, Option<High>);
+
+/// Each point's first wall second, and what each line of `lines` reads there and the highest it
+/// reached, with that reading's name.
+fn spans_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Drawn>)> {
+    (0..points.count())
+        .map(|index| {
+            let drawn = lines
+                .iter()
+                .map(|&line| (points.value(index, line), points.high(index, line)))
+                .collect();
+            (points.wall_second(index), drawn)
+        })
+        .collect()
 }
 
 /// How many points of each of the three minutes of `RANGE` give `line` a value.

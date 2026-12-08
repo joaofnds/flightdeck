@@ -287,6 +287,30 @@ fn a_file_whose_facts_fail_their_checks_reads_as_a_gap_of_its_seconds_in_the_ran
     );
 }
 
+#[test]
+fn an_open_file_whose_facts_fail_their_checks_reads_as_a_gap_at_a_level_of_summaries() {
+    // Goal: at a level of summaries too, an open file whose bytes fail their checks is drawn as a
+    // gap of its seconds in the range, not a failed read (TASK-224 AC #9). Method: record a
+    // second, write its open file again with bytes that are not encoded facts in its header, and
+    // read the range at the ten-second level, whose spans end at 10:01:10.
+    let scratch = Scratch::new("read-facts-refused-summaries");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    open_file_facts_replaced(&path, b"Mac17,8");
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read(&path, newest - 960..newest, Level::TenSeconds, &mut points);
+
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 0, cpu_gap(MORNING + 60..MORNING + 70).as_slice())
+    );
+}
+
 /// Writes the one open file of the recording at `path` again with the facts `facts` in its
 /// header and its records after the header as they were.
 fn open_file_facts_replaced(path: &Path, facts: &[u8]) {

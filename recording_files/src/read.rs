@@ -301,15 +301,7 @@ impl Points {
                 newest = Some(*place);
             }
         }
-        for gap in &other.gaps {
-            let within = gap.seconds.start.max(seconds.start)..gap.seconds.end.min(seconds.end);
-            if !within.is_empty() {
-                self.gaps.push(Gap {
-                    line: gap.line,
-                    seconds: within,
-                });
-            }
-        }
+        self.gaps_take(&other.gaps, seconds);
         if let (Some(newest), Some((_, levels))) = (newest, &other.levels) {
             let newer = self
                 .levels
@@ -336,6 +328,25 @@ impl Points {
             .collect();
         self.places = places;
         self.values = values;
+        self.gaps_sort();
+    }
+
+    /// Takes in the part of each gap of `gaps` within wall seconds `seconds`.
+    fn gaps_take(&mut self, gaps: &[Gap], seconds: &Range<u64>) {
+        for gap in gaps {
+            let within = gap.seconds.start.max(seconds.start)..gap.seconds.end.min(seconds.end);
+            if !within.is_empty() {
+                self.gaps.push(Gap {
+                    line: gap.line,
+                    seconds: within,
+                });
+            }
+        }
+    }
+
+    /// Puts the gaps in the order of their seconds, each once, since two files of one minute,
+    /// such as its minute file and a day file's hour, can both fail.
+    fn gaps_sort(&mut self) {
         self.gaps
             .sort_by_key(|gap| (gap.seconds.start, gap.seconds.end, gap.line));
         self.gaps.dedup();
