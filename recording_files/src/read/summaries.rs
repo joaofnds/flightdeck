@@ -6,14 +6,13 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileOwners, apps_kept, read_apps_spans_period};
+use super::apps::{FileOwners, OwnerMeasure, apps_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
     DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName, Untaken,
     facts_newer, minute_seconds, of_file_facts,
 };
 use crate::ReadError;
-use crate::apps::KeyKind;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
@@ -195,7 +194,7 @@ pub(super) type Asked<'a> = (&'a [Line], &'a [usize], Option<&'a GroupsAsked>);
 /// theirs.
 pub(super) fn owners_read(
     (_, app_measures, groups): Asked<'_>,
-) -> impl Iterator<Item = (usize, Option<&(KeyKind, Vec<u8>)>)> {
+) -> impl Iterator<Item = OwnerMeasure<'_>> {
     let apps = app_measures.iter().map(|&measure| (measure, None));
     let groups = groups.into_iter().flat_map(|groups| {
         let app = &groups.app;

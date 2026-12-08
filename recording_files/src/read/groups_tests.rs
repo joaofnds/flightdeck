@@ -65,6 +65,64 @@ fn a_range_read_at_ten_seconds_ranks_an_app_s_groups_from_the_minute_summaries()
 }
 
 #[test]
+fn a_range_read_at_the_second_level_ranks_an_app_s_groups_from_the_minutes_process_rows() {
+    // Goal: the Apps page's charts by process of a range of sixteen minutes or less rank the
+    // chosen App's process groups from the sealed minutes' process rows, since a minute file
+    // keeps no group's seconds.
+    // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
+    // for five seconds only, and Surge at 0.01 s each second, seal the ended minutes, and rank
+    // Steady's groups over ten sealed seconds that hold the helper's surge at the second level.
+    let scratch = Scratch::new("read-groups-seconds");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (USER_NS, 0..130, two_groups),
+        helper_surge,
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+
+    Reader::new()
+        .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    let groups = points.ranked_groups(CPU).unwrap();
+    assert_eq!(keys(&groups), [STEADY_HELPER, STEADY_MAIN]);
+}
+
+#[test]
+fn the_open_minute_s_seconds_rank_an_app_s_groups_as_the_sealed_ones_do() {
+    // Goal: the charts by process rank the chosen App's process groups over the minute still
+    // being recorded, from its open file's process rows, as they do over a sealed minute.
+    // Method: record Steady's main process, its helper with its surge, and Surge for 90 seconds
+    // without sealing, so the second minute is an open file, and rank Steady's groups over ten
+    // seconds of it that hold the helper's surge at the second level.
+    let scratch = Scratch::new("read-groups-open");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (USER_NS, 0..90, two_groups),
+        helper_surge,
+    );
+    let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+
+    Reader::new()
+        .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    let groups = points.ranked_groups(CPU).unwrap();
+    assert_eq!(keys(&groups), [STEADY_HELPER, STEADY_MAIN]);
+}
+
+#[test]
 fn an_ended_hour_s_groups_rank_from_its_hour_file() {
     // Goal: the charts by process of a range at the minute level rank an ended hour's process
     // groups from its hour file, which replaces the hour's minute files (docs/recording-format.md,
@@ -237,6 +295,21 @@ fn points_that_rank_apps_and_groups_under_one_measure_rank_the_apps_apart() {
         .unwrap();
 
     assert_eq!(keys(&points.ranked_apps(CPU).unwrap()), [STEADY, SURGE]);
+}
+
+/// What Steady's main process, its helper and Surge read in tick `tick`: the main process 0.05 s
+/// of CPU, the helper 0.9 s in ticks 75 to 79 and none in the others, and Surge 0.01 s.
+fn helper_surge(tick: u64) -> [Ran; 3] {
+    let helper_ns = if (75..80).contains(&tick) {
+        900_000_000
+    } else {
+        0
+    };
+    [
+        Ran::Using(50_000_000),
+        Ran::Using(helper_ns),
+        Ran::Using(10_000_000),
+    ]
 }
 
 /// Programs 0 and 1 run from Steady's bundle, as its main executable and its helper, and

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::FileOwners;
+use super::{FileOwners, OwnerMeasure};
 use crate::ReadError;
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
@@ -51,7 +51,7 @@ impl OwnerPoints {
     ///
     /// Where `drawn` names an owner twice.
     pub(in super::super) fn of(
-        (measure, groups_of, level): (usize, Option<&(KeyKind, Vec<u8>)>, Level),
+        ((measure, groups_of), level): (OwnerMeasure<'_>, Level),
         drawn: &[(KeyKind, Vec<u8>)],
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,

@@ -14,7 +14,7 @@ use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
-use crate::minute::MinuteFile;
+use crate::minute::{MinuteFile, SECOND_MEASURES};
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodFile};
@@ -24,7 +24,7 @@ mod apps;
 mod plan;
 mod summaries;
 
-use apps::{FileOwners, apps_kept};
+use apps::{FileOwners, OwnerMeasure, apps_kept};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use plan::Plan;
 
@@ -246,7 +246,7 @@ impl Points {
     ) -> Result<OwnerPoints, ReadError> {
         let app = self.groups_app(measure);
         OwnerPoints::of(
-            (measure, Some(app), self.level),
+            ((measure, Some(app)), self.level),
             drawn,
             &self.owners,
             &self.seconds,
@@ -295,7 +295,7 @@ impl Points {
     ) -> Result<OwnerPoints, ReadError> {
         self.apps_measure_assert(measure);
         OwnerPoints::of(
-            (measure, None, self.level),
+            ((measure, None), self.level),
             drawn,
             &self.owners,
             &self.seconds,
@@ -513,10 +513,12 @@ impl Points {
         points
     }
 
-    /// Points of one file, of the lines these points read and the Apps under their measures.
+    /// Points of one file, of the lines these points read, the Apps under their measures and the
+    /// process groups they ask.
     fn file(&self) -> Self {
         Self {
             app_measures: self.app_measures.clone(),
+            groups: self.groups.clone(),
             ..Self::new(&self.lines)
         }
     }
@@ -861,8 +863,8 @@ impl Reader {
             return Ok(None);
         };
         let mut file = points.of_file(&self.decoded, &[])?;
-        for &measure in &points.app_measures {
-            file.owners.extend(apps_kept(self.read_apps_rows(measure))?);
+        for owners in summaries::owners_read(points.asked()) {
+            file.owners.extend(apps_kept(self.read_apps_rows(owners))?);
         }
         Ok(Some((minute, file)))
     }
@@ -1066,12 +1068,43 @@ impl Reader {
             }
         }
         let mut minute = points.of_file(&self.decoded, &refused)?;
-        for &measure in &points.app_measures {
+        // A minute file keeps each App's seconds only of the Overview's measures, and no process
+        // group's, so a read of the others groups the file's rows, decoded once for all of them.
+        let (columns, rows): (Vec<_>, Vec<_>) =
+            summaries::owners_read(points.asked()).partition(|&(measure, groups_of)| {
+                groups_of.is_none() && SECOND_MEASURES.contains(&measure)
+            });
+        for (measure, _) in columns {
             minute
                 .owners
                 .extend(apps_kept(self.read_apps_minute(&file, measure))?);
         }
+        if !rows.is_empty() {
+            minute
+                .owners
+                .extend(self.read_sealed_minute_rows(&file, &rows)?);
+        }
         Ok(minute)
+    }
+
+    /// The owners each of `asked` names of the minute file `file`, which `self.minute` last read,
+    /// grouped from its rows, which it decodes whole into `self.decoded`, and none where the file
+    /// fails the checks of a column it decodes.
+    fn read_sealed_minute_rows(
+        &mut self,
+        file: &File,
+        asked: &[OwnerMeasure<'_>],
+    ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
+        match self.minute.decode_whole(file, &mut self.decoded) {
+            Ok(()) => {}
+            Err(ReadError::Refused) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut owners = Vec::new();
+        for &owner in asked {
+            owners.extend(apps_kept(self.read_apps_rows(owner))?);
+        }
+        Ok(owners)
     }
 
     /// The open files of `open` that may hold a second of `plan`, and whether the listing stopped
