@@ -112,3 +112,32 @@ fn heatmap_rows(path: &std::path::Path, now_second: u64) -> Vec<Vec<Option<f64>>
         .map(|row| row.busy_percent().to_vec())
         .collect()
 }
+
+#[test]
+fn ticks_whose_cpus_were_not_read_draw_as_a_gap_in_the_heatmap() {
+    // Goal: readings that name no logical CPU, as a damaged column or a read of no CPU leaves
+    // them, draw no busy share, and the heatmap still draws the readings around them rather than
+    // refusing an interval from a reading of no CPU to one of two.
+    // Method: append six ticks of one run whose third and fourth read no CPU, and read the
+    // heatmap of CPU 0.
+    let path = recording_path("history-files-unread-cpus");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        cpu_second_at(&mut second, MORNING + tick, tick);
+        if (2..4).contains(&tick) {
+            second.machine.clear();
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+
+    let rows = heatmap_rows(&path, MORNING + 5);
+
+    assert_eq!(
+        rows[0],
+        [None, Some(10.0), None, None, Some(40.0), Some(50.0)]
+    );
+}

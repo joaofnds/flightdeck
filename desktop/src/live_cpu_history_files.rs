@@ -127,7 +127,9 @@ fn files_indices(points: &Points, first: usize) -> Vec<usize> {
 }
 
 /// The readings of `points` at `indices`, each with the reading of the tick before it in its run
-/// where `points` hold it. An interval is available where the heatmap can draw it.
+/// where `points` hold it. An interval is available where the heatmap can draw it, which takes
+/// the reading before it to have read as many logical CPUs, so a reading that read none, or whose
+/// count the files lost, draws as a gap beside the readings that read some.
 fn files_samples(points: &Points, indices: &[usize]) -> Result<Vec<CPUSample>, String> {
     let ticks = (0..points.count())
         .map(|index| {
@@ -135,26 +137,26 @@ fn files_samples(points: &Points, indices: &[usize]) -> Result<Vec<CPUSample>, S
             ((place.run, place.tick), index)
         })
         .collect::<BTreeMap<_, _>>();
+    let tick_index = |index: usize, step: fn(u64) -> Option<u64>| {
+        let place = points.place(index);
+        step(place.tick).and_then(|tick| ticks.get(&(place.run, tick)).copied())
+    };
     let mut samples = Vec::with_capacity(indices.len());
     for &index in indices {
-        let place = points.place(index);
-        let previous = place
-            .tick
-            .checked_sub(1)
-            .and_then(|tick| ticks.get(&(place.run, tick)))
-            .map(|&before| observation_of(points.place(before)));
-        let next = place
-            .tick
-            .checked_add(1)
-            .and_then(|tick| ticks.get(&(place.run, tick)));
-        let cpu_count = files_cpu_count(points, index, next.copied())?;
+        let before = tick_index(index, |tick| tick.checked_sub(1));
+        let cpu_count =
+            files_cpu_count(points, index, tick_index(index, |tick| tick.checked_add(1)))?;
+        let before_cpu_count = before
+            .map(|before| files_cpu_count(points, before, Some(index)))
+            .transpose()?;
         let mut sample = CPUSample {
-            observation: observation_of(place),
-            previous_observation: previous,
+            observation: observation_of(points.place(index)),
+            previous_observation: before.map(|before| observation_of(points.place(before))),
             interval_available: true,
             cpu_count,
         };
-        sample.interval_available = sample.validate_interval().is_ok();
+        sample.interval_available =
+            sample.validate_interval().is_ok() && before_cpu_count == Some(cpu_count);
         samples.push(sample);
     }
     Ok(samples)
