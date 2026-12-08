@@ -10,7 +10,7 @@ use recording_files::level::Level;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::names::open_name;
-use recording_files::read::{NamedLevel, Points};
+use recording_files::read::NamedLevel;
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::{MachineValue, Second, Series};
 
@@ -27,9 +27,7 @@ use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
     recording_path,
 };
-use crate::live_projection::{
-    FILES_ROUTES, Shown, THERMAL_STATE_ID, empty_panels, page_apps, page_panels,
-};
+use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
 use crate::live_source::{AppKey, Worker};
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -169,7 +167,7 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
 }
 
 macro_rules! shown_page_cases {
-    ($($name:ident, $route:literal;)*) => {$(
+    ($($name:ident, $route:literal, $by_app:expr;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: in a test build given `--files`, every chart of a page the files draw draws
@@ -182,21 +180,30 @@ macro_rules! shown_page_cases {
 
             page.update(cx, LiveDashboard::tick);
 
-            assert_eq!(drawn_charts(cx, &page), charts_with_readings($route));
+            assert_eq!(drawn_charts(cx, &page), charts_with_readings($route, &$by_app));
         }
     )*};
 }
 
 shown_page_cases! {
-    a_shown_overview_draws_each_of_its_charts_from_the_files, "overview";
-    a_shown_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
-    a_shown_memory_page_draws_each_of_its_charts_from_the_files, "memory";
-    a_shown_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
-    a_shown_storage_page_draws_each_of_its_charts_from_the_files, "storage";
-    a_shown_energy_page_draws_each_of_its_charts_from_the_files, "energy";
-    a_shown_network_page_draws_each_of_its_charts_from_the_files, "network";
-    a_shown_battery_page_draws_each_of_its_charts_from_the_files, "battery";
+    a_shown_overview_draws_each_of_its_charts_from_the_files, "overview", OVERVIEW_BY_APP;
+    a_shown_cpu_page_draws_each_of_its_charts_from_the_files, "cpu", ["live-cpu-apps"];
+    a_shown_memory_page_draws_each_of_its_charts_from_the_files, "memory",
+        ["live-memory-app-resident"];
+    a_shown_gpu_page_draws_each_of_its_charts_from_the_files, "gpu", [];
+    a_shown_storage_page_draws_each_of_its_charts_from_the_files, "storage", ["live-disk-apps"];
+    a_shown_energy_page_draws_each_of_its_charts_from_the_files, "energy", ["live-power-apps"];
+    a_shown_network_page_draws_each_of_its_charts_from_the_files, "network", [];
+    a_shown_battery_page_draws_each_of_its_charts_from_the_files, "battery", [];
 }
+
+/// The Overview's charts by App, which follow its other charts.
+const OVERVIEW_BY_APP: [&str; 4] = [
+    "live-cpu-apps",
+    "live-memory-app-resident",
+    "live-disk-apps",
+    "live-power-apps",
+];
 
 #[gpui::test]
 fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
@@ -250,7 +257,10 @@ fn a_page_moved_to_from_overview_draws_its_own_charts_from_the_files(cx: &mut Te
     page.update(cx, |page, _| page.switch_route("cpu"));
     page.update(cx, LiveDashboard::tick);
 
-    assert_eq!(drawn_charts(cx, &page), charts_with_readings("cpu"));
+    assert_eq!(
+        drawn_charts(cx, &page),
+        charts_with_readings("cpu", &["live-cpu-apps"])
+    );
 }
 
 #[gpui::test]
@@ -272,13 +282,7 @@ fn the_files_charts_take_the_place_of_the_charts_the_page_drew(cx: &mut TestAppC
         (ids, page.panels[0].lines[0].values.clone())
     });
     let mut ids: Vec<_> = drawn.iter().map(|panel| panel.id.clone()).collect();
-    let by_app = [
-        "live-cpu-apps",
-        "live-memory-app-resident",
-        "live-disk-apps",
-        "live-power-apps",
-    ];
-    ids.extend(by_app.map(String::from));
+    ids.extend(OVERVIEW_BY_APP.map(String::from));
     assert_eq!(shown, (ids, vec![None, Some(15.0), Some(30.0)]));
 }
 
@@ -1712,14 +1716,13 @@ fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
         .any(|line| line.values.iter().any(Option::is_some))
 }
 
-/// Each chart of page `route` the files draw, its chart by App too, each with readings.
-fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
-    let points = Points::new(&[]);
-    let apps = page_apps(route, &points, &(0..1)).unwrap();
-    let panels = page_panels(route, &points, &apps, 0..1, Shown::Every).unwrap();
-    panels
-        .iter()
-        .map(|panel| (panel.id.clone(), true))
+/// Each chart the worker draws of page `route`, then the page's charts by App `by_app`, each with
+/// readings.
+fn charts_with_readings(route: &str, by_app: &[&str]) -> Vec<(String, bool)> {
+    let panels = empty_panels(route).unwrap();
+    let ids = panels.iter().map(|panel| panel.id.clone());
+    ids.chain(by_app.iter().map(|&id| id.to_owned()))
+        .map(|id| (id, true))
         .collect()
 }
 
