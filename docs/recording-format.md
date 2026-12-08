@@ -1209,11 +1209,13 @@ recorded at rest on this Mac, beside the build before them (recording-research.m
 summaries), a minute file holds 7.7 KB of line columns, the 50 together, and a header 1.6 KB
 longer, about 9.3 KB a minute, 13.4 MB a day. The hour file built from that whole hour holds 0.40
 MB more, 9.6 MB a day. A day file built from that one hour held 16 KB more, which scales to about
-0.3 MB for a day of 24 hours, *computed*. The lines add about 23 MB a day. Each part of a minute
-carries the lines' columns and directory entries again, about 3.4 KB for a part of one second, so
-a minute split into more parts costs more: under 1 MB a day at 1,000 forks a second, where about
-one minute in six took a second part, and about 39 MB a day at 18,500 processes a second, nine
-parts a minute, both *computed*.
+0.3 MB for a day of 24 hours, *computed*. The lines add about 23 MB a day. The measurement
+predates two lines, every CPU's busy share added up and the bytes every disk read and wrote, which
+add about 0.9 MB a day, two fiftieths of it, *computed*. Each part of a minute carries the lines'
+columns and directory entries again, about 3.4 KB for a part of one second, so a minute split into
+more parts costs more: under 1 MB a day at 1,000 forks a second, where about one minute in six took
+a second part, and about 39 MB a day at 18,500 processes a second, nine parts a minute, both
+*computed*.
 
 *Measured* on generated files of 1,000 processes (recording-research.md, The recording's files
 measured), a day's hour files came to 0.21 to 0.25 GB, with their ten-second and minute rankings

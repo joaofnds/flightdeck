@@ -149,6 +149,20 @@ fn each_cpu_reads_its_own_busy_share() {
 }
 
 #[test]
+fn the_cpus_busy_sum_adds_up_each_cpu_s_busy_share() {
+    // Goal: the dashed All CPU line of the CPU chart by App adds up each CPU's busy share, so it
+    // reads on the Apps' scale, where 100% is one CPU busy all second, as the viewer's
+    // cpu_percent_one_core reads it.
+    // Method: the three CPUs at 0%, 50% and 100%, and a second that holds no CPU's ticks.
+    let machine = three_cpus();
+
+    let sum = line_value(Line::CpuBusySum, &second(&FOLLOWING, &machine, None));
+    let none = read(Line::CpuBusySum, Vec::new());
+
+    assert_eq!((sum, none), (Some(150.0), None));
+}
+
+#[test]
 fn the_logical_cpus_line_counts_the_cpus_a_second_holds_ticks_of() {
     // Goal: the load average chart's Cores line is the count of CPUs the second read, as the
     // viewer counts its per-CPU readings.
@@ -653,6 +667,22 @@ fn a_disk_line_sums_every_disk_s_change_per_second() {
 }
 
 #[test]
+fn the_disks_read_and_written_line_sums_both_directions_of_every_disk() {
+    // Goal: the dashed All disk I/O line of the Disk I/O chart by App is the bytes every disk read
+    // and wrote per second, as the viewer's whole-device read and write rates add up.
+    // Method: two disks reading 1 MB and 3 MB and writing 2 MB and 4 MB in a second.
+    let bytes = read(
+        Line::DiskReadWritten,
+        disks(&[
+            ("disk_read_bytes", [1_000_000, 3_000_000]),
+            ("disk_written_bytes", [2_000_000, 4_000_000]),
+        ]),
+    );
+
+    assert_eq!(bytes, Some(10_000_000.0));
+}
+
+#[test]
 fn a_disk_line_needs_a_complete_scan_and_every_disk_s_change() {
     // Goal: a disk total is none where the scan was not complete, a disk failed or a disk lacks
     // its change, since the total of some disks is not the Mac's, as the viewer's point_totals
@@ -819,7 +849,7 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
     codes.dedup();
 
     assert_eq!(codes.len(), lines.len());
-    assert_eq!(lines.len(), 62);
+    assert_eq!(lines.len(), 64);
     for line in [
         Line::LogicalCpuBusy(1),
         Line::FanSpeed(1),
@@ -902,9 +932,9 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
         }
     }
 
-    // The 56 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // The 58 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
-    assert_eq!(named, 56 + 5 + 3 + 2 + 2 + 1);
+    assert_eq!(named, 58 + 5 + 3 + 2 + 2 + 1);
 }
 
 #[test]

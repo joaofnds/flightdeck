@@ -33,6 +33,18 @@ pub(super) fn line_value_logical_cpu_busy(second: &SecondReadings<'_>, cpu: u32)
     share_percent(busy, total)
 }
 
+/// Each CPU's busy share added up.
+pub(super) fn line_value_cpu_busy_sum(second: &SecondReadings<'_>) -> Option<f64> {
+    let cpus = line_value_cpus(second)?;
+    let mut sum = 0.0;
+    for cpu in 0..cpus.count() {
+        let (busy, total) = cpus.busy_and_total(cpu..cpu.strict_add(1))?;
+        sum += share_percent(busy, total)?;
+    }
+    // A second that read no CPU holds no sum, as it holds no count.
+    (cpus.count() > 0).then_some(sum)
+}
+
 /// The count of CPUs the second read.
 pub(super) fn line_value_logical_cpus(second: &SecondReadings<'_>) -> Option<f64> {
     let cpus = line_value_cpus(second)?;

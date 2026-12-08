@@ -35,6 +35,8 @@ pub enum Line {
     CpuLevelBusy(CpuLevel),
     /// The mean clock of one performance level's active cores, in GHz.
     CpuLevelFrequency(CpuLevel),
+    /// Each CPU's busy share added up, in percent, so one CPU busy all second reads 100%.
+    CpuBusySum,
     /// The count of CPUs the second read.
     LogicalCpus,
     /// The busy share of one CPU, by its number, in percent.
@@ -102,6 +104,8 @@ pub enum Line {
     DiskWriteLatency,
     DiskReadErrors,
     DiskWriteErrors,
+    /// Bytes every disk read and wrote per second.
+    DiskReadWritten,
     /// The battery's charge as a share of its full charge, in percent.
     BatteryCharge,
     /// The battery's power, in watts, negative while it discharges.
@@ -185,6 +189,7 @@ impl Line {
             Self::CpuLevelFrequency(_) => 3,
             Self::LogicalCpus => 4,
             Self::LogicalCpuBusy(_) => 5,
+            Self::CpuBusySum => 6,
             Self::LoadAverage(_) => 10,
             Self::OpenFiles => 11,
             Self::OpenFilesShare => 12,
@@ -230,6 +235,7 @@ impl Line {
             Self::DiskWriteLatency => 75,
             Self::DiskReadErrors => 76,
             Self::DiskWriteErrors => 77,
+            Self::DiskReadWritten => 78,
             Self::BatteryCharge => 80,
             Self::BatteryPower => 81,
             Self::BatteryCharging => 82,
@@ -248,6 +254,7 @@ impl Line {
             Self::LoadAverage(window) => window.instance(),
             Self::LogicalCpuBusy(number) | Self::FanSpeed(number) => number,
             Self::CpuBusy
+            | Self::CpuBusySum
             | Self::LogicalCpus
             | Self::OpenFiles
             | Self::OpenFilesShare
@@ -292,6 +299,7 @@ impl Line {
             | Self::DiskWriteLatency
             | Self::DiskReadErrors
             | Self::DiskWriteErrors
+            | Self::DiskReadWritten
             | Self::BatteryCharge
             | Self::BatteryPower
             | Self::BatteryCharging
@@ -322,9 +330,10 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 51] = [
+const ONE_SERIES: [Line; 53] = [
     Line::CpuBusy,
     Line::LogicalCpus,
+    Line::CpuBusySum,
     Line::OpenFiles,
     Line::OpenFilesShare,
     Line::CpuCelsius,
@@ -368,6 +377,7 @@ const ONE_SERIES: [Line; 51] = [
     Line::DiskWriteLatency,
     Line::DiskReadErrors,
     Line::DiskWriteErrors,
+    Line::DiskReadWritten,
     Line::BatteryCharge,
     Line::BatteryPower,
     Line::BatteryCharging,
@@ -446,6 +456,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         Line::CpuLevelFrequency(level) => cpu::line_value_cpu_frequency(second, level),
         Line::LogicalCpus => cpu::line_value_logical_cpus(second),
         Line::LogicalCpuBusy(cpu) => cpu::line_value_logical_cpu_busy(second, cpu),
+        Line::CpuBusySum => cpu::line_value_cpu_busy_sum(second),
         Line::LoadAverage(_)
         | Line::OpenFiles
         | Line::CpuCelsius
@@ -484,6 +495,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::DiskWrites
         | Line::DiskReadErrors
         | Line::DiskWriteErrors => disks::line_value_disks_sum(line_readings(line), second),
+        Line::DiskReadWritten => disks::line_value_disks_read_written(second),
         Line::DiskReadLatency | Line::DiskWriteLatency => {
             disks::line_value_disks_latency(line_readings(line), second)
         }
@@ -638,9 +650,11 @@ pub fn line_reads_labels(line: Line) -> bool {
 #[must_use]
 pub fn line_readings(line: Line) -> &'static [u16] {
     match line {
-        Line::CpuBusy | Line::CpuLevelBusy(_) | Line::LogicalCpus | Line::LogicalCpuBusy(_) => {
-            &cpu::CPU_TICKS
-        }
+        Line::CpuBusy
+        | Line::CpuLevelBusy(_)
+        | Line::CpuBusySum
+        | Line::LogicalCpus
+        | Line::LogicalCpuBusy(_) => &cpu::CPU_TICKS,
         // The time each core spent in each of its frequency states.
         Line::CpuLevelFrequency(_) => const { &[code("core_state_active_ns")] },
         Line::LoadAverage(LoadWindow::One) => const { &[code("load_average_1")] },
@@ -683,6 +697,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::DiskWrites => const { &disks::sum_readings("disk_writes") },
         Line::DiskReadErrors => const { &disks::sum_readings("disk_read_errors") },
         Line::DiskWriteErrors => const { &disks::sum_readings("disk_write_errors") },
+        Line::DiskReadWritten => &disks::READ_WRITTEN,
         Line::DiskReadLatency => &disks::READ_LATENCY,
         Line::DiskWriteLatency => &disks::WRITE_LATENCY,
         Line::FanSpeed(_) | Line::FanMean => const { &[code("fan_rpm")] },

@@ -22,6 +22,15 @@ const fn latency_readings(operations: &str, time: &str) -> [u16; 4] {
     ]
 }
 
+/// The readings of the line of bytes read and written: the scan's state, each disk's failure, and
+/// both directions' bytes.
+pub(super) const READ_WRITTEN: [u16; 4] = [
+    code("disks_scan_state"),
+    code("disk_failed"),
+    code("disk_read_bytes"),
+    code("disk_written_bytes"),
+];
+
 /// The readings of the read latency and the write latency.
 pub(super) const READ_LATENCY: [u16; 4] = latency_readings("disk_reads", "disk_read_ns");
 pub(super) const WRITE_LATENCY: [u16; 4] = latency_readings("disk_writes", "disk_write_ns");
@@ -36,6 +45,18 @@ pub(super) fn line_value_disks_sum(readings: &[u16], second: &SecondReadings<'_>
     let sum = changes
         .iter()
         .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
+    rate(sum, second)
+}
+
+/// The bytes every disk read and wrote per second.
+pub(super) fn line_value_disks_read_written(second: &SecondReadings<'_>) -> Option<f64> {
+    let &[_, _, read, written] = &READ_WRITTEN;
+    let mut sum = 0_u64;
+    for counter in [read, written] {
+        for value in line_value_disks_every(second.machine, counter)? {
+            sum = sum.checked_add(change_of(value)?)?;
+        }
+    }
     rate(sum, second)
 }
 
