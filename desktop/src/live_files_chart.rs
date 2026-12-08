@@ -108,7 +108,8 @@ impl LiveDashboard {
         };
 
         let watched = chart.watch_keep();
-        let read = chart.read(route, range, SystemTime::now());
+        let now = (chart.clock)();
+        let read = chart.read(route, range, now);
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -268,6 +269,8 @@ impl LiveDashboard {
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
+    /// The clock whose second the range of each read ends at while the page follows the Mac.
+    clock: Box<dyn Fn() -> SystemTime>,
     reader: Reader,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
@@ -373,6 +376,7 @@ impl FilesChart {
     fn new(recording: PathBuf) -> Self {
         Self {
             recording,
+            clock: Box::new(SystemTime::now),
             reader: Reader::new(),
             route: "overview",
             retention_seconds: None,

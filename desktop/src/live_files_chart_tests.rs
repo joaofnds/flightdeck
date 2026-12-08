@@ -1066,17 +1066,22 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
 }
 
 /// The Overview drawn from `recording` in a window, as a test build given `--files` opens it,
-/// once a frame has measured its plots and the files have been read for them.
+/// once a frame has measured its plots and the files have been read for them. Its clock stays at
+/// the second the window opened, so a second passing during the test moves no range.
 fn window_from_files(
     cx: &mut TestAppContext,
     recording: PathBuf,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
+    let opened = SystemTime::now();
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
             cx.new(|_| {
                 let mut page = LiveDashboard::new(worker, "overview".into(), None);
                 page.draw_charts_from_files(recording);
+                if let Some(chart) = &mut page.files_chart {
+                    chart.clock = Box::new(move || opened);
+                }
                 page
             })
         })
