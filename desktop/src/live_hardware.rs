@@ -184,6 +184,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn every_reading_of_the_figure_reads_a_line_of_the_files() {
+        // Goal: on a page the files draw, the hardware figure reads each of its readings from the
+        // files' lines, so a key the readouts leave out fails rather than leaving a callout empty.
+        // Method: the figure of the readouts' summary of a second at which every line reads 1.
+        // The third temperature callout reads no recording, so it stays out.
+        let summary = crate::live_projection::readout_summary_of(None, |_| Some(1.0));
+
+        let (readings, failures) = live_hardware_readings_of(&summary);
+
+        let read = [
+            ("CPU temperature", readings.temperatures[0]),
+            ("GPU temperature", readings.temperatures[1]),
+            ("left fan", readings.speeds[0]),
+            ("right fan", readings.speeds[1]),
+            ("CPU use", readings.utilization[0]),
+            ("GPU use", readings.utilization[1]),
+            ("memory in use", readings.memory[0]),
+            ("memory", readings.memory[1]),
+            ("battery charge", readings.battery[0]),
+            ("battery power", readings.battery[1]),
+        ];
+        let unread: Vec<_> = read
+            .into_iter()
+            .filter(|(_, reading)| reading.is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            (unread, readings.thermal.as_str(), failures),
+            (Vec::<&str>::new(), "Moderate", [None, None])
+        );
+    }
+
+    #[test]
     fn a_reading_keeps_a_fan_it_could_not_read_missing() {
         // Goal: an unread channel is no fan speed, rather than a stopped fan.
         // Method: read two channels, the second of them unread.
