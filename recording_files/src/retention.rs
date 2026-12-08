@@ -68,6 +68,15 @@ impl Clock {
     /// read as one is lost. A clock file that fails to open or read is an error, after which
     /// the caller takes the lost clock too.
     pub fn read(root: &Directory, now: &ClockReading, newest_stamp: u64) -> io::Result<Self> {
+        Ok(match Self::saved(root)? {
+            Some(saved) => saved.advanced_to(now),
+            None => Self::lost(now, newest_stamp),
+        })
+    }
+
+    /// The clock `root` saved, none where it is gone or its bytes do not read as one. A clock
+    /// file that fails to open or read is an error.
+    pub fn saved(root: &Directory) -> io::Result<Option<Self>> {
         let mut bytes = [0_u8; CLOCK_BYTES + 1];
         let length = match bounded_read(root, &Name::text("clock"), &mut bytes) {
             Ok(length) => length,
@@ -79,17 +88,16 @@ impl Clock {
             && bytes[..8] == CLOCK_MAGIC
             && crc32c(&bytes[..CLOCK_CRC_AT]).to_le_bytes() == bytes[CLOCK_CRC_AT..CLOCK_BYTES];
         if !whole {
-            return Ok(Self::lost(now, newest_stamp));
+            return Ok(None);
         }
-        let saved = Self {
+        Ok(Some(Self {
             progress_ns: word(&bytes, 8),
             at: ClockReading {
                 boot: crate::open_file::boot_of(&bytes[16..32]),
                 continuous_ns: word(&bytes, 32),
                 wall_ns: word(&bytes, 40),
             },
-        };
-        Ok(saved.advanced_to(now))
+        }))
     }
 
     /// The clock where the saved one is lost: the wall clock, and no lower than `newest_stamp`,
@@ -162,7 +170,13 @@ impl Clock {
     /// Whether a file stamped `stamp` has outlived `period`.
     #[must_use]
     pub fn expired(&self, stamp: u64, period: RetentionPeriod) -> bool {
-        stamp.saturating_add(period.seconds) < self.stamp()
+        stamp < self.kept_from(period)
+    }
+
+    /// The oldest stamp `period` keeps.
+    #[must_use]
+    pub fn kept_from(&self, period: RetentionPeriod) -> u64 {
+        self.stamp().saturating_sub(period.seconds)
     }
 }
 

@@ -179,6 +179,19 @@ fn a_crafted_name_past_the_clock_s_range_sets_no_floor_for_a_lost_clock() {
 }
 
 #[test]
+fn a_file_is_kept_until_its_stamp_is_more_than_a_period_behind_the_clock() {
+    // Goal: retention deletes a file whose stamp is older than the period, and a reader stops
+    // reading the same file, by one rule (docs/recording-format.md, Retention). Method: ask a
+    // clock at 1,000 s which stamps a minute's period keeps.
+    let clock = Clock::started_at(&at(1, 100, 1_000));
+    let minute = RetentionPeriod::from_seconds(60).unwrap();
+
+    let expired = [939, 940].map(|stamp| clock.expired(stamp, minute));
+
+    assert_eq!((expired, clock.kept_from(minute)), ([true, false], 940));
+}
+
+#[test]
 fn the_period_is_a_day_where_none_is_saved_and_refuses_text_out_of_range() {
     // Goal: the process reads the period the app wrote, and never makes one up from damage.
     // Method: read a root with no period, then with a valid one, then with damaged ones.
