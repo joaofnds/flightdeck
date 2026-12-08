@@ -14,15 +14,15 @@ use recording_files::read::NamedLevel;
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::super::{LiveDashboard, Presence};
+use super::super::{LiveDashboard, Presence, Row};
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
-use crate::live_projection::empty_panels;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
 };
+use crate::live_projection::{THERMAL_STATE_ID, empty_panels};
 use crate::live_source::Worker;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -751,6 +751,77 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
     // Method: draw a page of the files in a window, and compare the width the chart reads for
     // with the widest plot the frame measured, at the window's scale.
     let (recording, _) = recording_ending_now_at("files-chart-measured-plot");
+    let (page, mut context) = window_from_files(cx, recording);
+
+    let (read_for, widest, scale) = context.update(|window, cx| {
+        let page = page.read(cx);
+        let chart = page.files_chart.as_ref().unwrap();
+        (
+            chart.plot_pixels,
+            page.plots.widest(cx),
+            window.scale_factor(),
+        )
+    });
+
+    let widest = f32::from(widest.unwrap());
+    assert!(widest > 0.0);
+    assert_eq!(Some(read_for), (widest * scale).round().to_u32());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) {
+    // Goal: only the charts on screen read the files, and a chart out of view reads once it
+    // comes into view (TASK-224 AC #5; decision.md decision 6).
+    // Method: draw the Overview of the files in a window short enough to show only its first
+    // charts, and read whether its last chart, the thermal state, drew from the files before
+    // and after the list scrolls to it.
+    let (recording, _) = recording_ending_now_at("files-chart-scrolled-into-view");
+    let (page, mut context) = window_from_files(cx, recording);
+    context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+    let thermal_drawn = |context: &mut gpui::VisualTestContext| {
+        page.read_with(context, |page, _| {
+            let panels = page.panels.iter();
+            let thermal = panels.filter(|panel| panel.id == THERMAL_STATE_ID);
+            thermal
+                .map(|panel| panel.window.is_some())
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = thermal_drawn(&mut context);
+
+    page.update(&mut context, |page, cx| {
+        // The Overview's row of status cards draws the thermal state.
+        let row = page
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::OverviewStatus));
+        page.list.scroll_to(gpui::ListOffset {
+            item_ix: row.unwrap(),
+            offset_in_item: gpui::px(0.0),
+        });
+        cx.notify();
+    });
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    assert_eq!(
+        (before, thermal_drawn(&mut context)),
+        (vec![false], vec![true])
+    );
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+/// The Overview drawn from `recording` in a window, as a test build given `--files` opens it,
+/// once a frame has measured its plots and the files have been read for them.
+fn window_from_files(
+    cx: &mut TestAppContext,
+    recording: PathBuf,
+) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
@@ -768,21 +839,7 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
     context.run_until_parked();
     page.update(&mut context, |_, cx| cx.notify());
     context.run_until_parked();
-
-    let (read_for, widest, scale) = context.update(|window, cx| {
-        let page = page.read(cx);
-        let chart = page.files_chart.as_ref().unwrap();
-        (
-            chart.plot_pixels,
-            page.plots.widest(cx),
-            window.scale_factor(),
-        )
-    });
-
-    let widest = f32::from(widest.unwrap());
-    assert!(widest > 0.0);
-    assert_eq!(Some(read_for), (widest * scale).round().to_u32());
-    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+    (page, context)
 }
 
 /// A recording that keeps 30 days, of one run with a reading at the start of each of the first

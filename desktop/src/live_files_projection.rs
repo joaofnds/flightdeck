@@ -1,6 +1,7 @@
 //! The line of the recording's files each whole-Mac chart key draws, and the charts of a page
 //! drawn from those lines, which a test build given `--files` shows in place of the charts its
 //! other readings draw.
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -36,13 +37,32 @@ pub fn newest_end(points: &Points) -> Option<u64> {
 /// The pages whose charts draw from the files.
 pub const FILES_ROUTES: [&str; 4] = ["overview", "cpu", "memory", "gpu"];
 
-/// The lines the charts of page `route`, one of `FILES_ROUTES`, read of the files: each line a
-/// chart draws and each its peaks stand for, once.
+/// Which charts of a page read the files.
+#[derive(Clone, Copy, Debug)]
+pub enum Shown<'a> {
+    /// Every chart, before a frame has shown which are in view.
+    Every,
+    /// The charts of these ids, those a frame drew.
+    Drawn(&'a BTreeSet<String>),
+}
+
+impl Shown<'_> {
+    fn shows(self, id: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Drawn(ids) => ids.contains(id),
+        }
+    }
+}
+
+/// The lines the `shown` charts of page `route`, one of `FILES_ROUTES`, read of the files: each
+/// line such a chart draws and each its peaks stand for, once.
 #[must_use]
-pub fn page_lines(route: &str) -> Vec<Line> {
+pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
     let mut lines = Vec::new();
-    for specification in super::route_specifications(route, None) {
+    let specifications = super::route_specifications(route, None);
+    for specification in specifications.iter().filter(|chart| shown.shows(chart.id)) {
         for reading in &specification.lines {
             for key in [Some(reading.key), reading.reach].into_iter().flatten() {
                 let Some(line) = line_of(reading.resource, key, reading.channel) else {
@@ -209,17 +229,19 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 }
 
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
-/// range, of `points`, which hold the page's lines as a read that ends with the range gave them.
+/// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
+/// range gave them, and the others with no reading, since they read none.
 pub fn page_panels(
     route: &str,
     points: &Points,
     seconds: Range<u64>,
+    shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
     assert!(FILES_ROUTES.contains(&route));
     let levels = files_levels(points);
     let specifications = super::route_specifications(route, levels.as_ref());
 
-    files_panels(&specifications, points, &seconds)
+    files_panels(&specifications, points, &seconds, shown)
 }
 
 /// The performance levels as the facts of the file that holds the newest of `points` name them.
@@ -237,6 +259,7 @@ fn files_panels(
     specifications: &[super::Specification],
     points: &Points,
     seconds: &Range<u64>,
+    shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
     let mut panels = Vec::with_capacity(specifications.len());
     if points.count() == 0 {
@@ -254,7 +277,11 @@ fn files_panels(
     let drawn = FilesPoints { points, first };
     let coordinates = files_panels_coordinates(&drawn, &domain)?;
     for specification in specifications {
-        let panel = super::panels_panel(specification, &domain, &drawn, &coordinates)?;
+        let panel = if shown.shows(specification.id) {
+            super::panels_panel(specification, &domain, &drawn, &coordinates)?
+        } else {
+            super::empty_panel(specification)?
+        };
         panels.push(Rc::new(panel));
     }
     Ok(panels)

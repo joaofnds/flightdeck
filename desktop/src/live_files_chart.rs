@@ -1,5 +1,6 @@
 //! The charts of Overview, CPU, Memory and GPU a test build given `--files` draws from the
 //! recording's files.
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, Context};
+use gpui::{Context, Window};
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
+use recording_files::lines::Line;
 use recording_files::read::{Points, Reader};
 use recording_files::retention::RetentionPeriod;
 use serde_json::Value;
@@ -21,7 +23,7 @@ use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels, readout_lines,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_lines, page_panels, readout_lines,
     readout_summary, readout_summary_of,
 };
 use crate::live_source::Presentation;
@@ -59,8 +61,9 @@ impl LiveDashboard {
 
     /// At the window's tick, lets go of the watch on the files where the page draws no charts
     /// from them, and reads them where no watch follows them, since a watch's wake reads them
-    /// as they change. A page the charts were not drawn for, or a plot width they were not read
-    /// for, reads them at once, since the files may not change for a while.
+    /// as they change. A page the charts were not drawn for, or charts or a plot width the last
+    /// frame drew that they were not read for, reads them at once, since the files may not
+    /// change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         let route = self.files_chart_route();
         let Some(chart) = &mut self.files_chart else {
@@ -70,7 +73,7 @@ impl LiveDashboard {
             chart.watch_let_go();
             return;
         };
-        if chart.watch_follows() && chart.route == route && chart.read_pixels == chart.plot_pixels {
+        if chart.watch_follows() && chart.route == route && chart.read_for_frame() {
             return;
         }
 
@@ -113,14 +116,26 @@ impl LiveDashboard {
         }
     }
 
-    /// Has the files' charts read for the widest plot the last frame drew, in the display's
-    /// pixels at `scale`. A width no pixel count holds leaves the width they read for.
-    pub(crate) fn files_chart_measure(&mut self, scale: f32, cx: &App) {
-        let (Some(chart), Some(width)) = (&mut self.files_chart, self.plots.widest(cx)) else {
+    /// Has the files read for the charts the last frame drew, those in view, and for the widest
+    /// of their plots, in the display's pixels at the window's scale, at once where they were
+    /// read for others. A frame that drew no chart, such as one of the settings, and a width no
+    /// pixel count holds leave what the files are read for.
+    pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(chart) = &mut self.files_chart else {
             return;
         };
-        if let Some(pixels) = (f32::from(width) * scale).round().to_u32() {
+        let drawn = self.plots.drawn_ids();
+        if !drawn.is_empty() {
+            chart.shown = Some(drawn);
+        }
+        let width = self.plots.widest(cx).map(f32::from);
+        if let Some(pixels) =
+            width.and_then(|width| (width * window.scale_factor()).round().to_u32())
+        {
             chart.plot_pixels = pixels.max(1);
+        }
+        if !chart.read_for_frame() {
+            cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
 
@@ -261,6 +276,13 @@ pub(super) struct FilesChart {
     plot_pixels: u32,
     /// The plot width the last read read for.
     read_pixels: u32,
+    /// The ids of the charts the last frame that drew one drew, those in view, whose lines alone
+    /// the charts read. None before a frame drew one, and then every chart of the page reads.
+    shown: Option<BTreeSet<String>>,
+    /// The charts the last read read for, as `shown` named them.
+    read_shown: Option<BTreeSet<String>>,
+    /// The lines `points` hold.
+    lines: Vec<Line>,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
     /// The reader of the seconds the readouts read, apart from the charts' reader, since a read
@@ -348,9 +370,12 @@ impl FilesChart {
             route: "overview",
             range: Range::History,
             retention_seconds: None,
-            points: Points::new(&page_lines("overview")),
+            points: Points::new(&page_lines("overview", Shown::Every)),
             plot_pixels: OVERVIEW_PLOT_PIXELS,
             read_pixels: OVERVIEW_PLOT_PIXELS,
+            shown: None,
+            read_shown: None,
+            lines: page_lines("overview", Shown::Every),
             panels: Vec::new(),
             readouts_reader: Reader::new(),
             readouts: Points::new(&readout_lines()),
@@ -421,10 +446,15 @@ impl FilesChart {
     ) -> Result<bool, FilesError> {
         if self.route != route {
             self.route = route;
-            self.points = Points::new(&page_lines(route));
             self.panels = Vec::new();
             self.summary = None;
             self.cores = FilesCores::new();
+        }
+        self.read_shown.clone_from(&self.shown);
+        let lines = page_lines(route, self.read_charts());
+        if lines != self.lines {
+            self.points = Points::new(&lines);
+            self.lines = lines;
         }
         self.range = range;
         self.retention_seconds = retention_seconds(&self.recording)?;
@@ -445,7 +475,8 @@ impl FilesChart {
             .map_err(FilesError::Read)?;
 
         let drawn = newest_end(&self.points).map_or(seconds, |end| self.range_seconds(end - 1));
-        let panels = page_panels(route, &self.points, drawn).map_err(FilesError::Chart)?;
+        let panels = page_panels(route, &self.points, drawn, self.read_charts())
+            .map_err(FilesError::Chart)?;
         let summary = self.readouts_read(now_second)?;
         let cores_changed = route == "cpu" && self.cores.read(&self.recording, now_second)?;
         let changed =
@@ -493,6 +524,16 @@ impl FilesChart {
             Some(newest) => readout_summary(&self.readouts, newest),
             None => readout_summary_of(None, |_| None),
         })
+    }
+
+    /// The charts the last read read for.
+    fn read_charts(&self) -> Shown<'_> {
+        self.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn)
+    }
+
+    /// Whether the last read read for the charts and the plot width the last frame drew.
+    fn read_for_frame(&self) -> bool {
+        self.read_shown == self.shown && self.read_pixels == self.plot_pixels
     }
 
     /// The seconds of the range the charts show where `last` is the newest second.
