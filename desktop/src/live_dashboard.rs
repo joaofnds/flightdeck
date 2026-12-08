@@ -1877,6 +1877,12 @@ impl LiveDashboard {
         None
     }
 
+    /// A release build lists no process group from the files.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_executables(&self) -> Option<&[crate::live_executables::Executable]> {
+        None
+    }
+
     /// A release build draws no bars from the files.
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
     pub(crate) fn files_cpu_detail(&self) -> Option<&crate::live_cpu::CPUActivity> {

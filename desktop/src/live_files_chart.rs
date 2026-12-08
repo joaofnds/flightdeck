@@ -23,6 +23,7 @@ use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
+use crate::live_executables::Executable;
 use crate::live_hover::Target;
 use crate::live_projection::{
     APP_LIST_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown,
@@ -35,6 +36,7 @@ use crate::live_source::{AppKey, Presentation, Request};
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use app_list::second_app_list;
 use cores::{CoresDrawn, FilesCores};
+use executables::{readout_group_measures, second_executables};
 use rankings::{SecondApps, files_app_key, second_apps};
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
@@ -54,6 +56,11 @@ mod app_list_tests;
 mod apps_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
+#[path = "live_files_executables.rs"]
+mod executables;
+#[cfg(test)]
+#[path = "live_files_executables_tests.rs"]
+mod executables_tests;
 #[cfg(test)]
 #[path = "live_files_groups_tests.rs"]
 mod groups_tests;
@@ -246,6 +253,14 @@ impl LiveDashboard {
         self.files_chart_shown()?.app_list.as_ref()
     }
 
+    /// The Apps page's process group table of the App the files drew, at the newest second they
+    /// hold, which the page shows in place of the worker's: none where the files list no Apps.
+    pub(crate) fn files_executables(&self) -> Option<&[Executable]> {
+        let chart = self.files_chart_shown()?;
+        chart.app_list.as_ref()?;
+        Some(&chart.executables)
+    }
+
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
@@ -390,6 +405,10 @@ pub(super) struct FilesChart {
     /// The Apps page's list of the Apps of the newest second the readouts read, in the shape the
     /// worker's App list gives, none before the first read of the page and on another page.
     app_list: Option<Value>,
+    /// The Apps page's process group table of the App the page drew, at the newest second the
+    /// readouts read, in the worker's table's order: none before the first read of the page, on
+    /// another page, and where the page drew no App.
+    executables: Vec<Executable>,
     /// The App the Apps page's totals charts drew in the last read, which the page keeps as its
     /// choice where it chose none: none before the first read of the page and on another page.
     app: Option<AppKey>,
@@ -483,6 +502,7 @@ impl FilesChart {
             summary: None,
             rankings: None,
             app_list: None,
+            executables: Vec::new(),
             app: None,
             cores: FilesCores::new(),
             signal: None,
@@ -563,8 +583,8 @@ impl FilesChart {
         let groups_of = (route == APP_LIST_ROUTE)
             .then(|| chosen.app.or(self.app.as_ref()).map(files_app_key))
             .flatten();
-        let asked = groups_asked(groups_of.as_ref(), &group_measures);
-        let mut seconds = self.read_range(range, now_second, asked)?;
+        let mut seconds =
+            self.read_range(range, now_second, (groups_of.as_ref(), &group_measures))?;
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
@@ -578,9 +598,9 @@ impl FilesChart {
             .flatten();
         let app_groups = app.as_ref().map(files_app_key);
         if app_groups != groups_of {
-            let asked = groups_asked(app_groups.as_ref(), &group_measures);
-            seconds = self.read_range(range, now_second, asked)?;
+            seconds = self.read_range(range, now_second, (app_groups.as_ref(), &group_measures))?;
         }
+        let executables = second_executables(self.seconds_points())?;
         let apps = self
             .read_apps(route, app.as_ref(), &groups)
             .map_err(FilesError::Read)?;
@@ -590,11 +610,13 @@ impl FilesChart {
             || self.summary != summary
             || self.rankings != rankings
             || self.app_list != app_list
+            || self.executables != executables
             || cores_changed;
         self.panels = panels;
         self.summary = summary;
         self.rankings = rankings;
         self.app_list = app_list;
+        self.executables = executables;
         self.app = app;
         self.drawn_time(newest_wall_ns_before);
         Ok(changed)
@@ -630,12 +652,12 @@ impl FilesChart {
     }
 
     /// Reads the files of the charts' `range` up to `now_second`, and the process groups `groups`
-    /// asks for, and gives the range's wall seconds, which end at the newest second the files hold.
+    /// reads, and gives the range's wall seconds, which end at the newest second the files hold.
     fn read_range(
         &mut self,
         range: Range,
         now_second: u64,
-        groups: Option<GroupsAsked<'_>>,
+        groups: GroupsRead<'_>,
     ) -> Result<std::ops::Range<u64>, FilesError> {
         let seconds = self.range_seconds(range, now_second);
         let first_read = self.read_files(&seconds, now_second, groups)?;
@@ -660,6 +682,7 @@ impl FilesChart {
             self.summary = None;
             self.rankings = None;
             self.app_list = None;
+            self.executables = Vec::new();
             self.app = None;
             self.cores = FilesCores::new();
         }
@@ -687,21 +710,25 @@ impl FilesChart {
     /// and the plot give, and the seconds the readouts, the heatmap and the bars read: in the
     /// charts' read where it reads seconds, so the page opens each file once, and apart where it
     /// reads spans. The read takes in the second before the range too, where the range that ends
-    /// at the newest reading begins while it trails the clock. It takes the process groups `groups`
-    /// asks for too. The first second read of the charts' range.
+    /// at the newest reading begins while it trails the clock. It takes the process groups
+    /// `groups` reads too, and those the readouts read. The first second read of the charts'
+    /// range.
     fn read_files(
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
-        groups: Option<GroupsAsked<'_>>,
+        (groups_of, group_measures): GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
         let mut app_measures = page_app_measures(self.route, self.read_charts());
+        let mut group_measures = group_measures.to_vec();
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
             app_measures_join(&mut app_measures, &readout_app_measures(self.route));
+            app_measures_join(&mut group_measures, &readout_group_measures(self.route));
         }
+        let groups = groups_asked(groups_of, &group_measures);
         points_holding(&mut self.points, (&lines, &app_measures, groups));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
@@ -713,7 +740,7 @@ impl FilesChart {
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
         if level > Level::Second {
-            self.read_newest_seconds(now_second)?;
+            self.read_newest_seconds(now_second, groups_of)?;
         }
         Ok(first)
     }
@@ -721,16 +748,23 @@ impl FilesChart {
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
     /// spans, as the readouts, the heatmap and the bars read them. A point that spans ten minutes
     /// or an hour has its newest second in its newest minute unless the run stopped, so they read
-    /// that minute, and the whole span only where the minute holds no reading.
-    fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
+    /// that minute, and the whole span only where the minute holds no reading. They read the
+    /// process groups of App `groups_of` the readouts read.
+    fn read_newest_seconds(
+        &mut self,
+        now_second: u64,
+        groups_of: Option<&(KeyKind, Vec<u8>)>,
+    ) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
         let app_measures = readout_app_measures(self.route);
-        points_holding(&mut self.seconds, (&lines, &app_measures, None));
+        let group_measures = readout_group_measures(self.route);
+        let groups = groups_asked(groups_of, &group_measures);
+        points_holding(&mut self.seconds, (&lines, &app_measures, groups));
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = points_of((&lines, &app_measures, None));
+            self.seconds = points_of((&lines, &app_measures, groups));
             return Ok(());
         };
         let first = self.points.wall_second(newest);
@@ -798,8 +832,7 @@ impl FilesChart {
         self.cores.cpus = cpus;
         let groups_of = self.points.groups_of().cloned();
         let group_measures = self.points.group_measures().to_vec();
-        let asked = groups_asked(groups_of.as_ref(), &group_measures);
-        self.read_files(seconds, now_second, asked)?;
+        self.read_files(seconds, now_second, (groups_of.as_ref(), &group_measures))?;
         match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
@@ -917,6 +950,10 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
 /// The process groups a read asks for: the key of the App whose groups they are, and the measures
 /// of `MEASURES` it ranks them under.
 type GroupsAsked<'a> = (&'a (KeyKind, Vec<u8>), &'a [usize]);
+
+/// The App whose process groups a read takes, none where it takes none, and the measures the
+/// charts draw them under.
+type GroupsRead<'a> = (Option<&'a (KeyKind, Vec<u8>)>, &'a [usize]);
 
 /// The process groups of App `app` a read asks for under `measures`, none where it names no App or
 /// asks for no measure.

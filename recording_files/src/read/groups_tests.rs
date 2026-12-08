@@ -5,7 +5,7 @@ use model::programs::Program;
 use super::apps_tests::{
     CPU, MINUTE, MORNING, Ran, STEADY, SURGE, drawn_and_other, holds, keys, record_programs,
 };
-use super::{Points, Reader};
+use super::{OwnerReading, Points, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -120,6 +120,52 @@ fn the_open_minute_s_seconds_rank_an_app_s_groups_as_the_sealed_ones_do() {
 
     let groups = points.ranked_groups(CPU).unwrap();
     assert_eq!(keys(&groups), [STEADY_HELPER, STEADY_MAIN]);
+}
+
+#[test]
+fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
+    // Goal: the Apps page's process group table ranks the chosen App's groups at one second of
+    // the read of the page's range, each with what it read and how many of its processes the
+    // reading knew and did not.
+    // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
+    // in five seconds only, read ten seconds that hold the helper's surge, and rank the second
+    // before the surge alone, where the main process ranks first.
+    let scratch = Scratch::new("read-groups-second");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (USER_NS, 0..90, two_groups),
+        helper_surge,
+    );
+    let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+    Reader::new()
+        .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    let groups = points.ranked_groups_in(CPU, first + 74..first + 75).unwrap();
+
+    let readings: Vec<(&str, OwnerReading)> = groups
+        .ranked()
+        .iter()
+        .map(|group| (std::str::from_utf8(&group.key).unwrap(), groups.reading(group)))
+        .collect();
+    let main = OwnerReading {
+        value: Some(50_000_000.0),
+        sum: 50_000_000,
+        known: Some(1),
+        unknown: 0,
+    };
+    let helper = OwnerReading {
+        value: Some(0.0),
+        sum: 0,
+        known: Some(1),
+        unknown: 0,
+    };
+    assert_eq!(readings, [(STEADY_MAIN, main), (STEADY_HELPER, helper)]);
 }
 
 #[test]

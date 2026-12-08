@@ -443,7 +443,7 @@ fn recording_of_groups(label: &str, processes: &[(u32, i64)]) -> PathBuf {
 }
 
 /// What a process read each second, in the places of a process's readings.
-type Readings = [i64; PROCESS_READINGS];
+pub(super) type Readings = [i64; PROCESS_READINGS];
 
 /// The readings of a process that took `user_ns` of CPU time in user mode.
 fn cpu(user_ns: i64) -> Readings {
@@ -462,7 +462,7 @@ fn disk(read: i64, written: i64) -> Readings {
 
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, each with a process of
 /// each of `processes`, its program, as `programs` names them, and what it read each second.
-fn recording_of_programs(
+pub(super) fn recording_of_programs(
     label: &str,
     programs: fn(u32) -> Program<'static>,
     processes: &[(u32, Readings)],
@@ -494,7 +494,7 @@ fn recording_of_programs(
 
 /// Programs 0 and 1 run from Steady's bundle, as its main executable and its helper, and program
 /// 2 from Surge's.
-fn steady_groups(program: u32) -> Program<'static> {
+pub(super) fn steady_groups(program: u32) -> Program<'static> {
     let (executable_name, app_path) = match program {
         0 => (b"steady".as_slice(), STEADY.as_bytes()),
         1 => (b"steady helper".as_slice(), STEADY.as_bytes()),

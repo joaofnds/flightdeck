@@ -223,6 +223,11 @@ impl LiveDashboard {
     }
 
     pub(crate) fn reading_executables(&self) -> &[crate::live_executables::Executable] {
+        // The files list the shown second's process groups whether or not the worker gave the
+        // page a reading.
+        if let Some(executables) = self.files_executables() {
+            return executables;
+        }
         if let Some(preview) = self.shown_preview() {
             if !preview.target.matches(
                 self.snapshot

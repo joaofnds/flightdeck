@@ -221,6 +221,12 @@ impl RankedOwners {
         }
     }
 
+    /// The nanoseconds the range's seconds took, over which a counter's sum is its change.
+    #[must_use]
+    pub fn elapsed_ns(&self) -> u64 {
+        self.totals.elapsed_ns
+    }
+
     /// The measure the Apps rank under, of `crate::summary::MEASURES`.
     #[must_use]
     pub fn measure(&self) -> usize {

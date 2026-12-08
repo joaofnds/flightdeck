@@ -446,24 +446,19 @@ impl LiveDashboard {
                 rows.push(Row::App(index));
             }
         }
-        let Some(snapshot) = snapshot else {
-            // Only the reading names the App's executables, so the page holds the rows above
-            // them and the rest arrive below, moving nothing it drew.
+        if !listed {
+            // Neither the worker nor the files have named the App's executables yet, so the page
+            // holds the rows above them and the rest arrive below, moving nothing it drew.
             if self.is_opening() {
                 rows.push(Row::Heading(format!("Inside {UNNAMED_APP}")));
                 rows.push(Row::ExecutableColumns);
             }
             return rows;
-        };
+        }
 
-        let detail = crate::live_app_views::selected_detail(
-            snapshot.detail.as_deref(),
-            self.request.app.as_ref(),
-        );
-        let name = detail.map_or_else(
-            || UNNAMED_APP.into(),
-            |detail| crate::live_app_views::app_name(&detail["app"]),
-        );
+        let name = self
+            .current_app()
+            .map_or_else(|| UNNAMED_APP.into(), crate::live_app_views::app_name);
         rows.push(Row::Heading(format!("Inside {name}")));
         rows.push(Row::ExecutableColumns);
         for index in 0..self.reading_executables().len().min(512) {

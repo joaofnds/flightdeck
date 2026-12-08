@@ -94,22 +94,9 @@ pub fn groups(detail: Option<&Value>) -> Result<Vec<Executable>, String> {
     let mut groups = BTreeMap::<String, Executable>::new();
     for process in processes {
         let (key, name) = groups_identity(process);
-        let group = groups.entry(key.clone()).or_insert_with(|| Executable {
-            key,
-            name,
-            instances: 0,
-            cpu_ns: Subtotal::default(),
-            energy_nj: Subtotal::default(),
-            resident_bytes: Subtotal::default(),
-            footprint_bytes: Subtotal::default(),
-            disk_read_bytes: Subtotal::default(),
-            disk_written_bytes: Subtotal::default(),
-            disk_io_bytes: Subtotal::default(),
-            idle_wakeups: Subtotal::default(),
-            pageins: Subtotal::default(),
-            threads: Subtotal::default(),
-            elapsed_ns,
-        });
+        let group = groups
+            .entry(key.clone())
+            .or_insert_with(|| Executable::new(key, name, elapsed_ns));
         groups_add(group, process)?;
     }
     let mut groups: Vec<_> = groups.into_values().collect();
@@ -158,6 +145,27 @@ impl Subtotal {
 }
 
 impl Executable {
+    /// The group keyed `key` and named `name` before any of its processes, its rates over the
+    /// nanoseconds `elapsed_ns`, none where they are unknown.
+    pub(crate) fn new(key: String, name: String, elapsed_ns: Option<u64>) -> Self {
+        Self {
+            key,
+            name,
+            instances: 0,
+            cpu_ns: Subtotal::default(),
+            energy_nj: Subtotal::default(),
+            resident_bytes: Subtotal::default(),
+            footprint_bytes: Subtotal::default(),
+            disk_read_bytes: Subtotal::default(),
+            disk_written_bytes: Subtotal::default(),
+            disk_io_bytes: Subtotal::default(),
+            idle_wakeups: Subtotal::default(),
+            pageins: Subtotal::default(),
+            threads: Subtotal::default(),
+            elapsed_ns,
+        }
+    }
+
     /// The group's share of one core, from the CPU time its processes used in the interval.
     fn cpu_percent(&self) -> Option<f64> {
         let cpu_ns = self.cpu_ns.value()?;
@@ -169,7 +177,7 @@ impl Executable {
 
     /// The cells of the prototype's table: CPU to one decimal, memory in GiB to two, power as the
     /// Process power card writes it, wakeups to one, and a dash for a reading that is missing.
-    fn metrics(&self) -> [String; COLUMNS.len()] {
+    pub(crate) fn metrics(&self) -> [String; COLUMNS.len()] {
         let power = self.energy_nj.value().and_then(|energy_nj| {
             viewer::apps::energy_watts(viewer::apps::EnergyRate {
                 energy_nj,

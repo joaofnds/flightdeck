@@ -231,6 +231,22 @@ impl Points {
         RankedOwners::of((measure, Some(app)), &self.owners, &self.seconds)
     }
 
+    /// The process groups of the App the points were made to rank the groups of, of wall seconds
+    /// `seconds`, of those the read took, ranked under `measure`, such as the groups of one
+    /// second the page shows.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to rank an App's groups under `measure`.
+    pub fn ranked_groups_in(
+        &self,
+        measure: usize,
+        seconds: Range<u64>,
+    ) -> Result<RankedOwners, ReadError> {
+        let app = self.groups_app(measure);
+        RankedOwners::of((measure, Some(app)), &self.owners, &self.read_in(seconds))
+    }
+
     /// The points under `measure` of the process groups `drawn`, of the App the points were made
     /// to rank the groups of, in the order of the chart's lines, and of its other groups
     /// together, over the seconds the read took, at its level.
@@ -277,8 +293,7 @@ impl Points {
         seconds: Range<u64>,
     ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        let seconds = seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end);
-        RankedOwners::of((measure, None), &self.owners, &seconds)
+        RankedOwners::of((measure, None), &self.owners, &self.read_in(seconds))
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -322,6 +337,11 @@ impl Points {
         self.groups
             .as_ref()
             .map_or(&[], |groups| groups.measures.as_slice())
+    }
+
+    /// The wall seconds of `seconds` the read took.
+    fn read_in(&self, seconds: Range<u64>) -> Range<u64> {
+        seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end)
     }
 
     fn apps_measure_assert(&self, measure: usize) {

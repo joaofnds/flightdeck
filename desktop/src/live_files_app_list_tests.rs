@@ -297,11 +297,13 @@ fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_land
     // the page's next tick, even where the files gain no second, as when the collector stopped
     // (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
-    // page over the files with a wake, as the app opens it, and tick it, which draws Surge, the
-    // first App, and begins a watch that follows the files. Pick Steady's row in the picker, tick
-    // the page once with no new second, and read the CPU totals chart's distinct readings.
+    // page over the files with a wake, as the app opens it, in a window tall enough to show its
+    // totals below its process groups, and tick it, which draws Surge, the first App, and begins
+    // a watch that follows the files. Pick Steady's row in the picker, tick the page once with no
+    // new second, and read the CPU totals chart's distinct readings.
     let recording = recording_of_two_apps_from("the_apps_page_s_totals_draw_the_app", MORNING);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    page_shown_whole(&page, &mut context);
     let (signal, _signaled) = signal_channel();
     page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
     page.update(&mut context, LiveDashboard::files_chart_tick);
@@ -514,6 +516,15 @@ fn card_readings(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext
         let cards = page.summary_cards();
         cards.into_iter().map(|card| card.reading).collect()
     })
+}
+
+/// Makes the window of `page` tall enough to show the Apps page whole, its picker and its totals
+/// below its process groups, and lets a frame draw it, so its reads take the totals' measures.
+fn page_shown_whole(page: &Entity<LiveDashboard>, context: &mut gpui::VisualTestContext) {
+    context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(4000.0)));
+    context.run_until_parked();
+    page.update(context, |_, cx| cx.notify());
+    context.run_until_parked();
 }
 
 /// The id of each totals chart of the Apps page `chart` drew, with the name and values of each
