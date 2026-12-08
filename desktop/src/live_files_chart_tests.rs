@@ -725,6 +725,21 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
 }
 
 #[test]
+fn the_charts_of_a_page_open_each_file_once() {
+    // Goal: the charts of a page read the files in one read, so a file opens once however
+    // many charts draw its lines.
+    // Method: read the Overview, whose charts draw many lines, over the last 15 minutes of a
+    // recording of five minutes, one file each, as the newest of them ends.
+    let path = recording_each_minute("files-chart-each-file-once", 5);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read("overview", Range::History, wall_second(MORNING + 4 * 60));
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.reader.files_read(), 5);
+}
+
+#[test]
 fn a_narrow_plot_reads_a_day_at_ten_minutes() {
     // Goal: a chart reads the widest span no wider than one pixel's time of its own plot, so a
     // day over a plot 100 pixels wide reads ten-minute spans where 568 pixels read minutes.
