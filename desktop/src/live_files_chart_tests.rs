@@ -1143,7 +1143,7 @@ pub(super) fn wall_second(second: u64) -> SystemTime {
 }
 
 /// The wall second of now.
-fn now_second() -> u64 {
+pub(super) fn now_second() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1523,7 +1523,7 @@ fn append_machine<const COUNT: usize, const READINGS: usize>(
 /// A page `route` that draws Overview's charts from `recording`, as a test build given
 /// `--files` opens it: over a reader of the recording `--recording` names, opened read-only,
 /// which here holds no reading.
-fn page_from_files(
+pub(super) fn page_from_files(
     cx: &mut TestAppContext,
     route: &str,
     recording: PathBuf,

@@ -179,10 +179,8 @@ impl LiveDashboard {
         if let Some(history) = self.chart_attribution_history(panel) {
             return history.headline(index);
         }
-        if panel.id == crate::live_resident_history::PANEL_ID {
-            return self
-                .resident_history()
-                .map_or_else(|| "Unavailable".into(), |history| history.headline(index));
+        if let Some(history) = self.chart_resident_history(panel) {
+            return history.headline(index);
         }
         if is_process_disk(panel) {
             if panel.id == APP_DISK_PANEL {
@@ -209,6 +207,9 @@ impl LiveDashboard {
         if panel.id == "live-memory-pressure" {
             let summary = self.shown_summary();
             return crate::live_views::pressure(&summary["pressure"]).to_owned();
+        }
+        if is_app_chart(&panel.id) {
+            return app_chart_reading(panel, index);
         }
 
         chart_reading(panel, |line| self.chart_value(panel, line, index))
@@ -253,11 +254,8 @@ impl LiveDashboard {
         if let Some(history) = self.chart_attribution_history(panel) {
             return history.reading(line, index);
         }
-        if panel.id == crate::live_resident_history::PANEL_ID {
-            return self.resident_history().map_or_else(
-                || "Unavailable".into(),
-                |history| history.reading(line, index),
-            );
+        if let Some(history) = self.chart_resident_history(panel) {
+            return history.reading(line, index);
         }
         let value = self.chart_value(panel, line, index);
         let unit = panel
@@ -560,9 +558,27 @@ impl LiveDashboard {
                 reading.push_str("; ");
                 reading.push_str(&reference);
             }
+        } else if is_app_chart(&panel.id) {
+            reading.push_str(&self.chart_whole_mac_readings(panel));
         }
 
         (second, reading)
+    }
+
+    /// What the dashed total of the whole Mac of the chart by App `panel` reads beside its
+    /// Apps, after its name, none where the chart draws no such total.
+    fn chart_whole_mac_readings(&self, panel: &Panel) -> String {
+        let index = self.chart_inspection_index(panel);
+        let dashed = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed == Some(true));
+        let mut readings = String::new();
+        for line in dashed {
+            readings.push_str("; ");
+            readings.push_str(&panel.lines[line].name);
+            readings.push_str(": ");
+            readings.push_str(&self.chart_line_reading(panel, line, index));
+        }
+
+        readings
     }
 
     fn chart_keyboard(
@@ -961,10 +977,7 @@ fn chart_legend_slots(id: &str, lines: usize) -> usize {
     if id == crate::live_projection::FANS_ID {
         return lines.max(FAN_LEGEND_SLOTS);
     }
-    if crate::live_app_attribution_history::Metric::from_panel(id).is_some() {
-        return lines.max(APP_LEGEND_SLOTS);
-    }
-    if id == crate::live_resident_history::PANEL_ID {
+    if is_app_chart(id) {
         return lines.max(APP_LEGEND_SLOTS);
     }
 
@@ -1107,6 +1120,32 @@ fn is_process_disk(panel: &Panel) -> bool {
     matches!(
         panel.id.as_str(),
         APP_DISK_PANEL | crate::live_process_history::DISK_PANEL
+    )
+}
+
+/// Whether the chart `id` draws Apps, each on a line of its own beside Other.
+fn is_app_chart(id: &str) -> bool {
+    crate::live_app_attribution_history::Metric::from_panel(id).is_some()
+        || id == crate::live_resident_history::PANEL_ID
+}
+
+/// What every App of the chart by App `panel` reads added up at `index`: its lines but the
+/// dashed total of the whole Mac.
+fn app_chart_reading(panel: &Panel, index: Option<usize>) -> String {
+    let apps = (0..panel.lines.len()).filter(|line| panel.lines[*line].dashed != Some(true));
+    let mut total = None;
+    for line in apps {
+        if let Some(value) = chart_line_value(panel, line, index) {
+            total = Some(total.unwrap_or(0.0) + value);
+        }
+    }
+
+    total.map_or_else(
+        || "Unavailable".into(),
+        |total| {
+            let total = crate::live_projection::quantity_text(total, &panel.unit);
+            format!("{total} all Apps")
+        },
     )
 }
 

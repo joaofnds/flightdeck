@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px};
 use crate::data::Panel;
 use crate::live_chart_view::AbsentChart;
 use crate::live_dashboard::LiveDashboard;
+use crate::live_resident_history::ResidentHistory;
 
 impl LiveDashboard {
     pub(crate) fn memory_attribution(
@@ -42,6 +43,15 @@ impl LiveDashboard {
                     .child(self.app_rankings(&[1], cx)),
             )
             .into_any_element()
+    }
+
+    /// The history of resident memory by App that `panel` draws, none where it is another chart.
+    pub(crate) fn chart_resident_history(&self, panel: &Panel) -> Option<&ResidentHistory> {
+        if panel.id == crate::live_resident_history::PANEL_ID {
+            return self.resident_history();
+        }
+
+        None
     }
 
     /// What the card of the chart of resident memory by App reads where the page draws no

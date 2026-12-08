@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use gpui::TestAppContext;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
@@ -8,8 +9,9 @@ use recording_files::second::{
 };
 use serde_json::json;
 
+use super::super::LiveDashboard;
 use super::FilesChart;
-use super::tests::{MORNING, SECOND_NS, wall_second};
+use super::tests::{MORNING, SECOND_NS, now_second, page_from_files, wall_second};
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
@@ -99,6 +101,45 @@ whole_mac_total_cases! {
         vec![];
 }
 
+macro_rules! app_chart_reading_cases {
+    ($($name:ident, $route:literal, $id:literal, $reading:expr, $values:expr, $expected:expr;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: the reading of a chart by App the files draw names every App added up at the
+            // newest second, from the files' own lines, and the whole Mac's total beside it where
+            // the chart draws one (TASK-224.6 scenario 7).
+            // Method: append six ticks ending a second ago, Steady's process at one reading each
+            // tick and Surge's at four times it in the last two, open the page over the files,
+            // tick it, and read the end of the chart's accessibility reading, after the second it names.
+            let first = now_second() - 6;
+            let recording = recording_of_apps_from((stringify!($name), 6), first, $reading, $values);
+            let page = page_from_files(cx, $route, recording);
+
+            page.update(cx, LiveDashboard::tick);
+
+            let reading = page.read_with(cx, |page, _| {
+                let panel = page.panels.iter().find(|panel| panel.id == $id).unwrap();
+                page.chart_accessibility_reading(panel).1
+            });
+            let expected: &[&str] = &$expected;
+            let parts: Vec<&str> = reading.split("; ").collect();
+            assert_eq!(parts[parts.len().saturating_sub(expected.len())..], *expected);
+        }
+    )*};
+}
+
+app_chart_reading_cases! {
+    the_cpu_chart_by_app_reads_every_app_and_all_cpu_from_the_files, "cpu", "live-cpu-apps",
+        USER_NS, [SECOND_NS / 2, 2 * SECOND_NS], ["250% all Apps", "All CPU: 75%"];
+    the_disk_chart_by_app_reads_every_app_and_all_disk_io_from_the_files, "storage",
+        "live-disk-apps", DISK_READ_BYTES, [500_000, 2_000_000],
+        ["2.5 MB/s all Apps", "All disk I/O: 3 MB/s"];
+    the_power_chart_by_app_reads_every_app_from_the_files, "energy", "live-power-apps",
+        ENERGY_NJ, [500_000_000, 2_000_000_000], ["2.5 W all Apps"];
+    the_memory_chart_by_app_reads_every_app_from_the_files, "memory",
+        "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], ["2.5 GiB all Apps"];
+}
+
 macro_rules! process_power_cases {
     ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
         #[test]
@@ -140,12 +181,19 @@ process_power_cases! {
         Range::Last(4), OVERVIEW_PLOT_PIXELS, Some(&["live-power"]);
 }
 
-/// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, each reading
-/// the Mac's power, two CPUs at 50% and 25% busy and one disk reading 1 MB and writing 2 MB, in
-/// which Steady's process reads `steady` in process reading `reading` each tick, and Surge's
-/// reads `surge` in the last two ticks alone.
-fn recording_of_apps(
+/// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, as
+/// `recording_of_apps_from` appends them.
+fn recording_of_apps(label_and_ticks: (&str, u64), reading: usize, values: [u64; 2]) -> PathBuf {
+    recording_of_apps_from(label_and_ticks, MORNING, reading, values)
+}
+
+/// A recording of ticks 0 up to `ticks` of one run, a second apart from wall second `first`, each
+/// reading the Mac's power, two CPUs at 50% and 25% busy and one disk reading 1 MB and writing
+/// 2 MB, in which Steady's process reads `steady` in process reading `reading` each tick, and
+/// Surge's reads `surge` in the last two ticks alone.
+fn recording_of_apps_from(
     (label, ticks): (&str, u64),
+    first: u64,
     reading: usize,
     [steady, surge]: [u64; 2],
 ) -> PathBuf {
@@ -154,7 +202,7 @@ fn recording_of_apps(
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
     for tick in 0..ticks {
-        tick_at(&mut second, MORNING + tick, tick);
+        tick_at(&mut second, first + tick, tick);
         second.machine.push(files_value("power_watts", 0, 17.5));
         second.machine.extend(whole_mac_busy_and_disk());
         let surging = (tick + 2 >= ticks).then_some(surge);
