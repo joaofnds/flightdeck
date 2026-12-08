@@ -107,32 +107,7 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
     // after midnight and the open file of the current minute.
     let scratch = Scratch::new("read-day-file");
     let path = recording_path(&scratch.0);
-    let mut mac = mac_at(MIDNIGHT - HOUR - MINUTE - 30);
-    let mut written = Vec::new();
-    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut first, &mut mac, 0..90, &mut written);
-    drop(first);
-    mac.wait(58 * MINUTE);
-    let mut second = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    record(&mut second, &mut mac, 0..5 * MINUTE, &mut written);
-    let periods = |path: &Path| {
-        files(path)
-            .iter()
-            .filter_map(|(directory, name)| match name_parse(directory, name) {
-                Ok(FileName::Hour { wall_hour, .. }) => Some(wall_hour * HOUR),
-                Ok(FileName::Day { wall_day, .. }) => Some(wall_day * DAY),
-                _ => None,
-            })
-            .collect::<BTreeSet<u64>>()
-    };
-    for _ in 0..3 {
-        second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    }
-    parts_named(&path, &mut written);
-    assert_eq!(
-        periods(&path),
-        BTreeSet::from([MIDNIGHT - DAY, MIDNIGHT - 2 * HOUR, MIDNIGHT - HOUR])
-    );
+    let written = recorded_across_midnight(&path);
     let reads = [
         (
             Level::TenMinutes,
@@ -150,6 +125,104 @@ fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
 
     let expected = reads.map(|(level, range)| (spans_of(&written, level, range), 4));
     assert_eq!(drawn, expected);
+}
+
+#[test]
+fn a_second_read_of_summaries_reads_only_the_open_files_again() {
+    // Goal: a chart over a day that follows the newest second reads again only what can still
+    // change, since a sealed file never does, so a read each second does not decode every
+    // hour of the day again (TASK-224 AC #5; decision.md decision 6).
+    // Method: record across midnight so that a day file, two minute files and an open file
+    // hold the range, read it at the ten-minute level twice, and count the files the second
+    // read opens.
+    let scratch = Scratch::new("read-summaries-again");
+    let path = recording_path(&scratch.0);
+    let written = recorded_across_midnight(&path);
+    let range = MIDNIGHT - 70 * MINUTE..MIDNIGHT + 10 * MINUTE;
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut reader = Reader::new();
+    reader
+        .read_at(&path, range.clone(), Level::TenMinutes, &mut points)
+        .unwrap();
+    let before = reader.files_read();
+
+    reader
+        .read_at(&path, range.clone(), Level::TenMinutes, &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(
+        spans_drawn(&points, Line::CpuBusy),
+        spans_of(&written, Level::TenMinutes, range)
+    );
+}
+
+#[test]
+fn a_read_of_summaries_keeps_only_the_files_it_read() {
+    // Goal: the decoded summaries a reader keeps are bounded by what its last read took, so a
+    // page that moves across a month keeps no more than one range's files (TASK-224 AC #5).
+    // Method: record across midnight, read the day before midnight at the ten-minute level, read
+    // the minutes after it, then read the day again, and count the files the last read opens.
+    let scratch = Scratch::new("read-summaries-bound");
+    let path = recording_path(&scratch.0);
+    recorded_across_midnight(&path);
+    let before_midnight = MIDNIGHT - 2 * HOUR..MIDNIGHT;
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut reader = Reader::new();
+    reader
+        .read_at(
+            &path,
+            before_midnight.clone(),
+            Level::TenMinutes,
+            &mut points,
+        )
+        .unwrap();
+    reader
+        .read_at(
+            &path,
+            MIDNIGHT..MIDNIGHT + 2 * MINUTE,
+            Level::TenSeconds,
+            &mut points,
+        )
+        .unwrap();
+    let before = reader.files_read();
+
+    reader
+        .read_at(&path, before_midnight, Level::TenMinutes, &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read() - before, 1);
+}
+
+#[test]
+fn a_read_at_a_finer_level_takes_none_of_the_spans_kept_of_a_coarser_one() {
+    // Goal: the spans a reader keeps of a file serve only a read at their own level, since an
+    // hour's span cannot stand for its ten-minute spans.
+    // Method: record across midnight, read the day before midnight at the hour level and then at
+    // the ten-minute level, and compare the second read with the spans of the seconds written.
+    let scratch = Scratch::new("read-summaries-level");
+    let path = recording_path(&scratch.0);
+    let written = recorded_across_midnight(&path);
+    let before_midnight = MIDNIGHT - 2 * HOUR..MIDNIGHT;
+    let mut points = Points::new(&[Line::CpuBusy]);
+    let mut reader = Reader::new();
+    reader
+        .read_at(&path, before_midnight.clone(), Level::Hour, &mut points)
+        .unwrap();
+
+    reader
+        .read_at(
+            &path,
+            before_midnight.clone(),
+            Level::TenMinutes,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(
+        spans_drawn(&points, Line::CpuBusy),
+        spans_of(&written, Level::TenMinutes, before_midnight)
+    );
 }
 
 #[test]
@@ -223,6 +296,39 @@ fn a_read_takes_the_level_its_range_and_plot_width_give() {
 }
 
 /// A Mac whose wall clock reads `wall_second`, booted a minute before.
+/// Records from 22:58:30 to 23:00 on run 1, and from 23:58 to 00:03 on run 2 after a crash, and
+/// seals, so the files of hours 22 and 23 and the day's are built, and two minute files and an
+/// open file follow midnight. The readings written, each named by its file's part.
+fn recorded_across_midnight(path: &Path) -> Vec<(ReadingName, f64)> {
+    let mut mac = mac_at(MIDNIGHT - HOUR - MINUTE - 30);
+    let mut written = Vec::new();
+    let mut first = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..90, &mut written);
+    drop(first);
+    mac.wait(58 * MINUTE);
+    let mut second = Process::start(path, &mac, [2; 16], &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..5 * MINUTE, &mut written);
+    let periods = |path: &Path| {
+        files(path)
+            .iter()
+            .filter_map(|(directory, name)| match name_parse(directory, name) {
+                Ok(FileName::Hour { wall_hour, .. }) => Some(wall_hour * HOUR),
+                Ok(FileName::Day { wall_day, .. }) => Some(wall_day * DAY),
+                _ => None,
+            })
+            .collect::<BTreeSet<u64>>()
+    };
+    for _ in 0..3 {
+        second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    parts_named(path, &mut written);
+    assert_eq!(
+        periods(path),
+        BTreeSet::from([MIDNIGHT - DAY, MIDNIGHT - 2 * HOUR, MIDNIGHT - HOUR])
+    );
+    written
+}
+
 fn mac_at(wall_second: u64) -> Mac {
     Mac::booted_at(wall_second - MINUTE)
 }

@@ -396,6 +396,9 @@ pub struct Reader {
     /// The points of each sealed minute file the last read used, which a later read takes
     /// rather than read the file again, since a sealed file never changes.
     sealed: Vec<SealedMinute>,
+    /// The spans of each sealed file the last read at a level of summaries took, which a later
+    /// read takes rather than read the file again.
+    summarized: Vec<summaries::SummarizedFile>,
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
     bounds: ListingBounds,
@@ -468,6 +471,7 @@ impl Reader {
             decoded: DecodedFile::new(),
             files_read: 0,
             sealed: Vec::new(),
+            summarized: Vec::new(),
             steps: Box::new(|_| {}),
             bounds: ListingBounds {
                 open_entries: OPEN_ENTRIES_MAX,

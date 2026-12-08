@@ -36,13 +36,33 @@ pub(super) struct Spans {
 
 impl Spans {
     pub(super) fn new(plan: &Plan, lines: &[Line]) -> Self {
+        Self::of(plan.level(), plan.seconds().clone(), lines)
+    }
+
+    /// The spans of `level` over wall seconds `seconds` of `lines`, before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, lines: &[Line]) -> Self {
         Self {
-            level: plan.level(),
-            seconds: plan.seconds().clone(),
+            level,
+            seconds,
             lines: lines.to_vec(),
             summaries: BTreeMap::new(),
             gaps: Vec::new(),
             facts: None,
+        }
+    }
+
+    /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
+    /// sealed file gave.
+    fn take(&mut self, file: &Self) {
+        assert_eq!(file.lines, self.lines);
+        for (&start, summaries) in &file.summaries {
+            for (position, summary) in summaries.iter().enumerate() {
+                self.merge(start, position, summary);
+            }
+        }
+        self.gaps.extend_from_slice(&file.gaps);
+        if let Some(facts) = &file.facts {
+            facts_newer(&mut self.facts, facts);
         }
     }
 
@@ -123,9 +143,26 @@ impl Spans {
     }
 }
 
+/// An hour or day file opened, with the runs every summary of it names.
+type OpenedPeriod = (File, Vec<[u8; 16]>);
+
+/// The spans a sealed file gave a read of its lines at a level, which a later read takes rather
+/// than read the file again, since a sealed file never changes.
+pub(super) struct SummarizedFile {
+    name: FileName,
+    /// The level of the spans the read took of the file.
+    level: Level,
+    /// The file's spans over its own seconds, which a read's spans take as far as they reach.
+    spans: Spans,
+    /// The places of a day file's header, the hours it holds, which the plan reads before it
+    /// chooses a day's other files. None for any other file.
+    places: Option<u64>,
+}
+
 impl Reader {
     /// Reads into `points` the spans of `plan`, a plan at a level of summaries, from the
-    /// recording at `root`.
+    /// recording at `root`. Keeps the spans of each sealed file it took for the next read, and
+    /// lets go of those it did not take, so it keeps at most one read's files.
     pub(super) fn read_summaries(
         &mut self,
         root: &Directory,
@@ -142,9 +179,11 @@ impl Reader {
             spans.gap(0..spans.lines.len(), plan.seconds());
         }
         let mut taken = Vec::new();
+        let mut kept = Vec::new();
         let refused = self.days_listed(root, plan, |reader, listing| {
-            reader.read_summaries_listed(listing, plan, &mut taken, &mut spans)
+            reader.read_summaries_listed(listing, plan, (&mut taken, &mut kept), &mut spans)
         })?;
+        self.summarized = kept;
         for seconds in &refused {
             spans.gap(0..spans.lines.len(), seconds);
         }
@@ -172,19 +211,25 @@ impl Reader {
     }
 
     /// Takes into `spans` the files of `plan` that `listing` names and `taken` does not, and adds
-    /// each to `taken`. False where a file was gone when opened, on a listing before the day's
-    /// last, so that the day is to be listed again.
+    /// each to `taken`, and the spans of each sealed file it took to `kept`. False where a file
+    /// was gone when opened, on a listing before the day's last, so that the day is to be listed
+    /// again.
     fn read_summaries_listed(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
-        taken: &mut Vec<FileName>,
+        (taken, kept): (&mut Vec<FileName>, &mut Vec<SummarizedFile>),
         spans: &mut Spans,
     ) -> Result<bool, ReadError> {
         let DayListing { day, listed, last } = *listing;
         let mut days = Vec::new();
         let mut day_sources = Vec::new();
         for name in plan.day_files(listed) {
+            let places = self.summarized.iter().find(|file| file.name == name);
+            if let Some(places) = places.and_then(|file| file.places) {
+                days.push((name, places));
+                continue;
+            }
             match self.read_summaries_period(day, &name, Period::Day) {
                 Ok(opened) => {
                     days.push((name, self.day.header().places));
@@ -204,34 +249,79 @@ impl Reader {
             if taken.contains(&name) {
                 continue;
             }
-            let read = match name {
-                FileName::Day { .. } => {
-                    let Some((_, opened)) = day_sources.iter().find(|(day, _)| *day == name) else {
-                        unreachable!("the plan takes only the day files it was given");
-                    };
-                    self.read_summaries_day(opened, &name, plan.spans_level(&name), spans)
-                }
-                FileName::Hour { .. } => {
-                    self.read_summaries_hour(day, &name, plan.spans_level(&name), spans)
-                }
-                FileName::Minute { .. } => {
-                    self.read_summaries_minute(day, &name, plan.spans_level(&name), spans)
-                }
-                FileName::Open { .. } => {
-                    unreachable!("the plan takes no open file from a day directory");
-                }
+            let level = plan.spans_level(&name);
+            let file = match self.summarized_kept(&name, &spans.lines, level) {
+                Some(file) => Ok(file),
+                None => self.summarized_read(day, &day_sources, &name, (&spans.lines, level)),
             };
-            if let Err(error) = read {
-                match self.untaken(error, name, last)? {
+            match file {
+                Ok(file) => {
+                    spans.take(&file.spans);
+                    kept.push(file);
+                }
+                Err(error) => match self.untaken(error, name, last)? {
                     Untaken::Gap => {
                         spans.gap(0..spans.lines.len(), &read_summaries_listed_seconds(&name));
                     }
                     Untaken::Gone => return Ok(false),
-                }
+                },
             }
             taken.push(name);
         }
         Ok(true)
+    }
+
+    /// The spans of `lines` at `level` the last read kept of the sealed file `name`, which this
+    /// read takes from it, none where it kept none.
+    fn summarized_kept(
+        &mut self,
+        name: &FileName,
+        lines: &[Line],
+        level: Level,
+    ) -> Option<SummarizedFile> {
+        let index = self.summarized.iter().position(|file| {
+            file.name == *name && file.level == level && file.spans.lines == lines
+        })?;
+        Some(self.summarized.swap_remove(index))
+    }
+
+    /// Reads the spans of `lines` at `level` of the sealed file `name` in `day`, a day file
+    /// opened as `day_sources` holds it where it holds it.
+    fn summarized_read(
+        &mut self,
+        day: &Directory,
+        day_sources: &[(FileName, OpenedPeriod)],
+        name: &FileName,
+        (lines, level): (&[Line], Level),
+    ) -> Result<SummarizedFile, ReadError> {
+        let mut spans = Spans::of(level, read_summaries_listed_seconds(name), lines);
+        let places = match name {
+            FileName::Day { .. } => {
+                let opened = match day_sources.iter().find(|(day, _)| day == name) {
+                    Some((_, opened)) => opened,
+                    None => &self.read_summaries_period(day, name, Period::Day)?,
+                };
+                self.read_summaries_day(opened, name, level, &mut spans)?;
+                Some(self.day.header().places)
+            }
+            FileName::Hour { .. } => {
+                self.read_summaries_hour(day, name, level, &mut spans)?;
+                None
+            }
+            FileName::Minute { .. } => {
+                self.read_summaries_minute(day, name, level, &mut spans)?;
+                None
+            }
+            FileName::Open { .. } => {
+                unreachable!("the plan takes no open file from a day directory");
+            }
+        };
+        Ok(SummarizedFile {
+            name: *name,
+            level,
+            spans,
+            places,
+        })
     }
 
     /// Opens the hour or day file `name` of `period` in `day`, checks its header against its
@@ -243,7 +333,7 @@ impl Reader {
         day: &Directory,
         name: &FileName,
         period: Period,
-    ) -> Result<(File, Vec<[u8; 16]>), ReadError> {
+    ) -> Result<OpenedPeriod, ReadError> {
         let file = self.file_opened(day, name)?;
         let reader = match period {
             Period::Hour => &mut self.hour,
@@ -271,7 +361,7 @@ impl Reader {
     /// `spans`.
     fn read_summaries_day(
         &mut self,
-        (file, runs): &(File, Vec<[u8; 16]>),
+        (file, runs): &OpenedPeriod,
         name: &FileName,
         level: Level,
         spans: &mut Spans,
