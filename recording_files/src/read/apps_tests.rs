@@ -183,6 +183,30 @@ fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
 }
 
 #[test]
+fn the_apps_of_seconds_past_the_read_rank_none() {
+    // Goal: the Apps of seconds the read did not take rank none, as a page asks of a second past
+    // the read, rather than stopping the program (TASK-224.6 review, finding S2).
+    // Method: record Steady and Surge for ten seconds, read them, and rank the Apps of a second
+    // ten seconds past the read.
+    let scratch = Scratch::new("read-apps-past");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..10), |_| {
+        [Ran::Using(300_000_000), Ran::Using(100_000_000)]
+    });
+    let mut points = Points::with_apps(&[], &[CPU]);
+    Reader::new()
+        .read_at(&path, first..first + 10, Level::Second, &mut points)
+        .unwrap();
+
+    let apps = points.ranked_apps_in(CPU, first + 20..first + 21).unwrap();
+
+    assert_eq!(keys(&apps), Vec::<&str>::new());
+}
+
+#[test]
 fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
     // Goal: an App ranked over spans the files summarized reads no count of its processes, since
     // a summary keeps none, rather than a count of zero.

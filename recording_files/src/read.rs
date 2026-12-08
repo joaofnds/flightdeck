@@ -339,9 +339,12 @@ impl Points {
             .map_or(&[], |groups| groups.measures.as_slice())
     }
 
-    /// The wall seconds of `seconds` the read took.
+    /// The wall seconds of `seconds` the read took, none where the read took none of them.
     fn read_in(&self, seconds: Range<u64>) -> Range<u64> {
-        seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end)
+        assert!(seconds.start <= seconds.end);
+        let start = seconds.start.max(self.seconds.start);
+        let end = seconds.end.min(self.seconds.end);
+        start..end.max(start)
     }
 
     fn apps_measure_assert(&self, measure: usize) {
