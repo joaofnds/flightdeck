@@ -117,8 +117,8 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
     // the read of the page's range, each with what it read and how many of its processes the
     // reading knew and did not.
     // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
-    // in five seconds only, read ten seconds that hold the helper's surge, and rank the second
-    // before the surge alone, where the main process ranks first.
+    // in five seconds only, the helper's change withheld in the second before them, as across
+    // an exec. Read ten seconds that hold the helper's surge, and rank that second alone.
     let scratch = Scratch::new("read-groups-second");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -128,7 +128,13 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
         &mut process,
         &mut mac,
         (&[USER_NS], 0..90, two_groups),
-        helper_surge,
+        |tick| {
+            let mut ran = helper_surge(tick);
+            if tick == 74 {
+                ran[1] = Ran::Withheld;
+            }
+            ran
+        },
     );
     let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
     Reader::new()
@@ -156,10 +162,10 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
         unknown: 0,
     };
     let helper = OwnerReading {
-        value: Some(0.0),
+        value: None,
         sum: 0,
-        known: Some(1),
-        unknown: 0,
+        known: Some(0),
+        unknown: 1,
     };
     assert_eq!(readings, [(STEADY_MAIN, main), (STEADY_HELPER, helper)]);
 }
