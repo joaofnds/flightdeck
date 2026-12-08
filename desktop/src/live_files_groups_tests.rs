@@ -269,8 +269,8 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
     // range on lines of their own, by name, and the rest together as Other, last, as the worker
     // draws them (TASK-224.6 scenario 10).
     // Method: append ticks 0 to 5 of nine processes of Steady, each its own executable, program
-    // `i` taking `i + 1` hundredths of a core, named so that their names run against their CPU,
-    // choose Steady, and read the CPU chart's lines over the last four seconds.
+    // `i` taking `i + 1` hundredths of a core, named in no order of their CPU, choose Steady, and
+    // read the CPU chart's lines over the last four seconds.
     let processes: Vec<(u32, Readings)> = (0..9)
         .map(|program| (program, cpu(10_000_000 * (i64::from(program) + 1))))
         .collect();
@@ -291,13 +291,13 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
         .unwrap();
 
     let expected = [
-        ("alpha", 9.0),
-        ("bravo", 8.0),
-        ("charlie", 7.0),
-        ("delta", 6.0),
-        ("echo", 5.0),
-        ("foxtrot", 4.0),
-        ("golf", 3.0),
+        ("alpha", 3.0),
+        ("bravo", 7.0),
+        ("charlie", 5.0),
+        ("echo", 9.0),
+        ("foxtrot", 6.0),
+        ("hotel", 8.0),
+        ("india", 4.0),
         ("Other", 3.0),
     ]
     .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
@@ -340,13 +340,13 @@ fn the_seven_groups_of_highest_memory_draw_on_the_memory_chart_whatever_their_cp
         .unwrap();
 
     let expected = [
-        ("charlie", 3.0),
-        ("delta", 4.0),
-        ("echo", 5.0),
-        ("foxtrot", 6.0),
-        ("golf", 7.0),
-        ("hotel", 8.0),
-        ("india", 9.0),
+        ("alpha", 7.0),
+        ("bravo", 3.0),
+        ("charlie", 5.0),
+        ("delta", 9.0),
+        ("foxtrot", 4.0),
+        ("golf", 8.0),
+        ("india", 6.0),
         ("Other", 3.0),
     ]
     .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
@@ -634,8 +634,10 @@ pub(super) fn steady_groups(program: u32) -> Program<'static> {
 /// Each of programs 0 to 8 runs from Steady's bundle as its own executable, named so that a
 /// higher program sorts earlier by name.
 fn nine_groups(program: u32) -> Program<'static> {
+    // In no order of the programs, so that neither a chart's ranking nor the order of the
+    // programs puts the groups in the order of their names.
     const NAMES: [&[u8]; 9] = [
-        b"india", b"hotel", b"golf", b"foxtrot", b"echo", b"delta", b"charlie", b"bravo", b"alpha",
+        b"delta", b"golf", b"alpha", b"india", b"charlie", b"foxtrot", b"bravo", b"hotel", b"echo",
     ];
     Program {
         executable_name: NAMES[usize::try_from(program).unwrap()],
