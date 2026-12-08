@@ -12,8 +12,12 @@
 //!     [--app-seconds yes|no]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
-//! A read at the second level takes each App's seconds the seal wrote into each minute file with
-//! `--app-seconds yes`, and otherwise decodes every process row.
+//! Each run of `read` reads the Overview's lines through the crate's reader, `read::Reader`, as a
+//! chart does, then the Apps through the bench's own reads, which TASK-224.6 moves into the crate.
+//! `--cold` and `--threads` apply to the Apps' reads only: the reader reads its files on one
+//! thread through the page cache, so its runs after the first read them warm.
+//! A read of the Apps at the second level takes each App's seconds the seal wrote into each minute
+//! file with `--app-seconds yes`, and otherwise decodes every process row.
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
@@ -34,6 +38,7 @@ use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, level_for};
+use recording_files::lines::{CpuLevel, Line};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
 use recording_files::names::{FileName, name_parse};
@@ -44,12 +49,13 @@ use recording_files::open_file::{
 use recording_files::period::{
     DayBuilder, HourBuilder, Part, Period, PeriodFile, PeriodName, Rank, ids,
 };
+use recording_files::read::{Points, Reader};
 use recording_files::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, Label, MachineValue,
     PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, SYSTEM_NS, Second, SecondProcess, Series,
     THREADS, Tick, USER_NS, Usage,
 };
-use recording_files::summary::{AppSecond, MEASURES, Summarized};
+use recording_files::summary::{AppSecond, MEASURES};
 use recording_files::varint::{Cursor, Writer};
 
 #[cfg(test)]
@@ -96,9 +102,30 @@ fn reads_counted() -> [u64; 2] {
     ]
 }
 
-/// The whole-Mac readings the Overview draws: each CPU's ticks, power, GPU energy, memory in
-/// use, each interface's bytes, each disk's bytes.
-const OVERVIEW_READINGS: [u16; 14] = [30, 31, 32, 33, 2, 1, 12, 15, 16, 21, 40, 41, 80, 81];
+/// The lines the Overview's charts draw (`overview` in `desktop/src/live_projection.rs`): CPU
+/// activity, GPU activity, memory in use with the used memory its compressed line reaches,
+/// system power, disk and network throughput, memory pressure, the fans and the chip's
+/// temperature of the correlation chart, and the thermal state.
+const OVERVIEW_LINES: [Line; 18] = [
+    Line::CpuBusy,
+    Line::CpuLevelBusy(CpuLevel::Fastest),
+    Line::CpuLevelBusy(CpuLevel::Slower),
+    Line::GpuActive,
+    Line::MemoryApp,
+    Line::MemoryWired,
+    Line::MemoryCompressed,
+    Line::MemoryTotal,
+    Line::MemoryUsed,
+    Line::Power,
+    Line::DiskRead,
+    Line::DiskWritten,
+    Line::NetworkReceived,
+    Line::NetworkSent,
+    Line::MemoryPressure,
+    Line::FanMean,
+    Line::SocCelsius,
+    Line::ThermalPressure,
+];
 /// The App measures the Overview draws: CPU, memory, disk and power, those a minute file keeps
 /// each App's seconds of.
 const OVERVIEW_MEASURES: [usize; 4] = SECOND_MEASURES;
@@ -1096,33 +1123,41 @@ fn read(
     run: Run,
 ) -> io::Result<()> {
     let level = level_for(range_seconds, pixels);
+    // The lines' range ends with the open file's minute, which the Apps' reads take whole.
+    let lines_to = (NOW_MINUTE + 1) * 60 - ago_days * 86_400;
+    let lines = (lines_to - range_seconds..lines_to, pixels);
     if level <= Level::TenSeconds {
         let to = NOW_MINUTE * 60 - ago_days * 86_400;
-        return window_read(directory, (to - range_seconds, to, level), run);
+        return window_read(directory, (to - range_seconds, to, level), lines, run);
     }
     if ago_days > 0 {
         return Err(io::Error::other(
             "--ago-days reads a window of minute files, at the second or ten-second level",
         ));
     }
-    periods_read(directory, (range_seconds, level), run)
+    periods_read(directory, (range_seconds, level), lines, run)
 }
 
-/// Reads a range of `range_seconds` ending now at `level`, a coarser one than ten seconds, from
-/// its day and hour files and the current hour's minute and open files, `run.runs` times.
+/// Reads a range of `range_seconds` ending now at `level`, a coarser one than ten seconds,
+/// `run.runs` times: the Overview's lines of `lines`, the seconds and the plot's pixels, through
+/// the crate's reader, then the Apps from the range's day and hour files and the current hour's
+/// minute and open files.
 fn periods_read(
     directory: &Path,
     (range_seconds, level): (u64, Level),
+    (lines, pixels): (Range<u64>, u32),
     run: Run,
 ) -> io::Result<()> {
     let Run { runs, threads, .. } = run;
     let mut times = Vec::new();
-    let mut phases = [0.0_f64; 4];
-    let mut phase_reads = [[0_u64; 2]; 4];
-    let mut files = 0;
+    let mut phases = [0.0_f64; 5];
+    let mut phase_reads = [[0_u64; 2]; 5];
+    let mut files = [0, 0];
     let mut values = 0;
     for _run in 0..runs {
         let started = Instant::now();
+        let read = lines_read(&directory.join("recording"), lines.clone(), pixels)?;
+        let lines_elapsed = started.elapsed().as_secs_f64();
         let reads_started = reads_counted();
         let plan = plan(directory, range_seconds, level)?;
         let listed = started.elapsed().as_secs_f64();
@@ -1144,7 +1179,7 @@ fn periods_read(
         .sum::<usize>();
         let whole = started.elapsed().as_secs_f64();
         let reads_whole = reads_counted();
-        for (phase, (from, to)) in phase_reads.iter_mut().zip([
+        for (phase, (from, to)) in phase_reads.iter_mut().skip(1).zip([
             (reads_started, reads_started),
             (reads_started, reads_ranked),
             (reads_ranked, reads_summarized),
@@ -1155,7 +1190,8 @@ fn periods_read(
             }
         }
         for (phase, (from, to)) in phases.iter_mut().zip([
-            (0.0, listed),
+            (0.0, lines_elapsed),
+            (lines_elapsed, listed),
             (listed, ranked),
             (ranked, summarized),
             (summarized, whole),
@@ -1163,12 +1199,16 @@ fn periods_read(
             *phase += (to - from) * 1_000.0;
         }
         times.push(whole * 1_000.0);
-        files = plan.files();
-        values += gathered.values;
-        if gathered.decoded != files {
+        files = [
+            read.files,
+            u64::try_from(plan.files()).map_err(io::Error::other)?,
+        ];
+        values += read.values + gathered.values;
+        if gathered.decoded != plan.files() {
             return Err(io::Error::other(format!(
-                "{} of {files} files decoded",
-                gathered.decoded
+                "{} of {} files decoded",
+                gathered.decoded,
+                plan.files()
             )));
         }
     }
@@ -1181,21 +1221,29 @@ fn periods_read(
 }
 
 /// Reads a chart's window `from..to` at `level`, the second or ten seconds, `run.runs` times: the
-/// minute files of the minutes it covers, and the open files where it ends now. This is the
-/// retrieval a chart of the newest 15 minutes or hour, or of one held two weeks back, does, and
-/// the recording process takes no part in it.
-fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run) -> io::Result<()> {
+/// Overview's lines of `lines`, the seconds and the plot's pixels, through the crate's reader, then
+/// the Apps from the minute files of the minutes the window covers, and the open files where it
+/// ends now. This is the retrieval a chart of the newest 15 minutes or hour, or of one held two
+/// weeks back, does, and the recording process takes no part in it.
+fn window_read(
+    directory: &Path,
+    (from, to, level): (u64, u64, Level),
+    (lines, pixels): (Range<u64>, u32),
+    run: Run,
+) -> io::Result<()> {
     assert!(level <= Level::TenSeconds, "a window reads minute files");
     assert!(from < to);
     let mut times = Vec::new();
-    let mut phases = [0.0_f64; 2];
+    let mut phases = [0.0_f64; 3];
     let mut reads = [0_u64; 2];
-    let mut files = 0;
+    let mut files = [0, 0];
     let mut values = 0;
     let mut apps = 0;
     let mut totals = [0_i64; 4];
     for _run in 0..run.runs {
         let started = Instant::now();
+        let read = lines_read(&directory.join("recording"), lines.clone(), pixels)?;
+        let lines_elapsed = started.elapsed().as_secs_f64();
         let reads_started = reads_counted();
         let mut paths = window_plan(directory, from, to)?;
         let listed = started.elapsed().as_secs_f64();
@@ -1203,8 +1251,9 @@ fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run)
         let whole = started.elapsed().as_secs_f64();
         let reads_whole = reads_counted();
 
-        phases[0] += listed * 1_000.0;
-        phases[1] += (whole - listed) * 1_000.0;
+        phases[0] += lines_elapsed * 1_000.0;
+        phases[1] += (listed - lines_elapsed) * 1_000.0;
+        phases[2] += (whole - listed) * 1_000.0;
         for (sum, (start, end)) in reads
             .iter_mut()
             .zip(reads_started.into_iter().zip(reads_whole))
@@ -1212,8 +1261,11 @@ fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run)
             *sum += end - start;
         }
         times.push(whole * 1_000.0);
-        files = paths.len();
-        values += gathered.values;
+        files = [
+            read.files,
+            u64::try_from(paths.len()).map_err(io::Error::other)?,
+        ];
+        values += read.values + gathered.values;
         apps = gathered.sums.len();
         totals = gathered.sums.values().fold([0; 4], |mut totals, sums| {
             for (total, sum) in totals.iter_mut().zip(sums) {
@@ -1221,10 +1273,11 @@ fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run)
             }
             totals
         });
-        if gathered.decoded != files {
+        if gathered.decoded != paths.len() {
             return Err(io::Error::other(format!(
-                "{} of {files} files decoded",
-                gathered.decoded
+                "{} of {} files decoded",
+                gathered.decoded,
+                paths.len()
             )));
         }
     }
@@ -1232,10 +1285,13 @@ fn window_read(directory: &Path, (from, to, level): (u64, u64, Level), run: Run)
     let [reads_count, read_bytes] = reads.map(|sum| sum / run.runs.max(1));
     writeln!(
         io::stdout(),
-        "level {level:?}, {files} files; mean ms: listing {:.1}, minute and open files {:.1} \
-         ({reads_count} reads {:.0} KB); {apps} Apps, sums {totals:?}",
+        "level {level:?}, lines {} files, Apps {} files; mean ms: lines {:.1}, listing {:.1}, \
+         minute and open files {:.1} ({reads_count} reads {:.0} KB); {apps} Apps, sums {totals:?}",
+        files[0],
+        files[1],
         phases[0] / runs_count,
         phases[1] / runs_count,
+        phases[2] / runs_count,
         f64::from(u32::try_from(read_bytes / 1_000).map_err(io::Error::other)?)
     )?;
     percentiles_write((to - from, run), &mut times, (run.runs, values))
@@ -1386,11 +1442,6 @@ fn minute_seconds_read(
         }
     }
     gathered.values += decoded.process_rows.len();
-    gathered.values += decoded
-        .machine
-        .iter()
-        .filter(|value| OVERVIEW_READINGS.contains(&value.series.reading))
-        .count();
     true
 }
 
@@ -1425,11 +1476,10 @@ fn seconds_sum(
     true
 }
 
-/// Reads a minute at the second level as a chart of its newest sixteen minutes does: the
-/// minute file's header, App table, seconds, each App's seconds under the Overview's measures and
-/// the Overview's whole-Mac columns, loaded together. Adds each App's sums over the minute, which
-/// rank the Apps. Returns whether every part passed its checks and the file held each App's
-/// seconds.
+/// Reads a minute's Apps at the second level as a chart of its newest sixteen minutes does: the
+/// minute file's header, App table, seconds and each App's seconds under the Overview's measures,
+/// loaded together. Adds each App's sums over the minute, which rank the Apps. Returns whether
+/// every part passed its checks and the file held each App's seconds.
 fn minute_app_seconds_read(
     file: &Counted,
     name: Option<FileName>,
@@ -1441,39 +1491,23 @@ fn minute_app_seconds_read(
     if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
         return false;
     }
-    let mut counted = vec![minute_ids::SECONDS];
-    counted.extend(
-        minute
-            .columns()
-            .entries()
-            .iter()
-            .map(|entry| entry.id)
-            .filter(|&id| {
-                id >> 56 == minute_ids::MACHINE >> 56
-                    && u16::try_from((id >> 32) & 0xFFFF)
-                        .is_ok_and(|reading| OVERVIEW_READINGS.contains(&reading))
-            }),
-    );
-    let mut wanted = vec![minute_ids::APPS];
+    let mut wanted = vec![minute_ids::APPS, minute_ids::SECONDS];
     wanted.extend(OVERVIEW_MEASURES.map(minute_ids::app_seconds));
-    wanted.extend(&counted);
     if minute.load(file, &wanted).is_err() {
         return false;
     }
     let Ok(apps) = minute.apps(file) else {
         return false;
     };
-    for &id in &counted {
-        let Ok((_, bytes)) = minute.column(file, id) else {
+    let Ok((_, bytes)) = minute.column(file, minute_ids::SECONDS) else {
+        return false;
+    };
+    let mut cursor = Cursor::new(bytes);
+    while !cursor.is_empty() {
+        if cursor.unsigned().is_err() {
             return false;
-        };
-        let mut cursor = Cursor::new(bytes);
-        while !cursor.is_empty() {
-            if cursor.unsigned().is_err() {
-                return false;
-            }
-            gathered.values += 1;
         }
+        gathered.values += 1;
     }
     let mut sums = vec![[0_i64; 4]; apps.len()];
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
@@ -1495,6 +1529,43 @@ fn minute_app_seconds_read(
         }
     }
     true
+}
+
+/// What a read of the Overview's lines took: the files the reader opened, and the values of its
+/// points, which keep the timing from being optimized away.
+struct LinesRead {
+    files: u64,
+    values: usize,
+}
+
+/// Reads the Overview's lines of wall seconds `seconds` of the recording at `recording`, for
+/// plots `pixels` wide, through the crate's reader, as a chart does. A reader made for the read
+/// keeps no sealed minute of an earlier run. A gap fails the read, since a refused file reads
+/// less, and a run that drew one would report a faster time.
+fn lines_read(recording: &Path, seconds: Range<u64>, pixels: u32) -> io::Result<LinesRead> {
+    let mut reader = Reader::new();
+    let mut points = Points::new(&OVERVIEW_LINES);
+    reader
+        .read(recording, seconds, pixels, &mut points)
+        .map_err(|error| io::Error::other(format!("the lines' read failed: {error:?}")))?;
+    if let Some(gap) = points.gaps().first() {
+        return Err(io::Error::other(format!(
+            "the lines' read drew {} gaps, the first {gap:?}",
+            points.gaps().len()
+        )));
+    }
+    let values = (0..points.count())
+        .map(|index| {
+            OVERVIEW_LINES
+                .iter()
+                .filter(|&&line| points.value(index, line).is_some())
+                .count()
+        })
+        .sum();
+    Ok(LinesRead {
+        files: reader.files_read(),
+        values,
+    })
 }
 
 /// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are
@@ -1598,10 +1669,11 @@ fn periods_ranked(
     Ok(periods)
 }
 
-/// Prints a read's mean phases and its percentiles.
+/// Prints a read's mean phases and its percentiles: the files the lines' read opened and those
+/// the Apps' reads took, then each phase's time and the reads of the Apps' phases.
 fn report(
-    (level, files, range_seconds, run): (Level, usize, u64, Run),
-    (phases, phase_reads): (&[f64; 4], &[[u64; 2]; 4]),
+    (level, files, range_seconds, run): (Level, [u64; 2], u64, Run),
+    (phases, phase_reads): (&[f64; 5], &[[u64; 2]; 5]),
     times: &mut [f64],
     (runs, values): (u64, usize),
 ) -> io::Result<()> {
@@ -1615,15 +1687,19 @@ fn report(
     };
     writeln!(
         io::stdout(),
-        "level {level:?}, {files} files; mean ms: listing {:.1}, day and hour rankings {:.1} \
-         ({}), current hour's summaries and open file {:.1} ({}), drawn Apps' frames {:.1} ({})",
+        "level {level:?}, lines {} files, Apps {} files; mean ms: lines {:.1}, listing {:.1}, \
+         day and hour rankings {:.1} ({}), current hour's summaries and open file {:.1} ({}), \
+         drawn Apps' frames {:.1} ({})",
+        files[0],
+        files[1],
         phases[0] / runs_count,
         phases[1] / runs_count,
-        reads(1),
         phases[2] / runs_count,
         reads(2),
         phases[3] / runs_count,
-        reads(3)
+        reads(3),
+        phases[4] / runs_count,
+        reads(4)
     )?;
     percentiles_write((range_seconds, run), times, (runs, values))
 }
@@ -1651,19 +1727,9 @@ fn percentiles_write(
     )
 }
 
-/// The Overview's readings as their summaries name them.
-fn overview_summarized() -> impl Iterator<Item = Summarized> {
-    OVERVIEW_READINGS.into_iter().map(|code| {
-        let Some(summarized) = Summarized::reading(code) else {
-            unreachable!("the Overview's reading {code} is one of the catalog");
-        };
-        summarized
-    })
-}
-
 /// Reads what an Overview ranks from an hour or day file at `level`, once its header matches its
-/// name: its App table, the four measures' rankings and the whole-Mac readings, loaded together,
-/// and adds each App's sums.
+/// name: its App table and the four measures' rankings, loaded together, and adds each App's
+/// sums.
 fn period_ranks(
     file: &Counted,
     (period, level, name): (Period, Level, Option<FileName>),
@@ -1673,11 +1739,6 @@ fn period_ranks(
     name?.period_check(period, period_file.header()).ok()?;
     let mut wanted = vec![ids::APPS];
     wanted.extend(OVERVIEW_MEASURES.map(|measure| ids::owner(level, false, measure, Part::Rank)));
-    // A reading of up to 1,024 instances takes up to four chunk columns; a load skips the rest.
-    wanted
-        .extend(overview_summarized().flat_map(|summarized| {
-            (0..4).map(move |chunk| ids::machine(level, summarized, chunk))
-        }));
     period_file.load(file, &wanted).ok()?;
     let apps = period_file.apps(file).ok()?;
     let spans = period.spans(level);
@@ -1695,11 +1756,6 @@ fn period_ranks(
         }
         gathered.values += ranks.len();
         ranks_by_measure.push(ranks);
-    }
-    for summarized in overview_summarized() {
-        gathered.values += period_file
-            .summaries(file, level, summarized)
-            .map_or(0, |series| series.len());
     }
     Some(Ranked {
         file: period_file,
@@ -1795,9 +1851,9 @@ fn open_replayed(
     decoded.process_rows.len()
 }
 
-/// Reads what an Overview takes from a minute file of the current hour, once its header matches
-/// its name: its App table, the four measures' ten-second summaries and the whole-Mac readings,
-/// loaded together, and returns whether every part passed its checks.
+/// Reads the Apps an Overview takes from a minute file of the current hour, once its header
+/// matches its name: its App table and the four measures' ten-second summaries, loaded together,
+/// and returns whether every part passed its checks.
 fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut Gathered) -> bool {
     let Ok(mut minute) = MinuteFile::read(file) else {
         return false;
@@ -1808,9 +1864,6 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
     let mut wanted = vec![minute_ids::APPS];
     wanted.extend(
         OVERVIEW_MEASURES.map(|measure| minute_ids::app_summary(minute_ids::TEN_SECONDS, measure)),
-    );
-    wanted.extend(
-        OVERVIEW_READINGS.map(|code| minute_ids::machine_summary(minute_ids::TEN_SECONDS, code)),
     );
     if minute.load(file, &wanted).is_err() {
         return false;
@@ -1829,11 +1882,6 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
         } else {
             whole = false;
         }
-    }
-    for summarized in overview_summarized() {
-        gathered.values += minute
-            .summaries(file, summarized)
-            .map_or(0, |series| series.len());
     }
     whole
 }

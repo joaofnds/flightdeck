@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use recording_files::facts::facts_decode;
 use recording_files::lines::{Line, SecondReadings, line_each};
@@ -8,7 +9,8 @@ use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
 use super::{
-    NEWEST_HOUR, OVERVIEW_PIXELS, facts_m5_pro, minute_bytes, minute_parts_write, second_fill,
+    NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, facts_m5_pro, lines_read, minute_bytes,
+    minute_parts_write, second_fill,
 };
 
 #[test]
@@ -42,16 +44,7 @@ fn a_generated_minute_draws_each_line_every_second_and_the_battery_s_once() {
     // Method: seal a generated minute into a recording, read it through the crate's reader at the
     // second level, and list each line a generated second draws with the count of the minute's
     // points it has a value at, where that is fewer than 60.
-    let recording = scratch::directory().join("recording_bench-generated-lines");
-    fs::create_dir_all(recording.join("open")).unwrap();
-    let names: Vec<String> = (0..10).map(|program| format!("tool-{program}")).collect();
-    let wall_minute = NEWEST_HOUR * 60;
-    minute_parts_write(
-        &recording,
-        wall_minute,
-        &minute_bytes(wall_minute, 10, 25, &names).unwrap(),
-    )
-    .unwrap();
+    let (recording, wall_minute) = generated_minute("recording_bench-generated-lines");
     let lines = generated_lines();
     let mut points = Points::new(&lines);
 
@@ -85,6 +78,22 @@ fn a_generated_minute_draws_each_line_every_second_and_the_battery_s_once() {
     );
 }
 
+/// A recording of one generated minute of ten processes, under `name` in the test's scratch
+/// directory, with its wall minute.
+fn generated_minute(name: &str) -> (PathBuf, u64) {
+    let recording = scratch::directory().join(name);
+    fs::create_dir_all(recording.join("open")).unwrap();
+    let names: Vec<String> = (0..10).map(|program| format!("tool-{program}")).collect();
+    let wall_minute = NEWEST_HOUR * 60;
+    minute_parts_write(
+        &recording,
+        wall_minute,
+        &minute_bytes(wall_minute, 10, 25, &names).unwrap(),
+    )
+    .unwrap();
+    (recording, wall_minute)
+}
+
 /// Each line a generated second draws.
 fn generated_lines() -> Vec<Line> {
     let mut second = Second::new();
@@ -100,4 +109,58 @@ fn generated_lines() -> Vec<Line> {
     let mut lines = Vec::new();
     line_each(&readings, |line| lines.push(line));
     lines
+}
+
+#[test]
+fn a_lines_read_of_a_generated_minute_draws_each_overview_line_every_second() {
+    // Goal: the bench times the crate's reader drawing the Overview's lines, so each line it names
+    // must be one a generated minute draws, or the timing leaves that line's work out. Method:
+    // read the Overview's lines of one generated minute and count the values drawn.
+    let (recording, wall_minute) = generated_minute("recording_bench-lines-read");
+
+    let read = lines_read(
+        &recording,
+        wall_minute * 60..(wall_minute + 1) * 60,
+        OVERVIEW_PIXELS,
+    )
+    .unwrap();
+
+    assert_eq!(read.files, 1);
+    assert_eq!(read.values, 60 * OVERVIEW_LINES.len());
+}
+
+#[test]
+fn a_lines_read_that_draws_a_gap_fails_the_run() {
+    // Goal: a file the reader refuses draws as a gap, which reads less, so a run that drew one
+    // must fail rather than report a faster time. Method: cut a generated minute file to half
+    // its length, so its checks refuse the whole file, and read its lines. A damaged byte would
+    // not do, since the reader reads only the columns of the lines asked.
+    let (recording, wall_minute) = generated_minute("recording_bench-lines-gap");
+    let minute = minute_file_path(&recording);
+    let bytes = fs::read(&minute).unwrap();
+    fs::write(&minute, &bytes[..bytes.len() / 2]).unwrap();
+
+    let read = lines_read(
+        &recording,
+        wall_minute * 60..(wall_minute + 1) * 60,
+        OVERVIEW_PIXELS,
+    );
+
+    assert!(read.is_err());
+}
+
+/// The one minute file of a recording `generated_minute` wrote.
+fn minute_file_path(recording: &Path) -> PathBuf {
+    let mut found = Vec::new();
+    for day in fs::read_dir(recording).unwrap() {
+        let day = day.unwrap().path();
+        if day.file_name().is_some_and(|name| name == "open") {
+            continue;
+        }
+        for file in fs::read_dir(day).unwrap() {
+            found.push(file.unwrap().path());
+        }
+    }
+    assert_eq!(found.len(), 1);
+    found.remove(0)
 }
