@@ -491,12 +491,15 @@ fn execute_range(
     Ok(Value::Null)
 }
 
+/// The range of `words`, in minutes, up to the longest a recording keeps, as the picker's custom
+/// range reaches.
 fn range_word(words: &[&str]) -> Result<crate::time_range::Range, String> {
+    let longest = recording_files::retention::RetentionPeriod::SECONDS_MAX / 60;
     let minutes: u64 = word(words, 1)?
         .parse()
         .map_err(|error: std::num::ParseIntError| error.to_string())?;
-    if !(1..=60).contains(&minutes) {
-        return Err("range must be 1..60 minutes".into());
+    if !(1..=longest).contains(&minutes) {
+        return Err(format!("range must be 1..{longest} minutes"));
     }
 
     Ok(crate::time_range::Range::minutes(minutes))

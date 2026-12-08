@@ -89,6 +89,23 @@ fn profile_hold_refuses_a_page_that_draws_no_charts_of_the_live_mac(cx: &mut Tes
     harness.teardown();
 }
 
+#[gpui::test]
+fn range_picks_a_day_as_the_picker_does(cx: &mut TestAppContext) {
+    // Goal: the socket picks the ranges longer than an hour the picker offers a page drawn from
+    // the files. Method: send range 1440 and read the range the window shows.
+    let mut harness = ControlHarness::setup(cx);
+
+    let reply = harness.driver.send("range 1440");
+
+    assert_eq!(reply, Some(r#"{"ok":true,"result":null}"#.to_owned()));
+    let range = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |dashboard, _| dashboard.range);
+    assert_eq!(range, crate::time_range::Range::minutes(1440));
+    harness.teardown();
+}
+
 struct ControlHarness {
     driver: ControlDriver,
 }
