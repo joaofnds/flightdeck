@@ -543,8 +543,12 @@ fn run_curves(
         .collect()
 }
 
-/// The lengths of span a chart may average its readings over, in seconds, shortest first.
-const MEAN_SPAN_SECONDS: [u64; 13] = [1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 1800, 3600];
+/// The lengths of span a chart may average its readings over, in seconds, shortest first. Past an
+/// hour each cuts a day into whole hours, so a span holds whole readings of the recording's hour
+/// level and a chart of thirty days still leaves each point its room.
+const MEAN_SPAN_SECONDS: [u64; 18] = [
+    1, 2, 5, 10, 15, 20, 30, 60, 120, 300, 600, 1_800, 3_600, 7_200, 10_800, 21_600, 43_200, 86_400,
+];
 /// The longest span, which holds whole readings of every chart, as the `const` blocks here and
 /// beside the self-monitoring reports assert.
 pub(crate) const MEAN_SPAN_SECONDS_MAX: u64 = MEAN_SPAN_SECONDS[MEAN_SPAN_SECONDS.len() - 1];
@@ -557,6 +561,9 @@ const _: () = {
 
     // The longest span holds whole thinned readings, so `mean_span_seconds` finds one for them.
     assert!(MEAN_SPAN_SECONDS_MAX.is_multiple_of(viewer::EARLIER_STRIDE_SECONDS));
+    assert!(
+        MEAN_SPAN_SECONDS_MAX.is_multiple_of(recording_files::level::Level::Hour.span_seconds())
+    );
 };
 
 /// The least room a point of a line has on its plot, in pixels. Closer points draw each swing
@@ -578,7 +585,7 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
     );
     let window_span = match u32::try_from(window_span) {
         Ok(span) => f64::from(span),
-        Err(error) => panic!("a chart spans at most a few hours of seconds: {error}"),
+        Err(error) => panic!("a chart spans at most a recording's retention: {error}"),
     };
     let width = f64::from(f32::from(width));
     assert!(width > 0.0);
@@ -595,7 +602,7 @@ fn mean_span_seconds(window_span: u64, width: Pixels, stride_seconds: u64) -> u6
 fn span_seconds_f64(seconds: u64) -> f64 {
     match u32::try_from(seconds) {
         Ok(seconds) => f64::from(seconds),
-        Err(error) => panic!("a span lasts at most an hour: {error}"),
+        Err(error) => panic!("a span lasts at most a day: {error}"),
     }
 }
 
@@ -1124,9 +1131,11 @@ impl CurvePlace {
 /// for each `viewer::EARLIER_STRIDE_SECONDS`.
 pub(crate) const TICK_SECONDS: u64 = 1;
 /// How far before the start of its second a reading's position may fall and still count in that
-/// second. A position is an f32 fraction of the window, whose rounding can put a reading taken
-/// on a whole second, as the self-monitoring reports are, a few microseconds before it, in some
-/// windows and not others, so it would hop between seconds as the window slides.
+/// second, in a short window. A position is an f32 fraction of the window, whose rounding can put
+/// a reading taken on a whole second, as the self-monitoring reports are, a few microseconds
+/// before it, in some windows and not others, so it would hop between seconds as the window
+/// slides. A longer window adds a step of the fraction, `f32::EPSILON` of its span: a third of a
+/// second over 30 days, whose readings the recording names by whole seconds.
 const SECOND_TOLERANCE: f64 = 0.001;
 const _: () = assert!(TICK_SECONDS < viewer::EARLIER_STRIDE_SECONDS);
 
@@ -1219,12 +1228,13 @@ impl ReadingClock {
         assert!(position.is_finite());
         let span = match u32::try_from(self.window.span) {
             Ok(span) => f64::from(span),
-            Err(error) => panic!("a chart spans at most a few hours of seconds: {error}"),
+            Err(error) => panic!("a chart spans at most a recording's retention: {error}"),
         };
+        let tolerance = SECOND_TOLERANCE + span * f64::from(f32::EPSILON);
         // Floors, so a reading belongs to the second it was taken in.
-        let offset = (f64::from(position) * span + SECOND_TOLERANCE).floor();
+        let offset = (f64::from(position) * span + tolerance).floor();
         let Some(seconds) = num_traits::ToPrimitive::to_u64(&offset.abs()) else {
-            panic!("a finite offset of a few hours of seconds fits u64");
+            panic!("a finite offset of a recording's seconds fits u64");
         };
         if offset < 0.0 {
             return self.window.first.checked_sub(seconds);
@@ -1297,11 +1307,13 @@ impl ReadingClock {
 fn window_fraction(seconds: u64, span: u64) -> f32 {
     let span = match u32::try_from(span) {
         Ok(span) => f64::from(span),
-        Err(error) => panic!("a chart spans at most a few hours of seconds: {error}"),
+        Err(error) => panic!("a chart spans at most a recording's retention: {error}"),
     };
     let seconds = match u32::try_from(seconds) {
         Ok(seconds) => f64::from(seconds),
-        Err(error) => panic!("a point lies within a few hours of its window's first: {error}"),
+        Err(error) => {
+            panic!("a point lies within a recording's retention of its window's first: {error}")
+        }
     };
     match num_traits::ToPrimitive::to_f32(&(seconds / span)) {
         Some(fraction) => fraction,
@@ -2927,6 +2939,28 @@ mod live_tests {
         }
 
         assert_eq!(seconds, [Some(4980)].into_iter().collect());
+    }
+
+    #[test]
+    fn an_hourly_reading_keeps_its_hour_in_a_thirty_day_window() {
+        // Goal: a reading on a whole hour, as the recording's hour level names each, stays in
+        // its own second in the widest window the recording keeps, whose f32 positions are
+        // coarser than a second near its end.
+        // Method: place a reading on each hour of a 30-day window, as the projection does, and
+        // collect the hours whose reading falls in another second.
+        let span: u64 = 30 * 86_400;
+        let clock = ReadingClock::of(TimeWindow { first: 0, span }, None, TICK_SECONDS);
+
+        let moved: Vec<_> = (0..span)
+            .step_by(3600)
+            .filter(|second| {
+                let position = num_traits::ToPrimitive::to_f32(second).unwrap()
+                    / num_traits::ToPrimitive::to_f32(&span).unwrap();
+                clock.second_of(position) != Some(*second)
+            })
+            .collect();
+
+        assert_eq!(moved, Vec::<u64>::new());
     }
 
     /// The curves a 30-minute window from 1000 draws on the 3600-pixel plot, two pixels a second,

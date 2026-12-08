@@ -326,6 +326,10 @@ mean_span_cases! {
     a_span_that_would_cut_a_ten_second_reading_is_passed_over, 900, 269.5, 10, 20;
     a_span_inside_one_ten_second_reading_is_kept, 900, 720.0, 10, 5;
     a_span_inside_one_minute_report_is_kept, 900, 269.5, 60, 15;
+    a_week_of_ten_minute_readings_on_the_overview_card_draws_a_point_for_every_two_hours,
+        604_800, 568.0, 600, 7_200;
+    thirty_days_of_hourly_readings_on_the_overview_card_draw_a_point_for_every_six_hours,
+        2_592_000, 568.0, 3_600, 21_600;
 }
 
 /// A chart following the Mac, 100 pixels high on a scale from 0 to 100.
