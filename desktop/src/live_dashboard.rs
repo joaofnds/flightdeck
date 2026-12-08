@@ -2017,6 +2017,8 @@ impl Render for LiveDashboard {
                 && self.chart_inspector.is_none()
                 && self.chart_hover.is_none(),
         );
+        #[cfg(debug_assertions)]
+        self.files_chart_measure(window.scale_factor(), cx);
         self.plots.begin_frame();
         self.renders += 1;
         #[cfg(debug_assertions)]

@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
+use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
+use recording_files::level::Level;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::names::open_name;
@@ -396,6 +398,30 @@ fn a_page_whose_watch_follows_the_files_reads_none_at_its_tick(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_page_whose_watch_follows_the_files_reads_them_at_its_tick_for_a_new_plot_width(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a plot measured at a width the charts were not read for has them read at the next
+    // tick, since a watch's wake waits for the files to change.
+    // Method: append three seconds ending a second ago, open Overview over the files, give it a
+    // wake, and tick it, which begins the watch and reads the files. Then measure the plot at
+    // another width and tick it again.
+    let recording = recording_ending_now("files-chart-watched-width");
+    let page = page_from_files(cx, "overview", recording);
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+    let read = files_read(cx, &page);
+    page.update(cx, |page, _| {
+        page.files_chart.as_mut().unwrap().plot_pixels = 100;
+    });
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert!(files_read(cx, &page) > read);
+}
+
+#[gpui::test]
 fn a_second_the_watch_saw_appended_is_timed_to_the_frame_that_drew_it(cx: &mut TestAppContext) {
     // Goal: a timed run reports, for each second the chart drew, how long after its tick it was
     // appended and how long after the append a frame drew it (TASK-224 AC #3).
@@ -696,6 +722,67 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
         chart.newest_wall_ns(),
         Some((MORNING + 29 * 60) * SECOND_NS)
     );
+}
+
+#[test]
+fn a_narrow_plot_reads_a_day_at_ten_minutes() {
+    // Goal: a chart reads the widest span no wider than one pixel's time of its own plot, so a
+    // day over a plot 100 pixels wide reads ten-minute spans where 568 pixels read minutes.
+    // Method: read a day of a recording of 30 minutes as its newest second ends, over a plot
+    // measured at 100 pixels.
+    let path = recording_each_minute("files-chart-narrow-plot", 30);
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 100;
+
+    let read = chart.read(
+        "overview",
+        Range::minutes(1440),
+        wall_second(MORNING + 29 * 60),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.points.level(), Level::TenMinutes);
+}
+
+#[gpui::test]
+fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) {
+    // Goal: the files' charts read for the widest plot the page drew, in the display's pixels,
+    // so a level's span is no wider than one pixel's time of any chart on screen.
+    // Method: draw a page of the files in a window, and compare the width the chart reads for
+    // with the widest plot the frame measured, at the window's scale.
+    let (recording, _) = recording_ending_now_at("files-chart-measured-plot");
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+            let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
+            cx.new(|_| {
+                let mut page = LiveDashboard::new(worker, "overview".into(), None);
+                page.draw_charts_from_files(recording);
+                page
+            })
+        })
+        .unwrap()
+    });
+    let page = window.root(cx).unwrap();
+    let mut context = gpui::VisualTestContext::from_window(window.into(), cx);
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let (read_for, widest, scale) = context.update(|window, cx| {
+        let page = page.read(cx);
+        let chart = page.files_chart.as_ref().unwrap();
+        (
+            chart.plot_pixels,
+            page.plots.widest(cx),
+            window.scale_factor(),
+        )
+    });
+
+    let widest = f32::from(widest.unwrap());
+    assert!(widest > 0.0);
+    assert_eq!(Some(read_for), (widest * scale).round().to_u32());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 /// A recording that keeps 30 days, of one run with a reading at the start of each of the first

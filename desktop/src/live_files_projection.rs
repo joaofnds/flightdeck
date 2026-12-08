@@ -22,7 +22,7 @@ pub(crate) mod tests;
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
 /// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
-/// read each second. A chart does not yet learn its own plot's width before it reads.
+/// read each second. The files' charts read for it until a frame measured the page's plots.
 pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
 
 /// The second after the newest point of `points`, its reading's second or its span's last, where

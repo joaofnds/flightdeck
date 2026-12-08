@@ -113,6 +113,18 @@ impl Plots {
         self.views.borrow().len()
     }
 
+    /// The width of the widest plot the last frame drew, none where it drew none. Only a test
+    /// build's charts drawn from the files read it.
+    #[cfg(debug_assertions)]
+    pub(crate) fn widest(&self, cx: &App) -> Option<Pixels> {
+        let views = self.views.borrow();
+        let drawn = views.values().filter(|held| held.drawn);
+        drawn
+            .map(|held| held.view.read(cx).measured.get().size.width)
+            .filter(|&width| width > Pixels::ZERO)
+            .reduce(Pixels::max)
+    }
+
     /// Lets go of the plots the last frame did not draw, before the page draws the next.
     pub(crate) fn begin_frame(&self) {
         let mut views = self.views.borrow_mut();

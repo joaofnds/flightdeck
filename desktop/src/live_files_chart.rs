@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::Context;
+use gpui::{App, Context};
+use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
 use recording_files::read::{Points, Reader};
@@ -58,8 +59,8 @@ impl LiveDashboard {
 
     /// At the window's tick, lets go of the watch on the files where the page draws no charts
     /// from them, and reads them where no watch follows them, since a watch's wake reads them
-    /// as they change. A page the charts were not drawn for reads them at once, since the files
-    /// may not change for a while.
+    /// as they change. A page the charts were not drawn for, or a plot width they were not read
+    /// for, reads them at once, since the files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         let route = self.files_chart_route();
         let Some(chart) = &mut self.files_chart else {
@@ -69,7 +70,7 @@ impl LiveDashboard {
             chart.watch_let_go();
             return;
         };
-        if chart.watch_follows() && chart.route == route {
+        if chart.watch_follows() && chart.route == route && chart.read_pixels == chart.plot_pixels {
             return;
         }
 
@@ -109,6 +110,17 @@ impl LiveDashboard {
         }
         if drawn_changed || error_changed {
             cx.notify();
+        }
+    }
+
+    /// Has the files' charts read for the widest plot the last frame drew, in the display's
+    /// pixels at `scale`. A width no pixel count holds leaves the width they read for.
+    pub(crate) fn files_chart_measure(&mut self, scale: f32, cx: &App) {
+        let (Some(chart), Some(width)) = (&mut self.files_chart, self.plots.widest(cx)) else {
+            return;
+        };
+        if let Some(pixels) = (f32::from(width) * scale).round().to_u32() {
+            chart.plot_pixels = pixels.max(1);
         }
     }
 
@@ -243,6 +255,12 @@ pub(super) struct FilesChart {
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
     points: Points,
+    /// The width of the widest plot the page drew, in the display's pixels, which the charts read
+    /// the widest span no wider than one pixel's time of. The Overview's at the default window
+    /// before a frame measured one.
+    plot_pixels: u32,
+    /// The plot width the last read read for.
+    read_pixels: u32,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
     /// The reader of the seconds the readouts read, apart from the charts' reader, since a read
@@ -331,6 +349,8 @@ impl FilesChart {
             range: Range::History,
             retention_seconds: None,
             points: Points::new(&page_lines("overview")),
+            plot_pixels: OVERVIEW_PLOT_PIXELS,
+            read_pixels: OVERVIEW_PLOT_PIXELS,
             panels: Vec::new(),
             readouts_reader: Reader::new(),
             readouts: Points::new(&readout_lines()),
@@ -414,11 +434,12 @@ impl FilesChart {
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
         let seconds = self.range_seconds(now_second);
+        self.read_pixels = self.plot_pixels;
         self.reader
             .read(
                 &self.recording,
                 seconds.clone(),
-                OVERVIEW_PLOT_PIXELS,
+                self.read_pixels,
                 &mut self.points,
             )
             .map_err(FilesError::Read)?;
