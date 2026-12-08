@@ -24,7 +24,7 @@ mod apps;
 mod plan;
 mod summaries;
 
-pub use apps::{AppLine, AppPoints, RankedApp, RankedApps};
+pub use apps::{AppLine, AppPoints, AppReading, RankedApp, RankedApps};
 use apps::{FileApps, apps_kept};
 use plan::Plan;
 
@@ -188,6 +188,22 @@ impl Points {
     pub fn ranked_apps(&self, measure: usize) -> Result<RankedApps, ReadError> {
         self.apps_measure_assert(measure);
         RankedApps::of(measure, &self.apps, &self.seconds)
+    }
+
+    /// The Apps of wall seconds `seconds`, of those the read took, ranked under `measure`, such
+    /// as the Apps of one second the page shows.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to rank the Apps under `measure`.
+    pub fn ranked_apps_in(
+        &self,
+        measure: usize,
+        seconds: Range<u64>,
+    ) -> Result<RankedApps, ReadError> {
+        self.apps_measure_assert(measure);
+        let seconds = seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end);
+        RankedApps::of(measure, &self.apps, &seconds)
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of

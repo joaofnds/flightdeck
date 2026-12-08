@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::{Reader, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
-use crate::convert::{u32_from_u64, u64_from_usize, usize_from_u32};
+use crate::convert::{f64_from_i64, f64_from_u64, u32_from_u64, u64_from_usize, usize_from_u32};
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
@@ -26,7 +26,22 @@ pub use points::{AppLine, AppPoints};
 /// The Apps of a range ranked under one measure, each with its summary over the range.
 pub struct RankedApps {
     measure: usize,
+    /// The totals of the range's points.
+    totals: SpanTotals,
     apps: Vec<RankedApp>,
+}
+
+/// What an App read over a range under one measure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppReading {
+    /// A counter's mean change per second, or a gauge's highest reading, in the measure's unit,
+    /// none where nothing ranks the App, as where every change of a counter was withheld.
+    pub value: Option<f64>,
+    /// The App's processes whose value the readings knew, over the range's seconds, none where
+    /// the files keep no count of them, as their summaries of spans do not.
+    pub known: Option<u64>,
+    /// The App's processes whose value the readings did not know, over the range's seconds.
+    pub unknown: u64,
 }
 
 /// An App of a range, and its summary over the range, which ranks it.
@@ -35,6 +50,9 @@ pub struct RankedApp {
     pub kind: KeyKind,
     pub key: Vec<u8>,
     summary: AppSummary,
+    /// Its processes whose value the readings knew, over the range's seconds, none where a point
+    /// of the range keeps no count.
+    known: Option<u64>,
 }
 
 /// The Apps of one file under one measure: each App's summary over each point of the file, a
@@ -53,6 +71,10 @@ struct FilePoint {
     /// Each App's summary over the point, in the order of the file's keys, none where the App had
     /// no member in it.
     apps: Vec<Option<AppSummary>>,
+    /// Each App's processes whose value was known, over the point's seconds, in the order of
+    /// `apps`: kept for a point of seconds, and none for a span the files summarized, since a
+    /// summary keeps no count of them.
+    known: Option<Vec<u64>>,
 }
 
 impl FileApps {
@@ -78,6 +100,7 @@ impl FileApps {
         self.points.entry(second).or_insert_with(|| FilePoint {
             totals: SpanTotals::default(),
             apps: vec![None; apps],
+            known: None,
         })
     }
 
@@ -98,7 +121,11 @@ impl FileApps {
     fn add(&mut self, app: usize, one: AppSecond, tick: &Tick, name: Name) -> Result<(), Refusal> {
         let kind = MEASURES[self.measure].kind;
         let second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
-        self.point(second).apps[app]
+        let apps = self.keys.len();
+        let point = self.point(second);
+        let known = &mut point.known.get_or_insert_with(|| vec![0; apps])[app];
+        *known = known.strict_add(u64::from(one.known));
+        point.apps[app]
             .get_or_insert_default()
             .add(kind, one, tick.elapsed_ns, name)
     }
@@ -128,12 +155,36 @@ impl RankedApps {
                     };
                     let place = *file_places[app]
                         .get_or_insert_with(|| of_place(&mut apps, &mut places, &file.keys[app]));
-                    apps[place].summary.merge(kind, summary)?;
+                    let ranked = &mut apps[place];
+                    ranked.summary.merge(kind, summary)?;
+                    ranked.known = ranked
+                        .known
+                        .zip(point.known.as_ref())
+                        .map(|(known, point)| known.strict_add(point[app]));
                 }
             }
         }
         of_sort(kind, totals, &mut apps);
-        Ok(Self { measure, apps })
+        Ok(Self {
+            measure,
+            totals,
+            apps,
+        })
+    }
+
+    /// What `app`, one of these Apps, read over the range.
+    #[must_use]
+    pub fn reading(&self, app: &RankedApp) -> AppReading {
+        let kind = MEASURES[self.measure].kind;
+        let value = rank_reading(kind, self.totals, &app.summary).map(|reading| match kind {
+            Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
+            Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
+        });
+        AppReading {
+            value,
+            known: app.known,
+            unknown: app.summary.partial,
+        }
     }
 
     /// The measure the Apps rank under, of `crate::summary::MEASURES`.
@@ -162,6 +213,7 @@ fn of_place<'a>(
             kind: key.0,
             key: key.1.clone(),
             summary: AppSummary::default(),
+            known: Some(0),
         });
     }
     place

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::{AppLine, AppPoints, Points, RankedApps, Reader};
+use super::{AppLine, AppPoints, AppReading, Points, RankedApps, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -132,6 +132,84 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
         (keys(&points.ranked_apps(CPU).unwrap()), reader.files_read()),
         (vec![SURGE, STEADY], 1)
     );
+}
+
+#[test]
+fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
+    // Goal: the Top apps cards rank the Apps of one second from the read of the page's range,
+    // each with what it read and how many of its processes the reading knew and did not
+    // (TASK-224.6 scenario 8).
+    // Method: record Steady at 0.3 s of CPU each second for ten seconds, and Surge at 0.1 s
+    // except in its sixth, where its change is withheld, as across an exec. Read the ten seconds
+    // from the open file and rank the sixth alone.
+    let scratch = Scratch::new("read-apps-second");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..10), |tick| {
+        let surge = if tick == 5 {
+            Ran::Withheld
+        } else {
+            Ran::Using(100_000_000)
+        };
+        [Ran::Using(300_000_000), surge]
+    });
+    let mut points = Points::with_apps(&[], &[CPU]);
+    Reader::new()
+        .read_at(&path, first..first + 10, Level::Second, &mut points)
+        .unwrap();
+
+    let apps = points.ranked_apps_in(CPU, first + 5..first + 6).unwrap();
+
+    let readings: Vec<(&str, AppReading)> = apps
+        .ranked()
+        .iter()
+        .map(|app| (std::str::from_utf8(&app.key).unwrap(), apps.reading(app)))
+        .collect();
+    let steady = AppReading {
+        value: Some(300_000_000.0),
+        known: Some(1),
+        unknown: 0,
+    };
+    let surge = AppReading {
+        value: None,
+        known: Some(0),
+        unknown: 1,
+    };
+    assert_eq!(readings, [(STEADY, steady), (SURGE, surge)]);
+}
+
+#[test]
+fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
+    // Goal: an App ranked over spans the files summarized reads no count of its processes, since
+    // a summary keeps none, rather than a count of zero.
+    // Method: record Steady's CPU time for 130 seconds, seal the ended minutes, and rank ten
+    // seconds of the first sealed minute at the ten-second level.
+    let scratch = Scratch::new("read-apps-span-known");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |_| {
+        [Ran::Using(300_000_000), Ran::Not]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 10..first + 20,
+        Level::TenSeconds,
+        CPU,
+    );
+
+    let known: Vec<Option<u64>> = apps
+        .ranked()
+        .iter()
+        .map(|app| apps.reading(app).known)
+        .collect();
+    assert_eq!(known, [None]);
 }
 
 #[test]
