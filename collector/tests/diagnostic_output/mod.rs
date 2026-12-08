@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use collector::recording::child::OTHER_BUILD_EXIT_STATUS;
 use collector::ring::{Place, RingReader};
 use native::{Children, OwnedChild};
 
@@ -183,6 +184,13 @@ impl Harness {
         eprintln!(
             "diagnostic controller root={} observed={observed:?}",
             self.root.display()
+        );
+        assert_ne!(
+            observed.status.and_then(|status| status.code()),
+            Some(i32::from(OTHER_BUILD_EXIT_STATUS)),
+            "the persister beside the collector is of another build; build both, as \
+             `cargo build --locked -p collector -p persister --bin collector --bin recorder \
+             --bin persister`"
         );
 
         observed
