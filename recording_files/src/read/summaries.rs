@@ -3,12 +3,12 @@
 //! span and, for the spans the files have not summarized yet, from the open files' seconds.
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io;
 use std::ops::Range;
 
 use super::plan::Plan;
 use super::{
-    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, day_seconds, minute_seconds,
+    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, day_opened, day_seconds,
+    minute_seconds,
 };
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -16,7 +16,7 @@ use crate::directory::Directory;
 use crate::level::Level;
 use crate::lines::Line;
 use crate::machine::Kind;
-use crate::names::{FileName, date_name};
+use crate::names::FileName;
 use crate::period::Period;
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 
@@ -136,10 +136,14 @@ impl Reader {
         }
         let mut taken = Vec::new();
         for wall_day in plan.days() {
-            let day = match root.open_directory(&date_name(wall_day)) {
-                Ok(day) => day,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(ReadError::of(&error)),
+            let day = match day_opened(root, wall_day) {
+                Ok(Some(day)) => day,
+                Ok(None) => continue,
+                Err(ReadError::Refused) => {
+                    spans.gap(0..spans.lines.len(), &day_seconds(wall_day));
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             for listing in 1..=DAY_LISTINGS {
                 let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;

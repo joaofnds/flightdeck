@@ -274,6 +274,59 @@ fn a_link_named_like_a_minute_file_reads_as_a_gap_of_its_minute() {
     );
 }
 
+macro_rules! day_not_a_directory_cases {
+    ($($name:ident: $level:expr, $put:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a link or a file in a crafted recording, named like a day directory, is
+                // refused as a directory whose files fail their checks and drawn as a gap of the
+                // day's seconds in the range, rather than fail every chart's read
+                // (docs/recording-format.md, Every read checks its bytes and bounds).
+                // Method: record a second, put a link or a file under its day's name, and read
+                // the range at the level.
+                let scratch = Scratch::new("read-day-not-a-directory");
+                let path = recording_path(&scratch.0);
+                let mut mac = Mac::booted_at(MORNING);
+                let mut written = Vec::new();
+                let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+                record(&mut process, &mut mac, 0..1, &mut written);
+                let put: fn(&Path, &Path) = $put;
+                put(&scratch.0, &path.join(date_name(MORNING / 86_400).as_str()));
+                // A range that ends on a span's end gives the same gap at either level.
+                let end = (written.last().unwrap().0 / SECOND_NS + 1).next_multiple_of(10);
+                let mut points = Points::new(&[Line::CpuBusy]);
+
+                let read = Reader::new().read_at(&path, end - 960..end, $level, &mut points);
+
+                assert_eq!(
+                    (read, points.gaps()),
+                    (Ok(()), cpu_gap(end - 960..end).as_slice())
+                );
+            }
+        )*
+    };
+}
+
+day_not_a_directory_cases! {
+    a_link_named_like_a_day_reads_as_a_gap_of_its_seconds: Level::Second, day_link_put;
+    a_file_named_like_a_day_reads_as_a_gap_of_its_seconds: Level::Second, day_file_put;
+    a_link_named_like_a_day_reads_as_a_gap_of_its_spans: Level::TenSeconds, day_link_put;
+    a_file_named_like_a_day_reads_as_a_gap_of_its_spans: Level::TenSeconds, day_file_put;
+}
+
+/// Puts at `day` a link to a directory of `scratch` outside the recording.
+fn day_link_put(scratch: &Path, day: &Path) {
+    let elsewhere = scratch.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, day).unwrap();
+}
+
+/// Puts a regular file at `day`.
+fn day_file_put(_scratch: &Path, day: &Path) {
+    std::fs::write(day, b"bytes").unwrap();
+}
+
 #[test]
 fn a_file_whose_facts_fail_their_checks_reads_as_a_gap_of_its_seconds_in_the_range() {
     // Goal: a file whose facts fail their checks is refused and drawn as a gap, as any bytes that

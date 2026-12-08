@@ -125,6 +125,18 @@ impl Directory {
         Ok(Self { file })
     }
 
+    /// Opens the directory `name` as `open_directory` does, and refuses a link or a file under
+    /// its name as data that is not valid, so a crafted recording's day reads as damage
+    /// (docs/recording-format.md, Every read checks its bytes and bounds). macOS refuses a link
+    /// with `ENOTDIR` under `O_DIRECTORY`, and `ELOOP` is taken too.
+    pub fn open_real_directory(&self, name: &Name) -> io::Result<Self> {
+        self.open_directory(name)
+            .map_err(|error| match error.raw_os_error() {
+                Some(ENOTDIR | ELOOP) => io::ErrorKind::InvalidData.into(),
+                _ => error,
+            })
+    }
+
     /// Makes the directory `name`, mode 700.
     pub fn make_directory(&self, name: &Name) -> io::Result<()> {
         // SAFETY: the name is NUL-ended and outlives the call.

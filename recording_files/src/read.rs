@@ -609,10 +609,15 @@ impl Reader {
         let readings = points.readings();
         let mut sealed = Vec::new();
         for wall_day in plan.days() {
-            let day = match root.open_directory(&date_name(wall_day)) {
-                Ok(day) => day,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(ReadError::of(&error)),
+            let day = match day_opened(root, wall_day) {
+                Ok(Some(day)) => day,
+                Ok(None) => continue,
+                Err(ReadError::Refused) => {
+                    let gap = points.refused(&day_seconds(wall_day));
+                    points.extend(&gap, plan.seconds());
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             for listing in 1..=DAY_LISTINGS {
                 let (listed, past_bound) = self.read_sealed_names(&day, wall_day)?;
@@ -832,6 +837,19 @@ fn read_stamp_kept_min(root: &Directory) -> Result<u64, ReadError> {
 fn minute_seconds(wall_minute: u64) -> Range<u64> {
     let start = wall_minute.strict_mul(MINUTE_SECONDS);
     start..start.strict_add(MINUTE_SECONDS)
+}
+
+/// The day directory of wall day `wall_day` in `root`, none where it is gone, refused where a
+/// link or a file stands under its name.
+fn day_opened(root: &Directory, wall_day: u64) -> Result<Option<Directory>, ReadError> {
+    match root.open_real_directory(&date_name(wall_day)) {
+        Ok(day) => Ok(Some(day)),
+        Err(error) => match error.kind() {
+            io::ErrorKind::NotFound => Ok(None),
+            io::ErrorKind::InvalidData => Err(ReadError::Refused),
+            _ => Err(ReadError::of(&error)),
+        },
+    }
 }
 
 /// The wall seconds of wall day `wall_day`.
