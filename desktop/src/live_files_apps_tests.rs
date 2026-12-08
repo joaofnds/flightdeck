@@ -5,8 +5,8 @@ use gpui::TestAppContext;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
-    Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
-    ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
+    Absence, Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS,
+    PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
 };
 use serde_json::json;
 
@@ -302,6 +302,34 @@ process_power_cases! {
         Range::Last(4), OVERVIEW_PLOT_PIXELS, Some(&["live-power"]);
 }
 
+#[test]
+fn the_energy_page_reads_no_power_of_the_apps_at_a_newest_second_after_a_missed_tick() {
+    // Goal: the Energy page's Process power card reads nothing where the Apps hold no energy of
+    // the second the readouts read, and not the power of an older second, since the first tick
+    // after a missed tick has no rate (TASK-224.6 scenario 7; review, testing finding 9).
+    // Method: append ticks 0 to 3 and 5, Steady and Surge spending energy in each but tick 5, and
+    // read the last four seconds a second after tick 5, whose readouts read tick 5.
+    let path = recording_of_apps_after_a_missed_tick("the_energy_page_reads_no_power_of_the_apps");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "energy",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        chart
+            .summary
+            .as_ref()
+            .map(|summary| &summary[APPS_POWER_KEY]),
+        Some(&json!(null))
+    );
+}
+
 macro_rules! top_apps_cases {
     ($($name:ident, $route:literal, $metric:expr, $reading:expr, [$steady:expr, $surge:expr],
         [$steady_ranked:expr, $surge_ranked:expr];)*) => {$(
@@ -585,23 +613,57 @@ fn recording_of_apps_surging(
         second.machine.push(files_value("power_watts", 0, 17.5));
         second.machine.extend(whole_mac_busy_and_disk());
         let surge = surging.contains(&tick).then_some(surge);
-        for (program, value) in (0_u32..).zip([Some(steady), surge]) {
-            let Some(value) = value else {
-                continue;
-            };
-            let mut values = [0; PROCESS_READINGS];
-            values[reading] = i64::try_from(value).unwrap();
-            second.processes.push(SecondProcess {
-                identity: ProcessIdentity {
-                    pid: 100 + i32::try_from(program).unwrap(),
-                    unique_id: 100 + u64::from(program),
-                    pid_version: 0,
-                    start_awake_ns: 0,
-                },
-                program,
-                usage: Usage::read(values),
-                attribution: Attribution::App,
-            });
+        apps_processes_push(&mut second, reading, [Some(steady), surge]);
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+/// Adds to `second` Steady's process reading `values[0]` in process reading `reading`, and
+/// Surge's reading `values[1]`, leaving out the process of a value of none.
+fn apps_processes_push(second: &mut Second, reading: usize, values: [Option<u64>; 2]) {
+    for (program, value) in (0_u32..).zip(values) {
+        let Some(value) = value else {
+            continue;
+        };
+        let mut readings = [0; PROCESS_READINGS];
+        readings[reading] = i64::try_from(value).unwrap();
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100 + i32::try_from(program).unwrap(),
+                unique_id: 100 + u64::from(program),
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program,
+            usage: Usage::read(readings),
+            attribution: Attribution::App,
+        });
+    }
+}
+
+/// A recording of ticks 0 to 3 and 5 of one run, a second apart from `MORNING`, tick 4 missed,
+/// each reading the Mac's power, in which Steady's process spends half a joule and Surge's two
+/// joules each tick but tick 5, the first after the missed tick, whose energy neither has.
+fn recording_of_apps_after_a_missed_tick(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in [0, 1, 2, 3, 5] {
+        tick_at(&mut second, MORNING + tick, tick);
+        second.machine.push(files_value("power_watts", 0, 17.5));
+        apps_processes_push(
+            &mut second,
+            ENERGY_NJ,
+            [Some(500_000_000), Some(2_000_000_000)],
+        );
+        if tick == 5 {
+            second.tick.elapsed_ns = None;
+            for process in &mut second.processes {
+                process.usage.withhold(ENERGY_NJ, Absence::NoBaseline);
+            }
         }
         assert_eq!(appender.append(&second, two_apps), Outcome::Written);
     }
