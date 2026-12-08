@@ -14,19 +14,20 @@ use super::{
 };
 use crate::live_cpu::CPUActivity;
 
-/// The lines the heatmap reads of the files: the count of logical CPUs each reading read, and
-/// the busy share of each logical CPU of its page.
-pub(crate) fn history_lines() -> Vec<Line> {
+/// The lines the heatmap and the bars read of the files: the count of logical CPUs each reading
+/// read, and the busy share of each of the first `cpus` logical CPUs, at least the heatmap's page
+/// of them. The bars show each logical CPU the reading read, which may be more than a page.
+///
+/// # Panics
+///
+/// Where `cpus` is more than a Mac may have.
+pub(crate) fn cores_lines(cpus: u32) -> Vec<Line> {
+    assert!(
+        cpus <= CPUS_MAX,
+        "a Mac has at most {CPUS_MAX} logical CPUs"
+    );
     let mut lines = vec![Line::LogicalCpus];
-    lines.extend((0..PAGE_CPUS).map(Line::LogicalCpuBusy));
-    lines
-}
-
-/// The lines the bars read of the files: the heatmap's, for every logical CPU a Mac may have,
-/// since the bars show each of them.
-pub(crate) fn bars_lines() -> Vec<Line> {
-    let mut lines = vec![Line::LogicalCpus];
-    lines.extend((0..CPUS_MAX).map(Line::LogicalCpuBusy));
+    lines.extend((0..cpus.max(PAGE_CPUS)).map(Line::LogicalCpuBusy));
     lines
 }
 
@@ -39,7 +40,7 @@ pub(crate) fn history_seconds(now_second: u64) -> Range<u64> {
 
 impl CPUHistory {
     /// The heatmap of the 900 seconds that end at the newest reading `points` hold, which read
-    /// `history_lines` over `history_seconds`, none where they hold no reading. A reading's
+    /// `cores_lines` over `history_seconds`, none where they hold no reading. A reading's
     /// interval runs from the reading of the tick before it in its run, so a reading whose
     /// interval the files do not hold, or the heatmap cannot draw, shows no busy share.
     pub(crate) fn from_files(points: &Points) -> Result<Option<Self>, String> {
@@ -85,14 +86,9 @@ impl CPUHistory {
         Self::from_wire(wire).map(Some)
     }
 
-    /// The wall second of the reading the heatmap is read for, which the bars read.
-    pub(crate) fn bars_seconds(&self) -> Range<u64> {
-        let second = self.wire.observation.wall_ns / NS; // floors to the second it was taken in
-        second..second.strict_add(1)
-    }
-
     /// The bars of the reading the heatmap is read for, each of its logical CPUs, which `bars`
-    /// read with `bars_lines` over `bars_seconds`, none where `bars` hold no such reading.
+    /// read with `cores_lines` of at least that many CPUs, none where `bars` hold no such
+    /// reading.
     pub(crate) fn activity_of_files(&self, bars: &Points) -> Result<Option<CPUActivity>, String> {
         let sample = &self.wire.observations[self.wire.selected_index];
         let Some(index) = (0..bars.count())

@@ -2,8 +2,8 @@ use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
-use super::{history_lines, history_seconds};
-use crate::live_cpu_history::CPUHistory;
+use super::{cores_lines, history_seconds};
+use crate::live_cpu_history::{CPUHistory, PAGE_CPUS};
 use crate::live_projection::files_projection::tests::{
     appender_start, cpu_second_at, recording_path,
 };
@@ -101,7 +101,7 @@ fn append_ticks(recording: &Recording, run: [u8; 16], ticks: &[(u64, u64)]) {
 /// The busy share of each CPU in each reading of the heatmap the files of `path` give up to
 /// wall second `now_second`.
 fn heatmap_rows(path: &std::path::Path, now_second: u64) -> Vec<Vec<Option<f64>>> {
-    let mut points = Points::new(&history_lines());
+    let mut points = Points::new(&cores_lines(PAGE_CPUS));
     Reader::new()
         .read_seconds(path, history_seconds(now_second), &mut points)
         .unwrap();

@@ -717,7 +717,7 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
     );
 
     assert_eq!(read, Ok(true));
-    assert_eq!(chart.readouts_reader.files_read(), 1);
+    assert_eq!(chart.seconds_reader.files_read(), 1);
     assert_eq!(
         chart.newest_wall_ns(),
         Some((MORNING + 29 * 60) * SECOND_NS)
@@ -759,6 +759,22 @@ fn the_charts_of_a_page_open_each_file_once() {
 
     assert_eq!(read, Ok(true));
     assert_eq!(chart.reader.files_read(), 5);
+}
+
+#[test]
+fn the_cpu_page_opens_each_file_once_for_its_charts_cards_heatmap_and_bars() {
+    // Goal: every reading the CPU page shows of the files, its charts, its summary cards, its
+    // heatmap and its bars, comes of one read, so a file opens once however many of them show it
+    // (TASK-224 AC #5).
+    // Method: read the CPU page over the last 15 minutes of a recording of five minutes, one file
+    // each, as the newest of them ends, and count the files every reader of the page opened.
+    let path = recording_each_minute("files-chart-cpu-each-file-once", 5);
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read("cpu", Range::History, wall_second(MORNING + 4 * 60));
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(page_files_read(&chart), 5);
 }
 
 #[test]
@@ -1106,6 +1122,60 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page(
+    cx: &mut TestAppContext,
+) {
+    // Goal: in a test build given `--files`, the CPU page's bars read every logical CPU of the
+    // newest second of a Mac that has more of them than the heatmap draws on a page.
+    // Method: append ticks 0 to 2 ending a second ago, each reading forty logical CPUs that are
+    // each busy for ten times the tick's number of their 100 ticks, open CPU over a reader of no
+    // recording, tick it, and read each CPU's busy share in the bars.
+    let recording = recording_path("files-chart-many-cores");
+    let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..3 {
+        cpu_second_at(&mut second, now_second() - 3 + tick, tick);
+        second.machine.clear();
+        for cpu in 0..40 {
+            push_cpu_ticks(&mut second, cpu, 10 * tick);
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+    let page = page_from_files(cx, "cpu", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let bars = page.read_with(cx, |page, _| {
+        page.shown_cpu_detail().map(|activity| {
+            let cpus = activity.cpus.iter();
+            cpus.map(|cpu| cpu.busy_percent).collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(bars, Some(vec![Some(20.0); 40]));
+}
+
+/// Pushes to `second` the four tick readings of logical CPU `cpu`, `busy` of its 100 busy.
+fn push_cpu_ticks(second: &mut Second, cpu: u32, busy: u64) {
+    let readings = [
+        ("cpu_user_ticks", busy),
+        ("cpu_system_ticks", 0),
+        ("cpu_nice_ticks", 0),
+        ("cpu_idle_ticks", 100 - busy),
+    ];
+    for (reading, value) in readings {
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code(reading),
+                instance: cpu,
+            },
+            value: i64::try_from(value).unwrap(),
+        });
+    }
+}
+
+#[gpui::test]
 fn a_shown_cpu_page_names_its_cores_by_the_levels_of_the_files(cx: &mut TestAppContext) {
     // Goal: the CPU page drawn from the files names each logical CPU of its heatmap by the
     // performance level the files' facts name, as it does when it draws from the store.
@@ -1244,8 +1314,13 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
         let Some(chart) = &page.files_chart else {
             unreachable!("the page draws its charts from the files");
         };
-        chart.reader.files_read() + chart.readouts_reader.files_read()
+        page_files_read(chart)
     })
+}
+
+/// The files every reader of `chart` has opened, for its charts, readouts, heatmap and bars.
+fn page_files_read(chart: &FilesChart) -> u64 {
+    chart.reader.files_read() + chart.seconds_reader.files_read()
 }
 
 /// Why the chart `page` drew from the files may not be current.
