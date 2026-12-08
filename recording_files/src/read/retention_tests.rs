@@ -1,8 +1,10 @@
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::gaps_tests::{RANGE, minute_file_of, recorded, values_per_minute};
 use super::{Points, Reader, kept_seconds};
+use crate::ReadError;
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -150,12 +152,15 @@ retention_unopened_cases! {
 fn a_recording_keeps_the_seconds_of_its_period_and_every_second_where_it_does_not_read() {
     // Goal: the seconds a chart may reach back are those a reader keeps, so a period that does
     // not read reaches as far back as a recording may keep, where the reader keeps every file,
-    // and a recording with no directory yet keeps none (docs/recording-format.md, Retention).
-    // Method: ask what a missing recording keeps, then one with no period, one of a week and one
-    // whose period is not a number.
+    // and a recording with no directory yet keeps none, while one whose directory does not open
+    // for another reason says why (docs/recording-format.md, Retention).
+    // Method: ask what a missing recording keeps, a recording that is a file, then one with no
+    // period, one of a week and one whose period is not a number.
     let scratch = Scratch::new("read-retention-kept-seconds");
     let path = scratch.0.join("recording");
     let missing = kept_seconds(&path);
+    std::fs::write(scratch.0.join("file"), b"").unwrap();
+    let file = kept_seconds(&scratch.0.join("file"));
     std::fs::create_dir(&path).unwrap();
     let unsaved = kept_seconds(&path);
     std::fs::write(path.join("period"), b"604800").unwrap();
@@ -164,9 +169,10 @@ fn a_recording_keeps_the_seconds_of_its_period_and_every_second_where_it_does_no
     let damaged = kept_seconds(&path);
 
     assert_eq!(
-        [missing, unsaved, week, damaged],
+        [missing, file, unsaved, week, damaged],
         [
             Ok(None),
+            Err(ReadError::Unreadable(io::ErrorKind::NotADirectory)),
             Ok(Some(RetentionPeriod::DEFAULT.seconds())),
             Ok(Some(604_800)),
             Ok(Some(RetentionPeriod::SECONDS_MAX)),
