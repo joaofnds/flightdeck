@@ -333,8 +333,7 @@ impl LiveDashboard {
     pub(crate) fn performance_levels(
         &self,
     ) -> Option<[crate::live_inventory::PerformanceLevel; 2]> {
-        let snapshot = self.reading_snapshot()?;
-        crate::live_inventory::performance_levels(&snapshot.selection["summary"])
+        crate::live_inventory::performance_levels(&self.shown_summary())
     }
 }
 

@@ -19,6 +19,7 @@ use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Drawn, FilesChart, FilesError};
 use crate::chart_axes::TimeWindow;
+use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
 };
@@ -1040,6 +1041,33 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
             ]),
         )
     );
+}
+
+#[gpui::test]
+fn a_shown_cpu_page_names_its_cores_by_the_levels_of_the_files(cx: &mut TestAppContext) {
+    // Goal: the CPU page drawn from the files names each logical CPU of its heatmap by the
+    // performance level the files' facts name, as it does when it draws from the store.
+    // Method: append three seconds of a chip of one Performance and one Super CPU ending a second
+    // ago, open CPU over a reader of no recording, tick it, and name each row of the heatmap.
+    let recording = recording_path("files-chart-core-levels");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0); 3],
+    );
+    let page = page_from_files(cx, "cpu", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let names = page.read_with(cx, |page, _| {
+        let levels = page.performance_levels();
+        page.shown_cpu_history().map(|history| {
+            let rows = history.cpus().iter();
+            rows.map(|row| logical_cpu_name(levels.as_ref(), row.cpu()))
+                .collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(names, Some(vec!["performance 0".into(), "super 1".into()]));
 }
 
 #[gpui::test]
