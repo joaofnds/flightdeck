@@ -7,7 +7,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerLine, Points};
 
-use super::super::super::{Reading, Specification, reading};
+use super::super::super::{GIBIBYTE, Reading, Specification, reading};
 use super::super::Shown;
 use super::{OwnersDrawn, app_display_name, measure_index};
 
@@ -82,7 +82,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         named_id: "live-process-group-resident",
         title: "Resident memory by process",
         unit: "GiB",
-        measures: &[GroupMeasure::of("resident_bytes", 1_073_741_824.0)],
+        measures: &[GroupMeasure::of("resident_bytes", GIBIBYTE)],
         rank: "resident_bytes",
         stacked: true,
     },
@@ -91,7 +91,7 @@ const GROUP_CHARTS: [GroupChart; 8] = [
         named_id: "live-process-group-footprint",
         title: "Footprint by process",
         unit: "GiB",
-        measures: &[GroupMeasure::of("footprint_bytes", 1_073_741_824.0)],
+        measures: &[GroupMeasure::of("footprint_bytes", GIBIBYTE)],
         rank: "footprint_bytes",
         stacked: true,
     },

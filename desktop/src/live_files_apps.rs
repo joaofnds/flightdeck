@@ -12,8 +12,8 @@ use recording_files::read::{OwnerLine, OwnerPoints, Points};
 use recording_files::summary::MEASURES;
 
 use super::super::{
-    APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, LineReach, Observations, Panel, Reading,
-    Specification, empty_panel, panels_panel, reading,
+    APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, GIBIBYTE, LineReach, Observations, Panel,
+    Reading, Specification, empty_panel, panels_panel, reading,
 };
 use super::{FilesPoints, Shown, line_of};
 
@@ -88,7 +88,7 @@ const CHARTS: [AppChart; 4] = [
         id: "live-memory-app-resident",
         title: "Resident memory by app",
         unit: "GiB",
-        divisor: 1_073_741_824.0,
+        divisor: GIBIBYTE,
         measure: "resident_bytes",
         help: "Resident memory of each App's processes. Pages the processes share count once \
             for each of them, so the Apps can add up to more than the Mac holds.",
@@ -149,7 +149,7 @@ const APP_TOTALS: [AppTotal; 4] = [
         id: "live-app-resident",
         title: "Resident memory",
         unit: "GiB",
-        divisor: 1_073_741_824.0,
+        divisor: GIBIBYTE,
         measure: "resident_bytes",
         color: "#73bf69",
         help: "Resident memory of the chosen App's processes. Pages the processes share count \
