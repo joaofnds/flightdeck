@@ -64,6 +64,10 @@ readout_cases! {
     every_card_of_the_cpu_page_reads_a_line_of_the_files, "cpu";
     every_card_of_the_memory_page_reads_a_line_of_the_files, "memory";
     every_card_of_the_gpu_page_reads_a_line_of_the_files, "gpu";
+    every_card_of_the_storage_page_reads_a_line_of_the_files, "storage";
+    every_card_of_the_energy_page_reads_a_line_of_the_files, "energy";
+    every_card_of_the_network_page_reads_a_line_of_the_files, "network";
+    every_card_of_the_battery_page_reads_a_line_of_the_files, "battery";
 }
 
 #[gpui::test]
@@ -129,6 +133,10 @@ shown_page_cases! {
     a_shown_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
     a_shown_memory_page_draws_each_of_its_charts_from_the_files, "memory";
     a_shown_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
+    a_shown_storage_page_draws_each_of_its_charts_from_the_files, "storage";
+    a_shown_energy_page_draws_each_of_its_charts_from_the_files, "energy";
+    a_shown_network_page_draws_each_of_its_charts_from_the_files, "network";
+    a_shown_battery_page_draws_each_of_its_charts_from_the_files, "battery";
 }
 
 #[gpui::test]
@@ -1178,6 +1186,48 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
     assert_eq!(
         quantities,
         [("Cached", "3.0 GiB".into()), ("Free", "5.0 GiB".into())]
+    );
+}
+
+#[gpui::test]
+fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, the Battery page's charging and health cards read
+    // the newest second the files hold, as its charts do (TASK-224 AC #2).
+    // Method: append two seconds ending a second ago, the first charging at full health after 10
+    // cycles, the newest not charging, holding 3,820 of a 4,000 mAh design after 11 cycles, open
+    // Battery over a reader of no recording, tick it, and read its charging and health cards.
+    let recording = recording_path("files-chart-battery-cards");
+    let battery = |charging, full, cycles| {
+        [
+            ("battery_charging", charging),
+            ("battery_full_charge_capacity", full),
+            ("battery_design_capacity", 4_000),
+            ("battery_cycle_count", cycles),
+        ]
+    };
+    append_machine(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 2,
+        [battery(1, 4_000, 10), battery(0, 3_820, 11)],
+    );
+    let page = page_from_files(cx, "battery", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let cards = page.read_with(cx, |page, _| {
+        let cards = page.summary_cards();
+        let shown = |label: &str| {
+            let card = cards.iter().find(|card| card.label == label);
+            card.map(|card| (card.reading.clone(), card.note.clone()))
+        };
+        [shown("Charging"), shown("Health")]
+    });
+    assert_eq!(
+        cards,
+        [
+            Some(("No".into(), "Battery-controller state".into())),
+            Some(("95.5%".into(), "11 cycles".into())),
+        ]
     );
 }
 

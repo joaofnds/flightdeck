@@ -89,9 +89,17 @@ struct Readout {
     resource: Option<&'static str>,
     key: &'static str,
     channel: Option<usize>,
-    /// Whether the summary keeps it as a whole number, as it keeps bytes and states, which the
-    /// readouts read only as one.
-    whole: bool,
+    form: Form,
+}
+
+/// How the worker's summary of a second keeps a reading.
+#[derive(Clone, Copy)]
+enum Form {
+    Number,
+    /// A whole number, as it keeps bytes, states and counts, which the readouts read only as one.
+    Whole,
+    /// Yes or no, as it keeps whether the battery charges, which its line reads as one or zero.
+    Flag,
 }
 
 impl Readout {
@@ -100,15 +108,16 @@ impl Readout {
             resource: None,
             key,
             channel: None,
-            whole: false,
+            form: Form::Number,
         }
     }
 
     const fn whole(key: &'static str) -> Self {
-        Self {
-            whole: true,
-            ..Self::machine(key)
-        }
+        Self::machine(key).kept_as(Form::Whole)
+    }
+
+    const fn kept_as(self, form: Form) -> Self {
+        Self { form, ..self }
     }
 
     const fn channel(key: &'static str, channel: usize) -> Self {
@@ -136,7 +145,7 @@ impl Readout {
 /// What the readouts of the pages the files draw read of a second: the summary cards, the
 /// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, and the
 /// Memory page's quantities. A key's channels come in order.
-const READOUTS: [Readout; 28] = [
+const READOUTS: [Readout; 37] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
@@ -158,13 +167,22 @@ const READOUTS: [Readout; 28] = [
     Readout::whole("pressure"),
     Readout::machine("power_watts"),
     Readout::within("storage", "read_bps"),
+    Readout::within("storage", "write_bps"),
+    Readout::within("storage", "read_ops_per_second"),
+    Readout::within("storage", "write_ops_per_second"),
     Readout::machine("network_rx_bps"),
+    Readout::machine("network_tx_bps"),
+    Readout::machine("network_rx_packets_per_second"),
+    Readout::machine("network_tx_packets_per_second"),
     Readout::machine("soc_celsius"),
     Readout::channel("fan_rpm", 0),
     Readout::channel("fan_rpm", 1),
     Readout::whole("thermal_pressure"),
     Readout::within("battery", "charge_percent"),
     Readout::within("battery", "power_watts"),
+    Readout::within("battery", "charging").kept_as(Form::Flag),
+    Readout::within("battery", "health_percent"),
+    Readout::within("battery", "cycle_count").kept_as(Form::Whole),
 ];
 
 /// The lines the readouts of a second read of the files.
@@ -203,10 +221,10 @@ pub fn readout_summary_of(
     let mut summary = json!({ "performance_levels": levels });
     for readout in &READOUTS {
         let number = value(readout.line());
-        let number = if readout.whole {
-            number.and_then(|number| number.to_u64()).map(Value::from)
-        } else {
-            number.map(Value::from)
+        let number = match readout.form {
+            Form::Number => number.map(Value::from),
+            Form::Whole => number.and_then(|number| number.to_u64()).map(Value::from),
+            Form::Flag => number.map(|number| Value::from(number != 0.0)),
         };
         readout_summary_put(&mut summary, readout, number.unwrap_or(Value::Null));
     }
@@ -533,6 +551,8 @@ fn line_of_battery(key: &str) -> Option<Line> {
         "charge_percent" => Some(Line::BatteryCharge),
         "power_watts" => Some(Line::BatteryPower),
         "charging" => Some(Line::BatteryCharging),
+        "health_percent" => Some(Line::BatteryHealth),
+        "cycle_count" => Some(Line::BatteryCycles),
         _ => None,
     }
 }
