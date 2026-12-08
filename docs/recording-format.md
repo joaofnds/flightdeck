@@ -701,7 +701,9 @@ earlier recordings need not be read (owner, 2026-11-02).
   hour files of one hour, a reader takes the one with the larger stamp.
 - **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and minute
   files, except an hour its header's bits do not name, which the reader reads from its hour file or
-  its minute files. Of two day files of one day, a reader takes the one with the larger stamp.
+  its minute files. Of two day files of one day, a reader takes the one with the larger stamp. A
+  day file that fails its checks is a gap over its day, and the reader reads the day's hours from
+  the hour and minute files the day file would have replaced, so the chart draws what they hold.
 - The seconds a range at the second level reads come from minute files and open files.
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
@@ -1402,9 +1404,10 @@ desktop both link it.
   container and its loads, `compression`, `varint`, `level` for the rule a chart reads by, `names`
   for the files' names, `directory` for the descriptors and listings, `retention` for the clock and
   the period, `lifecycle`, `summary`, `lines` for the lines a chart draws of the whole Mac and the
-  function that computes each, `read` for a chart's read of the files, `apps` and `bounds`; within
-  the crate, `crc`, `interner` for the tables' keys, `read_at` for reads at an offset and `convert`
-  for integer conversions; and for tests, `parts` and `full_disk`.
+  function that computes each, `read` for a chart's read of the files, which the desktop and
+  `recording_bench` call, `apps` and `bounds`; within the crate, `crc`, `interner` for the tables'
+  keys, `read_at` for reads at an offset and `convert` for integer conversions; and for tests,
+  `parts` and `full_disk`.
 - It does no I/O beyond `open`, `mkdir`, `flock`, `getdirentries`, `pread`, `write`,
   `ftruncate`, `rename`, `unlink`, the syncs, and `posix_spawn` and `waitpid` of the builder
   process, on paths its caller gives, so the collector decides when to seal and the desktop
