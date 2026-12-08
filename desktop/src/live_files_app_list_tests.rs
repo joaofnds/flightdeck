@@ -10,10 +10,11 @@ use recording_files::second::{
 use serde_json::{Value, json};
 
 use super::FilesChart;
-use super::apps_tests::{STEADY, SURGE, recording_of_processes, two_apps};
+use super::apps_tests::{STEADY, SURGE, recording_of_apps, recording_of_processes, two_apps};
 use super::tests::{
-    MORNING, now_second, wall_second, window_from_files_after, window_from_files_on,
+    MORNING, SECOND_NS, now_second, wall_second, window_from_files_after, window_from_files_on,
 };
+use super::watch::tests::signal_channel;
 use crate::live_dashboard::{LiveDashboard, Picker};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_source::{AppKey, app_key_bytes_hex};
@@ -61,7 +62,7 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     assert_eq!(
@@ -78,6 +79,38 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
 }
 
 #[test]
+fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
+    // Goal: the Apps page lists the Apps of the newest second from the files where its charts
+    // read spans rather than seconds, as over the 15 minutes of history (TASK-224.6 scenario 9).
+    // Method: append 30 ticks, Steady's process at half a core each second and Surge's at two
+    // cores in the last two, and read the Apps page over its 15 minutes of history on a plot 90
+    // pixels wide, which draws ten-second spans, a second after the newest.
+    let path = recording_of_apps(
+        (
+            "the_apps_page_lists_its_apps_where_its_charts_read_spans",
+            30,
+        ),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 90;
+
+    chart
+        .read("apps", Range::History, wall_second(MORNING + 30), None)
+        .unwrap();
+
+    let list = chart.app_list.unwrap_or_default();
+    let names: Vec<&Value> = list["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|app| &app["display_name"])
+        .collect();
+    assert_eq!(names, [&json!("Surge.app"), &json!("Steady.app")]);
+}
+
+#[test]
 fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     // Goal: the Apps page lists no App of the processes whose program the collector could not
     // read, and counts them apart, as the worker's App list does (TASK-224.6 scenario 9).
@@ -91,7 +124,7 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     let list = chart.app_list.unwrap();
@@ -122,7 +155,7 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     let list = chart.app_list.unwrap();
@@ -170,10 +203,142 @@ fn the_apps_page_reads_no_line_of_the_whole_mac() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     assert_eq!(chart.points.lines(), &[]);
+}
+
+#[test]
+fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
+    // Goal: the Apps page's totals charts draw from the files the chosen App alone under each
+    // measure, one line in each chart's unit, whichever App led the range, as the worker's App
+    // history does (TASK-224.6 scenario 9).
+    // Method: append ticks 0 to 5 of Steady and of Surge, which reads more of everything, choose
+    // Steady, and read the Apps page's last four seconds a second after the newest.
+    let path = recording_of_two_apps("the_apps_page_draws_the_chosen_app_s_totals");
+    let mut chart = FilesChart::new(path);
+    let steady = bundle_key(STEADY);
+
+    let read = chart.read(
+        "apps",
+        Range::Last(4),
+        wall_second(MORNING + 6),
+        Some(&steady),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(
+        app_totals(&chart),
+        [
+            ("live-app-cpu", "CPU", 50.0),
+            ("live-app-resident", "Resident memory", 0.5),
+            ("live-app-disk", "Disk I/O", 0.5),
+            ("live-app-power", "Process power", 0.5),
+        ]
+        .map(|(id, name, value)| (id.to_owned(), vec![(name.to_owned(), vec![Some(value); 4])]))
+    );
+}
+
+#[test]
+fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was_chosen() {
+    // Goal: where the page chose no App, the Apps page's totals charts draw from the files the
+    // first App they list, the one of highest CPU at the newest second, which the page then
+    // keeps as its choice (TASK-224.6 scenario 9).
+    // Method: append ticks 0 to 5 of Steady and of Surge, which takes more CPU, and read the
+    // Apps page's last four seconds a second after the newest with no App chosen.
+    let path = recording_of_two_apps("the_apps_page_draws_the_totals_of_the_first_app");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6), None)
+        .unwrap();
+
+    let cpu = app_totals(&chart).into_iter().next();
+    let expected = vec![("CPU".to_owned(), vec![Some(200.0); 4])];
+    assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
+}
+
+#[gpui::test]
+fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_lands(
+    cx: &mut TestAppContext,
+) {
+    // Goal: picking an App in the Apps page's picker redraws its totals charts from the files at
+    // the page's next tick, even where the files gain no second, as when the collector stopped
+    // (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files with a wake, as the app opens it, and tick it, which draws Surge, the first App, and
+    // begins a watch that follows the files. Pick Steady's row in the picker, tick the page once
+    // with no new second, and read the CPU totals chart's distinct readings.
+    let recording =
+        recording_of_two_apps_from("the_apps_page_s_totals_draw_the_app", now_second() - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let (signal, _signaled) = signal_channel();
+    page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
+    page.update(&mut context, LiveDashboard::files_chart_tick);
+    let follows = page.read_with(&context, |page, _| {
+        page.files_chart
+            .as_ref()
+            .is_some_and(FilesChart::watch_follows)
+    });
+    assert!(follows);
+    page.update(&mut context, |page, cx| {
+        page.picker = Some(Picker::App);
+        page.rebuild();
+        cx.notify();
+    });
+    context.run_until_parked();
+    let steady_row = format!(
+        "app-disk:bundle:{}:500 kB/s",
+        app_key_bytes_hex(STEADY.as_bytes())
+    );
+    let bounds = context.debug_bounds(steady_row.leak()).unwrap();
+    context.simulate_click(bounds.center(), gpui::Modifiers::none());
+    context.run_until_parked();
+
+    page.update(&mut context, LiveDashboard::files_chart_tick);
+
+    let mut cpu: Vec<f32> = page.read_with(&context, |page, _| {
+        let chart = page.files_chart.as_ref().unwrap();
+        let totals = app_totals(chart).into_iter().next().unwrap();
+        totals
+            .1
+            .into_iter()
+            .flat_map(|(_, values)| values)
+            .flatten()
+            .collect()
+    });
+    cpu.dedup();
+    assert_eq!(cpu, vec![50.0]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chose_none(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the page's choice of App returns to none while the files draw the totals of
+    // the first App they list, as when the worker answers a request sent before the files drew
+    // one, the page takes that App as its choice again at its next tick, so the page and the
+    // charts name one App (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files with a wake and tick it, which draws and chooses Surge, the first App, clear the
+    // page's choice as the worker's answer replaces the page's request, and tick it again.
+    let recording = recording_of_two_apps_from(
+        "the_apps_page_keeps_the_app_the_files_drew",
+        now_second() - 6,
+    );
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    let (signal, _signaled) = signal_channel();
+    page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
+    page.update(&mut context, LiveDashboard::files_chart_tick);
+    page.update(&mut context, |page, _| page.request.app = None);
+
+    page.update(&mut context, LiveDashboard::files_chart_tick);
+
+    let chosen = page.read_with(&context, |page, _| page.request.app.clone());
+    assert_eq!(chosen, Some(bundle_key(SURGE)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
@@ -323,6 +488,25 @@ fn card_readings(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext
         let cards = page.summary_cards();
         cards.into_iter().map(|card| card.reading).collect()
     })
+}
+
+/// The id of each totals chart of the Apps page `chart` drew, with the name and values of each
+/// of its lines.
+type Totals = Vec<(String, Vec<(String, Vec<Option<f32>>)>)>;
+fn app_totals(chart: &FilesChart) -> Totals {
+    let totals = chart
+        .panels
+        .iter()
+        .filter(|panel| panel.id.starts_with("live-app-"));
+    totals
+        .map(|panel| {
+            let lines = panel
+                .lines
+                .iter()
+                .map(|line| (line.name.clone(), line.values.clone()));
+            (panel.id.clone(), lines.collect())
+        })
+        .collect()
 }
 
 /// The key of the App of the bundle at `path`.

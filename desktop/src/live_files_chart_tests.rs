@@ -571,11 +571,11 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     let recording = Recording::open(&path).unwrap();
     append_run(&recording, [1; 16], MORNING);
     let mut chart = FilesChart::new(path);
-    let first_read = chart.read("overview", Range::History, wall_second(MORNING + 3));
+    let first_read = chart.read("overview", Range::History, wall_second(MORNING + 3), None);
     assert_eq!(first_read, Ok(true));
     assert!(chart.drawn.take().is_some());
 
-    let changed = chart.read("overview", Range::Last(2), wall_second(MORNING + 3));
+    let changed = chart.read("overview", Range::Last(2), wall_second(MORNING + 3), None);
 
     assert_eq!(changed, Ok(true));
     assert!(chart.drawn.is_none());
@@ -732,6 +732,7 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
         "overview",
         Range::minutes(43_200),
         wall_second(MORNING + 29 * 60),
+        None,
     );
 
     assert_eq!(read, Ok(true));
@@ -755,6 +756,7 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
         "overview",
         Range::minutes(43_200),
         wall_second(MORNING + 49 * 60),
+        None,
     );
 
     assert_eq!(read, Ok(true));
@@ -779,7 +781,7 @@ fn every_page_the_files_draw_opens_each_file_once() {
         .into_iter()
         .map(|route| {
             let mut chart = FilesChart::new(path.clone());
-            let read = chart.read(route, Range::History, wall_second(MORNING + 4 * 60));
+            let read = chart.read(route, Range::History, wall_second(MORNING + 4 * 60), None);
             (route, read, page_files_read(&chart))
         })
         .collect();
@@ -798,7 +800,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     let path = recording_each_minute("files-chart-cpu-emptied", 5);
     let mut chart = FilesChart::new(path.clone());
     let now = wall_second(MORNING + 4 * 60);
-    let first = chart.read("cpu", Range::History, now);
+    let first = chart.read("cpu", Range::History, now, None);
     let drawn = |chart: &FilesChart| {
         (
             chart.cores.heatmap.is_some(),
@@ -809,7 +811,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     std::fs::remove_dir_all(&path).unwrap();
     Recording::open(&path).unwrap();
 
-    let read = chart.read("cpu", Range::History, now);
+    let read = chart.read("cpu", Range::History, now, None);
 
     assert_eq!((first, before), (Ok(true), (true, true)));
     assert_eq!((read, drawn(&chart)), (Ok(true), (false, false)));
@@ -829,6 +831,7 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
         "overview",
         Range::minutes(1440),
         wall_second(MORNING + 29 * 60),
+        None,
     );
 
     assert_eq!(read, Ok(true));
@@ -849,6 +852,7 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
         "overview",
         Range::minutes(1435),
         wall_second(MORNING + 29 * 60),
+        None,
     );
 
     assert_eq!(read, Ok(true));
@@ -865,7 +869,7 @@ fn a_range_whose_newest_reading_trails_the_clock_draws_its_oldest_second() {
     let path = recording_of_ticks("files-chart-trailing-newest", 6);
     let mut chart = FilesChart::new(path);
 
-    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6));
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6), None);
 
     assert_eq!(read, Ok(true));
     assert_eq!(
@@ -883,7 +887,7 @@ fn a_page_following_the_mac_opens_its_file_once_though_the_newest_reading_trails
     let path = recording_of_ticks("files-chart-trailing-once", 6);
     let mut chart = FilesChart::new(path);
 
-    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6));
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 6), None);
 
     assert_eq!(read, Ok(true));
     assert_eq!(page_files_read(&chart), 1);
@@ -898,7 +902,7 @@ fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it(
     let path = recording_of_ticks("files-chart-stopped-newest", 6);
     let mut chart = FilesChart::new(path);
 
-    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 9));
+    let read = chart.read("overview", Range::Last(4), wall_second(MORNING + 9), None);
 
     assert_eq!(read, Ok(true));
     assert_eq!(
@@ -942,10 +946,10 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     let mut chart = FilesChart::new(path);
     chart.plot_pixels = 100;
 
-    let read = chart.read("overview", Range::History, wall_second(MORNING));
+    let read = chart.read("overview", Range::History, wall_second(MORNING), None);
 
     assert!(read.is_err());
-    assert!(chart.read_for_frame());
+    assert!(chart.read_for_frame(None));
 }
 
 #[test]
@@ -966,6 +970,7 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
             last,
         },
         wall_second(MORNING + 29 * 60),
+        None,
     );
 
     assert_eq!(read, Ok(true));

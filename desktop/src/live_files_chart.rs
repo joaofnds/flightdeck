@@ -24,16 +24,16 @@ use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_hover::Target;
 use crate::live_projection::{
-    APP_LIST_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end,
-    page_app_measures, page_apps, page_lines, page_panels, readout_app_measures,
-    readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
+    APP_LIST_ROUTE, AppsDrawn, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join,
+    newest_end, page_app_measures, page_app_totals, page_apps, page_lines, page_panels,
+    readout_app_measures, readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
-use crate::live_source::Presentation;
+use crate::live_source::{AppKey, Presentation};
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use app_list::second_app_list;
 use cores::{CoresDrawn, FilesCores};
-use rankings::{SecondApps, second_apps};
+use rankings::{SecondApps, files_app_key, second_apps};
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
 
@@ -89,9 +89,9 @@ impl LiveDashboard {
             }
             return;
         }
-        let current = self
-            .files_chart_shown()
-            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame());
+        let current = self.files_chart_shown().is_some_and(|chart| {
+            chart.watch_follows() && chart.read_for_frame(self.request.app.as_ref())
+        });
         if current {
             return;
         }
@@ -120,7 +120,7 @@ impl LiveDashboard {
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(route, range, now);
+        let read = chart.read(route, range, now, self.request.app.as_ref());
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -128,29 +128,24 @@ impl LiveDashboard {
         let error_changed = chart.error != error;
         chart.error = error;
 
-        if drawn_changed {
-            self.files_app_remember();
+        let remembered = self.files_app_remember();
+        if drawn_changed || remembered {
             self.rebuild();
         }
-        if drawn_changed || error_changed {
+        if drawn_changed || remembered || error_changed {
             cx.notify();
         }
     }
 
-    /// Chooses the first App the files list where the user chose none, as the worker chooses it,
-    /// once, so the chosen App keeps its key as the Apps reorder or it exits.
-    fn files_app_remember(&mut self) {
+    /// Keeps as the page's choice the App whose totals the files drew where the page chose none,
+    /// so the chosen App keeps its key as the Apps reorder or it exits. Whether it took one.
+    fn files_app_remember(&mut self) -> bool {
         if self.request.app.is_some() {
-            return;
+            return false;
         }
-        let Some(first) = self.files_app_list().and_then(|list| list["apps"].get(0)) else {
-            return;
-        };
+        self.request.app = self.files_chart_shown().and_then(|chart| chart.app.clone());
 
-        match crate::live_source::app_key_from_json(first) {
-            Ok(key) => self.request.app = Some(key),
-            Err(error) => unreachable!("the files list each App by the key they keep: {error}"),
-        }
+        self.request.app.is_some()
     }
 
     /// Has the files read for the charts the last frame drew, those in view, and for the widest
@@ -171,7 +166,7 @@ impl LiveDashboard {
         {
             chart.plot_pixels = pixels.max(1);
         }
-        if !chart.read_for_frame() {
+        if !chart.read_for_frame(self.request.app.as_ref()) {
             cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
@@ -338,6 +333,8 @@ pub(super) struct FilesChart {
     shown: Option<BTreeSet<String>>,
     /// The charts the last read read for, as `shown` named them.
     read_shown: Option<BTreeSet<String>>,
+    /// The App the page chose that the last read read for, none where it chose none.
+    read_app: Option<AppKey>,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
@@ -357,6 +354,9 @@ pub(super) struct FilesChart {
     /// The Apps page's list of the Apps of the newest second the readouts read, in the shape the
     /// worker's App list gives, none before the first read of the page and on another page.
     app_list: Option<Value>,
+    /// The App the Apps page's totals charts drew in the last read, which the page keeps as its
+    /// choice where it chose none: none before the first read of the page and on another page.
+    app: Option<AppKey>,
     /// The CPU page's heatmap and bars, which read nothing on another page.
     cores: FilesCores,
     /// What wakes the page when the files change, none before the app gives it.
@@ -439,12 +439,14 @@ impl FilesChart {
             read_pixels: OVERVIEW_PLOT_PIXELS,
             shown: None,
             read_shown: None,
+            read_app: None,
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
             summary: None,
             rankings: None,
             app_list: None,
+            app: None,
             cores: FilesCores::new(),
             signal: None,
             watch: None,
@@ -509,17 +511,12 @@ impl FilesChart {
         route: &'static str,
         range: Range,
         now: SystemTime,
+        app: Option<&AppKey>,
     ) -> Result<bool, FilesError> {
-        if self.route != route {
-            self.route = route;
-            self.panels = Vec::new();
-            self.summary = None;
-            self.rankings = None;
-            self.app_list = None;
-            self.cores = FilesCores::new();
-        }
+        self.read_route(route);
         self.read_shown.clone_from(&self.shown);
         self.read_pixels = self.plot_pixels;
+        self.read_app = app.cloned();
         self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
@@ -539,15 +536,20 @@ impl FilesChart {
         }
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
-        let apps = page_apps(route, &self.points).map_err(FilesError::Read)?;
-        let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
-            .map_err(FilesError::Chart)?;
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
             (None, None, second_app_list(self.seconds_points())?)
         } else {
             let summary = self.readouts()?;
             (Some(summary), second_apps(self.seconds_points())?, None)
         };
+        let app = (route == APP_LIST_ROUTE)
+            .then(|| app_drawn(app, app_list.as_ref()))
+            .flatten();
+        let apps = self
+            .read_apps(route, app.as_ref())
+            .map_err(FilesError::Read)?;
+        let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
+            .map_err(FilesError::Chart)?;
         let changed = self.panels != panels
             || self.summary != summary
             || self.rankings != rankings
@@ -557,6 +559,7 @@ impl FilesChart {
         self.summary = summary;
         self.rankings = rankings;
         self.app_list = app_list;
+        self.app = app;
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
@@ -569,6 +572,30 @@ impl FilesChart {
             });
         }
         Ok(changed)
+    }
+
+    /// Forgets what the last read drew where it drew a page other than `route`.
+    fn read_route(&mut self, route: &'static str) {
+        if self.route != route {
+            self.route = route;
+            self.panels = Vec::new();
+            self.summary = None;
+            self.rankings = None;
+            self.app_list = None;
+            self.app = None;
+            self.cores = FilesCores::new();
+        }
+    }
+
+    /// The charts by App of page `route` of the Apps the read took: on the Apps page those of the
+    /// totals of App `app`, the App the page chose.
+    fn read_apps(&self, route: &str, app: Option<&AppKey>) -> Result<Vec<AppsDrawn>, ReadError> {
+        if route == APP_LIST_ROUTE {
+            let app = app.map(files_app_key);
+            page_app_totals(&self.points, app.as_ref())
+        } else {
+            page_apps(route, &self.points)
+        }
     }
 
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
@@ -710,9 +737,12 @@ impl FilesChart {
         self.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn)
     }
 
-    /// Whether the last read read for the charts and the plot width the last frame drew.
-    fn read_for_frame(&self) -> bool {
-        self.read_shown == self.shown && self.read_pixels == self.plot_pixels
+    /// Whether the last read read for the charts and the plot width the last frame drew, and for
+    /// `chosen`, the App the page chose.
+    fn read_for_frame(&self, chosen: Option<&AppKey>) -> bool {
+        self.read_shown == self.shown
+            && self.read_pixels == self.plot_pixels
+            && self.read_app.as_ref() == chosen
     }
 
     /// The seconds of `range` where `last` is the newest second.
@@ -769,6 +799,20 @@ fn rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?;
     u64::try_from(rendered.as_nanos())
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
+}
+
+/// The App whose totals the Apps page draws: `chosen`, the App the page chose, or where it chose
+/// none the first App of `app_list`, the App of highest CPU, as the worker chooses it.
+fn app_drawn(chosen: Option<&AppKey>, app_list: Option<&Value>) -> Option<AppKey> {
+    if let Some(chosen) = chosen {
+        return Some(chosen.clone());
+    }
+    let first = app_list?["apps"].get(0)?;
+
+    match crate::live_source::app_key_from_json(first) {
+        Ok(key) => Some(key),
+        Err(error) => unreachable!("the files list each App by the key they keep: {error}"),
+    }
 }
 
 /// Adds to `lines` each of `more` they do not hold.

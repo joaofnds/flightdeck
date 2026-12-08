@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::FilesError;
 use crate::live_projection::{app_name, measure_index};
 use crate::live_rankings::{App, Entry, Metric, RANKED_METRICS, RANKS_MAX, Ranking, TopApps};
-use crate::live_source::{AppKey, app_key_bytes_hex};
+use crate::live_source::{AppKey, app_key_bytes, app_key_bytes_hex};
 
 /// The Top apps of one second the files ranked, and that second.
 #[derive(Debug, PartialEq)]
@@ -178,6 +178,20 @@ fn metric_rate(metric: Metric, value: f64) -> Option<f64> {
         // Bytes a second.
         Metric::Disk => Some(value),
         Metric::Gpu => unreachable!("the files keep no GPU time"),
+    }
+}
+
+/// The kind and bytes of App key `key`, as the files keep an App's key.
+pub(super) fn files_app_key(key: &AppKey) -> (KeyKind, Vec<u8>) {
+    let kind = match key.kind.as_str() {
+        "bundle" => KeyKind::Bundle,
+        "executable" => KeyKind::Executable,
+        kind => unreachable!("the pages key no App of kind {kind}"),
+    };
+    // The page parsed each key it chose when it took it in, from the worker's list or the files'.
+    match app_key_bytes(&key.bytes_hex) {
+        Ok(bytes) => (kind, bytes),
+        Err(error) => unreachable!("the page chose an App by a key it parsed: {error}"),
     }
 }
 

@@ -40,7 +40,7 @@ macro_rules! chart_by_app_cases {
             let path = recording_of_apps((stringify!($name), 6), $reading, [$steady, $surge]);
             let mut chart = FilesChart::new(path);
 
-            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6));
+            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6), None);
 
             assert_eq!(read, Ok(true));
             assert_eq!(
@@ -87,7 +87,7 @@ macro_rules! whole_mac_total_cases {
             let path = recording_of_apps((stringify!($name), 6), USER_NS, [1, 1]);
             let mut chart = FilesChart::new(path);
 
-            chart.read($route, Range::Last(4), wall_second(MORNING + 6)).unwrap();
+            chart.read($route, Range::Last(4), wall_second(MORNING + 6), None).unwrap();
 
             let expected: Vec<(&str, f32)> = $expected;
             assert_eq!(
@@ -173,7 +173,7 @@ macro_rules! process_power_cases {
             let shown: Option<&[&str]> = $shown;
             chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
-            chart.read("energy", $range, wall_second(MORNING + $ticks)).unwrap();
+            chart.read("energy", $range, wall_second(MORNING + $ticks), None).unwrap();
 
             assert_eq!(
                 chart.summary.as_ref().map(|summary| &summary[APPS_POWER_KEY]),
@@ -207,7 +207,7 @@ macro_rules! top_apps_cases {
             let path = recording_of_apps((stringify!($name), 6), $reading, [$steady, $surge]);
             let mut chart = FilesChart::new(path);
 
-            chart.read($route, Range::Last(4), wall_second(MORNING + 6)).unwrap();
+            chart.read($route, Range::Last(4), wall_second(MORNING + 6), None).unwrap();
 
             let (surge_amount, surge_rate) = $surge_ranked;
             let (steady_amount, steady_rate) = $steady_ranked;
@@ -260,7 +260,7 @@ macro_rules! top_apps_read_cases {
             let shown: Option<&[&str]> = $shown;
             chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
-            chart.read("cpu", $range, wall_second(MORNING + $ticks)).unwrap();
+            chart.read("cpu", $range, wall_second(MORNING + $ticks), None).unwrap();
 
             assert_eq!(
                 ranking_entries(&chart, Metric::Cpu),
@@ -295,7 +295,7 @@ fn the_top_apps_count_the_processes_of_no_app_apart_from_the_apps() {
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("cpu", Range::Last(4), wall_second(MORNING + 6))
+        .read("cpu", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     let top = chart.rankings.as_ref().map(|apps| &apps.top);
@@ -337,7 +337,7 @@ fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure()
     let mut chart = FilesChart::new(path);
 
     chart
-        .read("cpu", Range::Last(4), wall_second(MORNING + 6))
+        .read("cpu", Range::Last(4), wall_second(MORNING + 6), None)
         .unwrap();
 
     let mut surge = measured_entry((SURGE, "Surge"), 2 * SECOND_NS, Some(200.0));
@@ -393,7 +393,11 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_second_alone(cx: &mut TestA
 
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, as
 /// `recording_of_apps_from` appends them.
-fn recording_of_apps(label_and_ticks: (&str, u64), reading: usize, values: [u64; 2]) -> PathBuf {
+pub(super) fn recording_of_apps(
+    label_and_ticks: (&str, u64),
+    reading: usize,
+    values: [u64; 2],
+) -> PathBuf {
     recording_of_apps_from(label_and_ticks, MORNING, reading, values)
 }
 

@@ -117,6 +117,115 @@ const CHARTS: [AppChart; 4] = [
 /// The page that draws every chart by App, beside the page each belongs to.
 const EVERY_CHART_ROUTE: &str = "overview";
 
+/// A chart of the Apps page of the chosen App's total under one measure, the App alone on one
+/// line named as the chart is, as the worker's App history draws it.
+struct AppTotal {
+    id: &'static str,
+    title: &'static str,
+    unit: &'static str,
+    /// What one of `unit` is in the measure's own unit per second, or for a gauge in its own unit.
+    divisor: f32,
+    /// The measure's name in `MEASURES`.
+    measure: &'static str,
+    color: &'static str,
+    help: &'static str,
+}
+
+/// The Apps page's totals charts, in the worker's order and colors.
+const APP_TOTALS: [AppTotal; 4] = [
+    AppTotal {
+        id: "live-app-cpu",
+        title: "CPU",
+        unit: "%",
+        // Nanoseconds of CPU time per second, of which one core's 1e9 is 100%.
+        divisor: 1e7,
+        measure: "cpu_ns",
+        color: "#5794f2",
+        help: "CPU time of the chosen App's processes per second, where 100% is one core, so an \
+            App can pass 100%.",
+    },
+    AppTotal {
+        id: "live-app-resident",
+        title: "Resident memory",
+        unit: "GiB",
+        divisor: 1_073_741_824.0,
+        measure: "resident_bytes",
+        color: "#73bf69",
+        help: "Resident memory of the chosen App's processes. Pages the processes share count \
+            once for each of them.",
+    },
+    AppTotal {
+        id: "live-app-disk",
+        title: "Disk I/O",
+        unit: "MB/s",
+        // Bytes per second.
+        divisor: 1e6,
+        measure: "disk_bytes",
+        color: "#fade2a",
+        help: "Bytes the chosen App's processes read from and wrote to disk per second, which \
+            the Mac counts apart from the bytes its disks read and wrote.",
+    },
+    AppTotal {
+        id: "live-app-power",
+        title: "Process power",
+        unit: "W",
+        // Nanojoules per second.
+        divisor: 1e9,
+        measure: "energy_nj",
+        color: "#ff9830",
+        help: "Energy the chosen App's processes spent per second, in watts, which macOS \
+            measures apart from the Mac's system power and GPU power.",
+    },
+];
+
+impl AppTotal {
+    /// The chart with the App's one line.
+    fn specification(&self) -> Specification {
+        Specification {
+            id: self.id,
+            title: self.title,
+            unit: self.unit,
+            lines: vec![Reading {
+                channel: Some(0),
+                ..reading(APP_KEY, self.title, self.color, self.divisor)
+            }],
+            maximum: None,
+            stack: false,
+            fill: 0.1,
+            help: self.help,
+            caption: None,
+        }
+    }
+}
+
+/// The Apps page's totals charts of App `app`, of kind and key as the files keep them, from the
+/// points of the Apps `points` hold, each with no reading where they hold none of its measure or
+/// the page chose no App.
+pub fn page_app_totals(
+    points: &Points,
+    app: Option<&(KeyKind, Vec<u8>)>,
+) -> Result<Vec<AppsDrawn>, ReadError> {
+    let mut totals = Vec::with_capacity(APP_TOTALS.len());
+    for total in &APP_TOTALS {
+        let measure = measure_index(total.measure);
+        let points = match app {
+            Some(app) if points.app_measures().contains(&measure) => {
+                Some(points.app_points(measure, std::slice::from_ref(app))?)
+            }
+            _ => None,
+        };
+        totals.push(AppsDrawn {
+            specification: total.specification(),
+            points,
+            help: format!(
+                "{} Each point is the App's mean over the seconds it covers.",
+                total.help
+            ),
+        });
+    }
+    Ok(totals)
+}
+
 impl AppChart {
     /// The charts by App of page `route`, none where it draws none: every one on the Overview, in
     /// the order of `MEASURES`, which is the Overview's, and on another page its own.
@@ -147,6 +256,22 @@ impl AppChart {
         }
     }
 
+    /// The chart's help: what it draws, which Apps draw lines of their own, and what its points
+    /// are.
+    fn help_text(&self) -> String {
+        // The files rank a rate's Apps by their mean and a gauge's by their highest reading.
+        let ranked_by = match MEASURES[self.measure_index()].kind {
+            Kind::Counter => "highest mean",
+            Kind::Gauge => "highest reading",
+            Kind::Float => unreachable!("an App's measure is a counter or a gauge"),
+        };
+        format!(
+            "{} The eight Apps with the {ranked_by} over the range shown draw lines of their own, \
+            and Other adds up the rest. {APP_STATISTICS_HELP}",
+            self.help
+        )
+    }
+
     /// The chart's dashed line of the whole Mac's total, none where it draws none.
     fn total_reading(&self) -> Option<Reading> {
         let total = self.total.as_ref()?;
@@ -175,9 +300,13 @@ pub fn page_total_lines(route: &str, shown: Shown<'_>) -> impl Iterator<Item = L
 }
 
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
-/// where it shows no chart by App.
+/// where it shows no chart by App. On the Apps page they are those of its totals charts.
 #[must_use]
 pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
+    if route == APP_LIST_ROUTE {
+        let totals = APP_TOTALS.iter().filter(|total| shown.shows(total.id));
+        return totals.map(|total| measure_index(total.measure)).collect();
+    }
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
         .map(AppChart::measure_index)
@@ -257,12 +386,12 @@ pub fn measure_index(name: &str) -> usize {
     index
 }
 
-/// What a page's chart by App draws: its lines and the points of each.
+/// What a page's chart by App draws: its lines, the points of each, and its help.
 pub struct AppsDrawn {
-    chart: &'static AppChart,
     specification: Specification,
     /// None where the read took no App, as for a chart out of view.
     points: Option<AppPoints>,
+    help: String,
 }
 
 /// The charts by App of page `route`, of the Apps `points` ranked, none where the page draws
@@ -300,7 +429,6 @@ impl AppsDrawn {
     fn of(chart: &'static AppChart, mut lines: Vec<Reading>, points: Option<AppPoints>) -> Self {
         lines.extend(chart.total_reading());
         Self {
-            chart,
             specification: Specification {
                 id: chart.id,
                 title: chart.title,
@@ -313,6 +441,7 @@ impl AppsDrawn {
                 caption: None,
             },
             points,
+            help: chart.help_text(),
         }
     }
 
@@ -332,7 +461,11 @@ impl AppsDrawn {
         coordinates: &Coordinates,
         shown: Shown<'_>,
     ) -> Result<Panel, String> {
-        let Some(points) = self.points.as_ref().filter(|_| shown.shows(self.chart.id)) else {
+        let Some(points) = self
+            .points
+            .as_ref()
+            .filter(|_| shown.shows(self.specification.id))
+        else {
             return self.empty_panel();
         };
 
@@ -349,17 +482,7 @@ impl AppsDrawn {
     /// Puts the chart's own help in `panel`, since its points are the Apps' means and it keeps no
     /// Data table of their highest readings.
     fn help_put(&self, panel: &mut Panel) {
-        // The files rank a rate's Apps by their mean and a gauge's by their highest reading.
-        let ranked_by = match MEASURES[self.chart.measure_index()].kind {
-            Kind::Counter => "highest mean",
-            Kind::Gauge => "highest reading",
-            Kind::Float => unreachable!("an App's measure is a counter or a gauge"),
-        };
-        panel.help = Some(format!(
-            "{} The eight Apps with the {ranked_by} over the range shown draw lines of their own, \
-            and Other adds up the rest. {APP_STATISTICS_HELP}",
-            self.chart.help
-        ));
+        panel.help = Some(self.help.clone());
     }
 }
 
