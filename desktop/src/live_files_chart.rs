@@ -759,7 +759,7 @@ impl FilesChart {
         if route == APP_LIST_ROUTE {
             let app = app.map(files_app_key);
             let mut drawn = page_app_totals(&self.points, app.as_ref())?;
-            drawn.extend(page_app_groups(&self.points, groups)?);
+            drawn.extend(page_app_groups(&self.points, groups, shown)?);
             Ok(drawn)
         } else {
             page_apps(route, &self.points, shown)

@@ -1,6 +1,7 @@
 //! The Apps page's charts of the chosen App by process group: its groups on lines of their own,
 //! or the one group the page names, from the groups the read of the page took.
 use std::borrow::Cow;
+use std::ops::Range;
 
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
@@ -195,15 +196,17 @@ fn page_group_measures_shown(
 }
 
 /// The Apps page's charts by process group of the `chosen` groups of the App whose groups `points`
-/// rank, each with no reading where they rank none of its measures.
+/// rank over wall seconds `shown`, the range the charts show, each with no reading where they rank
+/// none of its measures.
 pub fn page_app_groups(
     points: &Points,
     chosen: &ChosenGroups,
+    shown: &Range<u64>,
 ) -> Result<Vec<OwnersDrawn>, ReadError> {
     let rank = measure_index(RANK_MEASURE);
     let groups = match chosen {
         ChosenGroups::Every if points.group_measures().contains(&rank) => {
-            page_app_groups_drawn(points, rank)?
+            page_app_groups_drawn(points, rank, shown)?
         }
         ChosenGroups::Every => GroupsDrawn::every(Vec::new(), false),
         ChosenGroups::Named(name) => GroupsDrawn::named(name),
@@ -251,10 +254,14 @@ impl GroupsDrawn {
     }
 }
 
-/// The groups the charts draw of those `points` rank under measure `rank`: the highest on lines
-/// of their own, and the rest as Other.
-fn page_app_groups_drawn(points: &Points, rank: usize) -> Result<GroupsDrawn, ReadError> {
-    let ranked = points.ranked_groups(rank)?;
+/// The groups the charts draw of those `points` rank under measure `rank` over wall seconds
+/// `shown`: the highest on lines of their own, and the rest as Other.
+fn page_app_groups_drawn(
+    points: &Points,
+    rank: usize,
+    shown: &Range<u64>,
+) -> Result<GroupsDrawn, ReadError> {
+    let ranked = points.ranked_groups_in(rank, shown.clone())?;
     let mut drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()

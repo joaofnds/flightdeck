@@ -48,6 +48,36 @@ fn the_apps_page_draws_the_chosen_app_s_process_groups_from_the_files() {
 }
 
 #[test]
+fn the_apps_page_ranks_the_process_groups_over_the_range_it_shows() {
+    // Goal: the Apps page's charts by process group draw the groups that led the range they show,
+    // though the read takes in the second before it too (TASK-224.6 review, spec finding F1).
+    // Method: append ticks 0 to 5 of Steady's main process at half a core each tick and its
+    // helper at two cores in ticks 0 and 1 alone, choose Steady, read the Apps page's last four
+    // seconds, ticks 2 to 5, within the newest tick's second, where the read takes in tick 1, and
+    // read the CPU chart's lines.
+    let path = recording_of_programs_running(
+        "the_apps_page_ranks_the_process_groups_over_the_range_it_shows",
+        steady_groups,
+        &[(0, cpu(500_000_000), 0..6), (1, cpu(2_000_000_000), 0..2)],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::Last(4),
+            wall_second(MORNING + 5),
+            app_chosen(Some(&bundle_key(STEADY))),
+        )
+        .unwrap();
+
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-cpu"),
+        Some(vec![("steady".to_owned(), vec![Some(50.0); 4])])
+    );
+}
+
+#[test]
 fn a_named_process_group_draws_its_own_charts_in_place_of_every_group_s() {
     // Goal: where the Apps page names one process group of the chosen App, the files draw that
     // group's charts in place of the charts of every group, as the worker draws a named group's
@@ -467,13 +497,31 @@ pub(super) fn recording_of_programs(
     programs: fn(u32) -> Program<'static>,
     processes: &[(u32, Readings)],
 ) -> PathBuf {
+    let processes: Vec<(u32, Readings, std::ops::Range<u64>)> = processes
+        .iter()
+        .map(|&(program, values)| (program, values, 0..6))
+        .collect();
+    recording_of_programs_running(label, programs, &processes)
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, with a process of each
+/// of `processes`, its program, as `programs` names them, what it read each second and the ticks
+/// it ran in.
+fn recording_of_programs_running(
+    label: &str,
+    programs: fn(u32) -> Program<'static>,
+    processes: &[(u32, Readings, std::ops::Range<u64>)],
+) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
     for tick in 0..6 {
         tick_at(&mut second, MORNING + tick, tick);
-        for &(program, values) in processes {
+        let running = processes
+            .iter()
+            .filter(|(_, _, ticks)| ticks.contains(&tick));
+        for &(program, values, _) in running {
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 100 + i32::try_from(program).unwrap(),
