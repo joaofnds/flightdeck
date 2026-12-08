@@ -250,9 +250,11 @@ impl Reader {
                 continue;
             }
             let level = plan.spans_level(&name);
-            let file = match self.summarized_kept(&name, &spans.lines, level) {
+            let file = match self.read_summaries_listed_kept(&name, &spans.lines, level) {
                 Some(file) => Ok(file),
-                None => self.summarized_read(day, &day_sources, &name, (&spans.lines, level)),
+                None => {
+                    self.read_summaries_listed_read(day, &day_sources, &name, (&spans.lines, level))
+                }
             };
             match file {
                 Ok(file) => {
@@ -273,7 +275,7 @@ impl Reader {
 
     /// The spans of `lines` at `level` the last read kept of the sealed file `name`, which this
     /// read takes from it, none where it kept none.
-    fn summarized_kept(
+    fn read_summaries_listed_kept(
         &mut self,
         name: &FileName,
         lines: &[Line],
@@ -287,7 +289,7 @@ impl Reader {
 
     /// Reads the spans of `lines` at `level` of the sealed file `name` in `day`, a day file
     /// opened as `day_sources` holds it where it holds it.
-    fn summarized_read(
+    fn read_summaries_listed_read(
         &mut self,
         day: &Directory,
         day_sources: &[(FileName, OpenedPeriod)],

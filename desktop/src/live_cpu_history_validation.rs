@@ -307,7 +307,7 @@ impl CPUHistoryWire {
 /// What names a reading within its run and boot: the old recording's publication, or the tick
 /// of a reading of the files, which have no publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Numbered {
+enum ReadingNumber {
     Publication(u64),
     Tick(u64),
 }
@@ -351,15 +351,15 @@ impl CPUObservation {
         Ok(())
     }
 
-    fn identity(&self) -> (&str, &str, Numbered) {
+    fn identity(&self) -> (&str, &str, ReadingNumber) {
         let numbered = match self.publication {
-            Some(publication) => Numbered::Publication(publication),
-            None => Numbered::Tick(self.run_tick),
+            Some(publication) => ReadingNumber::Publication(publication),
+            None => ReadingNumber::Tick(self.run_tick),
         };
         (&self.run, &self.boot, numbered)
     }
 
-    fn order(&self) -> (u64, (&str, &str, Numbered)) {
+    fn order(&self) -> (u64, (&str, &str, ReadingNumber)) {
         (self.wall_ns, self.identity())
     }
 }
