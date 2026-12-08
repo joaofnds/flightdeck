@@ -54,6 +54,44 @@ struct FileApp {
     present: bool,
 }
 
+/// What a read of Apps reads the files into.
+trait AppsRead {
+    /// What the read takes in from one file, all of it or, where the file fails a check part
+    /// way, none of it.
+    type File: AppsFile;
+
+    /// The measure the read reads, of `crate::summary::MEASURES`.
+    fn measure(&self) -> usize;
+
+    /// Forgets what the last read took in, for a read of `plan`.
+    fn start(&mut self, plan: &Plan);
+
+    /// A file whose Apps' keys are `keys`, before any of its seconds.
+    fn file(&self, keys: Vec<(KeyKind, Vec<u8>)>) -> Self::File;
+
+    /// Takes in the Apps of one file. Refuses a sum past an `i64`, which only files a hand or a
+    /// fault made reach.
+    fn merge(&mut self, file: Self::File) -> Result<(), ReadError>;
+
+    /// Ends the read, once it has taken in every file.
+    fn finish(&mut self);
+}
+
+/// What a read of Apps takes in from one file's Apps and seconds.
+trait AppsFile {
+    /// The count of the file's Apps.
+    fn apps(&self) -> usize;
+
+    /// Takes in the totals of the span, or the second, that starts at wall second `second`.
+    fn totals_add(&mut self, second: u64, totals: SpanTotals);
+
+    /// Takes in App `app`'s summary over the span that starts at wall second `second`.
+    fn merge_span(&mut self, app: usize, second: u64, summary: &AppSummary) -> Result<(), Refusal>;
+
+    /// Takes in second `one` of App `app`, of tick `tick`, its reading named `name`.
+    fn add(&mut self, app: usize, one: AppSecond, tick: &Tick, name: Name) -> Result<(), Refusal>;
+}
+
 impl FileApps {
     /// The Apps whose keys are `keys`, before any second, under a measure of kind `kind`.
     fn new(kind: Kind, keys: impl Iterator<Item = (KeyKind, Vec<u8>)>) -> Self {
@@ -68,25 +106,29 @@ impl FileApps {
             totals: SpanTotals::default(),
         }
     }
+}
 
-    /// Takes in the totals of each span of `totals` that `taken` takes.
-    fn totals_add(&mut self, totals: &[SpanTotals], taken: impl Fn(usize) -> bool) {
-        for (span, totals) in totals.iter().enumerate() {
-            if taken(span) {
-                self.totals.seconds = self.totals.seconds.strict_add(totals.seconds);
-                self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(totals.elapsed_ns);
-            }
-        }
+impl AppsFile for FileApps {
+    fn apps(&self) -> usize {
+        self.apps.len()
     }
 
-    /// Takes in App `app`'s summary `summary` over one of the file's spans.
-    fn merge_span(&mut self, app: usize, summary: &AppSummary) -> Result<(), Refusal> {
+    fn totals_add(&mut self, _second: u64, totals: SpanTotals) {
+        self.totals.seconds = self.totals.seconds.strict_add(totals.seconds);
+        self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(totals.elapsed_ns);
+    }
+
+    fn merge_span(
+        &mut self,
+        app: usize,
+        _second: u64,
+        summary: &AppSummary,
+    ) -> Result<(), Refusal> {
         let app = &mut self.apps[app];
         app.present = true;
         app.summary.merge(self.kind, summary)
     }
 
-    /// Takes in second `one` of App `app`, of tick `tick`, its reading named `name`.
     fn add(&mut self, app: usize, one: AppSecond, tick: &Tick, name: Name) -> Result<(), Refusal> {
         let app = &mut self.apps[app];
         app.present = true;
@@ -117,15 +159,25 @@ impl RankedApps {
     pub fn ranked(&self) -> &[RankedApp] {
         &self.apps
     }
+}
 
-    fn clear(&mut self) {
+impl AppsRead for RankedApps {
+    type File = FileApps;
+
+    fn measure(&self) -> usize {
+        self.measure
+    }
+
+    fn start(&mut self, _plan: &Plan) {
         self.apps.clear();
         self.totals = SpanTotals::default();
         self.places.clear();
     }
 
-    /// Takes in the Apps of one file and the totals of its seconds the read took. Refuses a sum
-    /// past an `i64`, which only files a hand or a fault made reach.
+    fn file(&self, keys: Vec<(KeyKind, Vec<u8>)>) -> FileApps {
+        FileApps::new(MEASURES[self.measure].kind, keys.into_iter())
+    }
+
     fn merge(&mut self, file: FileApps) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
         assert_eq!(file.kind, kind);
@@ -156,7 +208,7 @@ impl RankedApps {
 
     /// Orders the Apps by what ranks them, highest first, then by key, and an App with nothing
     /// to rank it last.
-    fn rank(&mut self) {
+    fn finish(&mut self) {
         self.places.clear();
         let kind = MEASURES[self.measure].kind;
         let totals = self.totals;
@@ -205,37 +257,49 @@ impl Reader {
         level: Level,
         apps: &mut RankedApps,
     ) -> Result<(), ReadError> {
+        self.read_apps_into(recording, seconds, level, apps)
+    }
+
+    /// Reads into `read` the Apps of what the recording at `recording` holds of wall seconds
+    /// `seconds` at `level`.
+    fn read_apps_into<R: AppsRead>(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        level: Level,
+        read: &mut R,
+    ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
-        apps.clear();
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
         let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root));
+        read.start(&plan);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
-        let opens = self.read_apps_opens(&root, &plan, apps.measure)?;
+        let opens = self.read_apps_opens(&root, &plan, read)?;
         let (mut taken, mut days) = (Vec::new(), Vec::new());
-        // A day whose directory failed its checks adds no App to the ranking, as a chart draws
-        // its seconds as a gap.
+        // A day whose directory failed its checks adds no App to the read, as a chart draws its
+        // seconds as a gap.
         self.days_listed(&root, &plan, |reader, listing| {
-            reader.read_apps_listed(listing, &plan, apps, (&mut taken, &mut days))
+            reader.read_apps_listed(listing, &plan, read, (&mut taken, &mut days))
         })?;
 
         for (minute, file) in opens {
             // A minute file replaces the open file of its minute, run and part.
             if !taken.iter().any(|name| read_apps_minute_of(name) == minute) {
-                apps.merge(file)?;
+                read.merge(file)?;
             }
         }
-        apps.rank();
+        read.finish();
         Ok(())
     }
 
     /// The minute and the Apps of each open file whose minute falls within the plan's seconds.
-    fn read_apps_opens(
+    fn read_apps_opens<R: AppsRead>(
         &mut self,
         root: &Directory,
         plan: &Plan,
-        measure: usize,
-    ) -> Result<Vec<(Minute, FileApps)>, ReadError> {
+        read: &R,
+    ) -> Result<Vec<(Minute, R::File)>, ReadError> {
         let open = root
             .open_directory(&crate::names::Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
@@ -244,7 +308,7 @@ impl Reader {
         let (names, _past_bound) = self.read_opens_names(&open, plan)?;
         let mut opens = Vec::new();
         for name in names {
-            match self.read_apps_open(&open, &name, plan, measure) {
+            match self.read_apps_open(&open, &name, plan, read) {
                 Ok(Some(file)) => opens.push(file),
                 // A file that holds nothing or failed its checks adds no App.
                 Ok(None) | Err(ReadError::Refused) => {}
@@ -257,32 +321,33 @@ impl Reader {
     /// The minute of the open file `name` in `open`, and its Apps under measure `measure` over
     /// its seconds of `plan`, grouped from its rows as the seal groups them; none where the file
     /// holds nothing.
-    fn read_apps_open(
+    fn read_apps_open<R: AppsRead>(
         &mut self,
         open: &Directory,
         name: &FileName,
         plan: &Plan,
-        measure: usize,
-    ) -> Result<Option<(Minute, FileApps)>, ReadError> {
+        read: &R,
+    ) -> Result<Option<(Minute, R::File)>, ReadError> {
         let Some(minute) = self.read_opens_file_decode(open, name)? else {
             return Ok(None);
         };
-        Ok(Some((minute, self.read_apps_rows(plan, measure)?)))
+        Ok(Some((minute, self.read_apps_rows(plan, read)?)))
     }
 
     /// The Apps of the file `decoded` holds, each with its summary under measure `measure` over
     /// the file's seconds of `plan`, grouped from its rows by the seal's rule.
-    fn read_apps_rows(&mut self, plan: &Plan, measure: usize) -> Result<FileApps, Refusal> {
+    fn read_apps_rows<R: AppsRead>(&mut self, plan: &Plan, read: &R) -> Result<R::File, Refusal> {
         let decoded = &self.decoded;
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(&decoded.tables);
         let text = &decoded.tables.program_text;
         let keys = grouping.apps.iter();
-        let mut file = FileApps::new(
-            MEASURES[measure].kind,
-            keys.map(|app| (app.kind, slice(text, &app.key).to_vec())),
+        let mut file = read.file(
+            keys.map(|app| (app.kind, slice(text, &app.key).to_vec()))
+                .collect(),
         );
-        let mut app_seconds = vec![AppSecond::default(); file.apps.len()];
+        let measure = MEASURES[read.measure()];
+        let mut app_seconds = vec![AppSecond::default(); file.apps()];
         let seconds = plan.seconds();
         assert_eq!(decoded.seconds.len(), decoded.tables.ticks.len());
         for (second, tick) in decoded.seconds.iter().zip(&decoded.tables.ticks) {
@@ -294,7 +359,7 @@ impl Reader {
             for row in &decoded.process_rows[rows] {
                 let app = &mut app_seconds
                     [usize_from_u32(grouping.process_app[usize_from_u32(row.process)])];
-                member_add(app, &row.usage, row.attribution, MEASURES[measure])?;
+                member_add(app, &row.usage, row.attribution, measure)?;
             }
             let name = read_apps_name(seconds, decoded.tables.part, tick);
             for (app, one) in app_seconds.iter().enumerate() {
@@ -303,7 +368,7 @@ impl Reader {
                 }
             }
         }
-        file.totals = read_apps_totals(&decoded.tables.ticks, seconds);
+        read_apps_totals(&decoded.tables.ticks, seconds, &mut file);
         Ok(file)
     }
 
@@ -311,14 +376,14 @@ impl Reader {
     /// name, its day files first, since they decide which hours the plan reads, and adds each to
     /// `taken`. False where a file was gone when opened, on a listing before the day's last, so
     /// that the day is to be listed again.
-    fn read_apps_listed(
+    fn read_apps_listed<R: AppsRead>(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
-        apps: &mut RankedApps,
+        read: &mut R,
         (taken, days): (&mut Vec<FileName>, &mut Vec<(FileName, u64)>),
     ) -> Result<bool, ReadError> {
-        if !self.read_apps_days(listing, plan, apps, (taken, days))? {
+        if !self.read_apps_days(listing, plan, read, (taken, days))? {
             return Ok(false);
         }
         let DayListing { day, listed, last } = *listing;
@@ -327,12 +392,12 @@ impl Reader {
                 continue;
             }
             let file = if plan.level() == Level::Second {
-                self.read_apps_minute(day, &name, plan, apps.measure)
+                self.read_apps_minute(day, &name, plan, read)
             } else {
-                self.read_apps_spans(day, &name, plan, apps.measure)
+                self.read_apps_spans(day, &name, plan, read)
             };
             match file {
-                Ok(file) => apps.merge(file)?,
+                Ok(file) => read.merge(file)?,
                 Err(error) => match self.untaken(error, name, last)? {
                     Untaken::Gap => {}
                     Untaken::Gone => return Ok(false),
@@ -347,11 +412,11 @@ impl Reader {
     /// hold yet, and adds each such file to `taken`, and to `days` with the bits of the hours its
     /// header says it holds. False where a file was gone when opened, on a listing before the
     /// day's last, so that the day is to be listed again.
-    fn read_apps_days(
+    fn read_apps_days<R: AppsRead>(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
-        apps: &mut RankedApps,
+        read: &mut R,
         (taken, days): (&mut Vec<FileName>, &mut Vec<(FileName, u64)>),
     ) -> Result<bool, ReadError> {
         let DayListing { day, listed, last } = *listing;
@@ -371,8 +436,8 @@ impl Reader {
             days.push((name, self.day.header().places));
             taken.push(name);
             let level = plan.spans_level(&name);
-            match read_apps_spans_period(&mut self.day, &file, (plan, level), apps.measure) {
-                Ok(file) => apps.merge(file)?,
+            match read_apps_spans_period(&mut self.day, &file, (plan, level), read) {
+                Ok(file) => read.merge(file)?,
                 // A column that fails its checks adds no App over the day, whose hours the day
                 // file has already replaced.
                 Err(ReadError::Refused) => {}
@@ -385,13 +450,14 @@ impl Reader {
     /// The Apps of the minute file `name` in `day`, each with its summary under measure
     /// `measure` over the file's seconds of `plan`, from its column of each App's seconds where
     /// it keeps one, and from its rows where it does not.
-    fn read_apps_minute(
+    fn read_apps_minute<R: AppsRead>(
         &mut self,
         day: &Directory,
         name: &FileName,
         plan: &Plan,
-        measure: usize,
-    ) -> Result<FileApps, ReadError> {
+        read: &R,
+    ) -> Result<R::File, ReadError> {
+        let measure = read.measure();
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
@@ -399,17 +465,16 @@ impl Reader {
             // A minute file keeps each App's seconds only of the Overview's measures, so a read
             // of another groups the file's rows by App.
             self.minute.decode_whole(&file, &mut self.decoded)?;
-            return Ok(self.read_apps_rows(plan, measure)?);
+            return Ok(self.read_apps_rows(plan, read)?);
         }
         let refused = self.minute.decode_machine(&file, &mut self.decoded, &[])?;
         assert!(refused.is_empty());
-        let keys = self.minute.apps(&file)?;
-        let mut apps = FileApps::new(MEASURES[measure].kind, keys.into_iter());
+        let mut apps = read.file(self.minute.apps(&file)?);
         let part = self.minute.header().part;
         let ticks = &self.decoded.tables.ticks;
         let seconds = plan.seconds();
         let mut refused = Ok(());
-        let count = apps.apps.len();
+        let count = apps.apps();
         let held = self
             .minute
             .app_seconds_each(&file, measure, count, |app, second, one| {
@@ -423,9 +488,9 @@ impl Reader {
         if !held {
             // A file sealed before the seal wrote the App seconds holds none, which reads as a
             // gap (docs/recording-format.md, Versions).
-            return Ok(FileApps::new(apps.kind, std::iter::empty()));
+            return Ok(read.file(Vec::new()));
         }
-        apps.totals = read_apps_totals(ticks, seconds);
+        read_apps_totals(ticks, seconds, &mut apps);
         Ok(apps)
     }
 }
@@ -433,20 +498,20 @@ impl Reader {
 impl Reader {
     /// The Apps of the sealed file `name` in `day`, each with its summary under measure
     /// `measure` over the file's spans of `plan`, a plan at a level of summaries.
-    fn read_apps_spans(
+    fn read_apps_spans<R: AppsRead>(
         &mut self,
         day: &Directory,
         name: &FileName,
         plan: &Plan,
-        measure: usize,
-    ) -> Result<FileApps, ReadError> {
+        read: &R,
+    ) -> Result<R::File, ReadError> {
         assert!(plan.level() > Level::Second);
         match name {
-            FileName::Minute { .. } => self.read_apps_spans_minute(day, name, plan, measure),
+            FileName::Minute { .. } => self.read_apps_spans_minute(day, name, plan, read),
             FileName::Hour { .. } => {
                 let (file, _runs) = self.read_summaries_period(day, name, Period::Hour)?;
                 let level = plan.spans_level(name);
-                read_apps_spans_period(&mut self.hour, &file, (plan, level), measure)
+                read_apps_spans_period(&mut self.hour, &file, (plan, level), read)
             }
             FileName::Day { .. } => {
                 unreachable!("read_apps_days took each day file the plan reads")
@@ -456,32 +521,33 @@ impl Reader {
     }
 
     /// The Apps of the minute file `name` in `day` over its ten-second spans of `plan`.
-    fn read_apps_spans_minute(
+    fn read_apps_spans_minute<R: AppsRead>(
         &mut self,
         day: &Directory,
         name: &FileName,
         plan: &Plan,
-        measure: usize,
-    ) -> Result<FileApps, ReadError> {
+        read: &R,
+    ) -> Result<R::File, ReadError> {
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
-        let keys = self.minute.apps(&file)?;
-        let mut apps = FileApps::new(MEASURES[measure].kind, keys.into_iter());
+        let mut apps = read.file(self.minute.apps(&file)?);
         let header = self.minute.header();
         let start = minute_seconds(header.wall_minute).start;
         let taken = |span| read_apps_spans_taken(plan, (start, Level::TenSeconds), span);
-        apps.totals_add(&header.spans[..SPANS], taken);
-        let owners = apps.apps.len();
+        read_apps_spans_totals(&header.spans[..SPANS], taken, &mut apps);
+        let owners = apps.apps();
         let mut refused = Ok(());
         self.minute.app_summaries_rows(
             &file,
-            (measure, false),
+            (read.measure(), false),
             owners,
             0..owners,
             |owner, span, summary| {
-                if taken(span) && refused.is_ok() {
-                    refused = apps.merge_span(owner, summary);
+                if let Some(second) = taken(span)
+                    && refused.is_ok()
+                {
+                    refused = apps.merge_span(owner, second, summary);
                 }
             },
         )?;
@@ -492,28 +558,29 @@ impl Reader {
 
 /// The Apps of the hour or day file `file`, which `reader` last read, over its spans of `level`
 /// that `plan` takes.
-fn read_apps_spans_period(
+fn read_apps_spans_period<R: AppsRead>(
     reader: &mut PeriodFile,
     file: &File,
     (plan, level): (&Plan, Level),
-    measure: usize,
-) -> Result<FileApps, ReadError> {
-    let keys = reader.apps(file)?;
-    let mut apps = FileApps::new(MEASURES[measure].kind, keys.into_iter());
+    read: &R,
+) -> Result<R::File, ReadError> {
+    let mut apps = read.file(reader.apps(file)?);
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let taken = |span| read_apps_spans_taken(plan, (start, level), span);
-    apps.totals_add(reader.header().totals(period, level), taken);
-    let owners = apps.apps.len();
+    read_apps_spans_totals(reader.header().totals(period, level), taken, &mut apps);
+    let owners = apps.apps();
     let mut refused = Ok(());
     reader.owner_summaries_rows(
         file,
         level,
-        (measure, false),
+        (read.measure(), false),
         0..owners,
         |owner, span, summary| {
-            if taken(span) && refused.is_ok() {
-                refused = apps.merge_span(owner, summary);
+            if let Some(second) = taken(span)
+                && refused.is_ok()
+            {
+                refused = apps.merge_span(owner, second, summary);
             }
         },
     )?;
@@ -521,11 +588,24 @@ fn read_apps_spans_period(
     Ok(apps)
 }
 
-/// Whether `plan` takes span `span` of a file whose first wall second is `start` and whose spans
-/// are of `level`: whether the span starts within the plan's seconds.
-fn read_apps_spans_taken(plan: &Plan, (start, level): (u64, Level), span: usize) -> bool {
+/// The first wall second of span `span` of a file whose first wall second is `start` and whose
+/// spans are of `level`, where `plan` takes the span: where it starts within the plan's seconds.
+fn read_apps_spans_taken(plan: &Plan, (start, level): (u64, Level), span: usize) -> Option<u64> {
     let span_start = start.strict_add(level.span_seconds().strict_mul(u64_from_usize(span)));
-    plan.seconds().contains(&span_start)
+    plan.seconds().contains(&span_start).then_some(span_start)
+}
+
+/// Takes into `file` the totals of each span of `totals` that `taken` takes.
+fn read_apps_spans_totals(
+    totals: &[SpanTotals],
+    taken: impl Fn(usize) -> Option<u64>,
+    file: &mut impl AppsFile,
+) {
+    for (span, totals) in totals.iter().enumerate() {
+        if let Some(second) = taken(span) {
+            file.totals_add(second, *totals);
+        }
+    }
 }
 
 /// The minute, run and part of the seconds of the minute file `name`.
@@ -554,17 +634,22 @@ fn read_apps_name(seconds: &Range<u64>, part: u32, tick: &Tick) -> Name {
     }
 }
 
-/// The count of the ticks `ticks` within wall seconds `seconds`, and the sum of their elapsed
-/// times, for those that have one.
-fn read_apps_totals(ticks: &[Tick], seconds: &Range<u64>) -> SpanTotals {
-    let mut totals = SpanTotals::default();
+/// Takes into `file` each tick of `ticks` within wall seconds `seconds` as a second, with its
+/// elapsed time where it has one.
+fn read_apps_totals(ticks: &[Tick], seconds: &Range<u64>, file: &mut impl AppsFile) {
     for tick in ticks {
-        if seconds.contains(&(tick.wall_ns / SECOND_NS)) {
-            totals.seconds = totals.seconds.strict_add(1);
-            if let Some(elapsed_ns) = tick.elapsed_ns {
-                totals.elapsed_ns = totals.elapsed_ns.strict_add(elapsed_ns);
-            }
+        let second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
+        if seconds.contains(&second) {
+            // A run's first tick, and the tick after a missed one, have no elapsed time, which
+            // adds none to a counter's denominator.
+            let elapsed_ns = tick.elapsed_ns.unwrap_or_default();
+            file.totals_add(
+                second,
+                SpanTotals {
+                    seconds: 1,
+                    elapsed_ns,
+                },
+            );
         }
     }
-    totals
 }
