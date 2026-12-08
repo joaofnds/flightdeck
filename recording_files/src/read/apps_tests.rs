@@ -169,11 +169,13 @@ fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
         .collect();
     let steady = AppReading {
         value: Some(300_000_000.0),
+        sum: 300_000_000,
         known: Some(1),
         unknown: 0,
     };
     let surge = AppReading {
         value: None,
+        sum: 0,
         known: Some(0),
         unknown: 1,
     };

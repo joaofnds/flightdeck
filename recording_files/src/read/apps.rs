@@ -37,6 +37,9 @@ pub struct AppReading {
     /// A counter's mean change per second, or a gauge's highest reading, in the measure's unit,
     /// none where nothing ranks the App, as where every change of a counter was withheld.
     pub value: Option<f64>,
+    /// The App's readings added up over the range's seconds, in the measure's unit: a counter's
+    /// change over them, from which `value` is its mean, and a gauge's readings, one a second.
+    pub sum: i64,
     /// The App's processes whose value the readings knew, over the range's seconds, none where
     /// the files keep no count of them, as their summaries of spans do not.
     pub known: Option<u64>,
@@ -182,6 +185,7 @@ impl RankedApps {
         });
         AppReading {
             value,
+            sum: app.summary.sum,
             known: app.known,
             unknown: app.summary.partial,
         }
