@@ -295,7 +295,6 @@ fn a_read_takes_the_level_its_range_and_plot_width_give() {
     assert_eq!(read[2].0, Level::TenSeconds);
 }
 
-/// A Mac whose wall clock reads `wall_second`, booted a minute before.
 /// Records from 22:58:30 to 23:00 on run 1, and from 23:58 to 00:03 on run 2 after a crash, and
 /// seals, so the files of hours 22 and 23 and the day's are built, and two minute files and an
 /// open file follow midnight. The readings written, each named by its file's part.
@@ -329,6 +328,7 @@ fn recorded_across_midnight(path: &Path) -> Vec<(ReadingName, f64)> {
     written
 }
 
+/// A Mac whose wall clock reads `wall_second`, booted a minute before.
 fn mac_at(wall_second: u64) -> Mac {
     Mac::booted_at(wall_second - MINUTE)
 }
