@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
+use recording_files::lines::Line;
 use recording_files::machine::Kind;
 use recording_files::read::{AppLine, AppPoints, Points};
 use recording_files::summary::MEASURES;
@@ -13,7 +14,7 @@ use super::super::{
     APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, LineReach, Observations, Panel, Reading,
     Specification, empty_panel, panels_panel, reading,
 };
-use super::{FilesPoints, Shown};
+use super::{FilesPoints, Shown, line_of};
 
 /// The most Apps a chart by App draws on lines of their own. The others draw together as Other.
 const DRAWN_MAX: usize = 8;
@@ -30,7 +31,24 @@ struct AppChart {
     /// The measure's name in `MEASURES`.
     measure: &'static str,
     help: &'static str,
+    /// The whole Mac's total the chart draws dashed beside the Apps, none where it draws none.
+    total: Option<WholeMacTotal>,
 }
+
+/// A whole-Mac line a chart by App draws dashed on the Apps' scale: its name, and the key and
+/// device of the line it reads, as a chart's reading names them.
+struct WholeMacTotal {
+    name: &'static str,
+    resource: Option<&'static str>,
+    key: &'static str,
+    /// What one of the chart's unit is in the line's own unit.
+    divisor: f32,
+}
+
+/// The key of the Other line, the Apps not drawn on lines of their own.
+const OTHER_KEY: &str = "other";
+/// The key of an App's line, whose channel is its place among the Apps drawn.
+const APP_KEY: &str = "app";
 
 const CHARTS: [AppChart; 4] = [
     AppChart {
@@ -42,7 +60,15 @@ const CHARTS: [AppChart; 4] = [
         divisor: 1e7,
         measure: "cpu_ns",
         help: "CPU time of each App's processes per second, where 100% is one core, so an App \
-            can pass 100%.",
+            can pass 100%. The dashed All CPU line adds up every CPU's busy share on the same \
+            scale, the whole Mac's CPU, which counts kernel time too.",
+        total: Some(WholeMacTotal {
+            name: "All CPU",
+            resource: None,
+            key: "cpu_percent_one_core",
+            // The line is in percent already.
+            divisor: 1.0,
+        }),
     },
     AppChart {
         route: "energy",
@@ -54,6 +80,7 @@ const CHARTS: [AppChart; 4] = [
         measure: "energy_nj",
         help: "Energy each App's processes spent per second, in watts, which macOS measures \
             apart from the Mac's system power and GPU power.",
+        total: None,
     },
     AppChart {
         route: "memory",
@@ -64,6 +91,7 @@ const CHARTS: [AppChart; 4] = [
         measure: "resident_bytes",
         help: "Resident memory of each App's processes. Pages the processes share count once \
             for each of them, so the Apps can add up to more than the Mac holds.",
+        total: None,
     },
     AppChart {
         route: "storage",
@@ -73,7 +101,16 @@ const CHARTS: [AppChart; 4] = [
         // Bytes per second.
         divisor: 1e6,
         measure: "disk_bytes",
-        help: "Bytes each App's processes read from and wrote to disk per second.",
+        help: "Bytes each App's processes read from and wrote to disk per second. The dashed \
+            All disk I/O line is the bytes every disk read and wrote per second, which the Mac \
+            counts at the disks, apart from the Apps' processes.",
+        total: Some(WholeMacTotal {
+            name: "All disk I/O",
+            resource: Some("storage"),
+            key: "read_write_bps",
+            // Bytes per second.
+            divisor: 1e6,
+        }),
     },
 ];
 
@@ -91,8 +128,8 @@ impl AppChart {
     /// The chart's line of `line`, the Apps' line `app` of those drawn, named `name`.
     fn reading(&self, line: AppLine, name: Cow<'static, str>) -> Reading {
         let (key, color, channel) = match line {
-            AppLine::Other => ("other", APP_COLORS[0], None),
-            AppLine::Drawn(app) => ("app", APP_COLORS[app + 1], Some(app)),
+            AppLine::Other => (OTHER_KEY, APP_COLORS[0], None),
+            AppLine::Drawn(app) => (APP_KEY, APP_COLORS[app + 1], Some(app)),
         };
         Reading {
             name,
@@ -100,6 +137,31 @@ impl AppChart {
             ..reading(key, "", color, self.divisor)
         }
     }
+
+    /// The chart's dashed line of the whole Mac's total, none where it draws none.
+    fn total_reading(&self) -> Option<Reading> {
+        let total = self.total.as_ref()?;
+        Some(Reading {
+            name: Cow::Borrowed(total.name),
+            resource: total.resource,
+            dashed: true,
+            stack: Some(false),
+            fill: Some(0.0),
+            ..reading(total.key, "", "#ccccdc", total.divisor)
+        })
+    }
+}
+
+/// The whole-Mac line the chart by App of page `route` draws dashed where the `shown` charts
+/// hold it, which the page's read of the files reads, none where it draws none.
+#[must_use]
+pub fn page_total_line(route: &str, shown: Shown<'_>) -> Option<Line> {
+    let chart = AppChart::of(route).filter(|chart| shown.shows(chart.id))?;
+    let total = chart.total.as_ref()?;
+    let Some(line) = line_of(total.resource, total.key, None) else {
+        unreachable!("the files hold no {} line", total.key);
+    };
+    Some(line)
 }
 
 /// The measure of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none where
@@ -193,7 +255,8 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Option<AppsDrawn>, Read
 }
 
 impl AppsDrawn {
-    fn of(chart: &'static AppChart, lines: Vec<Reading>, points: Option<AppPoints>) -> Self {
+    fn of(chart: &'static AppChart, mut lines: Vec<Reading>, points: Option<AppPoints>) -> Self {
+        lines.extend(chart.total_reading());
         Self {
             chart,
             specification: Specification {
@@ -308,9 +371,11 @@ impl Observations for AppObservations<'_> {
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
-        let line = match reading.channel {
-            Some(app) => AppLine::Drawn(app),
-            None => AppLine::Other,
+        let line = match (reading.key, reading.channel) {
+            (OTHER_KEY, None) => AppLine::Other,
+            (APP_KEY, Some(app)) => AppLine::Drawn(app),
+            // The whole Mac's total, a line of the page's own points.
+            _ => return self.drawn.value(reading, index),
         };
         let Some(place) = self.places[index] else {
             return Ok(None);

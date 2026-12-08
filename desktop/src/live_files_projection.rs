@@ -26,8 +26,8 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    AppsDrawn, app_measures_join, page_app_measure, page_apps, readout_app_measure,
-    readout_apps_watts,
+    AppsDrawn, app_measures_join, page_app_measure, page_apps, page_total_line,
+    readout_app_measure, readout_apps_watts,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
@@ -73,7 +73,8 @@ impl Shown<'_> {
 }
 
 /// The lines the `shown` charts of page `route`, one of `FILES_ROUTES`, read of the files: each
-/// line such a chart draws and each its peaks stand for, once.
+/// line such a chart draws and each its peaks stand for, and the whole Mac's total its chart by
+/// App draws, once.
 #[must_use]
 pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
@@ -92,6 +93,9 @@ pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
                 }
             }
         }
+    }
+    if let Some(line) = page_total_line(route, shown).filter(|line| !lines.contains(line)) {
+        lines.push(line);
     }
     lines
 }
@@ -492,6 +496,7 @@ pub(crate) fn line_of(resource: Option<&str>, key: &str, channel: Option<usize>)
 fn line_of_machine(key: &str) -> Option<Line> {
     let line = match key {
         "cpu_percent" => Line::CpuBusy,
+        "cpu_percent_one_core" => Line::CpuBusySum,
         "logical_cpu_count" => Line::LogicalCpus,
         "open_files" => Line::OpenFiles,
         "open_files_percent" => Line::OpenFilesShare,
@@ -569,6 +574,7 @@ fn line_of_storage(key: &str) -> Option<Line> {
         "write_mean_ms" => Line::DiskWriteLatency,
         "read_errors_per_second" => Line::DiskReadErrors,
         "write_errors_per_second" => Line::DiskWriteErrors,
+        "read_write_bps" => Line::DiskReadWritten,
         _ => return None,
     };
     Some(line)

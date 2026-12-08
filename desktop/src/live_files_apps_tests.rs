@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
-    Attribution, DISK_READ_BYTES, ENERGY_NJ, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES,
-    Second, SecondProcess, USER_NS, Usage,
+    Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS, ProcessIdentity,
+    RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
 };
 use serde_json::json;
 
@@ -60,6 +60,45 @@ chart_by_app_cases! {
         "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], [0.5, 2.0];
 }
 
+macro_rules! whole_mac_total_cases {
+    ($($name:ident, $route:literal, $id:literal, $expected:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the CPU and Disk I/O charts by App draw from the files the whole Mac's total
+            // as a dashed line beside the Apps, on the Apps' scale, and the other charts by App
+            // draw none (TASK-224.6 scenario 7).
+            // Method: append ticks 0 to 5, each with two CPUs at 50% and 25% busy and a disk
+            // reading 1 MB and writing 2 MB, and read the last four seconds a second after the
+            // newest.
+            let path = recording_of_apps((stringify!($name), 6), USER_NS, [1, 1]);
+            let mut chart = FilesChart::new(path);
+
+            chart.read($route, Range::Last(4), wall_second(MORNING + 6)).unwrap();
+
+            let expected: Vec<(&str, f32)> = $expected;
+            assert_eq!(
+                dashed_lines(&chart, $id),
+                Some(
+                    expected
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]))
+                        .collect()
+                )
+            );
+        }
+    )*};
+}
+
+whole_mac_total_cases! {
+    the_cpu_chart_by_app_draws_every_cpu_s_busy_share_added_up, "cpu", "live-cpu-apps",
+        vec![("All CPU", 75.0)];
+    the_disk_chart_by_app_draws_the_bytes_every_disk_read_and_wrote, "storage",
+        "live-disk-apps", vec![("All disk I/O", 3.0)];
+    the_power_chart_by_app_draws_no_whole_mac_total, "energy", "live-power-apps", vec![];
+    the_memory_chart_by_app_draws_no_whole_mac_total, "memory", "live-memory-app-resident",
+        vec![];
+}
+
 macro_rules! process_power_cases {
     ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
         #[test]
@@ -102,8 +141,9 @@ process_power_cases! {
 }
 
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, each reading
-/// the Mac's power, in which Steady's process reads `steady` in process reading `reading` each
-/// tick, and Surge's reads `surge` in the last two ticks alone.
+/// the Mac's power, two CPUs at 50% and 25% busy and one disk reading 1 MB and writing 2 MB, in
+/// which Steady's process reads `steady` in process reading `reading` each tick, and Surge's
+/// reads `surge` in the last two ticks alone.
 fn recording_of_apps(
     (label, ticks): (&str, u64),
     reading: usize,
@@ -116,6 +156,7 @@ fn recording_of_apps(
     for tick in 0..ticks {
         tick_at(&mut second, MORNING + tick, tick);
         second.machine.push(files_value("power_watts", 0, 17.5));
+        second.machine.extend(whole_mac_busy_and_disk());
         let surging = (tick + 2 >= ticks).then_some(surge);
         for (program, value) in (0_u32..).zip([Some(steady), surging]) {
             let Some(value) = value else {
@@ -141,6 +182,25 @@ fn recording_of_apps(
     path
 }
 
+/// The readings of a second of two CPUs at 50% and 25% busy and one disk, of a complete scan,
+/// reading 1 MB and writing 2 MB.
+fn whole_mac_busy_and_disk() -> Vec<MachineValue> {
+    let mut machine = Vec::new();
+    for (cpu, busy) in [(0, 50.0), (1, 25.0)] {
+        machine.push(files_value("cpu_user_ticks", cpu, busy));
+        machine.push(files_value("cpu_system_ticks", cpu, 0.0));
+        machine.push(files_value("cpu_nice_ticks", cpu, 0.0));
+        machine.push(files_value("cpu_idle_ticks", cpu, 100.0 - busy));
+    }
+    machine.extend([
+        files_value("disks_scan_state", 0, 0.0),
+        files_value("disk_failed", 0, 0.0),
+        files_value("disk_read_bytes", 0, 1_000_000.0),
+        files_value("disk_written_bytes", 0, 2_000_000.0),
+    ]);
+    machine
+}
+
 /// Program 0 runs from Steady's bundle and program 1 from Surge's.
 fn two_apps(program: u32) -> Program<'static> {
     let (executable_name, app_path) = match program {
@@ -151,6 +211,18 @@ fn two_apps(program: u32) -> Program<'static> {
         executable_name,
         app_path: Some(app_path),
     }
+}
+
+/// The name and values of each dashed line of `chart`'s chart `id`, none where it drew no such
+/// chart.
+fn dashed_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<f32>>)>> {
+    let panel = chart.panels.iter().find(|panel| panel.id == id)?;
+    let lines = panel.lines.iter().filter(|line| line.dashed == Some(true));
+    Some(
+        lines
+            .map(|line| (line.name.clone(), line.values.clone()))
+            .collect(),
+    )
 }
 
 /// The name and values of each line of `chart`'s chart `id` but its dashed reference, none where
