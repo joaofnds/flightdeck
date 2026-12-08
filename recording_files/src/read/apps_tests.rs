@@ -313,6 +313,40 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
 }
 
 #[test]
+fn an_app_spiking_in_the_open_minute_ranks_first_over_the_last_hour_at_ten_seconds() {
+    // Goal: a chart by App of the last hour, which reads ten-second spans, ranks first an App
+    // whose use lies only in the open minute's last seconds, since the open minute's seconds
+    // count as well at every level (TASK-224 AC #8; decision 9).
+    // Method: record 130 seconds, Steady at a tenth of a core throughout and Surge at four
+    // cores for five of the last ten only, seal the ended minutes, which leaves the last ten
+    // seconds in an open file, and rank the hour ending at the newest second at ten seconds.
+    let scratch = Scratch::new("read-apps-open-hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if (122..127).contains(&tick) {
+            4_000_000_000
+        } else {
+            0
+        };
+        [Ran::Using(100_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 130 - HOUR..first + 130,
+        Level::TenSeconds,
+        CPU,
+    );
+
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+#[test]
 fn memory_ranks_by_the_highest_reading_in_the_range() {
     // Goal: a chart of memory by App ranks its Apps by their highest reading over the range,
     // so an App whose memory peaked ranks above one that held more on average (decision 9,
