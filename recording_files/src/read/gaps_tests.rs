@@ -87,7 +87,7 @@ fn a_damaged_labels_column_draws_the_lines_that_read_labels_as_a_gap_of_its_minu
         mac.wait(1);
     }
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    column_damaged(&minute_file(&path), ids::LABELS);
+    column_damaged(&minute_file(&path), MINUTE_MAGIC, ids::LABELS);
     let lines = [FREQUENCIES[0], FREQUENCIES[1], Line::MemoryWired];
     let mut points = Points::new(&lines);
 
@@ -260,41 +260,55 @@ fn an_hour_file_summary_column_that_fails_past_its_first_summaries_draws_none_of
     assert_eq!((points.gaps(), drawn), ([gap].as_slice(), 0));
 }
 
-#[test]
-fn a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files() {
-    // Goal: a day file whose bytes fail their checks names its day as a gap, and the read draws
-    // the day's hours from the hour files the day file would have replaced, as it would with no
-    // day file (TASK-224 AC #9; docs/recording-format.md, Which file a reader takes). Method:
-    // record 23:58 to 00:03 and seal, so the seal builds hour 23's file and the day's, cut the
-    // day file in half, and read 22:00 to 01:00 at the hour level; then delete the day file and
-    // read again.
-    let scratch = Scratch::new("read-truncated-day");
-    let midnight = (MORNING / DAY + 1) * DAY;
-    let path = recorded_from(&scratch.0, midnight - 2 * MINUTE, 5 * MINUTE);
-    let day = file_named(&path, |name| matches!(name, FileName::Day { .. }));
-    truncated(&day);
-    let range = midnight - 2 * HOUR..midnight + HOUR;
-    let lines = [Line::CpuBusy, Line::MemoryWired];
-    let mut points = Points::new(&lines);
+macro_rules! day_file_damaged_cases {
+    ($($name:ident: $damaged:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a day file that fails its checks, in its header or in the runs every
+                // summary of the file names, names its day as a gap, and the read draws the day's
+                // hours from the hour files the day file would have replaced, as it would with no
+                // day file (TASK-224 AC #9; docs/recording-format.md, Which file a reader takes).
+                // Method: record 23:58 to 00:03 and seal, so the seal builds hour 23's file and
+                // the day's, damage the day file, and read 22:00 to 01:00 at the hour level; then
+                // delete the day file and read again.
+                let scratch = Scratch::new("read-damaged-day");
+                let midnight = (MORNING / DAY + 1) * DAY;
+                let path = recorded_from(&scratch.0, midnight - 2 * MINUTE, 5 * MINUTE);
+                let day = file_named(&path, |name| matches!(name, FileName::Day { .. }));
+                $damaged(&day);
+                let range = midnight - 2 * HOUR..midnight + HOUR;
+                let lines = [Line::CpuBusy, Line::MemoryWired];
+                let mut points = Points::new(&lines);
 
-    Reader::new()
-        .read_at(&path, range.clone(), Level::Hour, &mut points)
-        .unwrap();
+                Reader::new()
+                    .read_at(&path, range.clone(), Level::Hour, &mut points)
+                    .unwrap();
 
-    std::fs::remove_file(&day).unwrap();
-    let mut without_day = Points::new(&lines);
-    Reader::new()
-        .read_at(&path, range, Level::Hour, &mut without_day)
-        .unwrap();
-    let gaps = lines.map(|line| Gap {
-        line,
-        seconds: midnight - 2 * HOUR..midnight,
-    });
-    assert_eq!(
-        (points.gaps(), spans_drawn(&points, &lines)),
-        (gaps.as_slice(), spans_drawn(&without_day, &lines))
-    );
-    assert_ne!(spans_drawn(&points, &lines), Vec::new());
+                std::fs::remove_file(&day).unwrap();
+                let mut without_day = Points::new(&lines);
+                Reader::new()
+                    .read_at(&path, range, Level::Hour, &mut without_day)
+                    .unwrap();
+                let gaps = lines.map(|line| Gap {
+                    line,
+                    seconds: midnight - 2 * HOUR..midnight,
+                });
+                assert_eq!(
+                    (points.gaps(), spans_drawn(&points, &lines)),
+                    (gaps.as_slice(), spans_drawn(&without_day, &lines))
+                );
+                assert_ne!(spans_drawn(&points, &lines), Vec::new());
+            }
+        )*
+    };
+}
+
+day_file_damaged_cases! {
+    a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files:
+        truncated;
+    a_day_file_whose_runs_fail_draws_a_gap_of_its_day_and_its_hours_from_their_hour_files:
+        day_runs_damaged;
 }
 
 #[test]
@@ -741,15 +755,22 @@ fn minute_summary_of_another_run(path: &Path) {
 /// Flips a byte of column `id` of the minute file of 10:01 in the recording at `path`, so the
 /// column's CRC no longer matches its bytes and the file's header still does.
 fn minute_column_damaged(path: &Path, id: u64) {
-    column_damaged(&minute_file(path), id);
+    column_damaged(&minute_file(path), MINUTE_MAGIC, id);
 }
 
-/// Flips a byte of column `id` of the minute file `file`, so the column's CRC no longer matches
+/// Flips a byte of the runs column of the day file `day`, so the column's CRC no longer matches
 /// its bytes and the file's header still does.
-fn column_damaged(file: &Path, id: u64) {
+fn day_runs_damaged(day: &Path) {
+    use crate::period::{Period, ids as period_ids};
+    column_damaged(day, Period::Day.magic(), period_ids::RUNS);
+}
+
+/// Flips a byte of column `id` of the file `file`, whose magic is `magic`, so the column's CRC no
+/// longer matches its bytes and the file's header still does.
+fn column_damaged(file: &Path, magic: [u8; 8], id: u64) {
     let mut bytes = std::fs::read(file).unwrap();
     let mut columns = ColumnFile::new();
-    columns.read(bytes.as_slice(), MINUTE_MAGIC).unwrap();
+    columns.read(bytes.as_slice(), magic).unwrap();
     let entry = columns
         .entries()
         .iter()

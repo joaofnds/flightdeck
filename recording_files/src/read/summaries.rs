@@ -192,9 +192,9 @@ impl Reader {
         let mut day_sources = Vec::new();
         for name in plan.day_files(listed) {
             match self.read_summaries_period(day, &name, Period::Day) {
-                Ok(file) => {
+                Ok(opened) => {
                     days.push((name, self.day.header().places));
-                    day_sources.push((name, file));
+                    day_sources.push((name, opened));
                 }
                 // The plan reads the day's hours from the hour and minute files the day file
                 // would have replaced, as far as they remain.
@@ -210,10 +210,10 @@ impl Reader {
             }
             let read = match name {
                 FileName::Day { .. } => {
-                    let Some((_, file)) = day_sources.iter().find(|(day, _)| *day == name) else {
+                    let Some((_, opened)) = day_sources.iter().find(|(day, _)| *day == name) else {
                         unreachable!("the plan takes only the day files it was given");
                     };
-                    self.read_summaries_day(file, &name, plan.spans_level(&name), spans)
+                    self.read_summaries_day(opened, &name, plan.spans_level(&name), spans)
                 }
                 FileName::Hour { .. } => {
                     self.read_summaries_hour(day, &name, plan.spans_level(&name), spans)
@@ -236,14 +236,16 @@ impl Reader {
         Ok(true)
     }
 
-    /// Opens the hour or day file `name` of `period` in `day` and checks its header against its
-    /// name, through the reader of that period.
+    /// Opens the hour or day file `name` of `period` in `day`, checks its header against its
+    /// name, and reads its runs, which every summary of the file names, through the reader of
+    /// that period. A day file whose runs fail is refused here, before the plan takes it in place
+    /// of its hours.
     fn read_summaries_period(
         &mut self,
         day: &Directory,
         name: &FileName,
         period: Period,
-    ) -> Result<File, ReadError> {
+    ) -> Result<(File, Vec<[u8; 16]>), ReadError> {
         let file = self.file_opened(day, name)?;
         let reader = match period {
             Period::Hour => &mut self.hour,
@@ -251,7 +253,8 @@ impl Reader {
         };
         reader.reread(&file)?;
         name.period_check(period, reader.header())?;
-        Ok(file)
+        let runs = reader.runs(&file)?;
+        Ok((file, runs))
     }
 
     /// Takes the spans of `level` of the hour file `name` in `day` into `spans`.
@@ -262,14 +265,15 @@ impl Reader {
         level: Level,
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
-        let file = self.read_summaries_period(day, name, Period::Hour)?;
-        read_summaries_period_spans(&mut self.hour, &file, level, spans)
+        let (file, runs) = self.read_summaries_period(day, name, Period::Hour)?;
+        read_summaries_period_spans(&mut self.hour, (&file, &runs), level, spans)
     }
 
-    /// Takes the spans of `level` of the day file `name`, opened as `file`, into `spans`.
+    /// Takes the spans of `level` of the day file `name`, opened with its runs as `opened`, into
+    /// `spans`.
     fn read_summaries_day(
         &mut self,
-        file: &File,
+        (file, runs): &(File, Vec<[u8; 16]>),
         name: &FileName,
         level: Level,
         spans: &mut Spans,
@@ -278,7 +282,7 @@ impl Reader {
         // file may have been read since.
         self.day.reread(file)?;
         name.period_check(Period::Day, self.day.header())?;
-        read_summaries_period_spans(&mut self.day, file, level, spans)
+        read_summaries_period_spans(&mut self.day, (file, runs), level, spans)
     }
 
     /// Takes the spans of `level`, the ten-second spans a minute file keeps, of the minute file
@@ -307,17 +311,17 @@ impl Reader {
     }
 }
 
-/// Takes the spans of `level` of the hour or day file `reader` last read, `file`, into `spans`.
+/// Takes the spans of `level` of the hour or day file `reader` last read, `file`, whose runs are
+/// `runs`, into `spans`.
 fn read_summaries_period_spans(
     reader: &mut crate::period::PeriodFile,
-    file: &File,
+    (file, runs): (&File, &[[u8; 16]]),
     level: Level,
     spans: &mut Spans,
 ) -> Result<(), ReadError> {
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let seconds = start..start.strict_add(period.seconds());
-    let runs = reader.runs(file)?;
     summaries_take(
         spans,
         (seconds, level.span_seconds()),

@@ -699,11 +699,14 @@ earlier recordings need not be read (owner, 2026-11-02).
 - **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
   files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
   hour files of one hour, a reader takes the one with the larger stamp.
-- **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and minute
-  files, except an hour its header's bits do not name, which the reader reads from its hour file or
-  its minute files. Of two day files of one day, a reader takes the one with the larger stamp. A
-  day file that fails its checks is a gap over its day, and the reader reads the day's hours from
-  the hour and minute files the day file would have replaced, so the chart draws what they hold.
+- **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and
+  minute files, except an hour its header's bits do not name, which the reader reads from its hour
+  file or its minute files. Of two day files of one day, a reader takes the one with the larger
+  stamp. A day file whose header or runs fail their checks is a gap over its day, and the reader
+  reads the day's hours from the hour and minute files the day file would have replaced, so the
+  chart draws what they hold. A summary column of a day file that passed those checks and fails its
+  own is a gap of its lines over the day, as a failed column is in any file, since the reader has
+  already taken the day file in place of its hours.
 - The seconds a range at the second level reads come from minute files and open files.
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
@@ -712,11 +715,12 @@ earlier recordings need not be read (owner, 2026-11-02).
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
   period by the clock as the last seal saved it, the files that seal deleted or would have deleted
   past its 4,096, so what a chart draws ends where retention does, though retention may not have
-  deleted every such file yet (`Clock::kept_from`). A period that does not read leaves out no file,
-  as it keeps the process from deleting any. A lost clock leaves out no file either, until the
-  process saves a new one at its next seal, so a reader may find a file it planned to read gone,
-  which it handles as any file gone when opened. A period or a clock that is not a regular file is
-  damage, read as a period that does not read or a lost clock.
+  deleted every such file yet (`Clock::kept_from`). A period that does not read or does not open
+  leaves out no file, as it keeps the process from deleting any. A lost clock, or one that does not
+  open, leaves out no file either, as the process takes it for a lost clock, until the process
+  saves a new one at its next seal, so a reader may find a file it planned to read gone, which it
+  handles as any file gone when opened. A period or a clock that is not a regular file is damage,
+  read as a period that does not read or a lost clock.
 
 ## Bounds and what the writer does at each
 
