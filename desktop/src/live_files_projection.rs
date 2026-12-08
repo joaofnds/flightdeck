@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
+use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::read::{Place, Points};
 
@@ -30,13 +31,12 @@ pub const FILES_LINES: [Line; 3] = [
     Line::CpuLevelBusy(CpuLevel::Slower),
 ];
 
-/// The second after the newest reading of `points`, where a chart that follows the newest second
-/// ends, none where they hold no point.
+/// The second after the newest point of `points`, its reading's second or its span's last, where
+/// a chart that follows the newest second ends, none where they hold no point.
 #[must_use]
 pub fn newest_end(points: &Points) -> Option<u64> {
     let newest = points.count().checked_sub(1)?;
-    // Floors to the second the reading was taken in.
-    Some(points.place(newest).wall_ns / NANOSECONDS_PER_SECOND + 1)
+    Some(points.wall_second(newest) + points.level().span_seconds())
 }
 
 /// The Overview's CPU chart over wall seconds `seconds`, the chart's range, of `points`, which
@@ -53,7 +53,7 @@ pub fn overview_cpu_panel(points: &Points, seconds: Range<u64>) -> Result<Rc<Pan
         return Ok(Rc::new(super::empty_panel(&specification)?));
     }
 
-    let domain = Domain::spanning(&seconds)?;
+    let domain = Domain::spanning(&seconds, points.level().span_seconds());
     // The points run oldest first, so those before the chart's first second come first.
     let first = (0..points.count())
         .take_while(|&index| points.wall_second(index) < domain.first)
@@ -65,56 +65,75 @@ pub fn overview_cpu_panel(points: &Points, seconds: Range<u64>) -> Result<Rc<Pan
     Ok(Rc::new(panel))
 }
 
-/// Where each of `points` sits in `domain`, its segment, numbered from zero and one more at each
-/// change of run, since a chart breaks its line only where neighbouring points' segments differ,
-/// and the reading it is. The newest point is selected.
+/// Where each of `points` sits in `domain`, its segment and, where it is a reading, the reading
+/// it is. The newest point is selected.
 fn overview_cpu_panel_coordinates(
     points: &FilesPoints<'_>,
     domain: &Domain,
 ) -> Result<Coordinates, String> {
     let count = points.count();
     let mut positions = Vec::with_capacity(count);
+    for index in 0..count {
+        positions.push(domain.position(points.wall_ns(index)?)?);
+    }
+    let (segments, places) = if points.points.level() == Level::Second {
+        let (segments, places) = overview_cpu_panel_coordinates_readings(points);
+        (segments, Some(places.into()))
+    } else {
+        // A span can hold the readings of several runs, and the chart breaks its line where no
+        // reading covers a span.
+        (vec![0; count], None)
+    };
+
+    Ok(Coordinates {
+        window: crate::chart_axes::TimeWindow {
+            first: domain.first,
+            span: domain.span,
+        },
+        thinning: domain.thinning(),
+        positions,
+        segments,
+        places,
+        selected_index: count.checked_sub(1),
+    })
+}
+
+/// The segment of each of `points`, readings of the second level, numbered from zero and one more
+/// at each change of run, since a chart breaks its line where neighbouring points' segments
+/// differ, and the reading each is.
+fn overview_cpu_panel_coordinates_readings(
+    points: &FilesPoints<'_>,
+) -> (Vec<u64>, Vec<MachinePlace>) {
+    let count = points.count();
     let mut segments = Vec::with_capacity(count);
     let mut places = Vec::with_capacity(count);
     let mut segment_count = 0_u64;
     let mut previous: Option<&Place> = None;
     for index in 0..count {
         let place = points.place(index);
-        positions.push(domain.position(place.wall_ns)?);
-        places.push(overview_cpu_panel_coordinates_place(place));
+        places.push(overview_cpu_panel_coordinates_readings_place(place));
         if previous.is_none_or(|previous| previous.run != place.run) {
             segment_count += 1;
         }
         segments.push(segment_count - 1);
         previous = Some(place);
     }
-
-    Ok(Coordinates {
-        window: crate::chart_axes::TimeWindow {
-            first: domain.first,
-            span: u64::from(domain.span),
-        },
-        detail_first: domain.recent_first,
-        positions,
-        segments,
-        places: places.into(),
-        selected_index: count.checked_sub(1),
-    })
+    (segments, places)
 }
 
 /// The reading at `place`, named as the charts name a reading: its boot and run as two words
 /// each, the more significant first, and its tick as the run's publication.
-fn overview_cpu_panel_coordinates_place(place: &Place) -> MachinePlace {
+fn overview_cpu_panel_coordinates_readings_place(place: &Place) -> MachinePlace {
     MachinePlace {
-        boot: overview_cpu_panel_coordinates_place_words(place.boot.to_be_bytes()),
-        run: overview_cpu_panel_coordinates_place_words(place.run),
+        boot: overview_cpu_panel_coordinates_readings_place_words(place.boot.to_be_bytes()),
+        run: overview_cpu_panel_coordinates_readings_place_words(place.run),
         publication: place.tick,
         wall_ns: place.wall_ns,
     }
 }
 
 /// The sixteen bytes `bytes` as two big-endian words, the first eight bytes first.
-fn overview_cpu_panel_coordinates_place_words(bytes: [u8; 16]) -> [u64; 2] {
+fn overview_cpu_panel_coordinates_readings_place_words(bytes: [u8; 16]) -> [u64; 2] {
     let (high, low) = bytes.split_at(8);
     [high, low].map(|half| {
         let Ok(half) = <[u8; 8]>::try_from(half) else {
@@ -244,8 +263,13 @@ impl Observations for FilesPoints<'_> {
         self.points.count() - self.first
     }
 
+    /// When the point's reading was taken, or its span's first second.
     fn wall_ns(&self, index: usize) -> Result<u64, String> {
-        Ok(self.place(index).wall_ns)
+        if self.points.level() == Level::Second {
+            Ok(self.place(index).wall_ns)
+        } else {
+            Ok(self.points.wall_second(self.first + index) * NANOSECONDS_PER_SECOND)
+        }
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {

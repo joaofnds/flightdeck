@@ -7,9 +7,9 @@ use recording_files::machine::code;
 use recording_files::read::{Points, Reader};
 use recording_files::second::{MachineValue, Second, Series};
 
-use super::{FILES_LINES, OVERVIEW_PLOT_PIXELS, line_of, overview_cpu_panel};
+use super::{FILES_LINES, OVERVIEW_PLOT_PIXELS, line_of, newest_end, overview_cpu_panel};
 use crate::chart_axes::TimeWindow;
-use crate::data::MachinePlace;
+use crate::data::{MachinePlace, Thinning};
 use crate::live_projection::{JoinedPoints, RecentPoints, process_specifications, specifications};
 use crate::live_routes::ROUTES;
 use recording_files::lines::Line;
@@ -142,6 +142,88 @@ fn the_chart_leaves_out_the_points_before_its_first_second() {
         panel.places.as_deref(),
         Some(&[place(2, 0, 0), place(2, 1, 1), place(2, 2, 2)][..])
     );
+}
+
+#[test]
+fn a_day_draws_a_point_for_each_minute_the_files_hold() {
+    // Goal: a chart of a day draws from the files' minutes, each point standing for the minute
+    // it summarizes, since a day has more seconds than its plot has pixels.
+    // Method: append a run whose first tick, which has no busy share, is the second before a
+    // minute, and another whose first tick is that minute's last second, read the day up to the
+    // end of the minute after at the Overview's plot width, which reads minutes, and draw the
+    // chart of that day, whose minute before holds no reading to draw.
+    let path = recording_path("files-day");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING - 1);
+    append_run(&recording, [2; 16], MORNING + 59);
+    let end = MORNING + 120;
+    let day = end - 86_400..end;
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = overview_cpu_panel(&points, day).unwrap();
+
+    let lines: Vec<_> = panel
+        .lines
+        .iter()
+        .map(|line| (line.name.as_str(), line.values.clone()))
+        .collect();
+    let minute = |busy| [Some(busy), Some(busy)].to_vec();
+    assert_eq!(
+        lines,
+        [
+            ("All cores", minute(15.0)),
+            ("Performance", minute(10.0)),
+            ("Super", minute(20.0)),
+        ]
+    );
+    assert_eq!(
+        panel.window,
+        Some(TimeWindow {
+            first: end - 86_400,
+            span: 86_400
+        })
+    );
+    assert_eq!(
+        panel.positions,
+        Some(
+            [86_280.0, 86_340.0]
+                .map(|second| second / 86_400.0)
+                .to_vec()
+        )
+    );
+    assert_eq!(
+        panel.thinning,
+        Some(Thinning {
+            detail_first: end,
+            seconds: 60
+        })
+    );
+    assert_eq!(panel.segments, Some(vec![0, 0]));
+    assert_eq!(panel.places, None);
+}
+
+#[test]
+fn a_chart_of_minutes_that_follows_the_newest_second_ends_with_the_newest_minute() {
+    // Goal: a chart that follows the newest second ends where the newest point it draws ends,
+    // which at the minute level is its minute's end, since a minute's point stands for all of it.
+    // Method: append a run whose ticks end two seconds into a minute, read the day up to the end
+    // of the minute after at the Overview's plot width, which reads minutes, and ask where the
+    // chart ends.
+    let path = recording_path("files-day-end");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    let end = MORNING + 120;
+    let mut points = Points::new(&FILES_LINES);
+    Reader::new()
+        .read(&path, end - 86_400..end, OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let newest = newest_end(&points);
+
+    assert_eq!(newest, Some(MORNING + 60));
 }
 
 #[test]

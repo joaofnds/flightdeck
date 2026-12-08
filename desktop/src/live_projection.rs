@@ -27,6 +27,8 @@ mod resource_projection;
 pub const OBSERVATIONS_MAX: usize = 4096;
 /// The seconds a selection with an older tail holds: the loaded hour and the lead-in before it.
 const HELD_SECONDS: u64 = viewer::LOADED_SECONDS + viewer::LEAD_IN_SECONDS;
+/// The longest range a chart draws, the longest a read of the recording covers.
+const SPAN_SECONDS_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX;
 /// The seconds of full-detail readings a selection holds, which end at the last second of its
 /// context: the 15 minutes of the shortest range and their lead-in.
 const DETAIL_SECONDS: u64 = viewer::CHARTED_SECONDS;
@@ -393,10 +395,13 @@ pub fn empty_panels(route: &str) -> Result<Vec<Rc<Panel>>, String> {
 fn empty_panel(specification: &Specification) -> Result<Panel, String> {
     let coordinates = Coordinates {
         window: crate::chart_axes::TimeWindow { first: 0, span: 1 },
-        detail_first: 0,
+        thinning: crate::data::Thinning {
+            detail_first: 0,
+            seconds: 1,
+        },
         positions: Vec::new(),
         segments: Vec::new(),
-        places: Vec::new().into(),
+        places: Some(Vec::new().into()),
         selected_index: None,
     };
     // One second, which holds no reading, so a state chart draws as its timeline.
@@ -483,7 +488,7 @@ pub fn hardware_reading(summary: &Value, key: &str, suffix: &str, digits: usize)
 struct Domain {
     first: u64,
     end: u64,
-    span: u16,
+    span: u64,
     /// The first second of the full-detail readings. Seconds before it hold older readings that
     /// each stand for `stride` seconds.
     recent_first: u64,
@@ -492,11 +497,11 @@ struct Domain {
 
 struct Coordinates {
     window: crate::chart_axes::TimeWindow,
-    detail_first: u64,
+    thinning: crate::data::Thinning,
     positions: Vec<f32>,
     segments: Vec<u64>,
-    /// The reading at each position.
-    places: Arc<[MachinePlace]>,
+    /// The reading at each position, none where a position stands for a span of readings.
+    places: Option<Arc<[MachinePlace]>>,
     selected_index: Option<usize>,
 }
 
@@ -561,9 +566,9 @@ impl Domain {
         };
         let first = first_held_second(last, longer);
         let end = last.checked_add(1).ok_or("Live chart time overflow")?;
-        let span = u16::try_from(end - first).map_err(|error| error.to_string())?;
+        let span = end - first;
         assert!(span > 0);
-        assert!(u64::from(span) <= HELD_SECONDS);
+        assert!(span <= HELD_SECONDS);
         let stride = older_stride.unwrap_or(1);
         assert!(stride > 0);
         Ok(Self {
@@ -575,17 +580,28 @@ impl Domain {
         })
     }
 
-    /// The wall seconds `seconds`, a chart's range, each reading of them in full detail.
-    fn spanning(seconds: &std::ops::Range<u64>) -> Result<Self, String> {
-        let span = u16::try_from(seconds.end - seconds.start).map_err(|error| error.to_string())?;
+    /// The wall seconds `seconds`, a chart's range, each reading of which stands for `stride`
+    /// seconds, a read's level's span.
+    fn spanning(seconds: &std::ops::Range<u64>, stride: u64) -> Self {
+        let span = seconds.end - seconds.start;
         assert!(span > 0);
-        Ok(Self {
+        assert!(span <= SPAN_SECONDS_MAX);
+        assert!(stride > 0);
+        Self {
             first: seconds.start,
             end: seconds.end,
             span,
-            recent_first: seconds.start,
-            stride: 1,
-        })
+            recent_first: seconds.end,
+            stride,
+        }
+    }
+
+    /// How the chart thins the readings before the full-detail ones.
+    fn thinning(&self) -> crate::data::Thinning {
+        crate::data::Thinning {
+            detail_first: self.recent_first,
+            seconds: self.stride,
+        }
     }
 
     fn position(&self, wall_ns: u64) -> Result<f32, String> {
@@ -593,14 +609,17 @@ impl Domain {
         if !(self.first..self.end).contains(&second) {
             return Err("Live observation is outside the chart window".to_owned());
         }
-        let seconds = u16::try_from(second - self.first).map_err(|error| error.to_string())?;
+        let seconds = (second - self.first)
+            .to_f32()
+            .ok_or("Live chart second exceeds f32")?;
+        let span = self.span.to_f32().ok_or("Live chart span exceeds f32")?;
         let remainder =
             u32::try_from(wall_ns % NANOSECONDS_PER_SECOND).map_err(|error| error.to_string())?;
         let fraction = remainder
             .to_f32()
             .ok_or("Live chart fractional second exceeds f32")?
             / 1_000_000_000.0;
-        Ok((f32::from(seconds) + fraction) / f32::from(self.span))
+        Ok((seconds + fraction) / span)
     }
 }
 
@@ -658,12 +677,12 @@ fn coordinates(
     Ok(Coordinates {
         window: crate::chart_axes::TimeWindow {
             first: domain.first,
-            span: u64::from(domain.span),
+            span: domain.span,
         },
-        detail_first: domain.recent_first,
+        thinning: domain.thinning(),
         positions,
         segments,
-        places: places.into(),
+        places: Some(places.into()),
         selected_index,
     })
 }
@@ -1002,10 +1021,8 @@ fn panel<O: Observations + ?Sized>(
         segments: Some(coordinates.segments.clone()),
         selected_index: coordinates.selected_index,
         window: Some(coordinates.window),
-        places: Some(Arc::clone(&coordinates.places)),
-        thinning: Some(crate::data::Thinning::earlier_stride(
-            coordinates.detail_first,
-        )),
+        places: coordinates.places.clone(),
+        thinning: Some(coordinates.thinning),
         reading_seconds: crate::charts::TICK_SECONDS,
     })
 }
@@ -1594,10 +1611,13 @@ fn timeline_cells<O: Observations + ?Sized>(
     coordinates: &Coordinates,
     state: impl Fn(Option<f32>) -> Option<f32>,
 ) -> Result<(), String> {
-    let span = usize::from(domain.span);
+    let span = usize::try_from(domain.span).map_err(|error| error.to_string())?;
     let mut cells = vec![None; span];
     let mut reaches = vec![None; span];
-    let mut places = vec![MachinePlace::default(); span];
+    let mut places = coordinates
+        .places
+        .as_ref()
+        .map(|_| vec![MachinePlace::default(); span]);
     let mut selected = None;
 
     for index in 0..points.count() {
@@ -1616,16 +1636,17 @@ fn timeline_cells<O: Observations + ?Sized>(
             let highest_state = reach.and_then(|reach| state(Some(reach.high)));
             let value = highest_state.or(own);
             let named = reach.filter(|_| highest_state.is_some() && highest_state != own);
-            if second < domain.recent_first {
-                let stretch = domain.stride.min(domain.recent_first - second);
-                let stretch = usize::try_from(stretch).map_err(|error| error.to_string())?;
-                cells[cell..cell + stretch].fill(value);
-                reaches[cell..cell + stretch].fill(named);
-                places[cell..cell + stretch].fill(coordinates.places[index]);
+            let stretch = if second < domain.recent_first {
+                domain.stride.min(domain.recent_first - second)
             } else {
-                cells[cell] = value;
-                reaches[cell] = named;
-                places[cell] = coordinates.places[index];
+                1
+            };
+            let stretch = usize::try_from(stretch).map_err(|error| error.to_string())?;
+            let covered = cell..cell + stretch;
+            cells[covered.clone()].fill(value);
+            reaches[covered.clone()].fill(named);
+            if let (Some(places), Some(read)) = (&mut places, &coordinates.places) {
+                places[covered].fill(read[index]);
             }
         }
         if Some(index) == coordinates.selected_index {
@@ -1636,12 +1657,15 @@ fn timeline_cells<O: Observations + ?Sized>(
     "timeline".clone_into(&mut panel.kind);
     panel.lines[0].values = cells;
     panel.lines[0].extremes = Some(reaches);
-    panel.places = Some(places.into());
-    panel.positions = Some(
-        (0..domain.span)
-            .map(|cell| (f32::from(cell) + 0.5) / f32::from(domain.span))
-            .collect(),
-    );
+    panel.places = places.map(Into::into);
+    let span = domain.span.to_f32().ok_or("Live chart span exceeds f32")?;
+    let positions = (0..domain.span)
+        .map(|cell| {
+            let cell = cell.to_f32().ok_or("Live chart cell exceeds f32")?;
+            Ok((cell + 0.5) / span)
+        })
+        .collect::<Result<_, String>>()?;
+    panel.positions = Some(positions);
     panel.segments = None;
     panel.selected_index = selected;
     Ok(())

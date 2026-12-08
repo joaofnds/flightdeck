@@ -331,7 +331,7 @@ pub fn overview_app_points(view: &View) -> Result<OverviewAppPoints<'_>, String>
         .collect();
     Ok(OverviewAppPoints {
         window: coordinates.window,
-        detail_first: coordinates.detail_first,
+        detail_first: coordinates.thinning.detail_first,
         points,
     })
 }
@@ -402,12 +402,12 @@ fn view_panels_coordinates(
     Ok(Coordinates {
         window: crate::chart_axes::TimeWindow {
             first: domain.first,
-            span: u64::from(domain.span),
+            span: domain.span,
         },
-        detail_first: domain.recent_first,
+        thinning: domain.thinning(),
         positions,
         segments,
-        places: places.into(),
+        places: Some(places.into()),
         selected_index: points.len().checked_sub(1),
     })
 }
