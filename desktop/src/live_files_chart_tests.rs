@@ -15,6 +15,8 @@ use recording_files::retention::RetentionPeriod;
 use recording_files::second::{MachineValue, Second, Series};
 
 use super::super::{LiveDashboard, Presence, Row};
+use super::app_list_tests::bundle_key;
+use super::apps_tests::STEADY;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Chosen, Drawn, FilesChart, FilesError, NEWEST_TRAIL_SECONDS};
@@ -850,9 +852,11 @@ fn every_page_the_files_draw_opens_each_file_once() {
     // a file opens once however many of them show it (TASK-224 AC #5). Where the charts read
     // spans, the readouts read the newest minute apart from them.
     // Method: read each page of `FILES_ROUTES` over the last 15 minutes of a recording of five
-    // minutes, one file each, as the newest of them ends, and count the files every reader of the
-    // page opened.
+    // minutes, one file each, as the newest of them ends, with an App chosen, as the Apps page
+    // reads once it keeps the App it drew, and count the files every reader of the page opened.
+    // Its first read, which lists the newest second's Apps first, is tested apart.
     let path = recording_each_minute("files-chart-each-file-once", 5);
+    let steady = bundle_key(STEADY);
 
     let read: Vec<_> = FILES_ROUTES
         .into_iter()
@@ -862,7 +866,7 @@ fn every_page_the_files_draw_opens_each_file_once() {
                 route,
                 Range::History,
                 wall_second(MORNING + 4 * 60),
-                app_chosen(None),
+                app_chosen(Some(&steady)),
             );
             (route, read, page_files_read(&chart))
         })

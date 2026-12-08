@@ -121,6 +121,30 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
 }
 
 #[test]
+fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
+    // Goal: where the Apps page chose no App, its charts, which draw the process groups of the
+    // first App the newest second lists, read each file once, and only the newest file opens
+    // again, to list that second's Apps first (TASK-224 AC #5; TASK-224.6 review, spec finding
+    // F4).
+    // Method: append five minutes of one run, one tick each minute with Steady's and Surge's
+    // processes, read the Apps page over the last 15 minutes a second after the newest tick, as
+    // while following the Mac, with no App chosen, and count the files the charts' reader and the
+    // seconds' reader opened.
+    let path = recording_of_two_apps_each_minute("the_apps_page_opens_each_file_once");
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read(
+        "apps",
+        Range::History,
+        wall_second(MORNING + 4 * 60 + 1),
+        app_chosen(None),
+    );
+
+    let opened = (chart.reader.files_read(), chart.seconds_reader.files_read());
+    assert_eq!((read, opened), (Ok(true), (5, 1)));
+}
+
+#[test]
 fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     // Goal: the Apps page lists no App of the processes whose program the collector could not
     // read, and counts them apart, as the worker's App list does (TASK-224.6 scenario 9).
@@ -319,6 +343,36 @@ fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
 
     let cpu = app_totals(&chart).into_iter().next();
     let expected = vec![("CPU".to_owned(), vec![None, None, Some(40.0)])];
+    assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
+}
+
+#[test]
+fn the_apps_page_draws_the_first_app_the_files_list_where_the_collector_stopped() {
+    // Goal: where the page chose no App and the files' newest second trails the clock by more
+    // than a tick takes to land, as once the collector stopped, so that the seconds the page lists
+    // first hold no App, the Apps page's totals still draw the first App the newest second lists
+    // (TASK-224.6 review, spec finding F4).
+    // Method: append ticks 0 to 5 of Steady and of Surge, which takes more CPU, and read the Apps
+    // page's 15 minutes of history, which end at the newest second, a minute after it with no App
+    // chosen.
+    let path =
+        recording_of_two_apps("the_apps_page_draws_the_first_app_where_the_collector_stopped");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Range::History,
+            wall_second(MORNING + 66),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    let cpu = app_totals(&chart).into_iter().next();
+    // Tick 0 has no time since the tick before, so no rate.
+    let mut values = vec![Some(200.0); 6];
+    values[0] = None;
+    let expected = vec![("CPU".to_owned(), values)];
     assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
 }
 
@@ -632,23 +686,46 @@ fn recording_of_two_apps_from(label: &str, first: u64) -> PathBuf {
     let mut second = Second::new();
     for tick in 0..6 {
         tick_at(&mut second, first + tick, tick);
-        for (program, readings) in [(0, &STEADY_READINGS), (1, &SURGE_READINGS)] {
-            second.processes.push(SecondProcess {
-                identity: ProcessIdentity {
-                    pid: 100 + i32::try_from(program).unwrap(),
-                    unique_id: 100 + u64::from(program),
-                    pid_version: 0,
-                    start_awake_ns: 0,
-                },
-                program,
-                usage: Usage::read(process_values(readings)),
-                attribution: Attribution::App,
-            });
-        }
+        two_apps_processes(&mut second);
         assert_eq!(appender.append(&second, two_apps), Outcome::Written);
     }
     appender.close();
     path
+}
+
+/// A recording of five minutes of one run from `MORNING`, one tick each minute, each with Steady's
+/// process, reading `STEADY_READINGS`, and Surge's, reading `SURGE_READINGS`.
+fn recording_of_two_apps_each_minute(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for minute in 0..5 {
+        tick_at(&mut second, MORNING + minute * 60, minute);
+        second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
+        two_apps_processes(&mut second);
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+/// Adds to `second` Steady's process, reading `STEADY_READINGS`, and Surge's, reading
+/// `SURGE_READINGS`.
+fn two_apps_processes(second: &mut Second) {
+    for (program, readings) in [(0, &STEADY_READINGS), (1, &SURGE_READINGS)] {
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100 + i32::try_from(program).unwrap(),
+                unique_id: 100 + u64::from(program),
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program,
+            usage: Usage::read(process_values(readings)),
+            attribution: Attribution::App,
+        });
+    }
 }
 
 /// `readings` in the places of a process's readings.

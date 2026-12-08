@@ -636,11 +636,18 @@ impl FilesChart {
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
         let group_measures = page_group_measures(self.read_charts(), &groups);
-        // The Apps page draws the groups of the App it chose, or where it chose none of the App it
-        // drew last, which the first App it lists replaces below where it is another.
-        let groups_of = (route == APP_LIST_ROUTE)
-            .then(|| chosen.app.or(self.app.as_ref()).map(files_app_key))
-            .flatten();
+        // The Apps page draws the App it chose, or where it chose none the first App of the newest
+        // second, which it lists before its charts read, so that they read each file once with
+        // that App's process groups.
+        let app = if route == APP_LIST_ROUTE {
+            match chosen.app {
+                Some(app) => Some(app.clone()),
+                None => self.newest_app_listed_first(now_second)?,
+            }
+        } else {
+            None
+        };
+        let groups_of = app.as_ref().map(files_app_key);
         let mut seconds =
             self.read_range(range, now_second, (groups_of.as_ref(), &group_measures))?;
 
@@ -651,9 +658,9 @@ impl FilesChart {
             let summary = self.readouts()?;
             (Some(summary), second_apps(self.seconds_points())?, None)
         };
-        let app = (route == APP_LIST_ROUTE)
-            .then(|| app_drawn(chosen.app, app_list.as_ref()))
-            .flatten();
+        // Where the newest seconds listed no App, as once the collector stopped, the page draws the
+        // first App the charts' newest second lists, whose process groups they read again.
+        let app = app.or_else(|| app_listed_first(app_list.as_ref()));
         let app_groups = app.as_ref().map(files_app_key);
         if app_groups != groups_of {
             seconds = self.read_range(range, now_second, (app_groups.as_ref(), &group_measures))?;
@@ -803,6 +810,22 @@ impl FilesChart {
             self.read_newest_seconds(now_second, groups_of)?;
         }
         Ok(first)
+    }
+
+    /// The first App the files list at their newest second up to `now_second`, the App of highest
+    /// CPU, read apart from the charts so that the Apps page knows whose process groups they draw
+    /// before they read. None where the seconds by which the newest reading trails the clock hold
+    /// no App, as once the collector stopped.
+    fn newest_app_listed_first(&mut self, now_second: u64) -> Result<Option<AppKey>, FilesError> {
+        let app_measures = readout_app_measures(APP_LIST_ROUTE);
+        points_holding(&mut self.seconds, (&[], &app_measures, None));
+        let read = now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1;
+        self.seconds_reader
+            .read_seconds(&self.recording, read, &mut self.seconds)
+            .map_err(FilesError::Read)?;
+
+        let app_list = second_app_list(&self.seconds)?;
+        Ok(app_listed_first(app_list.as_ref()))
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
@@ -984,12 +1007,9 @@ fn rendered_ns(rendered: SystemTime) -> Result<u64, FilesError> {
         .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))
 }
 
-/// The App whose totals the Apps page draws: `chosen`, the App the page chose, or where it chose
-/// none the first App of `app_list`, the App of highest CPU, as the worker chooses it.
-fn app_drawn(chosen: Option<&AppKey>, app_list: Option<&Value>) -> Option<AppKey> {
-    if let Some(chosen) = chosen {
-        return Some(chosen.clone());
-    }
+/// The first App of `app_list`, the App of highest CPU, whose totals the Apps page draws where it
+/// chose none, as the worker chooses it.
+fn app_listed_first(app_list: Option<&Value>) -> Option<AppKey> {
     let first = app_list?["apps"].get(0)?;
 
     match crate::live_source::app_key_from_json(first) {
