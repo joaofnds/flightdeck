@@ -48,9 +48,7 @@ impl LiveDashboard {
         panel: Option<&std::rc::Rc<crate::data::Panel>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let summary = self.shown_summary();
-        let battery = &summary["battery"];
-        let reading = |reading| self.shown_reading(reading);
+        let [health, cycles, adapter] = self.battery_details_readings();
         let details = overview_context_card("battery-details")
             .child(timeline_heading_text(
                 "Battery details",
@@ -63,21 +61,21 @@ impl LiveDashboard {
                         key: "health",
                         label: "Health",
                     },
-                    reading(hardware_reading(battery, "health_percent", "%", 1)),
+                    health,
                 ),
                 overview_context_reading(
                     &ContextReading {
                         key: "cycles",
                         label: "Cycles",
                     },
-                    reading(hardware_reading(battery, "cycle_count", "", 0)),
+                    cycles,
                 ),
                 overview_context_reading(
                     &ContextReading {
                         key: "adapter",
                         label: "Adapter rating",
                     },
-                    reading(quantity(battery, "adapter_watts", "W", 1.0)),
+                    adapter,
                 ),
             ]));
 
@@ -95,6 +93,20 @@ impl LiveDashboard {
             )
             .child(details)
             .into_any_element()
+    }
+
+    /// What the Battery details card reads of the second the page shows: the battery's health,
+    /// its cycle count and the adapter's rating, in that order.
+    pub(crate) fn battery_details_readings(&self) -> [String; 3] {
+        let summary = self.shown_summary();
+        let battery = &summary["battery"];
+
+        [
+            hardware_reading(battery, "health_percent", "%", 1),
+            hardware_reading(battery, "cycle_count", "", 0),
+            quantity(battery, "adapter_watts", "W", 1.0),
+        ]
+        .map(|reading| self.shown_reading(reading))
     }
 }
 

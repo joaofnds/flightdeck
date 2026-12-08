@@ -143,9 +143,9 @@ impl Readout {
 }
 
 /// What the readouts of the pages the files draw read of a second: the summary cards, the
-/// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, and the
-/// Memory page's quantities. A key's channels come in order.
-const READOUTS: [Readout; 37] = [
+/// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
+/// Memory page's quantities and the Battery page's details. A key's channels come in order.
+const READOUTS: [Readout; 38] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
@@ -183,6 +183,7 @@ const READOUTS: [Readout; 37] = [
     Readout::within("battery", "charging").kept_as(Form::Flag),
     Readout::within("battery", "health_percent"),
     Readout::within("battery", "cycle_count").kept_as(Form::Whole),
+    Readout::within("battery", "adapter_watts").kept_as(Form::Whole),
 ];
 
 /// The lines the readouts of a second read of the files.
@@ -553,6 +554,7 @@ fn line_of_battery(key: &str) -> Option<Line> {
         "charging" => Some(Line::BatteryCharging),
         "health_percent" => Some(Line::BatteryHealth),
         "cycle_count" => Some(Line::BatteryCycles),
+        "adapter_watts" => Some(Line::BatteryAdapter),
         _ => None,
     }
 }
