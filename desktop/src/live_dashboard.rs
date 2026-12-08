@@ -1554,6 +1554,10 @@ impl LiveDashboard {
                 reach_seconds: self.range_reach_seconds(),
             });
         }
+        #[cfg(debug_assertions)]
+        if let Some(anchor) = self.files_anchor() {
+            return Some(anchor);
+        }
         if let Some(last) = self.store_view_last_second() {
             return Some(crate::time_range::Anchor {
                 selected: last,

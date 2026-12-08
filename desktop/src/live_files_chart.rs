@@ -172,15 +172,10 @@ impl LiveDashboard {
         }
 
         let mut panels = chart.panels.clone();
-        for panel in &mut panels {
-            if let Some(window) = panel.window {
-                let newest = window.first + window.span - 1;
-                let anchor = Anchor {
-                    selected: newest,
-                    context_last: newest,
-                    reach_seconds: chart.reach_seconds(),
-                };
-                zoom_panel(panel, self.range.window(anchor));
+        if let Some(anchor) = self.files_anchor() {
+            let window = self.range.window(anchor);
+            for panel in panels.iter_mut().filter(|panel| panel.window.is_some()) {
+                zoom_panel(panel, window);
             }
         }
         // The files' charts draw whether or not the recording `--recording` names gave the page
@@ -204,6 +199,23 @@ impl LiveDashboard {
         }
 
         chart.summary.as_ref()
+    }
+
+    /// What the range of a page the files draw is laid against, their newest second the charts
+    /// drew: none where they draw none of its charts or the charts drew no reading.
+    pub(crate) fn files_anchor(&self) -> Option<Anchor> {
+        let route = self.files_chart_route()?;
+        let chart = self.files_chart.as_ref()?;
+        if route != chart.route {
+            return None;
+        }
+
+        let newest = newest_end(&chart.points)? - 1;
+        Some(Anchor {
+            selected: newest,
+            context_last: newest,
+            reach_seconds: chart.reach_seconds(),
+        })
     }
 
     /// How many seconds up to the newest they hold the files the page draws from reach back,

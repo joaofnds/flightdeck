@@ -83,6 +83,27 @@ fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) 
     assert_eq!(all_cores, Some(vec![None, Some(15.0), Some(30.0)]));
 }
 
+#[gpui::test]
+fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAppContext) {
+    // Goal: the time axis of a page drawn from the files names the seconds its charts show, which
+    // end at the files' newest second, though no other reading gave the page a second.
+    // Method: append three seconds ending a second ago, open Overview over a reader of no
+    // recording drawing its charts from the files, tick it, and ask the window the page shows.
+    let (recording, newest) = recording_ending_now_at("files-chart-time-axis");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let window = page.read_with(cx, |page, _| page.view_window());
+    assert_eq!(
+        window,
+        Some(TimeWindow {
+            first: newest + 1 - HISTORY_SECONDS,
+            span: HISTORY_SECONDS,
+        })
+    );
+}
+
 macro_rules! shown_page_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[gpui::test]
