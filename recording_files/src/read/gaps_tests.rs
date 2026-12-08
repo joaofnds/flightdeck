@@ -550,12 +550,13 @@ fn an_open_directory_past_its_bound_draws_the_files_it_listed_and_a_gap_of_the_r
 }
 
 #[test]
-fn an_open_directory_past_its_bound_is_a_gap_of_the_day_its_files_may_hold() {
-    // Goal: an open file holds one of the newest day's minutes, so a listing of `open/` that
-    // stops at its bound costs a chart of a longer range only that day (TASK-224 AC #9; docs/
-    // recording-format.md, Which file a reader takes). Method: record 10:00 to 10:01:15 with no
-    // minute sealed, and read the week to 10:10 at the ten-minute level through a reader whose
-    // listing of `open/` hands on one entry.
+fn an_open_directory_past_its_bound_is_a_gap_of_every_day_a_longer_range_reads() {
+    // Goal: an open file's name gives only its minute of the day, and a dead run's leftover may be
+    // of any day, so a listing of `open/` that stops at its bound may leave out a file of any day
+    // a range of a day or more reads, and the gap covers the whole range (TASK-224 AC #9; docs/
+    // recording-format.md, Listing directories). Method: record 10:00 to 10:01:15 with no minute
+    // sealed, and read the week to 10:10 at the ten-minute level through a reader whose listing
+    // of `open/` hands on one entry.
     let scratch = Scratch::new("read-open-past-bound-week");
     let path = appended(&scratch.0, MORNING, 75);
     let lines = [Line::CpuBusy];
@@ -569,7 +570,7 @@ fn an_open_directory_past_its_bound_is_a_gap_of_the_day_its_files_may_hold() {
     .read_at(&path, end - 7 * DAY..end, Level::TenMinutes, &mut points)
     .unwrap();
 
-    assert_eq!(points.gaps(), gaps_of(&lines, end - DAY..end));
+    assert_eq!(points.gaps(), gaps_of(&lines, end - 7 * DAY..end));
 }
 
 /// Reads `range` of the recording at `path` at `level` into points of `lines`, with `file` gone

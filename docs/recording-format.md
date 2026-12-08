@@ -98,7 +98,8 @@ list without end.
   on the entries it has read.
 - A reader stops at the bound and draws the files it listed. A listing's order says nothing about
   which files it left out, so the reader draws a gap over every second they may hold: the day of a
-  day directory, and for `open/` the day that ends with the range's newest minute.
+  day directory, and for `open/` the whole range, since an open file's name gives only its minute
+  of the day and a dead run's leftover may be of any day.
 - A name that does not parse is skipped by readers and left alone by the process: it is never
   deleted, opened or asserted on, and holds no retention back. A start counts such names in
   `open/`, Finder's `.DS_Store` among them, and reports how many it found. Of the dot names in

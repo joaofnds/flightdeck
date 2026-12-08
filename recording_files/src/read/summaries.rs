@@ -126,8 +126,9 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let (opens, opens_past_bound) = self.read_opens(root, plan, points)?;
+        // An open file the listing left out may hold any minute of the plan, of any day.
         if opens_past_bound {
-            spans.gap(0..spans.lines.len(), &plan.open_seconds());
+            spans.gap(0..spans.lines.len(), plan.seconds());
         }
         let mut taken = Vec::new();
         let refused = self.days_listed(root, plan, |reader, listing| {

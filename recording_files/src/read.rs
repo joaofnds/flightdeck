@@ -532,8 +532,9 @@ impl Reader {
         // files before listing the days finds each minute in at least one of the two.
         let (opens, opens_past_bound) = self.read_opens(&root, &plan, points)?;
         self.read_sealed(&root, &plan, points)?;
+        // An open file the listing left out may hold any minute of the plan, of any day.
         if opens_past_bound {
-            let gap = points.refused(&plan.open_seconds());
+            let gap = points.refused(plan.seconds());
             points.extend(&gap, plan.seconds());
         }
 
