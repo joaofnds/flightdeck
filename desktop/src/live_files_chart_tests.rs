@@ -983,7 +983,7 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
     // so a level's span is no wider than one pixel's time of any chart on screen.
     // Method: draw a page of the files in a window, and compare the width the chart reads for
     // with the widest plot the frame measured, at the window's scale.
-    let (recording, newest) = recording_ending_now_at("files-chart-measured-plot");
+    let (recording, newest) = recording_of_a_morning_run("files-chart-measured-plot");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
 
     let (read_for, widest, scale) = context.update(|window, cx| {
@@ -1010,7 +1010,7 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     // charts, and read whether its last chart, the thermal state, drew from the files before
     // and after the list scrolls to it, and how many files the scroll opened, here the open file
     // once for the charts and once for the readouts.
-    let (recording, newest) = recording_ending_now_at("files-chart-scrolled-into-view");
+    let (recording, newest) = recording_of_a_morning_run("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
     context.run_until_parked();
@@ -1056,7 +1056,7 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
     // settings are open rather than reading none.
     // Method: draw the Overview of the files in a window, note which of its charts have
     // readings, open the settings over it, and note them again once frames have drawn.
-    let (recording, newest) = recording_ending_now_at("files-chart-under-settings");
+    let (recording, newest) = recording_of_a_morning_run("files-chart-under-settings");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     let with_readings = |context: &mut gpui::VisualTestContext| {
         page.read_with(context, |page, _| {
@@ -1169,6 +1169,14 @@ fn recording_ending_now_at(label: &str) -> (PathBuf, u64) {
     let now_second = now_second();
     append_run(&recording, [1; 16], now_second - 3);
     (path, now_second - 1)
+}
+
+/// A recording of one run of three seconds from `MORNING`, all in one minute, and its newest
+/// second.
+fn recording_of_a_morning_run(label: &str) -> (PathBuf, u64) {
+    let path = recording_path(label);
+    append_run(&Recording::open(&path).unwrap(), [1; 16], MORNING);
+    (path, MORNING + 2)
 }
 
 /// A recording of one run of three seconds, the newest a second before now, each holding every
