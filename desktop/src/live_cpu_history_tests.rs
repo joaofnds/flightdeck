@@ -548,6 +548,26 @@ rejects_payload!(rejects_an_interval_crossing_boots, payload, selection, {
 rejects_payload!(rejects_a_nonconsecutive_interval, payload, selection, {
     payload["observations"][1]["previous_observation"]["publication"] = json!(0);
 });
+#[test]
+fn refuses_an_interval_from_a_reading_of_the_files_to_one_of_the_worker() {
+    // Goal: an interval runs within one recording, so one whose earlier reading names no
+    // publication, as the files' readings name none, and whose later reading names one, as the
+    // worker's do, is refused rather than drawn as a measurement.
+    // Method: take the publication from the fixture's first reading, wherever it is named, and
+    // decode the history.
+    let (mut payload, selection) = fixture();
+    payload["observations"][0]["observation"]["publication"] = Value::Null;
+    payload["observations"][1]["previous_observation"]["publication"] = Value::Null;
+    let selection = crate::live_store_fixtures::selection_of_json(&selection);
+
+    let refusal = CPUHistory::decode(payload, &selection).err();
+
+    assert_eq!(
+        refusal.as_deref(),
+        Some("CPU history interval crosses recordings")
+    );
+}
+
 rejects_payload!(
     rejects_a_nonconsecutive_tick_interval,
     payload,
