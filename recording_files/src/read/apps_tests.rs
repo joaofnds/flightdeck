@@ -106,22 +106,30 @@ fn a_page_s_read_ranks_its_apps_from_the_files_it_reads_for_its_lines() {
 fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
     // Goal: the Overview, whose charts by App draw four measures, ranks the Apps of each from one
     // read that opens each file once (decision 6).
-    // Method: record two Apps' CPU time for 130 seconds, Surge surging for five of them, seal the
-    // ended minutes, and read ten seconds of one minute file asking for memory first and CPU
-    // time second.
+    // Method: record two Apps for 130 seconds, each process's memory and CPU time the same value,
+    // Steady at 0.3 s and 300 MB each second and Surge at 1 s and 1 GB for two seconds and zero
+    // otherwise, so that Surge's peak ranks it first under memory and Steady's higher mean ranks
+    // it first under CPU time. Seal the ended minutes, and read ten seconds of one minute file
+    // asking for memory first and CPU time second.
     let scratch = Scratch::new("read-apps-measures");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (75..80).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
+    let readings_recorded = [RESIDENT_BYTES, USER_NS];
+    record_programs(
+        &mut process,
+        &mut mac,
+        (&readings_recorded, 0..130, two_apps),
+        |tick| {
+            let surge = if (75..77).contains(&tick) {
+                SECOND_NS
+            } else {
+                0
+            };
+            [Ran::Using(300_000_000), Ran::Using(surge)]
+        },
+    );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut points = Points::with_apps(&[Line::CpuBusy], &[MEMORY, CPU]);
     let mut reader = Reader::new();
@@ -130,9 +138,27 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
         .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
         .unwrap();
 
+    let reading = |value: f64, sum: i64| OwnerReading {
+        value: Some(value),
+        sum,
+        known: Some(10),
+        unknown: 0,
+    };
+    let memory = [
+        (SURGE, reading(1e9, 2_000_000_000)),
+        (STEADY, reading(3e8, 3_000_000_000)),
+    ];
+    let cpu = [
+        (STEADY, reading(3e8, 3_000_000_000)),
+        (SURGE, reading(2e8, 2_000_000_000)),
+    ];
     assert_eq!(
-        (keys(&points.ranked_apps(CPU).unwrap()), reader.files_read()),
-        (vec![SURGE, STEADY], 1)
+        (
+            readings(&points.ranked_apps(MEMORY).unwrap()),
+            readings(&points.ranked_apps(CPU).unwrap()),
+            reader.files_read()
+        ),
+        (memory.to_vec(), cpu.to_vec(), 1)
     );
 }
 
@@ -860,6 +886,46 @@ fn an_hour_file_s_minutes_draw_as_the_spans_of_the_chart_s_level() {
 }
 
 #[test]
+fn a_chart_by_app_draws_each_drawn_app_on_its_own_line() {
+    // Goal: a chart by App draws each App it draws on the line the chart gives it, not only the
+    // first, so the second line of a chart reads the second App's use.
+    // Method: record Steady at 0.3 s of CPU each second and Surge at 0.1 s, seal the ended
+    // minutes, and read ten seconds with Surge drawn first and Steady second, the reverse of
+    // the order of their keys.
+    let scratch = Scratch::new("read-app-points-lines");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |_| {
+        [Ran::Using(300_000_000), Ran::Using(100_000_000)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let drawn = [
+        (KeyKind::Bundle, SURGE.as_bytes().to_vec()),
+        (KeyKind::Bundle, STEADY.as_bytes().to_vec()),
+    ];
+
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        (CPU, &drawn),
+    );
+
+    let line = |line: OwnerLine| -> Vec<Option<f64>> {
+        (0..points.count())
+            .map(|index| points.value(index, line))
+            .collect()
+    };
+    assert_eq!(
+        (line(OwnerLine::Drawn(0)), line(OwnerLine::Drawn(1))),
+        (vec![Some(1e8); 10], vec![Some(3e8); 10])
+    );
+}
+
+#[test]
 fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
     // Goal: a chart by App breaks an App's line over the seconds it had no process, rather than
     // drawing it at zero, and draws no Other line where it draws every App.
@@ -919,15 +985,19 @@ fn record_apps(
     (reading, ticks): (usize, Range<u64>),
     ran: impl Fn(u64) -> [Ran; 2],
 ) {
-    record_programs(process, mac, (reading, ticks, two_apps), ran);
+    record_programs(process, mac, (&[reading], ticks, two_apps), ran);
 }
 
+/// The program a recording's process runs, by its program number.
+type ProgramOf = fn(u32) -> Program<'static>;
+
 /// Records ticks `ticks`, each second of the process of each program `programs` runs as `ran`
-/// gives them for the tick, program 0's first, each reading only process reading `reading`.
+/// gives them for the tick, program 0's first, each reading only process readings `readings`,
+/// each the value `ran` gives.
 pub(super) fn record_programs<const PROGRAMS: usize>(
     process: &mut Process,
     mac: &mut Mac,
-    (reading, ticks, programs): (usize, Range<u64>, fn(u32) -> Program<'static>),
+    (readings, ticks, programs): (&[usize], Range<u64>, ProgramOf),
     ran: impl Fn(u64) -> [Ran; PROGRAMS],
 ) {
     let mut second = Second::new();
@@ -940,7 +1010,9 @@ pub(super) fn record_programs<const PROGRAMS: usize>(
                 Ran::Not => continue,
             };
             let mut values = [0; PROCESS_READINGS];
-            values[reading] = i64::try_from(value).unwrap();
+            for &reading in readings {
+                values[reading] = i64::try_from(value).unwrap();
+            }
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 100 + i32::try_from(program).unwrap(),

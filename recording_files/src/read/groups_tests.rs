@@ -34,7 +34,7 @@ fn a_range_read_at_ten_seconds_ranks_an_app_s_groups_from_the_minute_summaries()
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..130, two_groups),
+        (&[USER_NS], 0..130, two_groups),
         |tick| {
             let helper_ns = if (75..80).contains(&tick) {
                 900_000_000
@@ -80,7 +80,7 @@ fn a_range_read_at_the_second_level_ranks_an_app_s_groups_from_the_minutes_proce
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..130, two_groups),
+        (&[USER_NS], 0..130, two_groups),
         helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
@@ -109,7 +109,7 @@ fn the_open_minute_s_seconds_rank_an_app_s_groups_as_the_sealed_ones_do() {
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..90, two_groups),
+        (&[USER_NS], 0..90, two_groups),
         helper_surge,
     );
     let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
@@ -138,7 +138,7 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..90, two_groups),
+        (&[USER_NS], 0..90, two_groups),
         helper_surge,
     );
     let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
@@ -190,7 +190,7 @@ fn an_ended_hour_s_groups_rank_from_its_hour_file() {
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..200, two_groups),
+        (&[USER_NS], 0..200, two_groups),
         |tick| {
             let helper_ns = if (75..80).contains(&tick) {
                 900_000_000
@@ -233,7 +233,7 @@ fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..130, two_groups),
+        (&[USER_NS], 0..130, two_groups),
         |tick| {
             let helper_ns = if (75..80).contains(&tick) {
                 900_000_000
@@ -285,7 +285,7 @@ fn a_read_of_another_app_s_groups_takes_none_of_the_groups_kept_from_the_last() 
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..130, two_groups),
+        (&[USER_NS], 0..130, two_groups),
         |_| [Ran::Using(50_000_000); 3],
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
@@ -320,7 +320,7 @@ fn points_that_rank_apps_and_groups_under_one_measure_rank_the_apps_apart() {
     record_programs(
         &mut process,
         &mut mac,
-        (USER_NS, 0..130, two_groups),
+        (&[USER_NS], 0..130, two_groups),
         |tick| {
             let helper_ns = if (75..80).contains(&tick) {
                 900_000_000
