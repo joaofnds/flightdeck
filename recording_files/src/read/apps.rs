@@ -31,8 +31,13 @@ pub struct RankedApp {
     pub summary: AppSummary,
 }
 
-/// One file's Apps, each its key, and its summary over the seconds of the file the read takes.
-type FileApps = Vec<((KeyKind, Vec<u8>), AppSummary)>;
+/// An App of one file: its key, its summary over the seconds of the file the read takes, and
+/// whether it had a member in any of them.
+struct FileApp {
+    key: (KeyKind, Vec<u8>),
+    summary: AppSummary,
+    present: bool,
+}
 
 impl RankedApps {
     /// The Apps of no range yet, to be ranked under measure `measure` of
@@ -64,9 +69,17 @@ impl RankedApps {
 
     /// Takes in the Apps of one file. Refuses a sum past an `i64`, which only files a hand or a
     /// fault made reach.
-    fn merge(&mut self, file: FileApps) -> Result<(), ReadError> {
+    fn merge(&mut self, file: Vec<FileApp>) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
-        for ((app_kind, key), summary) in file {
+        for FileApp {
+            key: (app_kind, key),
+            summary,
+            present,
+        } in file
+        {
+            if !present {
+                continue;
+            }
             let next = self.apps.len();
             let place = *self.places.entry((app_kind, key.clone())).or_insert(next);
             if place == next {
@@ -157,17 +170,21 @@ impl Reader {
         name: &FileName,
         plan: &Plan,
         measure: usize,
-    ) -> Result<FileApps, ReadError> {
+    ) -> Result<Vec<FileApp>, ReadError> {
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
         let refused = self.minute.decode_machine(&file, &mut self.decoded, &[])?;
         assert!(refused.is_empty());
-        let mut apps: FileApps = self
+        let mut apps: Vec<FileApp> = self
             .minute
             .apps(&file)?
             .into_iter()
-            .map(|key| (key, AppSummary::default()))
+            .map(|key| FileApp {
+                key,
+                summary: AppSummary::default(),
+                present: false,
+            })
             .collect();
         let kind = MEASURES[measure].kind;
         let part = self.minute.header().part;
@@ -189,7 +206,8 @@ impl Reader {
                     part,
                     tick: tick.tick,
                 };
-                refused = apps[app].1.add(kind, one, tick.elapsed_ns, name);
+                apps[app].present = true;
+                refused = apps[app].summary.add(kind, one, tick.elapsed_ns, name);
             })?;
         refused?;
         if !held {

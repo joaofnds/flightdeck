@@ -31,14 +31,12 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, 0..130, |tick| {
-        [
-            300_000_000,
-            if (75..80).contains(&tick) {
-                SECOND_NS
-            } else {
-                0
-            },
-        ]
+        let spike_ns = if (75..80).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Some(300_000_000), Some(spike_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -50,18 +48,43 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     assert_eq!(keys(&apps), [SPIKE, STEADY]);
 }
 
+#[test]
+fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
+    // Goal: a chart by App lists only the Apps that ran within its range.
+    // Method: record Steady for 130 seconds and Spike for five of them, seal the ended
+    // minutes, and rank ten seconds after Spike stopped.
+    let scratch = Scratch::new("read-apps-absent");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, 0..130, |tick| {
+        let spike_ns = (75..80).contains(&tick).then_some(SECOND_NS);
+        [Some(300_000_000), spike_ns]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(CPU);
+
+    Reader::new()
+        .read_apps(&path, first + 100..first + 110, Level::Second, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [STEADY]);
+}
+
 /// Records ticks `ticks`, each second of Steady's process and Spike's, whose CPU time changes
-/// by what `cpu_ns` gives for the tick, Steady's first.
+/// by what `cpu_ns` gives for the tick, Steady's first, and leaves out a process it gives none.
 fn record_apps(
     process: &mut Process,
     mac: &mut Mac,
     ticks: Range<u64>,
-    cpu_ns: impl Fn(u64) -> [u64; 2],
+    cpu_ns: impl Fn(u64) -> [Option<u64>; 2],
 ) {
     let mut second = Second::new();
     for tick in ticks {
         second_at(&mut second, mac, tick, 0);
         for (program, cpu_ns) in (0_u32..).zip(cpu_ns(tick)) {
+            let Some(cpu_ns) = cpu_ns else { continue };
             let mut values = [0; PROCESS_READINGS];
             values[USER_NS] = i64::try_from(cpu_ns).unwrap();
             second.processes.push(SecondProcess {
