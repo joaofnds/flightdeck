@@ -27,7 +27,7 @@ pub(crate) fn observe_visibility(
     cx: &mut gpui::App,
 ) {
     dashboard.update(cx, |dashboard, cx| {
-        store_view::set_store_active(window.is_visible() && dashboard.reads_live_mac(), cx);
+        store_view::set_store_active(dashboard.runs_store(window.is_visible()), cx);
         // macOS reports only changes, so a window it hides from the start would read its page
         // until it first showed and hid again.
         if !window.is_visible() {
@@ -53,7 +53,7 @@ impl LiveDashboard {
         if visible {
             self.resume_begin_reading();
         }
-        store_view::set_store_active(visible && self.reads_live_mac(), cx);
+        store_view::set_store_active(self.runs_store(visible), cx);
         if !visible {
             self.store_view_hide();
         }
@@ -582,6 +582,12 @@ impl LiveDashboard {
         self.worker.mode() == crate::live_source_mode::SourceMode::Live
     }
 
+    /// Whether the Store takes in the live Mac's readings for the window, which it does while
+    /// macOS shows the window, where `visible`, unless the files bring each second its page shows.
+    fn runs_store(&self, visible: bool) -> bool {
+        visible && self.reads_live_mac() && !self.files_draw_request()
+    }
+
     fn can_resume_from_store(&self, cx: &Context<Self>) -> bool {
         if !self.uses_live_store() {
             return false;
@@ -869,7 +875,7 @@ impl LiveDashboard {
         if !self.follows_live_mac() && self.hold.is_none() {
             self.store_view_drop();
         }
-        store_view::set_store_active(visible && self.reads_live_mac(), cx);
+        store_view::set_store_active(self.runs_store(visible), cx);
         if self.presence == Presence::Opening {
             if !self.reply_pending {
                 self.presence = Presence::Hiding;
@@ -1855,6 +1861,12 @@ mod files_chart;
 
 #[cfg(not(debug_assertions))]
 impl LiveDashboard {
+    /// A release build draws no page from the files.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_draw_request(&self) -> bool {
+        false
+    }
+
     /// A release build draws no chart from the files, so its readouts read none of them.
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
     pub(crate) fn files_summary(&self) -> Option<&serde_json::Value> {

@@ -124,15 +124,15 @@ impl LiveDashboard {
     pub(super) fn files_rest_reader(&mut self) {
         self.generation = 0;
         self.reply_pending = false;
-        // A hidden window's reader rests already, and so does a rested one.
-        if self.presence != Presence::Shown {
-            return;
-        }
 
+        // A rested or hidden window's reader may have been asked for a page since it rested.
         match self.worker.hand_over() {
             Ok(Some(resting)) => {
                 self.worker = resting;
-                self.presence = Presence::Rested;
+                // Rested counts as shown, so a hidden window keeps the presence its tick settles.
+                if self.presence == Presence::Shown {
+                    self.presence = Presence::Rested;
+                }
             }
             Ok(None) => {}
             Err(error) => self.error = Some(error),

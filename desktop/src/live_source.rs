@@ -495,6 +495,27 @@ impl Worker {
         self.mailbox().unwrap().sent.clone()
     }
 
+    /// A live reader with no thread of its own, whose mailbox keeps each command the window
+    /// sends, so a test reads what the window left its reader to read.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn live_unstarted() -> Self {
+        Self {
+            store: None,
+            root: PathBuf::new(),
+            shared: Arc::new(Shared::new()),
+            thread: None,
+            mode: SourceMode::Live,
+            store_handle: None,
+        }
+    }
+
+    /// Whether a reader with no thread of its own would read a page at its next step: the
+    /// window sent it a command and has not told it to rest since, which drops the command.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn reads_a_page(&self) -> Result<bool, String> {
+        Ok(self.mailbox()?.request.is_some())
+    }
+
     /// Starts a live reader over a Store of its own, for a caller with no window to share one.
     pub fn start(root: PathBuf) -> std::io::Result<Self> {
         let (store, handle) = store_start(&root)?;

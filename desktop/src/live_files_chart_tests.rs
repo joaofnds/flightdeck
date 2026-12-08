@@ -377,6 +377,23 @@ fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
+    // Goal: a window macOS hides reads none of the files for a page the files draw that it opens
+    // while hidden, though it rests the page's reader (TASK-224.6 scenario 26).
+    // Method: append three seconds ending a second ago, open Overview over the files, report it
+    // hidden as macOS does and tick it, then open the CPU page and tick it.
+    let recording = recording_ending_now("files-chart-hidden-opens-a-page");
+    let page = page_from_files(cx, "overview", recording);
+    page.update(cx, |page, cx| page.observe_visibility_callback(false, cx));
+    page.update(cx, LiveDashboard::tick);
+
+    page.update(cx, |page, cx| page.navigate("cpu", cx));
+    page.update(cx, LiveDashboard::tick);
+
+    assert_eq!(files_read(cx, &page), 0);
+}
+
+#[gpui::test]
 fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
     // Goal: a page outside `FILES_ROUTES` reads none of the files.
     // Method: append three seconds ending a second ago, open the Computer page over the files,
@@ -1148,7 +1165,7 @@ pub(super) fn window_from_files_after(
     let opened = wall_second(clock_second);
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-            let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
+            let worker = Worker::live_unstarted();
             cx.new(|_| {
                 let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
                 prepare(&mut page);
@@ -1614,15 +1631,14 @@ fn append_machine<const COUNT: usize, const READINGS: usize>(
     appender.close();
 }
 
-/// A page `route` that draws Overview's charts from `recording`, as a test build given
-/// `--files` opens it: over a reader of the recording `--recording` names, opened read-only,
-/// which here holds no reading.
+/// A page `route` that draws its charts from `recording`, as a test build given `--files` opens
+/// it over the live Mac: over a live reader, which here has no thread and so reads nothing.
 pub(super) fn page_from_files(
     cx: &mut TestAppContext,
     route: &str,
     recording: PathBuf,
 ) -> Entity<LiveDashboard> {
-    let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
+    let worker = Worker::live_unstarted();
     cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording))
 }
 
