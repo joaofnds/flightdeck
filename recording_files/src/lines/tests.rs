@@ -607,12 +607,12 @@ fn the_power_remainder_is_the_system_power_less_the_gpu_power() {
 }
 
 #[test]
-fn a_network_line_sums_every_interface_s_change_per_second() {
+fn a_network_line_sums_the_changes_per_second_the_second_holds() {
     // Goal: the network charts draw the sum of the changes per second the second holds, so an
     // interface the second holds no change of, as at its first tick in a run, adds nothing and
     // breaks no line (TASK-224.5 decision; today's viewer breaks the line there instead).
-    // Method: two interfaces receiving 1,000 and 3,000 bytes in a second, beside none of a third
-    // interface, which the files hold nothing of at its first tick.
+    // Method: a second holding the changes of two interfaces, receiving 1,000 and 3,000 bytes.
+    // An interface the second holds no change of is absent from it, as a third would be.
     let received = read(
         Line::NetworkReceived,
         vec![
