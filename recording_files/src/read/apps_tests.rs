@@ -7,13 +7,16 @@ use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
-use crate::second::{Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, Usage};
+use crate::second::{
+    Attribution, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS,
+    Usage,
+};
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
-/// The measure of CPU time, `crate::summary::MEASURES`'s first.
+/// The measures of CPU time and resident memory, as indexes into `crate::summary::MEASURES`.
 const CPU: usize = 0;
-const USER_NS: usize = 0;
+const MEMORY: usize = 1;
 const STEADY: &str = "/Applications/Steady.app";
 const SPIKE: &str = "/Applications/Spike.app";
 
@@ -30,7 +33,7 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, 0..130, |tick| {
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
         let spike_ns = if (75..80).contains(&tick) {
             SECOND_NS
         } else {
@@ -58,7 +61,7 @@ fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, 0..130, |tick| {
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
         let spike = if (75..80).contains(&tick) {
             Ran::Using(SECOND_NS)
         } else {
@@ -89,7 +92,7 @@ fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, 0..130, |tick| {
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
         let spike = if tick % 2 == 0 {
             Ran::Using(600_000_000)
         } else {
@@ -119,7 +122,7 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
     let mut mac = Mac::booted_at(MORNING);
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, 0..130, |tick| {
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
         let spike_ns = if (122..127).contains(&tick) {
             SECOND_NS
         } else {
@@ -137,36 +140,67 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
     assert_eq!(keys(&apps), [SPIKE, STEADY]);
 }
 
+#[test]
+fn memory_ranks_by_the_highest_reading_in_the_range() {
+    // Goal: a chart of memory by App ranks its Apps by their highest reading over the range,
+    // so an App whose memory peaked ranks above one that held more on average (decision 9,
+    // "the highest for memory").
+    // Method: record Steady at 500 MB resident each second and Spike at 100 MB but for three
+    // seconds at 800 MB, seal the ended minutes, and rank ten seconds that hold the peak.
+    let scratch = Scratch::new("read-apps-memory");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (RESIDENT_BYTES, 0..130), |tick| {
+        let spike_bytes = if (75..78).contains(&tick) {
+            800 << 20
+        } else {
+            100 << 20
+        };
+        [Ran::Using(500 << 20), Ran::Using(spike_bytes)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(MEMORY);
+
+    Reader::new()
+        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
 /// What one of the Apps' processes did in a tick.
 #[derive(Clone, Copy)]
 enum Ran {
-    /// It ran and its CPU time grew by this many nanoseconds.
+    /// It ran, and the reading the recording takes of it read this.
     Using(u64),
-    /// It ran and its App does not take its change, as across an exec.
+    /// It ran and its App does not take its change, as across an exec, though its reading
+    /// read a second.
     Withheld,
     /// It did not run.
     Not,
 }
 
 /// Records ticks `ticks`, each second of Steady's process and Spike's as `ran` gives them for
-/// the tick, Steady's first.
+/// the tick, Steady's first, each reading only process reading `reading`.
 fn record_apps(
     process: &mut Process,
     mac: &mut Mac,
-    ticks: Range<u64>,
+    (reading, ticks): (usize, Range<u64>),
     ran: impl Fn(u64) -> [Ran; 2],
 ) {
     let mut second = Second::new();
     for tick in ticks {
         second_at(&mut second, mac, tick, 0);
         for (program, ran) in (0_u32..).zip(ran(tick)) {
-            let (cpu_ns, attribution) = match ran {
-                Ran::Using(cpu_ns) => (cpu_ns, Attribution::App),
+            let (value, attribution) = match ran {
+                Ran::Using(value) => (value, Attribution::App),
                 Ran::Withheld => (SECOND_NS, Attribution::WithheldAcrossExec),
                 Ran::Not => continue,
             };
             let mut values = [0; PROCESS_READINGS];
-            values[USER_NS] = i64::try_from(cpu_ns).unwrap();
+            values[reading] = i64::try_from(value).unwrap();
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid: 100 + i32::try_from(program).unwrap(),

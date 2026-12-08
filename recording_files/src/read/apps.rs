@@ -15,7 +15,7 @@ use crate::machine::Kind;
 use crate::minute::{SpanTotals, member_add};
 use crate::names::FileName;
 use crate::second::Tick;
-use crate::summary::{AppSecond, AppSummary, MEASURES, Name};
+use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadError, Refusal};
 
 /// The Apps of a range ranked under one measure, each with its summary over the range.
@@ -136,45 +136,40 @@ impl RankedApps {
         Ok(())
     }
 
-    /// Orders the Apps by their mean, highest first, then by key, and an App whose every
-    /// second the range withheld last.
+    /// Orders the Apps by what ranks them, highest first, then by key, and an App with nothing
+    /// to rank it last.
     fn rank(&mut self) {
         self.places.clear();
         let kind = MEASURES[self.measure].kind;
         let totals = self.totals;
         self.apps.sort_by(|left, right| {
-            let left_mean = rank_mean(kind, totals, &left.summary);
-            let right_mean = rank_mean(kind, totals, &right.summary);
-            rank_compare(right_mean, left_mean)
-                .then_with(|| (left.kind, &left.key).cmp(&(right.kind, &right.key)))
+            let left_rank = rank_reading(kind, totals, &left.summary);
+            let right_rank = rank_reading(kind, totals, &right.summary);
+            let order = match (left_rank, right_rank) {
+                (Some(left), Some(right)) => Reading::compare(kind, right, left),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            };
+            order.then_with(|| (left.kind, &left.key).cmp(&(right.kind, &right.key)))
         });
     }
 }
 
-/// The mean of an App's summary `summary` over a range whose totals are `totals`, as its sum and
-/// the time the sum is over: a counter's elapsed nanoseconds, or a gauge's seconds, less those
-/// the range withheld it in. None where it withheld every one.
-fn rank_mean(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<(i64, u64)> {
-    let over = match kind {
-        Kind::Counter => totals.elapsed_ns,
-        Kind::Gauge | Kind::Float => totals.seconds,
-    };
-    let known = over.strict_sub(summary.withheld);
-    (known > 0).then_some((summary.sum, known))
-}
-
-/// Compares two means exactly, as fractions, a mean before none.
-fn rank_compare(left: Option<(i64, u64)>, right: Option<(i64, u64)>) -> Ordering {
-    match (left, right) {
-        (Some((left_sum, left_over)), Some((right_sum, right_over))) => {
-            // Each product of an i64 and a u64 fits an i128.
-            let left = i128::from(left_sum).strict_mul(i128::from(right_over));
-            let right = i128::from(right_sum).strict_mul(i128::from(left_over));
-            left.cmp(&right)
+/// What ranks an App whose summary over a range whose totals are `totals` is `summary`, under a
+/// measure of kind `kind` (decision 9): a counter's mean, its sum over the range's elapsed time
+/// less the time the range withheld it in, none where that is all of it; and a gauge's highest
+/// reading.
+fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<Reading> {
+    match kind {
+        Kind::Counter => {
+            let known_ns = totals.elapsed_ns.strict_sub(summary.withheld);
+            (known_ns > 0).then_some(Reading {
+                value: summary.sum,
+                elapsed: known_ns,
+            })
         }
-        (Some(_), None) => Ordering::Greater,
-        (None, Some(_)) => Ordering::Less,
-        (None, None) => Ordering::Equal,
+        Kind::Gauge | Kind::Float => summary.high.map(|high| high.reading),
     }
 }
 
