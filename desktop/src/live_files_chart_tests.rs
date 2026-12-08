@@ -354,11 +354,11 @@ fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: the files draw Overview, CPU, Memory and GPU, so another page reads none of them.
-    // Method: append three seconds ending a second ago, open the Storage page over the files,
-    // and tick it.
-    let recording = recording_ending_now("files-chart-storage-page");
-    let page = page_from_files(cx, "storage", recording);
+    // Goal: a page outside `FILES_ROUTES` reads none of the files, though it draws charts.
+    // Method: append three seconds ending a second ago, open the Apps page over the files, and
+    // tick it.
+    let recording = recording_ending_now("files-chart-apps-page");
+    let page = page_from_files(cx, "apps", recording);
 
     page.update(cx, LiveDashboard::tick);
 
