@@ -17,17 +17,17 @@ use crate::second::{
 };
 
 /// 2026-12-01 at 10:00 UTC.
-const MORNING: u64 = 1_796_119_200;
+pub(super) const MORNING: u64 = 1_796_119_200;
 /// 2026-12-02 at 00:00 UTC.
 const MIDNIGHT: u64 = MORNING + 14 * HOUR;
-const MINUTE: u64 = 60;
+pub(super) const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
 /// The measures of CPU time and resident memory, as indexes into `crate::summary::MEASURES`.
-const CPU: usize = 0;
+pub(super) const CPU: usize = 0;
 const MEMORY: usize = 1;
 const DISK_READ: usize = 4;
-const STEADY: &str = "/Applications/Steady.app";
-const SURGE: &str = "/Applications/Surge.app";
+pub(super) const STEADY: &str = "/Applications/Steady.app";
+pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 #[test]
 fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
@@ -715,7 +715,7 @@ fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
 
 /// What one of the Apps' processes did in a tick.
 #[derive(Clone, Copy)]
-enum Ran {
+pub(super) enum Ran {
     /// It ran, and the reading the recording takes of it read this.
     Using(u64),
     /// It ran and its App does not take its change, as across an exec, though its reading
@@ -732,6 +732,17 @@ fn record_apps(
     mac: &mut Mac,
     (reading, ticks): (usize, Range<u64>),
     ran: impl Fn(u64) -> [Ran; 2],
+) {
+    record_programs(process, mac, (reading, ticks, two_apps), ran);
+}
+
+/// Records ticks `ticks`, each second of the process of each program `programs` runs as `ran`
+/// gives them for the tick, program 0's first, each reading only process reading `reading`.
+pub(super) fn record_programs<const PROGRAMS: usize>(
+    process: &mut Process,
+    mac: &mut Mac,
+    (reading, ticks, programs): (usize, Range<u64>, fn(u32) -> Program<'static>),
+    ran: impl Fn(u64) -> [Ran; PROGRAMS],
 ) {
     let mut second = Second::new();
     for tick in ticks {
@@ -756,7 +767,7 @@ fn record_apps(
                 attribution,
             });
         }
-        assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);
+        assert_eq!(process.appender.append(&second, programs), Outcome::Written);
         mac.wait(1);
     }
 }
@@ -802,7 +813,7 @@ fn app_points(
 }
 
 /// The keys of the ranked Apps, highest first.
-fn keys(apps: &RankedOwners) -> Vec<&str> {
+pub(super) fn keys(apps: &RankedOwners) -> Vec<&str> {
     apps.ranked()
         .iter()
         .map(|app| std::str::from_utf8(&app.key).unwrap())
@@ -810,7 +821,7 @@ fn keys(apps: &RankedOwners) -> Vec<&str> {
 }
 
 /// Each point's first wall second, the first drawn App's value and the Other line's.
-fn drawn_and_other(points: &OwnerPoints) -> Vec<(u64, Option<f64>, Option<f64>)> {
+pub(super) fn drawn_and_other(points: &OwnerPoints) -> Vec<(u64, Option<f64>, Option<f64>)> {
     (0..points.count())
         .map(|index| {
             (
@@ -823,7 +834,7 @@ fn drawn_and_other(points: &OwnerPoints) -> Vec<(u64, Option<f64>, Option<f64>)>
 }
 
 /// Whether the recording at `path` holds a file whose name `kind` matches.
-fn holds(path: &Path, kind: impl Fn(&FileName) -> bool) -> bool {
+pub(super) fn holds(path: &Path, kind: impl Fn(&FileName) -> bool) -> bool {
     files(path)
         .iter()
         .filter_map(|(directory, name)| name_parse(directory, name).ok())

@@ -33,6 +33,8 @@ mod apps_tests;
 #[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
+mod groups_tests;
+#[cfg(test)]
 mod levels_tests;
 #[cfg(test)]
 mod retention_tests;
@@ -70,11 +72,23 @@ pub struct Points {
     /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
     /// rank none.
     app_measures: Vec<usize>,
-    /// The Apps under each of `app_measures` of each file the read took, over the file's own
-    /// points.
-    apps: Vec<Arc<FileOwners>>,
-    /// The wall seconds the read took, of which the Apps' points count.
+    /// The process groups of one App the points rank, and the measures they rank them under,
+    /// none where they rank no App's groups.
+    groups: Option<GroupsAsked>,
+    /// The Apps under each of `app_measures`, and the groups under each measure `groups` asks, of
+    /// each file the read took, over the file's own points.
+    owners: Vec<Arc<FileOwners>>,
+    /// The wall seconds the read took, of which the owners' points count.
     seconds: Range<u64>,
+}
+
+/// The process groups of one App a read ranks, and the measures of `crate::summary::MEASURES` it
+/// ranks them under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct GroupsAsked {
+    /// The App's key.
+    app: (KeyKind, Vec<u8>),
+    measures: Vec<usize>,
 }
 
 /// Wall seconds `seconds` of `line`, which a file holds and whose bytes failed their checks, so
@@ -156,7 +170,8 @@ impl Points {
             facts: None,
             gaps: Vec::new(),
             app_measures: Vec::new(),
-            apps: Vec::new(),
+            groups: None,
+            owners: Vec::new(),
             seconds: 0..0,
         }
     }
@@ -169,14 +184,29 @@ impl Points {
     /// Where `app_measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
     #[must_use]
     pub fn with_apps(lines: &[Line], app_measures: &[usize]) -> Self {
-        assert!(!app_measures.is_empty());
-        for (index, measure) in app_measures.iter().enumerate() {
-            assert!(*measure < crate::summary::MEASURES.len());
-            assert!(!app_measures[..index].contains(measure));
-        }
+        measures_assert(app_measures);
         Self {
             app_measures: app_measures.to_vec(),
             ..Self::new(lines)
+        }
+    }
+
+    /// These points ranking the process groups of the App whose key is `app` under each of
+    /// `measures`, measures of `crate::summary::MEASURES`, too, for the Apps page's charts of the
+    /// App by process.
+    ///
+    /// # Panics
+    ///
+    /// Where `measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
+    #[must_use]
+    pub fn with_groups(self, app: (KeyKind, Vec<u8>), measures: &[usize]) -> Self {
+        measures_assert(measures);
+        Self {
+            groups: Some(GroupsAsked {
+                app,
+                measures: measures.to_vec(),
+            }),
+            ..self
         }
     }
 
@@ -187,7 +217,52 @@ impl Points {
     /// Where the points were not made to rank the Apps under `measure`.
     pub fn ranked_apps(&self, measure: usize) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        RankedOwners::of(measure, &self.apps, &self.seconds)
+        RankedOwners::of((measure, None), &self.owners, &self.seconds)
+    }
+
+    /// The process groups of the App the points were made to rank the groups of, of the seconds
+    /// the read took, ranked under `measure`.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to rank an App's groups under `measure`.
+    pub fn ranked_groups(&self, measure: usize) -> Result<RankedOwners, ReadError> {
+        let app = self.groups_app(measure);
+        RankedOwners::of((measure, Some(app)), &self.owners, &self.seconds)
+    }
+
+    /// The points under `measure` of the process groups `drawn`, of the App the points were made
+    /// to rank the groups of, in the order of the chart's lines, and of its other groups
+    /// together, over the seconds the read took, at its level.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were not made to rank an App's groups under `measure`, or `drawn` names a
+    /// group twice.
+    pub fn group_points(
+        &self,
+        measure: usize,
+        drawn: &[(KeyKind, Vec<u8>)],
+    ) -> Result<OwnerPoints, ReadError> {
+        let app = self.groups_app(measure);
+        OwnerPoints::of(
+            (measure, Some(app), self.level),
+            drawn,
+            &self.owners,
+            &self.seconds,
+        )
+    }
+
+    /// The key of the App whose process groups the points rank under `measure`.
+    fn groups_app(&self, measure: usize) -> &(KeyKind, Vec<u8>) {
+        let groups = self
+            .groups
+            .as_ref()
+            .filter(|groups| groups.measures.contains(&measure));
+        let Some(groups) = groups else {
+            panic!("the points rank no App's groups under measure {measure}");
+        };
+        &groups.app
     }
 
     /// The Apps of wall seconds `seconds`, of those the read took, ranked under `measure`, such
@@ -203,7 +278,7 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
         let seconds = seconds.start.max(self.seconds.start)..seconds.end.min(self.seconds.end);
-        RankedOwners::of(measure, &self.apps, &seconds)
+        RankedOwners::of((measure, None), &self.owners, &seconds)
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -219,7 +294,12 @@ impl Points {
         drawn: &[(KeyKind, Vec<u8>)],
     ) -> Result<OwnerPoints, ReadError> {
         self.apps_measure_assert(measure);
-        OwnerPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
+        OwnerPoints::of(
+            (measure, None, self.level),
+            drawn,
+            &self.owners,
+            &self.seconds,
+        )
     }
 
     /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
@@ -243,7 +323,7 @@ impl Points {
 
     /// What these points ask of each file.
     fn asked(&self) -> summaries::Asked<'_> {
-        (&self.lines, &self.app_measures)
+        (&self.lines, &self.app_measures, self.groups.as_ref())
     }
 
     /// The level the last read read at.
@@ -354,7 +434,7 @@ impl Points {
     fn clear(&mut self, level: Level, seconds: &Range<u64>) {
         self.level = level;
         self.seconds = seconds.clone();
-        self.apps.clear();
+        self.owners.clear();
         self.places.clear();
         self.spans.clear();
         self.values.clear();
@@ -444,7 +524,7 @@ impl Points {
     /// Adds the points of `other` within wall seconds `seconds`, and its Apps.
     fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
         assert!(self.reads_as(other));
-        self.apps.extend(other.apps.iter().cloned());
+        self.owners.extend(other.owners.iter().cloned());
         let lines = self.lines.len();
         let count = self.places.len();
         for (index, place) in other.places.iter().enumerate() {
@@ -782,7 +862,7 @@ impl Reader {
         };
         let mut file = points.of_file(&self.decoded, &[])?;
         for &measure in &points.app_measures {
-            file.apps.extend(apps_kept(self.read_apps_rows(measure))?);
+            file.owners.extend(apps_kept(self.read_apps_rows(measure))?);
         }
         Ok(Some((minute, file)))
     }
@@ -988,7 +1068,7 @@ impl Reader {
         let mut minute = points.of_file(&self.decoded, &refused)?;
         for &measure in &points.app_measures {
             minute
-                .apps
+                .owners
                 .extend(apps_kept(self.read_apps_minute(&file, measure))?);
         }
         Ok(minute)
@@ -1041,6 +1121,15 @@ impl Reader {
 impl Default for Reader {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Checks that `measures` names a measure, each once, and only measures `MEASURES` holds.
+fn measures_assert(measures: &[usize]) {
+    assert!(!measures.is_empty());
+    for (index, measure) in measures.iter().enumerate() {
+        assert!(*measure < crate::summary::MEASURES.len());
+        assert!(!measures[..index].contains(measure));
     }
 }
 

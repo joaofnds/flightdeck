@@ -9,10 +9,11 @@ use std::sync::Arc;
 use super::apps::{FileOwners, apps_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
-    DayListing, FileFacts, Gap, High, Minute, Points, Reader, ReadingName, Untaken, facts_newer,
-    minute_seconds, of_file_facts,
+    DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName, Untaken,
+    facts_newer, minute_seconds, of_file_facts,
 };
 use crate::ReadError;
+use crate::apps::KeyKind;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
@@ -37,9 +38,12 @@ pub(super) struct Spans {
     /// The measures of `crate::summary::MEASURES` the read ranks the Apps under, none where it
     /// ranks none.
     app_measures: Vec<usize>,
-    /// The Apps under each of `app_measures` of each file the read took, over the file's own
-    /// points.
-    apps: Vec<Arc<FileOwners>>,
+    /// The process groups of one App the read ranks, and the measures it ranks them under, none
+    /// where it ranks no App's groups.
+    groups: Option<GroupsAsked>,
+    /// The Apps under each of `app_measures`, and the groups under each measure `groups` asks, of
+    /// each file the read took, over the file's own points.
+    owners: Vec<Arc<FileOwners>>,
 }
 
 impl Spans {
@@ -47,9 +51,9 @@ impl Spans {
         Self::of(plan.level(), plan.seconds().clone(), points.asked())
     }
 
-    /// The spans of `level` over wall seconds `seconds` of the lines, and the Apps under the
-    /// measures, that `(lines, app_measures)` asks, before a file gives any.
-    fn of(level: Level, seconds: Range<u64>, (lines, app_measures): Asked<'_>) -> Self {
+    /// The spans of `level` over wall seconds `seconds` of the lines, the Apps under the measures
+    /// and the groups that `(lines, app_measures, groups)` asks, before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, (lines, app_measures, groups): Asked<'_>) -> Self {
         Self {
             level,
             seconds,
@@ -58,20 +62,21 @@ impl Spans {
             gaps: Vec::new(),
             facts: None,
             app_measures: app_measures.to_vec(),
-            apps: Vec::new(),
+            groups: groups.cloned(),
+            owners: Vec::new(),
         }
     }
 
     /// What these spans ask of each file.
     fn asked(&self) -> Asked<'_> {
-        (&self.lines, &self.app_measures)
+        (&self.lines, &self.app_measures, self.groups.as_ref())
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
     /// sealed file gave.
     fn take(&mut self, file: &Self) {
         assert_eq!(file.asked(), self.asked());
-        self.apps.extend(file.apps.iter().cloned());
+        self.owners.extend(file.owners.iter().cloned());
         for (&start, summaries) in &file.summaries {
             for (position, summary) in summaries.iter().enumerate() {
                 self.merge(start, position, summary);
@@ -112,7 +117,7 @@ impl Spans {
     /// Takes in each reading and gap of `seconds`, the points of an open file's seconds.
     fn add_seconds(&mut self, seconds: &Points) {
         assert_eq!(seconds.asked(), self.asked());
-        self.apps.extend(seconds.apps.iter().cloned());
+        self.owners.extend(seconds.owners.iter().cloned());
         self.gaps.extend_from_slice(&seconds.gaps);
         if let Some(facts) = &seconds.facts {
             facts_newer(&mut self.facts, facts);
@@ -135,8 +140,8 @@ impl Spans {
         }
     }
 
-    /// Puts in `points` each span that holds a reading of a line or of the Apps, oldest first,
-    /// and each gap within the spans.
+    /// Puts in `points` each span that holds a reading of a line or of an App or a process group,
+    /// oldest first, and each gap within the spans.
     fn points(self, points: &mut Points) {
         assert_eq!(points.lines, self.lines);
         assert_eq!(points.level, self.level);
@@ -156,11 +161,12 @@ impl Spans {
             }
         }
         points.facts = self.facts;
-        points.apps = self.apps;
+        points.owners = self.owners;
     }
 
-    /// The first wall second of each span that holds a reading of a line or of the Apps, as a
-    /// read at the second level holds each second the files hold, whatever it asks.
+    /// The first wall second of each span that holds a reading of a line or of an App or a
+    /// process group, as a read at the second level holds each second the files hold, whatever it
+    /// asks.
     fn points_held(&self) -> BTreeSet<u64> {
         let span = self.level.span_seconds();
         let lines = self
@@ -168,20 +174,38 @@ impl Spans {
             .iter()
             .filter(|(_, summaries)| summaries.iter().any(|summary| summary.first.is_some()))
             .map(|(&start, _)| start);
-        let apps = self
-            .apps
+        let owners = self
+            .owners
             .iter()
-            .flat_map(|apps| apps.starts(&self.seconds))
+            .flat_map(|owners| owners.starts(&self.seconds))
             .map(|second| second.strict_div(span).strict_mul(span)); // floors to its span's start
-        lines.chain(apps).collect()
+        lines.chain(owners).collect()
     }
 }
 
 /// An hour or day file opened, with the runs every summary of it names.
 type OpenedPeriod = (File, Vec<[u8; 16]>);
 
-/// What a read asks of each file: its lines, and its Apps under a measure where it ranks them.
-pub(super) type Asked<'a> = (&'a [Line], &'a [usize]);
+/// What a read asks of each file: its lines, its Apps under each measure where it ranks them, and
+/// one App's process groups where it ranks them.
+pub(super) type Asked<'a> = (&'a [Line], &'a [usize], Option<&'a GroupsAsked>);
+
+/// Each measure `asked` ranks owners under, with the App whose process groups it ranks under it,
+/// none where it ranks the Apps: the Apps under each App measure, then the groups under each of
+/// theirs.
+pub(super) fn owners_read(
+    (_, app_measures, groups): Asked<'_>,
+) -> impl Iterator<Item = (usize, Option<&(KeyKind, Vec<u8>)>)> {
+    let apps = app_measures.iter().map(|&measure| (measure, None));
+    let groups = groups.into_iter().flat_map(|groups| {
+        let app = &groups.app;
+        groups
+            .measures
+            .iter()
+            .map(move |&measure| (measure, Some(app)))
+    });
+    apps.chain(groups)
+}
 
 /// The spans a sealed file gave a read of its lines at a level, which a later read takes rather
 /// than read the file again, since a sealed file never changes.
@@ -440,10 +464,11 @@ impl Reader {
             |_| run,
             |summarized, each| minute.summaries_each(&file, summarized, each),
         )?;
-        for index in 0..spans.app_measures.len() {
-            let apps = self.read_apps_spans_minute(&file, spans.app_measures[index]);
-            spans.apps.extend(apps_kept(apps)?);
+        let mut read = Vec::new();
+        for owners in owners_read(spans.asked()) {
+            read.extend(apps_kept(self.read_apps_spans_minute(&file, owners))?);
         }
+        spans.owners.extend(read);
         Ok(())
     }
 }
@@ -465,11 +490,13 @@ fn period_spans_take(
         |name_run| runs[usize_from_u32(name_run)],
         |summarized, each| reader.summaries_each(file, level, summarized, each),
     )?;
-    for index in 0..spans.app_measures.len() {
-        let measure = spans.app_measures[index];
-        let apps = read_apps_spans_period(reader, file, level, measure);
-        spans.apps.extend(apps_kept(apps)?);
+    let mut read = Vec::new();
+    for owners in owners_read(spans.asked()) {
+        read.extend(apps_kept(read_apps_spans_period(
+            reader, file, level, owners,
+        ))?);
     }
+    spans.owners.extend(read);
     Ok(())
 }
 

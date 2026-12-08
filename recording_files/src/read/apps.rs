@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use super::{Reader, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
-use crate::convert::{f64_from_i64, f64_from_u64, u32_from_u64, u64_from_usize, usize_from_u32};
+use crate::convert::{
+    f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
+};
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
@@ -58,11 +60,16 @@ pub struct RankedOwner {
     known: Option<u64>,
 }
 
-/// The Apps of one file under one measure: each App's summary over each point of the file, a
-/// second or a span, and the totals of each point's seconds. A read keeps it with the file's
-/// lines, so a later read of the same sealed file takes it rather than read the file again.
+/// The Apps of one file under one measure, or one App's process groups: each owner's summary over
+/// each point of the file, a second or a span, and the totals of each point's seconds. A read
+/// keeps it with the file's lines, so a later read of the same sealed file takes it rather than
+/// read the file again.
 pub(super) struct FileOwners {
     measure: usize,
+    /// The key of the App whose process groups these owners are, none where they are the Apps.
+    groups_of: Option<(KeyKind, Vec<u8>)>,
+    /// Each owner's key: an App's, or a process group's, its executable's name as an executable's
+    /// key, and the ungrouped App's one group an ungrouped key.
     keys: Vec<(KeyKind, Vec<u8>)>,
     /// Each point by its first wall second.
     points: BTreeMap<u64, FilePoint>,
@@ -83,11 +90,27 @@ struct FilePoint {
 impl FileOwners {
     /// The Apps whose keys are `keys`, under measure `measure`, before any point.
     fn new(measure: usize, keys: Vec<(KeyKind, Vec<u8>)>) -> Self {
+        Self::of((measure, None), keys)
+    }
+
+    /// The owners whose keys are `keys`, under measure `measure`, before any point: the process
+    /// groups of the App whose key `groups_of` holds, or the Apps where it holds none.
+    fn of(
+        (measure, groups_of): (usize, Option<(KeyKind, Vec<u8>)>),
+        keys: Vec<(KeyKind, Vec<u8>)>,
+    ) -> Self {
         Self {
             measure,
+            groups_of,
             keys,
             points: BTreeMap::new(),
         }
+    }
+
+    /// Whether these are the owners under measure `measure` of the kind `groups_of` names: the
+    /// process groups of the App whose key it holds, or the Apps where it holds none.
+    fn holds(&self, measure: usize, groups_of: Option<&(KeyKind, Vec<u8>)>) -> bool {
+        self.measure == measure && self.groups_of.as_ref() == groups_of
     }
 
     /// The points that start within wall seconds `seconds`, oldest first.
@@ -141,11 +164,12 @@ impl FileOwners {
 }
 
 impl RankedOwners {
-    /// The Apps under measure `measure` of `files`, which may hold other measures' Apps too, ranked
-    /// over the points that start within wall seconds `seconds`. Refuses a sum past an `i64`, which
-    /// only files a hand or a fault made reach.
+    /// The owners under measure `measure` of `files`, which may hold other measures' owners and
+    /// other kinds of owner too, ranked over the points that start within wall seconds `seconds`:
+    /// the process groups of the App whose key `groups_of` holds, or the Apps where it holds none.
+    /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
     pub(super) fn of(
-        measure: usize,
+        (measure, groups_of): (usize, Option<&(KeyKind, Vec<u8>)>),
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
@@ -153,7 +177,7 @@ impl RankedOwners {
         let mut totals = SpanTotals::default();
         let mut apps: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
-        for file in files.iter().filter(|file| file.measure == measure) {
+        for file in files.iter().filter(|file| file.holds(measure, groups_of)) {
             // Each of the file's Apps' place in `apps`, once it had a member in a point taken.
             let mut file_places = vec![None; file.keys.len()];
             for (_, point) in file.taken(seconds) {
@@ -349,68 +373,132 @@ impl Reader {
         Ok(apps)
     }
 
-    /// The Apps under measure `measure` of the minute file `file`, which `self.minute` last read,
-    /// each of its ten-second spans a point.
+    /// The owners under measure `measure` of the minute file `file`, which `self.minute` last
+    /// read, each of its ten-second spans a point: the process groups of the App whose key
+    /// `groups_of` holds, or the Apps where it holds none.
     pub(super) fn read_apps_spans_minute(
         &mut self,
         file: &File,
-        measure: usize,
+        (measure, groups_of): (usize, Option<&(KeyKind, Vec<u8>)>),
     ) -> Result<FileOwners, ReadError> {
-        let mut apps = FileOwners::new(measure, self.minute.apps(file)?);
+        let apps = self.minute.apps(file)?;
+        let minute = &mut self.minute;
+        let AskedRows { keys, rows, kept } =
+            owners_asked(apps, groups_of, |count| minute.groups(file, count))?;
+        let mut owners = FileOwners::of((measure, groups_of.cloned()), keys);
         let header = self.minute.header();
         let start = minute_seconds(header.wall_minute).start;
         let span_start = |span| read_apps_span_start(start, Level::TenSeconds, span);
         for (span, totals) in header.spans[..SPANS].iter().enumerate() {
-            apps.totals_add(span_start(span), *totals);
+            owners.totals_add(span_start(span), *totals);
         }
-        let owners = apps.keys.len();
         let mut refused = Ok(());
         self.minute.app_summaries_rows(
             file,
-            (measure, false),
-            owners,
-            0..owners,
+            (measure, groups_of.is_some()),
+            kept,
+            rows.clone(),
             |owner, span, summary| {
                 if refused.is_ok() {
-                    refused = apps.merge_span(owner, span_start(span), summary);
+                    let owner = owner.strict_sub(rows.start);
+                    refused = owners.merge_span(owner, span_start(span), summary);
                 }
             },
         )?;
         refused?;
-        Ok(apps)
+        Ok(owners)
     }
 }
 
-/// The Apps under measure `measure` of the hour or day file `file`, which `reader` last read,
-/// each of its spans of `level` a point.
+/// The owners under measure `measure` of the hour or day file `file`, which `reader` last read,
+/// each of its spans of `level` a point: the process groups of the App whose key `groups_of`
+/// holds, or the Apps where it holds none.
 pub(super) fn read_apps_spans_period(
     reader: &mut PeriodFile,
     file: &File,
     level: Level,
-    measure: usize,
+    (measure, groups_of): (usize, Option<&(KeyKind, Vec<u8>)>),
 ) -> Result<FileOwners, ReadError> {
-    let mut apps = FileOwners::new(measure, reader.apps(file)?);
+    let apps = reader.apps(file)?;
+    let AskedRows { keys, rows, .. } = owners_asked(apps, groups_of, |_| reader.groups(file))?;
+    let mut owners = FileOwners::of((measure, groups_of.cloned()), keys);
     let period = reader.period();
     let start = reader.header().start.strict_mul(period.seconds());
     let span_start = |span| read_apps_span_start(start, level, span);
     for (span, totals) in reader.header().totals(period, level).iter().enumerate() {
-        apps.totals_add(span_start(span), *totals);
+        owners.totals_add(span_start(span), *totals);
     }
-    let owners = apps.keys.len();
     let mut refused = Ok(());
     reader.owner_summaries_rows(
         file,
         level,
-        (measure, false),
-        0..owners,
+        (measure, groups_of.is_some()),
+        rows.clone(),
         |owner, span, summary| {
             if refused.is_ok() {
-                refused = apps.merge_span(owner, span_start(span), summary);
+                let owner = owner.strict_sub(rows.start);
+                refused = owners.merge_span(owner, span_start(span), summary);
             }
         },
     )?;
     refused?;
-    Ok(apps)
+    Ok(owners)
+}
+
+/// The owners a read asks of a file, as rows of the file's owners of their kind.
+struct AskedRows {
+    /// Each owner's key, in the order of the rows.
+    keys: Vec<(KeyKind, Vec<u8>)>,
+    rows: Range<usize>,
+    /// How many owners of their kind the file keeps.
+    kept: usize,
+}
+
+/// The owners `groups_of` asks of a file whose Apps are `apps`: the Apps, or where `groups_of`
+/// holds an App's key, that App's process groups, which `groups` reads given the count of Apps,
+/// each an App's index and an executable's name.
+fn owners_asked(
+    apps: Vec<(KeyKind, Vec<u8>)>,
+    groups_of: Option<&(KeyKind, Vec<u8>)>,
+    groups: impl FnOnce(usize) -> Result<Vec<(u32, Vec<u8>)>, ReadError>,
+) -> Result<AskedRows, ReadError> {
+    let Some(app) = groups_of else {
+        let kept = apps.len();
+        return Ok(AskedRows {
+            keys: apps,
+            rows: 0..kept,
+            kept,
+        });
+    };
+    let groups = groups(apps.len())?;
+    let rows = match apps.iter().position(|key| key == app) {
+        // Both decoders refuse a group table out of order by App, so an App's groups are one run
+        // of its rows.
+        Some(index) => {
+            let index = u32_from_usize(index);
+            let start = groups.partition_point(|(owner, _)| *owner < index);
+            start..groups.partition_point(|(owner, _)| *owner <= index)
+        }
+        None => 0..0,
+    };
+    let keys = groups[rows.clone()]
+        .iter()
+        .map(|(_, name)| owners_asked_group_key(app.0, name))
+        .collect();
+    Ok(AskedRows {
+        keys,
+        rows,
+        kept: groups.len(),
+    })
+}
+
+/// The key of a process group of an App whose key is of kind `app`, its executable's name
+/// `name`: an executable's key, or the ungrouped App's one group's, which names no executable.
+fn owners_asked_group_key(app: KeyKind, name: &[u8]) -> (KeyKind, Vec<u8>) {
+    match app {
+        KeyKind::Ungrouped => (KeyKind::Ungrouped, Vec::new()),
+        KeyKind::Bundle | KeyKind::Executable => (KeyKind::Executable, name.to_vec()),
+    }
 }
 
 /// The first wall second of span `span` of a file whose first wall second is `start` and whose

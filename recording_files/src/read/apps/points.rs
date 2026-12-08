@@ -41,16 +41,17 @@ struct AppPoint {
 }
 
 impl OwnerPoints {
-    /// The points at `level` of the Apps `drawn` and of the others together, from the points of
-    /// the Apps under measure `measure` of `files`, which may hold other measures' Apps too, that
-    /// start within wall seconds `seconds`. Refuses a
-    /// sum past an `i64`, which only files a hand or a fault made reach.
+    /// The points at `level` of the owners `drawn` and of the others together, from the points of
+    /// the owners under measure `measure` of `files`, which may hold other measures' owners and
+    /// other kinds of owner too, that start within wall seconds `seconds`: the process groups of
+    /// the App whose key `groups_of` holds, or the Apps where it holds none. Refuses a sum past an
+    /// `i64`, which only files a hand or a fault made reach.
     ///
     /// # Panics
     ///
-    /// Where `drawn` names an App twice.
+    /// Where `drawn` names an owner twice.
     pub(in super::super) fn of(
-        (measure, level): (usize, Level),
+        (measure, groups_of, level): (usize, Option<&(KeyKind, Vec<u8>)>, Level),
         drawn: &[(KeyKind, Vec<u8>)],
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
@@ -60,7 +61,7 @@ impl OwnerPoints {
         }
         let kind = MEASURES[measure].kind;
         let mut points: BTreeMap<u64, AppPoint> = BTreeMap::new();
-        for file in files.iter().filter(|file| file.measure == measure) {
+        for file in files.iter().filter(|file| file.holds(measure, groups_of)) {
             let lines: Vec<Option<usize>> = file
                 .keys
                 .iter()
