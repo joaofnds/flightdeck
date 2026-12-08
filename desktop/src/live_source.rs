@@ -2305,6 +2305,14 @@ pub(crate) fn identity_validate(observed: &Value, selected: &Value) -> Result<()
 
 pub(crate) fn identity_signature(value: &Value) -> Result<(String, String, u64), String> {
     let publication = identity_publication(value)?;
+    let (run, boot) = identity_run_boot(value)?;
+
+    Ok((run, boot, publication))
+}
+
+/// The run and boot `value` names, which an identity of a reading of the files names too, though
+/// it names no publication.
+pub(crate) fn identity_run_boot(value: &Value) -> Result<(String, String), String> {
     let stamp = match value.get("stamp") {
         Some(stamp) => stamp,
         None => value,
@@ -2313,7 +2321,6 @@ pub(crate) fn identity_signature(value: &Value) -> Result<(String, String, u64),
     Ok((
         identity_text(&stamp["run"])?,
         identity_text(&stamp["boot"])?,
-        publication,
     ))
 }
 

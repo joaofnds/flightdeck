@@ -30,6 +30,11 @@ const HOVER_SOURCE: &str = "cpu-history-plot";
 const HISTORY_UNAVAILABLE: &str = "Logical CPU history unavailable.";
 
 impl LiveDashboard {
+    /// The history of the logical CPUs the heatmap shows: the reading's.
+    pub(crate) fn shown_cpu_history(&self) -> Option<&Arc<Presentation<CPUHistory>>> {
+        self.snapshot.as_ref()?.cpu_history.as_ref()
+    }
+
     pub fn cpu_history_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
             .debug_selector(|| "cpu-heatmap-panel".into())
@@ -49,11 +54,7 @@ impl LiveDashboard {
                     .into(),
                 "ⓘ",
             ));
-        let Some(history) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
-        else {
+        let Some(history) = self.shown_cpu_history() else {
             let notice = self.history_absent(HISTORY_UNAVAILABLE);
             return panel
                 .child(crate::live_chart_view::plot_notice(notice).h(px(PLOT_HEIGHT)))
@@ -254,9 +255,7 @@ impl LiveDashboard {
     }
 
     fn cpu_history_matches_anchor(&self, history: &Arc<Presentation<CPUHistory>>) -> bool {
-        self.snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
+        self.shown_cpu_history()
             .is_some_and(|current| Arc::ptr_eq(current, history))
     }
 
@@ -333,11 +332,7 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(history) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
-        else {
+        let Some(history) = self.shown_cpu_history() else {
             return;
         };
         self.cpu_inspection = history.step(
@@ -362,11 +357,7 @@ impl LiveDashboard {
         hovered_at: Instant,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(snapshot) = self.snapshot.as_deref() else {
-            return false;
-        };
-
-        let Some(current) = snapshot.cpu_history.as_ref() else {
+        let Some(current) = self.shown_cpu_history() else {
             return false;
         };
 
@@ -407,6 +398,9 @@ impl LiveDashboard {
             else {
                 return false;
             };
+            let Some(snapshot) = self.snapshot.as_deref() else {
+                return false;
+            };
 
             Target::regular(snapshot, second)
         };
@@ -420,14 +414,10 @@ impl LiveDashboard {
     }
 
     fn cpu_history_preview_keyboard(&mut self, cx: &mut Context<Self>) {
-        let target = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
-            .and_then(|history| {
-                self.cpu_inspection
-                    .and_then(|inspection| history.target(inspection))
-            });
+        let target = self.shown_cpu_history().and_then(|history| {
+            self.cpu_inspection
+                .and_then(|inspection| history.target(inspection))
+        });
         let Some((second, identity)) = target else {
             self.end_reading_preview(cx);
             return;
@@ -450,11 +440,7 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(history) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
-        else {
+        let Some(history) = self.shown_cpu_history() else {
             return;
         };
         let inspection = self.cpu_history_inspection(history);
@@ -511,11 +497,7 @@ impl LiveDashboard {
     }
 
     fn cpu_history_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(history) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.cpu_history.as_ref())
-        else {
+        let Some(history) = self.shown_cpu_history() else {
             return;
         };
         let Some(inspection) = self.cpu_history_inspection(history) else {
@@ -645,14 +627,17 @@ fn cpu_history_reading(history: &CPUHistory, inspection: Option<CPUInspection>) 
         Some(value) => format!("{value:.0}%"),
         None => "Unavailable".into(),
     };
-    format!(
-        "Logical CPU {} · {} · {}.{:03} · publication {}",
+    let label = format!(
+        "Logical CPU {} · {} · {}.{:03}",
         cpu.cpu(),
         reading,
         crate::live_presentation::clock(sample.observation.wall_ns / super::NS, true),
         sample.observation.wall_ns % super::NS / 1_000_000,
-        sample.observation.publication
-    )
+    );
+    match sample.observation.publication {
+        Some(publication) => format!("{label} · publication {publication}"),
+        None => label,
+    }
 }
 
 fn cpu_history_paint(

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::charts::{PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
-use crate::live_source::{identity_signature, identity_validate};
+use crate::live_source::{identity_publication, identity_run_boot};
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -154,7 +154,7 @@ impl CPUActivity {
                 busy_percent_narrowed(value)?;
             }
         }
-        identity_validate(&value["observation"], selected)?;
+        observation_validate(&value["observation"], selected)?;
         let mut activity: Self =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         activity.validate(selected)?;
@@ -166,7 +166,7 @@ impl CPUActivity {
     /// `selected`.
     pub fn from_store(detail: viewer::store::CpuDetail, selected: &Value) -> Result<Self, String> {
         let observation = crate::live_cpu_history::identity_value(detail.identity);
-        identity_validate(&observation, selected)?;
+        observation_validate(&observation, selected)?;
         if detail.busy_percent.len() > CPUS_MAX {
             return Err("Logical CPU count exceeds 1024".into());
         }
@@ -219,8 +219,8 @@ impl CPUActivity {
             }
         }
         if let Some(previous) = &self.previous_observation {
-            let before = identity_signature(previous)?;
-            let after = identity_signature(&self.observation)?;
+            let before = observation_signature(previous)?;
+            let after = observation_signature(&self.observation)?;
             if before.0 != after.0 {
                 return Err("Logical CPU interval crosses runs".into());
             }
@@ -248,11 +248,26 @@ impl CPUActivity {
             .previous_observation
             .as_ref()
             .ok_or("Missing previous CPU reading")?;
-        for field in ["publication", "run_tick"] {
-            let previous = observation_number(previous, field)?;
-            if previous.checked_add(1) != Some(observation_number(&self.observation, field)?) {
-                return Err("Logical CPU interval is not consecutive".into());
+        let consecutive = |before: u64, after: u64| before.checked_add(1) == Some(after);
+        let ticks = (
+            observation_number(previous, "run_tick")?,
+            observation_number(&self.observation, "run_tick")?,
+        );
+        if !consecutive(ticks.0, ticks.1) {
+            return Err("Logical CPU interval is not consecutive".into());
+        }
+        let publications = (
+            observation_signature(previous)?.2,
+            observation_signature(&self.observation)?.2,
+        );
+        match publications {
+            (Some(before), Some(after)) => {
+                if !consecutive(before, after) {
+                    return Err("Logical CPU interval is not consecutive".into());
+                }
             }
+            (None, None) => {}
+            _ => return Err("Logical CPU interval crosses recordings".into()),
         }
         let before = observation_number(previous, "wall_ns")?;
         let after = observation_number(&self.observation, "wall_ns")?;
@@ -293,10 +308,7 @@ impl LiveDashboard {
                 return cpu_activity_absent(panel, ACTIVITY_UNAVAILABLE, levels.as_ref());
             }
         }
-        let Some(activity) = self
-            .reading_snapshot()
-            .and_then(|snapshot| snapshot.cpu_detail.as_deref())
-        else {
+        let Some(activity) = self.shown_cpu_detail() else {
             let notice = self.absent_reading(ACTIVITY_UNAVAILABLE);
             return cpu_activity_absent(panel, notice, levels.as_ref());
         };
@@ -305,6 +317,11 @@ impl LiveDashboard {
         }
         let groups = core_groups(activity.cpus.len(), levels.as_ref());
         cpu_activity_bars(panel, &activity.cpus, &groups)
+    }
+
+    /// The logical CPUs the bars show: the reading's.
+    pub(crate) fn shown_cpu_detail(&self) -> Option<&CPUActivity> {
+        self.reading_snapshot()?.cpu_detail.as_deref()
     }
 
     /// The performance levels the shown reading recorded, or none before a reading.
@@ -505,6 +522,28 @@ fn segment_fill(value: Option<f32>, segment: u8) -> gpui::Rgba {
     let mut tint = crate::charts::utilization_color(f64::from(SEGMENTS - segment) * 5.0 - 2.5);
     tint.a = 0.12;
     tint
+}
+
+/// Refuses `observation` where it names another reading than `selected`.
+fn observation_validate(observation: &Value, selected: &Value) -> Result<(), String> {
+    if observation_signature(observation)? != observation_signature(selected)? {
+        return Err("Live payload does not match the selected observation".to_owned());
+    }
+
+    Ok(())
+}
+
+/// The run, boot and publication `observation` names: the old recording's publication, none for
+/// a reading of the files, which name it by its run, boot and tick alone.
+fn observation_signature(observation: &Value) -> Result<(String, String, Option<u64>), String> {
+    let (run, boot) = identity_run_boot(observation)?;
+    let stamp = observation.get("stamp").unwrap_or(observation);
+    let publication = match &stamp["publication"] {
+        Value::Null => None,
+        _ => Some(identity_publication(observation)?),
+    };
+
+    Ok((run, boot, publication))
 }
 
 fn observation_number(observation: &Value, field: &str) -> Result<u64, String> {

@@ -31,7 +31,9 @@ struct CPUHistoryWire {
 struct CPUObservation {
     run: String,
     boot: String,
-    publication: u64,
+    /// The old recording's number for the reading, none for a reading of the files, which name
+    /// it by its run, boot and tick alone.
+    publication: Option<u64>,
     run_tick: u64,
     wall_ns: u64,
 }
@@ -314,7 +316,7 @@ impl CPUHistory {
                 sample.observation.run.as_str(),
                 sample.observation.boot.as_str(),
                 sample.observation.publication,
-            ) == (run.as_str(), boot.as_str(), publication)
+            ) == (run.as_str(), boot.as_str(), Some(publication))
         })?;
 
         Some(CPUInspection::Sample {
@@ -450,7 +452,7 @@ impl CPUObservation {
         Self {
             run: identity.run,
             boot: identity.boot,
-            publication: identity.publication,
+            publication: Some(identity.publication),
             run_tick: identity.run_tick,
             wall_ns: identity.wall_ns,
         }

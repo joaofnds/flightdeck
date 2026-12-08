@@ -304,6 +304,14 @@ impl CPUHistoryWire {
     }
 }
 
+/// What names a reading within its run and boot: the old recording's publication, or the tick
+/// of a reading of the files, which have no publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Numbered {
+    Publication(u64),
+    Tick(u64),
+}
+
 impl CPUObservation {
     fn validate(&self) -> Result<(), String> {
         for text in [&self.run, &self.boot] {
@@ -328,7 +336,7 @@ impl CPUObservation {
             return Err("CPU history boot does not match its context".into());
         }
 
-        if value["publication"].as_u64() != Some(self.publication) {
+        if value["publication"].as_u64() != self.publication {
             return Err("CPU history publication does not match its context".into());
         }
 
@@ -343,11 +351,15 @@ impl CPUObservation {
         Ok(())
     }
 
-    fn identity(&self) -> (&str, &str, u64) {
-        (&self.run, &self.boot, self.publication)
+    fn identity(&self) -> (&str, &str, Numbered) {
+        let numbered = match self.publication {
+            Some(publication) => Numbered::Publication(publication),
+            None => Numbered::Tick(self.run_tick),
+        };
+        (&self.run, &self.boot, numbered)
     }
 
-    fn order(&self) -> (u64, (&str, &str, u64)) {
+    fn order(&self) -> (u64, (&str, &str, Numbered)) {
         (self.wall_ns, self.identity())
     }
 }
@@ -371,8 +383,14 @@ impl CPUSample {
             return Err("CPU history interval crosses boots".into());
         }
 
-        if before.publication.checked_add(1) != Some(after.publication) {
-            return Err("CPU history interval has nonconsecutive publications".into());
+        match (before.publication, after.publication) {
+            (Some(before), Some(after)) => {
+                if before.checked_add(1) != Some(after) {
+                    return Err("CPU history interval has nonconsecutive publications".into());
+                }
+            }
+            (None, None) => {}
+            _ => return Err("CPU history interval crosses recordings".into()),
         }
 
         if before.run_tick.checked_add(1) != Some(after.run_tick) {
