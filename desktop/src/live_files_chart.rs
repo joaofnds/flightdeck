@@ -267,8 +267,6 @@ pub(super) struct FilesChart {
     reader: Reader,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
-    /// The range `panels` show.
-    range: Range,
     /// How far back the files keep readings, as their retention period read before `points`,
     /// none before the first read and where the recording had no directory.
     retention_seconds: Option<u64>,
@@ -377,7 +375,6 @@ impl FilesChart {
             recording,
             reader: Reader::new(),
             route: "overview",
-            range: Range::History,
             retention_seconds: None,
             points: Points::new(&page_lines("overview", Shown::Every)),
             plot_pixels: OVERVIEW_PLOT_PIXELS,
@@ -463,17 +460,16 @@ impl FilesChart {
         }
         self.read_shown.clone_from(&self.shown);
         self.read_pixels = self.plot_pixels;
-        self.range = range;
         self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
-        let mut seconds = self.range_seconds(now_second);
+        let mut seconds = self.range_seconds(range, now_second);
         let first_read = self.read_files(&seconds, now_second)?;
         if let Some(end) = newest_end(&self.points) {
-            let drawn = self.range_seconds(end - 1);
+            let drawn = self.range_seconds(range, end - 1);
             // The newest reading trails the clock by more than a tick takes to land, as once the
             // recording stopped, so the range that ends at it begins before the read did.
             if drawn.start < first_read {
@@ -638,14 +634,14 @@ impl FilesChart {
         self.read_shown == self.shown && self.read_pixels == self.plot_pixels
     }
 
-    /// The seconds of the range the charts show where `last` is the newest second.
-    fn range_seconds(&self, last: u64) -> std::ops::Range<u64> {
+    /// The seconds of `range` where `last` is the newest second.
+    fn range_seconds(&self, range: Range, last: u64) -> std::ops::Range<u64> {
         let anchor = Anchor {
             selected: last,
             context_last: last,
             reach_seconds: self.reach_seconds(),
         };
-        let TimeWindow { first, span } = self.range.window(&anchor);
+        let TimeWindow { first, span } = range.window(&anchor);
         first..first + span
     }
 
