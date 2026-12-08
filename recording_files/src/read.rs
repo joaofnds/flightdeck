@@ -32,6 +32,10 @@ mod tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const MINUTE_SECONDS: u64 = 60;
+/// The listings of a day directory a read makes at most. A file gone when the reader opens it
+/// was sealed, rebuilt or deleted after the listing, and the next listing finds what replaced it
+/// (docs/recording-format.md, Which file a reader takes).
+const DAY_LISTINGS: usize = 3;
 
 /// The points of a chart's lines, oldest first: at the second level, each reading, and at a
 /// level of summaries, each span the files hold a reading of.
@@ -366,6 +370,18 @@ pub struct Reader {
     /// The points of each sealed minute file the last read used, which a later read takes
     /// rather than read the file again, since a sealed file never changes.
     sealed: Vec<SealedMinute>,
+    /// The test's hold on a read between its steps. Production watches none.
+    steps: Box<dyn FnMut(ReadStep) + Send>,
+}
+
+/// The steps of a read, after each of which a test may change the recording as a seal or
+/// retention would between the reader's listing of a directory and its opening of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadStep {
+    /// The reader listed the day directory of the wall day.
+    DayListed(u64),
+    /// A file the reader listed was gone when it opened it.
+    Gone(FileName),
 }
 
 /// A sealed minute file a read used: its name, the minute, run and part of its seconds, and
@@ -374,6 +390,14 @@ struct SealedMinute {
     name: FileName,
     minute: Minute,
     points: Points,
+}
+
+/// What becomes of a listed file the reader could not take.
+enum Untaken {
+    /// The read draws the file's seconds as a gap.
+    Gap,
+    /// The file was gone when opened, so the reader lists its day again.
+    Gone,
 }
 
 /// The wall minute, run and part of a file's seconds, which a minute file and the open file it
@@ -392,6 +416,16 @@ impl Reader {
             decoded: DecodedFile::new(),
             files_read: 0,
             sealed: Vec::new(),
+            steps: Box::new(|_| {}),
+        }
+    }
+
+    /// A reader that hands `steps` each step of its reads.
+    #[cfg(test)]
+    pub(crate) fn watched(steps: impl FnMut(ReadStep) + Send + 'static) -> Self {
+        Self {
+            steps: Box::new(steps),
+            ..Self::new()
         }
     }
 
@@ -526,40 +560,84 @@ impl Reader {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            let listed = self.read_sealed_names(&day, wall_day)?;
-            for name in plan.files(&listed, &[]) {
-                let FileName::Minute {
-                    wall_minute,
-                    run,
-                    part,
-                    ..
-                } = name
-                else {
-                    unreachable!("a read at the second level takes only minute files");
-                };
-                let minute = (wall_minute, run, part);
-                let kept = self
-                    .sealed
-                    .iter()
-                    .position(|kept| kept.name == name && kept.points.lines == points.lines);
-                let file = match kept {
-                    Some(index) => self.sealed.swap_remove(index).points,
-                    None => match self.read_sealed_minute(&day, &name, points, &readings) {
-                        Ok(file) => file,
-                        Err(ReadError::Refused) => points.refused(&minute_seconds(wall_minute)),
-                        Err(error) => return Err(error),
-                    },
-                };
-                points.extend(&file, plan.seconds());
-                sealed.push(SealedMinute {
-                    name,
-                    minute,
-                    points: file,
-                });
+            for listing in 1..=DAY_LISTINGS {
+                let listed = self.read_sealed_names(&day, wall_day)?;
+                let read = (&day, listed.as_slice(), readings.as_slice());
+                let last = listing == DAY_LISTINGS;
+                if self.read_sealed_listed(read, (plan, last), points, &mut sealed)? {
+                    break;
+                }
             }
         }
         self.sealed = sealed;
         Ok(())
+    }
+
+    /// Adds to `points` each second of `plan` that the minute files `listed` in `day` hold and
+    /// `sealed` does not, the readings `readings` of each, and adds each file to `sealed`. False
+    /// where a file was gone when opened, on a listing before the `last`, so that the day is to be
+    /// listed again.
+    fn read_sealed_listed(
+        &mut self,
+        (day, listed, readings): (&Directory, &[FileName], &[u16]),
+        (plan, last): (&Plan, bool),
+        points: &mut Points,
+        sealed: &mut Vec<SealedMinute>,
+    ) -> Result<bool, ReadError> {
+        for name in plan.files(listed, &[]) {
+            let FileName::Minute {
+                wall_minute,
+                run,
+                part,
+                ..
+            } = name
+            else {
+                unreachable!("a read at the second level takes only minute files");
+            };
+            if sealed.iter().any(|taken| taken.name == name) {
+                continue;
+            }
+            let kept = self
+                .sealed
+                .iter()
+                .position(|kept| kept.name == name && kept.points.lines == points.lines);
+            let file = match kept {
+                Some(index) => self.sealed.swap_remove(index).points,
+                None => match self.read_sealed_minute(day, &name, points, readings) {
+                    Ok(file) => file,
+                    Err(error) => match self.untaken(error, name, last)? {
+                        Untaken::Gap => points.refused(&minute_seconds(wall_minute)),
+                        Untaken::Gone => return Ok(false),
+                    },
+                },
+            };
+            points.extend(&file, plan.seconds());
+            sealed.push(SealedMinute {
+                name,
+                minute: (wall_minute, run, part),
+                points: file,
+            });
+        }
+        Ok(true)
+    }
+
+    /// What becomes of the file `name`, listed in a day directory, whose read failed with
+    /// `error`: a gap where its bytes failed their checks, or where it was gone when opened on
+    /// the day's `last` listing, and a listing again where it was gone before that.
+    fn untaken(
+        &mut self,
+        error: ReadError,
+        name: FileName,
+        last: bool,
+    ) -> Result<Untaken, ReadError> {
+        match error {
+            ReadError::Refused => Ok(Untaken::Gap),
+            ReadError::Unreadable(io::ErrorKind::NotFound) => {
+                (self.steps)(ReadStep::Gone(name));
+                Ok(if last { Untaken::Gap } else { Untaken::Gone })
+            }
+            ReadError::Unreadable(_) => Err(error),
+        }
     }
 
     /// The points of each second of the minute file `name` in `day`, of the lines of `points`.
@@ -630,6 +708,7 @@ impl Reader {
             // a recording never holds that many entries.
             return Err(ReadError::Refused);
         }
+        (self.steps)(ReadStep::DayListed(wall_day));
         Ok(names)
     }
 }

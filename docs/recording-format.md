@@ -682,8 +682,10 @@ earlier recordings need not be read (owner, 2026-11-02).
   the minute file into its day directory before it deletes the open file, so a minute is in at
   least one of the two listings.
 - **A file gone when opened.** A listed file that is gone when the reader opens it (`ENOENT`) was
-  sealed, rebuilt or deleted after the listing, so the reader lists again, at most three times,
-  and never draws it as a gap. A reader that reads the open files before it lists the day
+  sealed, rebuilt or deleted after the listing, so the reader lists its day again and reads the
+  files it has not read yet. A file still gone at the third listing draws as a gap over its
+  seconds, since a recording whose files keep vanishing under the reader has nothing more to give
+  it. A reader that reads the open files before it lists the day
   directories, as `read::Reader` does, skips an open file gone when opened without listing again,
   since the seal that deleted it had already renamed its minute file in.
 - **Open files.** Every open file counts, each told apart by its run and part: the current one, one

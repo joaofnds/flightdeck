@@ -1,8 +1,9 @@
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use super::tests::cpu_second_at;
-use super::{Gap, High, Points, Reader};
+use super::{Gap, High, Points, ReadStep, Reader};
 use crate::column::ColumnFile;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -212,15 +213,177 @@ fn a_truncated_day_file_draws_a_gap_of_its_day_and_its_hours_from_their_hour_fil
     assert_ne!(spans_drawn(&points, &lines), Vec::new());
 }
 
+#[test]
+fn a_minute_file_gone_after_its_listing_is_read_from_the_next_listing() {
+    // Goal: a file a seal or retention moves after the reader lists it is not damage, so the
+    // reader lists its day again and reads what it finds, and draws no gap (TASK-224 AC #9;
+    // docs/recording-format.md, Which file a reader takes). Method: record and seal three
+    // minutes, and read them at the second level with the middle minute's file gone when the
+    // reader opens it after its first listing of the day, and back by the second.
+    let scratch = Scratch::new("read-gone-once");
+    let path = recorded(&scratch.0);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let file = minute_file(&path);
+
+    let (points, steps) = read_with_file_gone(&path, &file, 1, Level::Second, RANGE, &lines);
+
+    let mut whole = Points::new(&lines);
+    Reader::new()
+        .read(&path, RANGE, Level::Second, &mut whole)
+        .unwrap();
+    let day = RANGE.start / DAY;
+    assert_eq!(
+        (points.gaps(), values_drawn(&points, &lines), steps),
+        (
+            [].as_slice(),
+            values_drawn(&whole, &lines),
+            vec![
+                ReadStep::DayListed(day),
+                ReadStep::Gone(name_of(&file)),
+                ReadStep::DayListed(day)
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_minute_file_gone_at_three_listings_is_a_gap_of_its_minute() {
+    // Goal: the reader lists a day at most three times, so a file gone at each is drawn as a gap
+    // of its seconds, the read ends, and the other files are drawn (TASK-224 AC #9). Method:
+    // record and seal three minutes, and read them at the second level with the middle minute's
+    // file gone when the reader opens it after each listing.
+    let scratch = Scratch::new("read-gone-thrice");
+    let path = recorded(&scratch.0);
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let file = minute_file(&path);
+
+    let (points, steps) = read_with_file_gone(&path, &file, 3, Level::Second, RANGE, &lines);
+
+    let day = RANGE.start / DAY;
+    let gone = [ReadStep::DayListed(day), ReadStep::Gone(name_of(&file))];
+    assert_eq!(
+        (
+            points.gaps(),
+            lines.map(|line| values_per_minute(&points, line)),
+            steps
+        ),
+        (
+            lines
+                .map(|line| Gap {
+                    line,
+                    seconds: DAMAGED
+                })
+                .as_slice(),
+            [[59, 0, 60], [60, 0, 60]],
+            gone.repeat(3)
+        )
+    );
+}
+
+#[test]
+fn an_hour_file_gone_after_its_listing_is_read_from_the_next_listing() {
+    // Goal: at a level of summaries too, a file gone after the listing is read from the next
+    // listing and drawn as if it had never gone (TASK-224 AC #9). Method: record 10:58 to
+    // 11:00:30 and seal, so the seal builds hour 10's file, and read 10:58 to 11:00 at the minute
+    // level with the hour file gone after the first listing and back by the second.
+    let scratch = Scratch::new("read-gone-hour");
+    let start = MORNING + 58 * MINUTE;
+    let path = recorded_from(&scratch.0, start, 150);
+    let file = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let range = start..MORNING + HOUR;
+
+    let (points, _) = read_with_file_gone(&path, &file, 1, Level::Minute, range.clone(), &lines);
+
+    let mut whole = Points::new(&lines);
+    Reader::new()
+        .read(&path, range, Level::Minute, &mut whole)
+        .unwrap();
+    assert_eq!(
+        (points.gaps(), spans_drawn(&points, &lines)),
+        ([].as_slice(), spans_drawn(&whole, &lines))
+    );
+    assert_ne!(spans_drawn(&whole, &lines), Vec::new());
+}
+
+#[test]
+fn an_hour_file_gone_at_three_listings_is_a_gap_of_its_hour() {
+    // Goal: at a level of summaries, a file gone at each of the three listings is drawn as a
+    // gap of its seconds within the range (TASK-224 AC #9). Method: record 10:58 to 11:00:30 and
+    // seal, and read 10:58 to 11:00 at the minute level with the hour file gone after each
+    // listing.
+    let scratch = Scratch::new("read-gone-hour-thrice");
+    let start = MORNING + 58 * MINUTE;
+    let path = recorded_from(&scratch.0, start, 150);
+    let file = file_named(&path, |name| matches!(name, FileName::Hour { .. }));
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let range = start..MORNING + HOUR;
+
+    let (points, _) = read_with_file_gone(&path, &file, 3, Level::Minute, range.clone(), &lines);
+
+    let gaps = lines.map(|line| Gap {
+        line,
+        seconds: range.clone(),
+    });
+    assert_eq!((points.gaps(), points.count()), (gaps.as_slice(), 0));
+}
+
+/// Reads `range` of the recording at `path` at `level` into points of `lines`, with `file` gone
+/// when the reader opens it after each of the reader's first `listings` listings of its day, as
+/// a seal or retention can move a file after a listing, and back before the next listing; and
+/// the steps of the read.
+fn read_with_file_gone(
+    path: &Path,
+    file: &Path,
+    listings: usize,
+    level: Level,
+    range: Range<u64>,
+    lines: &[Line],
+) -> (Points, Vec<ReadStep>) {
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let hidden = path.with_extension("hidden");
+    let (seen, file) = (Arc::clone(&steps), file.to_path_buf());
+    let mut listed = 0;
+    let mut reader = Reader::watched(move |step| {
+        seen.lock().unwrap().push(step);
+        match step {
+            ReadStep::DayListed(_) if listed < listings => {
+                listed += 1;
+                std::fs::rename(&file, &hidden).unwrap();
+            }
+            ReadStep::Gone(_) => std::fs::rename(&hidden, &file).unwrap(),
+            ReadStep::DayListed(_) => {}
+        }
+    });
+    let mut points = Points::new(lines);
+
+    reader.read(path, range, level, &mut points).unwrap();
+
+    let steps = steps.lock().unwrap().clone();
+    (points, steps)
+}
+
+/// The name of the file at `path` in a recording.
+fn name_of(path: &Path) -> FileName {
+    let directory = path
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    name_parse(directory, path.file_name().unwrap().to_str().unwrap()).unwrap()
+}
+
 /// A recording in `directory` of a run that read CPU ticks, wired memory and two interfaces'
 /// received bytes each second from 10:00 to 10:03:10, its first three minutes sealed.
-fn recorded(directory: &Path) -> std::path::PathBuf {
+fn recorded(directory: &Path) -> PathBuf {
     recorded_from(directory, MORNING, 190)
 }
 
 /// A recording in `directory` of a run that read as `recorded` does for `ticks` seconds from
 /// wall second `start`, sealed as far as one pass of the seal reaches.
-fn recorded_from(directory: &Path, start: u64, ticks: u64) -> std::path::PathBuf {
+fn recorded_from(directory: &Path, start: u64, ticks: u64) -> PathBuf {
     let path = recording_path(directory);
     // A booted Mac's wall clock reads a minute past the second it is given.
     let mut mac = Mac::booted_at(start - MINUTE);
@@ -257,7 +420,7 @@ fn received_bytes(instance: u32) -> Series {
 }
 
 /// The path of the minute file of 10:01 in the recording at `path`.
-fn minute_file(path: &Path) -> std::path::PathBuf {
+fn minute_file(path: &Path) -> PathBuf {
     let damaged_minute = DAMAGED.start / MINUTE;
     file_named(
         path,
@@ -266,8 +429,8 @@ fn minute_file(path: &Path) -> std::path::PathBuf {
 }
 
 /// The path of the one file of the recording at `path` whose name `wanted` takes.
-fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> std::path::PathBuf {
-    let found: Vec<std::path::PathBuf> = files(path)
+fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> PathBuf {
+    let found: Vec<PathBuf> = files(path)
         .into_iter()
         .filter(|(directory, name)| name_parse(directory, name).is_ok_and(|name| wanted(&name)))
         .map(|(directory, name)| path.join(directory).join(name))
@@ -338,6 +501,19 @@ fn minute_column_damaged(path: &Path, id: u64) {
     let damaged = usize::try_from(entry.offset + entry.stored_bytes / 2).unwrap();
     bytes[damaged] ^= 1;
     std::fs::write(&file, bytes).unwrap();
+}
+
+/// Each point's first wall second and what each line of `lines` reads there.
+fn values_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Option<f64>>)> {
+    (0..points.count())
+        .map(|index| {
+            let values = lines
+                .iter()
+                .map(|&line| points.value(index, line))
+                .collect();
+            (points.wall_second(index), values)
+        })
+        .collect()
 }
 
 /// What a line reads at a point and the highest it reached there.

@@ -7,7 +7,9 @@ use std::io;
 use std::ops::Range;
 
 use super::plan::Plan;
-use super::{Gap, High, Points, Reader, ReadingName, minute_seconds, regular_check};
+use super::{
+    DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, minute_seconds, regular_check,
+};
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
@@ -49,22 +51,6 @@ impl Spans {
                 line: self.lines[position],
                 seconds: seconds.clone(),
             });
-        }
-    }
-
-    /// Takes `read`, the read of a file of wall seconds `seconds`, a refusal as a gap of every
-    /// line over those seconds.
-    fn gap_where_refused(
-        &mut self,
-        read: Result<(), ReadError>,
-        seconds: &Range<u64>,
-    ) -> Result<(), ReadError> {
-        match read {
-            Err(ReadError::Refused) => {
-                self.gap(0..self.lines.len(), seconds);
-                Ok(())
-            }
-            other => other,
         }
     }
 
@@ -145,60 +131,34 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let opens = self.read_opens(root, plan, points)?;
-        let mut minutes = Vec::new();
+        let mut taken = Vec::new();
         for wall_day in plan.days() {
             let day = match root.open_directory(&date_name(wall_day)) {
                 Ok(day) => day,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(ReadError::of(&error)),
             };
-            let listed = self.read_sealed_names(&day, wall_day)?;
-            let mut days = Vec::new();
-            let mut day_sources = Vec::new();
-            for name in plan.day_files(&listed) {
-                match self.read_summaries_period(&day, &name, Period::Day) {
-                    Ok(file) => {
-                        days.push((name, self.day.header().places));
-                        day_sources.push((name, file));
-                    }
-                    // The plan reads the day's hours from the hour and minute files the day
-                    // file would have replaced, as far as they remain.
-                    Err(ReadError::Refused) => {
-                        spans.gap(0..spans.lines.len(), &sealed_seconds(&name));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            for name in plan.files(&listed, &days) {
-                match name {
-                    FileName::Day { .. } => {
-                        let Some((_, file)) = day_sources.iter().find(|(day, _)| *day == name)
-                        else {
-                            unreachable!("the plan takes only the day files it was given");
-                        };
-                        let read = self.read_summaries_day(file, &name, plan.level(), &mut spans);
-                        spans.gap_where_refused(read, &sealed_seconds(&name))?;
-                    }
-                    FileName::Hour { .. } => {
-                        let read = self.read_summaries_hour(&day, &name, plan.level(), &mut spans);
-                        spans.gap_where_refused(read, &sealed_seconds(&name))?;
-                    }
-                    FileName::Minute {
-                        wall_minute,
-                        run,
-                        part,
-                        ..
-                    } => {
-                        let read = self.read_summaries_minute(&day, &name, &mut spans);
-                        spans.gap_where_refused(read, &sealed_seconds(&name))?;
-                        minutes.push((wall_minute, run, part));
-                    }
-                    FileName::Open { .. } => {
-                        unreachable!("the plan takes no open file from a day directory");
-                    }
+            for listing in 1..=DAY_LISTINGS {
+                let listed = self.read_sealed_names(&day, wall_day)?;
+                let last = listing == DAY_LISTINGS;
+                let read = (&day, listed.as_slice());
+                if self.read_summaries_listed(read, (plan, last), &mut taken, &mut spans)? {
+                    break;
                 }
             }
         }
+        let minutes: Vec<_> = taken
+            .iter()
+            .filter_map(|name| match *name {
+                FileName::Minute {
+                    wall_minute,
+                    run,
+                    part,
+                    ..
+                } => Some((wall_minute, run, part)),
+                _ => None,
+            })
+            .collect();
 
         for (minute, file) in &opens {
             // A minute file replaces the open file of its minute, run and part.
@@ -208,6 +168,60 @@ impl Reader {
         }
         spans.points(points);
         Ok(())
+    }
+
+    /// Takes into `spans` the files of `plan` that `listed`, a listing of `day`, names and
+    /// `taken` does not, and adds each to `taken`. False where a file was gone when opened, on a
+    /// listing before the `last`, so that the day is to be listed again.
+    fn read_summaries_listed(
+        &mut self,
+        (day, listed): (&Directory, &[FileName]),
+        (plan, last): (&Plan, bool),
+        taken: &mut Vec<FileName>,
+        spans: &mut Spans,
+    ) -> Result<bool, ReadError> {
+        let mut days = Vec::new();
+        let mut day_sources = Vec::new();
+        for name in plan.day_files(listed) {
+            match self.read_summaries_period(day, &name, Period::Day) {
+                Ok(file) => {
+                    days.push((name, self.day.header().places));
+                    day_sources.push((name, file));
+                }
+                // The plan reads the day's hours from the hour and minute files the day file
+                // would have replaced, as far as they remain.
+                Err(error) => match self.untaken(error, name, last)? {
+                    Untaken::Gap => spans.gap(0..spans.lines.len(), &sealed_seconds(&name)),
+                    Untaken::Gone => return Ok(false),
+                },
+            }
+        }
+        for name in plan.files(listed, &days) {
+            if taken.contains(&name) {
+                continue;
+            }
+            let read = match name {
+                FileName::Day { .. } => {
+                    let Some((_, file)) = day_sources.iter().find(|(day, _)| *day == name) else {
+                        unreachable!("the plan takes only the day files it was given");
+                    };
+                    self.read_summaries_day(file, &name, plan.level(), spans)
+                }
+                FileName::Hour { .. } => self.read_summaries_hour(day, &name, plan.level(), spans),
+                FileName::Minute { .. } => self.read_summaries_minute(day, &name, spans),
+                FileName::Open { .. } => {
+                    unreachable!("the plan takes no open file from a day directory");
+                }
+            };
+            if let Err(error) = read {
+                match self.untaken(error, name, last)? {
+                    Untaken::Gap => spans.gap(0..spans.lines.len(), &sealed_seconds(&name)),
+                    Untaken::Gone => return Ok(false),
+                }
+            }
+            taken.push(name);
+        }
+        Ok(true)
     }
 
     /// Opens the hour or day file `name` of `period` in `day` and checks its header against its
