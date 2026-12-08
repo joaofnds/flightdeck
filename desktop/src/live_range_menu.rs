@@ -59,7 +59,9 @@ impl LiveDashboard {
 
     fn quick_range(&self, minutes: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let range = Range::minutes(minutes);
-        let chosen = self.range == range;
+        // A range past what the page reaches back shows as much as it reaches, so the choice of
+        // that is the one ticked.
+        let chosen = self.range.shown(self.range_reach_seconds()) == range;
         div()
             .id(gpui::SharedString::from(format!("range-{minutes}")))
             .debug_selector(move || format!("time-range-{minutes}m"))
@@ -81,7 +83,11 @@ impl LiveDashboard {
                 this.set_range(range, cx);
             }))
             .child(range.label(&self.picker_anchor()))
-            .children(chosen.then_some("✓"))
+            .children(chosen.then(|| {
+                div()
+                    .debug_selector(|| "time-range-ticked".into())
+                    .child("✓")
+            }))
     }
 
     fn custom_range(&self, cx: &mut Context<Self>) -> impl IntoElement {

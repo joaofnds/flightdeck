@@ -237,6 +237,22 @@ fn choosing_thirty_minutes_or_an_hour_shows_all_the_history_there_is(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) {
+    // Goal: the menu ticks the choice of the seconds the charts show, so a range a minute past
+    // the hour a page reaches back, as a range kept or named at launch can be, ticks the hour.
+    // Method: show the last 61 minutes, open the menu, and find the tick among the choices.
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.show_range(Range::Last(3660));
+
+    let context = &mut harness.driver.context;
+    let hour = super::menu_control_bounds(context, "time-range-60m");
+
+    let tick = context.debug_bounds("time-range-ticked");
+    assert!(tick.is_some_and(|tick| hour.contains(&tick.center())));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
     // Goal: the stepper adds a minute to the default fifteen. Method: press plus once.
     let mut harness = InputHarness::setup(cx);

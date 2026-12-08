@@ -68,7 +68,12 @@ impl Range {
     /// the range of its own length. A page shows as much of it as it reaches back.
     #[must_use]
     pub fn minutes(minutes: u64) -> Self {
-        let seconds = minutes.saturating_mul(60);
+        Self::seconds(minutes.saturating_mul(60))
+    }
+
+    /// The last `seconds` seconds, held to the longest a recording keeps, the default history
+    /// where they are as long as it.
+    fn seconds(seconds: u64) -> Self {
         if seconds == HISTORY_SECONDS {
             return Self::History;
         }
@@ -76,14 +81,20 @@ impl Range {
         Self::Last(seconds.min(RetentionPeriod::SECONDS_MAX))
     }
 
+    /// The range a page that reaches back `reach_seconds` shows of this one: as much of the last
+    /// seconds as it reaches back.
+    #[must_use]
+    pub fn shown(self, reach_seconds: u64) -> Self {
+        match self {
+            Self::Last(seconds) => Self::seconds(seconds.min(reach_seconds)),
+            Self::History | Self::Between { .. } => self,
+        }
+    }
+
     /// How the picker names the range, as much of it as the page reaches back.
     #[must_use]
     pub fn label(self, anchor: &Anchor) -> String {
-        let shown = match self {
-            Self::Last(seconds) => Self::Last(seconds.min(anchor.reach_seconds)),
-            Self::History | Self::Between { .. } => self,
-        };
-        match shown {
+        match self.shown(anchor.reach_seconds) {
             Self::History => "Last 15 minutes".into(),
             Self::Last(60) => "Last 1 minute".into(),
             Self::Last(DAY_SECONDS) => "Last 1 day".into(),
@@ -917,6 +928,43 @@ mod tests {
         assert_eq!(
             Range::Last(DAY_SECONDS).label(&newest(90_000)),
             "Last 60 minutes"
+        );
+    }
+
+    #[test]
+    fn a_range_longer_than_the_page_reaches_is_the_choice_of_what_it_shows() {
+        // Goal: the picker ticks the choice of the seconds the charts show, so a range a minute
+        // past the hour a page reaches back, as the custom stepper makes at the hour, ticks the
+        // hour, as a range past the reach that the default history fills ticks the history.
+        // Method: show a range past the reach, one within it and each other kind of range on a
+        // page that reaches back an hour, and a range past fifteen minutes on one that reaches
+        // back fifteen.
+        let shown = [
+            Range::Last(3660),
+            Range::Last(1800),
+            Range::History,
+            Range::Between {
+                first: 10,
+                last: 9000,
+            },
+        ]
+        .map(|range| range.shown(HOUR_SECONDS));
+
+        assert_eq!(
+            shown,
+            [
+                Range::minutes(60),
+                Range::Last(1800),
+                Range::History,
+                Range::Between {
+                    first: 10,
+                    last: 9000
+                },
+            ]
+        );
+        assert_eq!(
+            Range::Last(HOUR_SECONDS).shown(HISTORY_SECONDS),
+            Range::History
         );
     }
 
