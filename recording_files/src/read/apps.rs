@@ -2,18 +2,20 @@
 //! (docs/recording-format.md, Readers group processes into Apps).
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
 
 use super::plan::Plan;
-use super::{DayListing, Minute, Reader, SECOND_NS, Untaken, read_stamp_kept_min};
+use super::{DayListing, Minute, Reader, SECOND_NS, Untaken, minute_seconds, read_stamp_kept_min};
 use crate::apps::{AppGrouping, KeyKind, slice};
-use crate::convert::{u32_from_u64, usize_from_u32};
+use crate::convert::{u32_from_u64, u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::{SpanTotals, member_add};
+use crate::minute::{SPANS, SpanTotals, member_add};
 use crate::names::FileName;
+use crate::period::{Period, PeriodFile};
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadError, Refusal};
@@ -28,13 +30,12 @@ pub struct RankedApps {
     places: BTreeMap<(KeyKind, Vec<u8>), usize>,
 }
 
-/// An App of a range and its summary over it. The name of its highest reading orders as the
-/// readings do: its offset is the reading's wall second less the first second of the read.
+/// An App of a range, and its summary over the range, which ranks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankedApp {
     pub kind: KeyKind,
     pub key: Vec<u8>,
-    pub summary: AppSummary,
+    summary: AppSummary,
 }
 
 /// One file's Apps under one measure, of kind `kind`, over the seconds of the file a read takes,
@@ -66,6 +67,23 @@ impl FileApps {
             apps: apps.collect(),
             totals: SpanTotals::default(),
         }
+    }
+
+    /// Takes in the totals of each span of `totals` that `taken` takes.
+    fn totals_add(&mut self, totals: &[SpanTotals], taken: impl Fn(usize) -> bool) {
+        for (span, totals) in totals.iter().enumerate() {
+            if taken(span) {
+                self.totals.seconds = self.totals.seconds.strict_add(totals.seconds);
+                self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(totals.elapsed_ns);
+            }
+        }
+    }
+
+    /// Takes in App `app`'s summary `summary` over one of the file's spans.
+    fn merge_span(&mut self, app: usize, summary: &AppSummary) -> Result<(), Refusal> {
+        let app = &mut self.apps[app];
+        app.present = true;
+        app.summary.merge(self.kind, summary)
     }
 
     /// Takes in second `one` of App `app`, of tick `tick`, its reading named `name`.
@@ -298,7 +316,12 @@ impl Reader {
             if taken.contains(&name) {
                 continue;
             }
-            match self.read_apps_minute(day, &name, plan, apps.measure) {
+            let file = if plan.level() == Level::Second {
+                self.read_apps_minute(day, &name, plan, apps.measure)
+            } else {
+                self.read_apps_spans(day, &name, plan, apps.measure)
+            };
+            match file {
                 Ok(file) => apps.merge(file)?,
                 Err(error) => match self.untaken(error, name, last)? {
                     Untaken::Gap => {}
@@ -349,6 +372,102 @@ impl Reader {
         apps.totals = read_apps_totals(ticks, seconds);
         Ok(apps)
     }
+}
+
+impl Reader {
+    /// The Apps of the sealed file `name` in `day`, each with its summary under measure
+    /// `measure` over the file's spans of `plan`, a plan at a level of summaries.
+    fn read_apps_spans(
+        &mut self,
+        day: &Directory,
+        name: &FileName,
+        plan: &Plan,
+        measure: usize,
+    ) -> Result<FileApps, ReadError> {
+        assert!(plan.level() > Level::Second);
+        match name {
+            FileName::Minute { .. } => self.read_apps_spans_minute(day, name, plan, measure),
+            FileName::Hour { .. } => {
+                let (file, _runs) = self.read_summaries_period(day, name, Period::Hour)?;
+                let level = plan.spans_level(name);
+                read_apps_spans_period(&mut self.hour, &file, (plan, level), measure)
+            }
+            FileName::Day { .. } => unreachable!("a read of Apps takes no day file yet"),
+            FileName::Open { .. } => unreachable!("the plan takes no open file from a day"),
+        }
+    }
+
+    /// The Apps of the minute file `name` in `day` over its ten-second spans of `plan`.
+    fn read_apps_spans_minute(
+        &mut self,
+        day: &Directory,
+        name: &FileName,
+        plan: &Plan,
+        measure: usize,
+    ) -> Result<FileApps, ReadError> {
+        let file = self.file_opened(day, name)?;
+        self.minute.reread(&file)?;
+        name.minute_check(self.minute.header())?;
+        let keys = self.minute.apps(&file)?;
+        let mut apps = FileApps::new(MEASURES[measure].kind, keys.into_iter());
+        let header = self.minute.header();
+        let start = minute_seconds(header.wall_minute).start;
+        let taken = |span| read_apps_spans_taken(plan, (start, Level::TenSeconds), span);
+        apps.totals_add(&header.spans[..SPANS], taken);
+        let owners = apps.apps.len();
+        let mut refused = Ok(());
+        self.minute.app_summaries_rows(
+            &file,
+            (measure, false),
+            owners,
+            0..owners,
+            |owner, span, summary| {
+                if taken(span) && refused.is_ok() {
+                    refused = apps.merge_span(owner, summary);
+                }
+            },
+        )?;
+        refused?;
+        Ok(apps)
+    }
+}
+
+/// The Apps of the hour or day file `file`, which `reader` last read, over its spans of `level`
+/// that `plan` takes.
+fn read_apps_spans_period(
+    reader: &mut PeriodFile,
+    file: &File,
+    (plan, level): (&Plan, Level),
+    measure: usize,
+) -> Result<FileApps, ReadError> {
+    let keys = reader.apps(file)?;
+    let mut apps = FileApps::new(MEASURES[measure].kind, keys.into_iter());
+    let period = reader.period();
+    let start = reader.header().start.strict_mul(period.seconds());
+    let taken = |span| read_apps_spans_taken(plan, (start, level), span);
+    apps.totals_add(reader.header().totals(period, level), taken);
+    let owners = apps.apps.len();
+    let mut refused = Ok(());
+    reader.owner_summaries_rows(
+        file,
+        level,
+        (measure, false),
+        0..owners,
+        |owner, span, summary| {
+            if taken(span) && refused.is_ok() {
+                refused = apps.merge_span(owner, summary);
+            }
+        },
+    )?;
+    refused?;
+    Ok(apps)
+}
+
+/// Whether `plan` takes span `span` of a file whose first wall second is `start` and whose spans
+/// are of `level`: whether the span starts within the plan's seconds.
+fn read_apps_spans_taken(plan: &Plan, (start, level): (u64, Level), span: usize) -> bool {
+    let span_start = start.strict_add(level.span_seconds().strict_mul(u64_from_usize(span)));
+    plan.seconds().contains(&span_start)
 }
 
 /// The minute, run and part of the seconds of the minute file `name`.

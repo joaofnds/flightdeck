@@ -1,22 +1,26 @@
 use std::ops::Range;
+use std::path::Path;
 
 use model::programs::Program;
 
 use super::{RankedApps, Reader};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
-use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path, second_at};
+use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
+use crate::names::{FileName, name_parse};
 use crate::second::{
-    Attribution, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS,
-    Usage,
+    Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
+    SecondProcess, USER_NS, Usage,
 };
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
+const MINUTE: u64 = 60;
 /// The measures of CPU time and resident memory, as indexes into `crate::summary::MEASURES`.
 const CPU: usize = 0;
 const MEMORY: usize = 1;
+const DISK_READ: usize = 4;
 const STEADY: &str = "/Applications/Steady.app";
 const SPIKE: &str = "/Applications/Spike.app";
 
@@ -170,6 +174,73 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
     assert_eq!(keys(&apps), [SPIKE, STEADY]);
 }
 
+#[test]
+fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
+    // Goal: a chart by App over a range longer than sixteen minutes ranks its Apps from the
+    // minute files' ten-second summaries, which keep every measure, while their seconds keep
+    // only the Overview's four (decision 9).
+    // Method: record Steady reading 300 kB from disk each second and Spike 1 MB for five
+    // seconds only, seal the ended minutes, and rank ten seconds that hold the spike at the
+    // ten-second level by the bytes read.
+    let scratch = Scratch::new("read-apps-spans");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..130), |tick| {
+        let spike_bytes = if (75..80).contains(&tick) {
+            1_000_000
+        } else {
+            0
+        };
+        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(DISK_READ);
+
+    Reader::new()
+        .read_apps(&path, first + 70..first + 80, Level::TenSeconds, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
+#[test]
+fn an_ended_hour_ranks_from_its_hour_file() {
+    // Goal: a chart by App at the minute level ranks an ended hour's Apps from its hour file,
+    // which replaces the hour's minute files (docs/recording-format.md, Which file a reader
+    // takes).
+    // Method: record from 10:57 to past 11:00, Steady reading 300 kB from disk each second and
+    // Spike 10 MB for five seconds of 10:58 only, seal, which builds hour 10's file, and rank
+    // 10:58 at the minute level by the bytes read.
+    let scratch = Scratch::new("read-apps-hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING + 56 * MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..200), |tick| {
+        let spike_bytes = if (75..80).contains(&tick) {
+            10_000_000
+        } else {
+            0
+        };
+        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(hour_file_built(&path));
+    let mut apps = RankedApps::new(DISK_READ);
+
+    Reader::new()
+        .read_apps(
+            &path,
+            MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
+            Level::Minute,
+            &mut apps,
+        )
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
 /// What one of the Apps' processes did in a tick.
 #[derive(Clone, Copy)]
 enum Ran {
@@ -236,4 +307,11 @@ fn keys(apps: &RankedApps) -> Vec<&str> {
         .iter()
         .map(|app| std::str::from_utf8(&app.key).unwrap())
         .collect()
+}
+
+/// Whether the recording at `path` holds an hour file.
+fn hour_file_built(path: &Path) -> bool {
+    files(path)
+        .iter()
+        .any(|(directory, name)| matches!(name_parse(directory, name), Ok(FileName::Hour { .. })))
 }
