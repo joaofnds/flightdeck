@@ -518,7 +518,9 @@ fn line_value_as_read(reading: u16, second: &SecondReadings<'_>) -> Option<f64> 
     }
 }
 
-/// The change per second of `counter` summed over every interface the second read.
+/// The change per second of `counter` summed over the interfaces the second holds a change of,
+/// which leaves out an interface the tick before did not read, such as one that came up since, and
+/// one whose counter went back, rather than break the line where the others were read.
 fn line_value_network(counter: u16, second: &SecondReadings<'_>) -> Option<f64> {
     // No interface read at all reads none sent, as the viewer's point_traffic does.
     let change = readings_of(second.machine, counter)
