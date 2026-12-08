@@ -24,7 +24,7 @@ use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_hover::Target;
 use crate::live_projection::{
-    APP_LIST_ROUTE, AppsDrawn, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join,
+    APP_LIST_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_measures_join,
     newest_end, page_app_measures, page_app_totals, page_apps, page_lines, page_panels,
     readout_app_measures, readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
@@ -589,7 +589,7 @@ impl FilesChart {
 
     /// The charts by App of page `route` of the Apps the read took: on the Apps page those of the
     /// totals of App `app`, the App the page chose.
-    fn read_apps(&self, route: &str, app: Option<&AppKey>) -> Result<Vec<AppsDrawn>, ReadError> {
+    fn read_apps(&self, route: &str, app: Option<&AppKey>) -> Result<Vec<OwnersDrawn>, ReadError> {
         if route == APP_LIST_ROUTE {
             let app = app.map(files_app_key);
             page_app_totals(&self.points, app.as_ref())

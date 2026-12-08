@@ -45,11 +45,6 @@ struct WholeMacTotal {
     divisor: f32,
 }
 
-/// The key of the Other line, the Apps not drawn on lines of their own.
-const OTHER_KEY: &str = "other";
-/// The key of an App's line, whose channel is its place among the Apps drawn.
-const APP_KEY: &str = "app";
-
 const CHARTS: [AppChart; 4] = [
     AppChart {
         route: "cpu",
@@ -187,7 +182,7 @@ impl AppTotal {
             unit: self.unit,
             lines: vec![Reading {
                 channel: Some(0),
-                ..reading(APP_KEY, self.title, self.color, self.divisor)
+                ..reading(self.measure, self.title, self.color, self.divisor)
             }],
             maximum: None,
             stack: false,
@@ -204,17 +199,20 @@ impl AppTotal {
 pub fn page_app_totals(
     points: &Points,
     app: Option<&(KeyKind, Vec<u8>)>,
-) -> Result<Vec<AppsDrawn>, ReadError> {
+) -> Result<Vec<OwnersDrawn>, ReadError> {
     let mut totals = Vec::with_capacity(APP_TOTALS.len());
     for total in &APP_TOTALS {
         let measure = measure_index(total.measure);
         let points = match app {
             Some(app) if points.app_measures().contains(&measure) => {
-                Some(points.app_points(measure, std::slice::from_ref(app))?)
+                vec![(
+                    measure,
+                    points.app_points(measure, std::slice::from_ref(app))?,
+                )]
             }
-            _ => None,
+            _ => Vec::new(),
         };
-        totals.push(AppsDrawn {
+        totals.push(OwnersDrawn {
             specification: total.specification(),
             points,
             help: format!(
@@ -245,14 +243,14 @@ impl AppChart {
 
     /// The chart's line of `line`, the Apps' line `app` of those drawn, named `name`.
     fn reading(&self, line: OwnerLine, name: Cow<'static, str>) -> Reading {
-        let (key, color, channel) = match line {
-            OwnerLine::Other => (OTHER_KEY, APP_COLORS[0], None),
-            OwnerLine::Drawn(app) => (APP_KEY, APP_COLORS[app + 1], Some(app)),
+        let (color, channel) = match line {
+            OwnerLine::Other => (APP_COLORS[0], None),
+            OwnerLine::Drawn(app) => (APP_COLORS[app + 1], Some(app)),
         };
         Reading {
             name,
             channel,
-            ..reading(key, "", color, self.divisor)
+            ..reading(self.measure, "", color, self.divisor)
         }
     }
 
@@ -386,17 +384,20 @@ pub fn measure_index(name: &str) -> usize {
     index
 }
 
-/// What a page's chart by App draws: its lines, the points of each, and its help.
-pub struct AppsDrawn {
+/// What a page's chart by owner, by App or by process group, draws: its lines, the points of the
+/// owners under each measure it draws, and its help. An owner's line is keyed by its measure's name
+/// in `MEASURES`, on the channel of its place among the owners drawn, or on none for Other.
+pub struct OwnersDrawn {
     specification: Specification,
-    /// None where the read took no App, as for a chart out of view.
-    points: Option<OwnerPoints>,
+    /// Each measure's place in `MEASURES` and its owners' points, none where the read took no
+    /// owner, as for a chart out of view.
+    points: Vec<(usize, OwnerPoints)>,
     help: String,
 }
 
 /// The charts by App of page `route`, of the Apps `points` ranked, none where the page draws
 /// none.
-pub fn page_apps(route: &str, points: &Points) -> Result<Vec<AppsDrawn>, ReadError> {
+pub fn page_apps(route: &str, points: &Points) -> Result<Vec<OwnersDrawn>, ReadError> {
     AppChart::of(route)
         .map(|chart| page_apps_chart(chart, points))
         .collect()
@@ -404,11 +405,11 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Vec<AppsDrawn>, ReadErr
 
 /// The chart by App `chart` of the Apps `points` ranked. The Apps that led the range draw on lines
 /// of their own, highest first, after Other.
-fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<AppsDrawn, ReadError> {
+fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<OwnersDrawn, ReadError> {
     let mut lines = vec![chart.reading(OwnerLine::Other, Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
-        return Ok(AppsDrawn::of(chart, lines, None));
+        return Ok(OwnersDrawn::of(chart, lines, Vec::new()));
     }
 
     let ranked = points.ranked_apps(measure)?;
@@ -422,11 +423,15 @@ fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<AppsDraw
         lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
     }
     let app_points = points.app_points(measure, &drawn)?;
-    Ok(AppsDrawn::of(chart, lines, Some(app_points)))
+    Ok(OwnersDrawn::of(chart, lines, vec![(measure, app_points)]))
 }
 
-impl AppsDrawn {
-    fn of(chart: &'static AppChart, mut lines: Vec<Reading>, points: Option<OwnerPoints>) -> Self {
+impl OwnersDrawn {
+    fn of(
+        chart: &'static AppChart,
+        mut lines: Vec<Reading>,
+        points: Vec<(usize, OwnerPoints)>,
+    ) -> Self {
         lines.extend(chart.total_reading());
         Self {
             specification: Specification {
@@ -461,18 +466,18 @@ impl AppsDrawn {
         coordinates: &Coordinates,
         shown: Shown<'_>,
     ) -> Result<Panel, String> {
-        let Some(points) = self
-            .points
-            .as_ref()
-            .filter(|_| shown.shows(self.specification.id))
-        else {
+        if self.points.is_empty() || !shown.shows(self.specification.id) {
             return self.empty_panel();
-        };
+        }
 
-        let observations = AppObservations {
+        let observations = OwnerObservations {
             drawn,
-            points,
-            places: app_places(drawn, points),
+            points: &self.points,
+            places: self
+                .points
+                .iter()
+                .map(|(_, points)| owner_places(drawn, points))
+                .collect(),
         };
         let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
         self.help_put(&mut panel);
@@ -511,9 +516,9 @@ pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
 }
 
 /// The place in `points` of the point of each of `drawn` that stands for the same second or
-/// span, none where the Apps have none. Both run oldest first, and two readings of one wall
+/// span, none where the owners have none. Both run oldest first, and two readings of one wall
 /// second share that second's point.
-fn app_places(drawn: &FilesPoints<'_>, points: &OwnerPoints) -> Vec<Option<usize>> {
+fn owner_places(drawn: &FilesPoints<'_>, points: &OwnerPoints) -> Vec<Option<usize>> {
     let mut places = Vec::with_capacity(drawn.count());
     let mut place = 0;
     for index in 0..drawn.count() {
@@ -527,15 +532,16 @@ fn app_places(drawn: &FilesPoints<'_>, points: &OwnerPoints) -> Vec<Option<usize
     places
 }
 
-/// The points a chart by App draws: at each of the page's points, the Apps' point of its second
-/// or span.
-struct AppObservations<'drawn> {
+/// The points a chart by owner draws: at each of the page's points, the owners' point of its
+/// second or span under each measure the chart draws.
+struct OwnerObservations<'drawn> {
     drawn: &'drawn FilesPoints<'drawn>,
-    points: &'drawn OwnerPoints,
-    places: Vec<Option<usize>>,
+    points: &'drawn [(usize, OwnerPoints)],
+    /// The place of each of `points` at each of the page's points, in the order of `points`.
+    places: Vec<Vec<Option<usize>>>,
 }
 
-impl Observations for AppObservations<'_> {
+impl Observations for OwnerObservations<'_> {
     fn count(&self) -> usize {
         self.drawn.count()
     }
@@ -545,24 +551,27 @@ impl Observations for AppObservations<'_> {
     }
 
     fn value(&self, reading: &Reading, index: usize) -> Result<Option<f32>, String> {
-        let line = match (reading.key, reading.channel) {
-            (OTHER_KEY, None) => OwnerLine::Other,
-            (APP_KEY, Some(app)) => OwnerLine::Drawn(app),
+        let owners = self
+            .points
+            .iter()
+            .position(|(measure, _)| MEASURES[*measure].name == reading.key);
+        let Some(owners) = owners else {
             // The whole Mac's total, a line of the page's own points.
-            _ => return self.drawn.value(reading, index),
+            return self.drawn.value(reading, index);
         };
-        let Some(place) = self.places[index] else {
+        let Some(place) = self.places[owners][index] else {
             return Ok(None);
         };
 
-        // An App's mean is finite and narrows as a line's value does.
-        Ok(self
-            .points
+        let line = reading.channel.map_or(OwnerLine::Other, OwnerLine::Drawn);
+        // An owner's mean is finite and narrows as a line's value does.
+        Ok(self.points[owners]
+            .1
             .value(place, line)
             .and_then(|value| value.to_f32()))
     }
 
-    /// None, since a chart by App keeps no Data table of its lines' highest readings.
+    /// None, since a chart by owner keeps no Data table of its lines' highest readings.
     fn reach(&self, _reading: &Reading, _index: usize) -> Result<Option<LineReach>, String> {
         Ok(None)
     }

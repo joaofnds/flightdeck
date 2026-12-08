@@ -26,7 +26,7 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    APP_LIST_MEASURES, APP_LIST_ROUTE, AppsDrawn, app_display_name, app_measures_join, app_name,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, OwnersDrawn, app_display_name, app_measures_join, app_name,
     measure_index, page_app_measures, page_app_totals, page_apps, page_total_lines,
     readout_app_measures, readout_apps_watts,
 };
@@ -277,12 +277,12 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
 /// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
-/// range gave them, then its charts by App `apps`, and the others with no reading, since they
+/// range gave them, then its charts by owner `owners`, and the others with no reading, since they
 /// read none.
 pub fn page_panels(
     route: &str,
     points: &Points,
-    apps: &[AppsDrawn],
+    owners: &[OwnersDrawn],
     seconds: Range<u64>,
     shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
@@ -290,7 +290,7 @@ pub fn page_panels(
     let levels = files_levels(points);
     let specifications = page_specifications(route, levels.as_ref(), files_fan_count(points));
 
-    files_panels((&specifications, apps), points, &seconds, shown)
+    files_panels((&specifications, owners), points, &seconds, shown)
 }
 
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
@@ -335,12 +335,12 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
     })
 }
 
-/// The charts of `specifications`, then the charts by App `apps`, over the
+/// The charts of `specifications`, then the charts by owner `owners`, over the
 /// whole spans of `points`' level inside wall seconds `seconds`, leaving out the points outside
 /// them. A span the range's edge cuts draws nothing, since a range is any length the user picks
 /// or drags.
 fn files_panels(
-    (specifications, apps): (&[super::Specification], &[AppsDrawn]),
+    (specifications, owners): (&[super::Specification], &[OwnersDrawn]),
     points: &Points,
     seconds: &Range<u64>,
     shown: Shown<'_>,
@@ -353,8 +353,8 @@ fn files_panels(
         for specification in specifications {
             panels.push(Rc::new(super::empty_panel(specification)?));
         }
-        for apps in apps {
-            panels.push(Rc::new(apps.empty_panel()?));
+        for owners in owners {
+            panels.push(Rc::new(owners.empty_panel()?));
         }
         return Ok(panels);
     }
@@ -379,8 +379,13 @@ fn files_panels(
         };
         panels.push(Rc::new(panel));
     }
-    for apps in apps {
-        panels.push(Rc::new(apps.panel(&domain, &drawn, &coordinates, shown)?));
+    for owners in owners {
+        panels.push(Rc::new(owners.panel(
+            &domain,
+            &drawn,
+            &coordinates,
+            shown,
+        )?));
     }
     Ok(panels)
 }
