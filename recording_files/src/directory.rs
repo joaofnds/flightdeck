@@ -146,6 +146,25 @@ impl Directory {
         self.open_at(name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0)
     }
 
+    /// Opens the file `name` for reading as `open_file` does, and refuses it as data that is not
+    /// valid unless it is a regular file, so a link, a directory, a FIFO or a device a crafted
+    /// recording puts under a file's name reads as damage (docs/recording-format.md, Every read
+    /// checks its bytes and bounds).
+    pub fn open_regular(&self, name: &Name) -> io::Result<File> {
+        let file = match self.open_file(name) {
+            Ok(file) => file,
+            Err(error) if error.raw_os_error() == Some(ELOOP) => {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Err(error) => return Err(error),
+        };
+        if file.metadata()?.file_type().is_file() {
+            Ok(file)
+        } else {
+            Err(io::ErrorKind::InvalidData.into())
+        }
+    }
+
     /// Opens the file `name` for reading and writing, making it mode 600 where it is new, and
     /// refusing a link.
     pub fn open_or_create(&self, name: &Name) -> io::Result<File> {

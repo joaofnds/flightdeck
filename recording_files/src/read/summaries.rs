@@ -9,7 +9,6 @@ use std::ops::Range;
 use super::plan::Plan;
 use super::{
     DAY_LISTINGS, Gap, High, Points, Reader, ReadingName, Untaken, day_seconds, minute_seconds,
-    regular_check,
 };
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -239,11 +238,7 @@ impl Reader {
         name: &FileName,
         period: Period,
     ) -> Result<File, ReadError> {
-        let file = day
-            .open_file(&name.name())
-            .map_err(|error| ReadError::of(&error))?;
-        regular_check(&file)?;
-        self.files_read = self.files_read.strict_add(1);
+        let file = self.file_opened(day, name)?;
         let reader = match period {
             Period::Hour => &mut self.hour,
             Period::Day => &mut self.day,
@@ -290,11 +285,7 @@ impl Reader {
         name: &FileName,
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
-        let file = day
-            .open_file(&name.name())
-            .map_err(|error| ReadError::of(&error))?;
-        regular_check(&file)?;
-        self.files_read = self.files_read.strict_add(1);
+        let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
         let header = self.minute.header();

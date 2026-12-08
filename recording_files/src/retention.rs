@@ -235,17 +235,14 @@ impl RetentionPeriod {
 }
 
 /// Reads the file `name` of `root` into `bytes`, giving its length, or `None` where it is gone.
-/// A file longer than `bytes` less one, or one that is not a regular file, such as a directory a
-/// crafted recording puts in its place, is `InvalidData`.
+/// A file longer than `bytes` less one, or one that is not a regular file, such as a directory or
+/// a link a crafted recording puts in its place, is `InvalidData`.
 fn bounded_read(root: &Directory, name: &Name, bytes: &mut [u8]) -> io::Result<Option<usize>> {
-    let file = match root.open_file(name) {
+    let file = match root.open_regular(name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !file.metadata()?.file_type().is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
     let mut length = 0_usize;
     for _read in 0..bytes.len() {
         let count = ReadAt::read_at(

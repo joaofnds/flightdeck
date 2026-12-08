@@ -240,6 +240,41 @@ fn a_directory_named_like_a_minute_file_reads_as_a_gap_of_its_minute() {
 }
 
 #[test]
+fn a_link_named_like_a_minute_file_reads_as_a_gap_of_its_minute() {
+    // Goal: a symbolic link in a crafted recording, named like a minute file, is refused as
+    // bytes that fail their checks and drawn as a gap, as a directory there is, rather than fail
+    // every chart's read (docs/recording-format.md, Every read checks its bytes and bounds).
+    // Method: record a second, make a link named as a minute file of its minute for another run,
+    // to a file outside the recording, and read the range.
+    let scratch = Scratch::new("read-link");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let minute = FileName::Minute {
+        wall_minute: MORNING / 60,
+        run: [2; 16],
+        part: 0,
+        stamp: MORNING,
+    };
+    let day = path.join(date_name(MORNING / 86_400).as_str());
+    let elsewhere = scratch.0.join("elsewhere");
+    std::fs::write(&elsewhere, b"bytes").unwrap();
+    std::fs::create_dir_all(&day).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, day.join(minute.name().as_str())).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read_at(&path, newest - 960..newest, Level::Second, &mut points);
+
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 1, cpu_gap(MORNING..MORNING + 60).as_slice())
+    );
+}
+
+#[test]
 fn a_file_whose_facts_fail_their_checks_reads_as_a_gap_of_its_seconds_in_the_range() {
     // Goal: a file whose facts fail their checks is refused and drawn as a gap, as any bytes that
     // fail their checks are, rather than drawn as a chip of no named levels.

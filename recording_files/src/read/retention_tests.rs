@@ -91,6 +91,26 @@ fn every_file_draws_where_the_clock_is_a_directory() {
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
 }
 
+#[test]
+fn every_file_draws_where_the_clock_is_a_link() {
+    // Goal: a crafted recording whose clock is a symbolic link reads as a lost clock, as a
+    // directory there does, rather than fail every chart's read (docs/recording-format.md,
+    // Retention). Method: record and seal three minutes, save a period of a minute, put a link
+    // to the saved clock where the clock was, and read the three minutes.
+    let scratch = Scratch::new("read-retention-clock-link");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+    std::fs::rename(path.join("clock"), scratch.0.join("clock")).unwrap();
+    std::os::unix::fs::symlink(scratch.0.join("clock"), path.join("clock")).unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(&path, RANGE, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
 /// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
 fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
     std::fs::write(path.join("period"), period).unwrap();

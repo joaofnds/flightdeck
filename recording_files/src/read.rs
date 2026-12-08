@@ -573,15 +573,13 @@ impl Reader {
         name: &FileName,
         points: &Points,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
-        let file = match open.open_file(&name.name()) {
+        let file = match self.file_opened(open, name) {
             Ok(file) => file,
             // A seal deleted the file after the listing, once it had renamed in the minute file
             // the read finds when it lists the days.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(ReadError::of(&error)),
+            Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
+            Err(error) => return Err(error),
         };
-        regular_check(&file)?;
-        self.files_read = self.files_read.strict_add(1);
         let recovered = self.open.read(&file, &mut self.decoded);
         if let Some(kind) = recovered.unreadable {
             return Err(ReadError::Unreadable(kind));
@@ -700,6 +698,21 @@ impl Reader {
         }
     }
 
+    /// Opens the file `name` of `directory` for a read, counting it read, and refuses it unless it
+    /// is a regular file, since a reader never follows a link, waits on a FIFO or reads a device
+    /// a crafted recording names (docs/recording-format.md, Every read checks its bytes and
+    /// bounds).
+    fn file_opened(&mut self, directory: &Directory, name: &FileName) -> Result<File, ReadError> {
+        let file = directory
+            .open_regular(&name.name())
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidData => ReadError::Refused,
+                _ => ReadError::of(&error),
+            })?;
+        self.files_read = self.files_read.strict_add(1);
+        Ok(file)
+    }
+
     /// The points of each second of the minute file `name` in `day`, of the lines of `points`.
     fn read_sealed_minute(
         &mut self,
@@ -708,11 +721,7 @@ impl Reader {
         points: &Points,
         readings: &[u16],
     ) -> Result<Points, ReadError> {
-        let file = day
-            .open_file(&name.name())
-            .map_err(|error| ReadError::of(&error))?;
-        regular_check(&file)?;
-        self.files_read = self.files_read.strict_add(1);
+        let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
         let mut refused = self
@@ -816,18 +825,6 @@ fn read_stamp_kept_min(root: &Directory) -> Result<u64, ReadError> {
         Ok(Some(clock)) => Ok(clock.kept_from(period)),
         Ok(None) => Ok(0),
         Err(error) => Err(ReadError::of(&error)),
-    }
-}
-
-/// Refuses `file` unless it is a regular file, since a reader never waits on a FIFO or reads a
-/// device a crafted recording names (docs/recording-format.md, Every read checks its bytes and
-/// bounds).
-fn regular_check(file: &File) -> Result<(), ReadError> {
-    let metadata = file.metadata().map_err(|error| ReadError::of(&error))?;
-    if metadata.file_type().is_file() {
-        Ok(())
-    } else {
-        Err(ReadError::Refused)
     }
 }
 
