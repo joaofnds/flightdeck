@@ -437,7 +437,16 @@ impl LiveDashboard {
         let mut rows = Vec::with_capacity(READING_ROWS_APPS_MAX);
         rows.push(Row::Summary);
         rows.push(Row::AppSelector);
-        let Some(snapshot) = self.reading_snapshot() else {
+        let snapshot = self.reading_snapshot();
+        // The files list the Apps whether or not the worker gave the page a reading.
+        let listed = snapshot.is_some() || self.files_app_list().is_some();
+        if listed && self.picker == Some(crate::live_dashboard::Picker::App) {
+            rows.push(Row::AppColumns);
+            for index in self.app_choice_indices() {
+                rows.push(Row::App(index));
+            }
+        }
+        let Some(snapshot) = snapshot else {
             // Only the reading names the App's executables, so the page holds the rows above
             // them and the rest arrive below, moving nothing it drew.
             if self.is_opening() {
@@ -447,12 +456,6 @@ impl LiveDashboard {
             return rows;
         };
 
-        if self.picker == Some(crate::live_dashboard::Picker::App) {
-            rows.push(Row::AppColumns);
-            for index in self.app_choice_indices() {
-                rows.push(Row::App(index));
-            }
-        }
         let detail = crate::live_app_views::selected_detail(
             snapshot.detail.as_deref(),
             self.request.app.as_ref(),

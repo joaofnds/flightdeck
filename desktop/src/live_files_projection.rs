@@ -26,8 +26,9 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    AppsDrawn, app_measures_join, app_name, measure_index, page_app_measures, page_apps,
-    page_total_lines, readout_app_measures, readout_apps_watts,
+    APP_LIST_MEASURES, APP_LIST_ROUTE, AppsDrawn, app_display_name, app_measures_join, app_name,
+    measure_index, page_app_measures, page_apps, page_total_lines, readout_app_measures,
+    readout_apps_watts,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
@@ -50,8 +51,8 @@ pub fn newest_end(points: &Points) -> Option<u64> {
 }
 
 /// The pages whose charts draw from the files.
-pub const FILES_ROUTES: [&str; 8] = [
-    "overview", "cpu", "memory", "gpu", "storage", "energy", "network", "battery",
+pub const FILES_ROUTES: [&str; 9] = [
+    "overview", "cpu", "memory", "gpu", "storage", "energy", "network", "battery", "apps",
 ];
 
 /// Which charts of a page read the files.
@@ -298,15 +299,16 @@ fn page_specifications(
     levels: Option<&[PerformanceLevel; 2]>,
     fan_count: usize,
 ) -> Vec<super::Specification> {
-    if route != "energy" {
-        return super::route_specifications(route, levels);
-    }
-
-    match super::energy_specifications(fan_count) {
-        Ok(specifications) => specifications,
-        Err(error) => {
-            unreachable!("the fan chart draws the {FILES_FANS_MAX} fans files hold: {error}")
-        }
+    match route {
+        // The Apps page draws no chart of the whole Mac.
+        APP_LIST_ROUTE => Vec::new(),
+        "energy" => match super::energy_specifications(fan_count) {
+            Ok(specifications) => specifications,
+            Err(error) => {
+                unreachable!("the fan chart draws the {FILES_FANS_MAX} fans files hold: {error}")
+            }
+        },
+        _ => super::route_specifications(route, levels),
     }
 }
 

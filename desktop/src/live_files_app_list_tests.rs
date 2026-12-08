@@ -1,0 +1,287 @@
+use std::path::PathBuf;
+
+use gpui::TestAppContext;
+use num_traits::ToPrimitive;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{
+    Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, FOOTPRINT_BYTES, PROCESS_READINGS,
+    PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
+};
+use serde_json::{Value, json};
+
+use super::FilesChart;
+use super::apps_tests::{STEADY, SURGE, recording_of_processes, two_apps};
+use super::tests::{MORNING, now_second, wall_second, window_from_files_on};
+use crate::live_dashboard::Picker;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
+use crate::live_source::app_key_bytes_hex;
+use crate::time_range::Range;
+
+/// What an App's one process read each second.
+struct Readings {
+    user_ns: i64,
+    energy_nj: i64,
+    disk_read_bytes: i64,
+    disk_written_bytes: i64,
+    resident_bytes: i64,
+    footprint_bytes: i64,
+}
+
+/// Half a core, half a watt, half a megabyte of disk a second, and less than a gigabyte of
+/// memory.
+const STEADY_READINGS: Readings = Readings {
+    user_ns: 500_000_000,
+    energy_nj: 500_000_000,
+    disk_read_bytes: 300_000,
+    disk_written_bytes: 200_000,
+    resident_bytes: 1 << 29,
+    footprint_bytes: 1 << 28,
+};
+
+/// Two cores, two watts, two megabytes of disk a second, and gigabytes of memory.
+const SURGE_READINGS: Readings = Readings {
+    user_ns: 2_000_000_000,
+    energy_nj: 2_000_000_000,
+    disk_read_bytes: 1_500_000,
+    disk_written_bytes: 500_000,
+    resident_bytes: 1 << 31,
+    footprint_bytes: 1 << 30,
+};
+
+#[test]
+fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
+    // Goal: the Apps page lists from the files the Apps of the newest second, highest CPU first,
+    // each with its readings in the shape the worker's App list gives them, so the page reads
+    // them as it reads the live Mac's (TASK-224.6 scenario 9).
+    // Method: append ticks 0 to 5, each with Steady's process, then Surge's, which reads more of
+    // everything, and read the Apps page's last four seconds a second after the newest.
+    let path = recording_of_two_apps("the_apps_page_lists_the_apps_of_the_newest_second");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    assert_eq!(
+        chart.app_list,
+        Some(json!({
+            "apps": [
+                app_row(0, (SURGE, "Surge.app"), &SURGE_READINGS),
+                app_row(1, (STEADY, "Steady.app"), &STEADY_READINGS),
+            ],
+            "app_count": 2,
+            "ungrouped_members": 0,
+        }))
+    );
+}
+
+#[test]
+fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
+    // Goal: the Apps page lists no App of the processes whose program the collector could not
+    // read, and counts them apart, as the worker's App list does (TASK-224.6 scenario 9).
+    // Method: append ticks 0 to 5, each with Steady's process and one process of no program,
+    // each at half a core, and read the Apps page's last four seconds a second after the newest.
+    let processes = [
+        (100, 0, 500_000_000, Attribution::App),
+        (101, PROGRAM_UNREAD, 500_000_000, Attribution::App),
+    ];
+    let path = recording_of_processes("the_apps_page_counts_the_processes_of_no_app", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    let list = chart.app_list.unwrap();
+    assert_eq!(
+        (
+            list_names(&list),
+            &list["app_count"],
+            &list["ungrouped_members"]
+        ),
+        (vec!["Steady.app"], &json!(1), &json!(1))
+    );
+}
+
+#[test]
+fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
+    // Goal: an App of the Apps page reads the CPU time of the processes the files knew it of,
+    // and counts apart those they did not, and an App none of whose processes they knew reads
+    // no CPU time, since an unknown reading is not an idle App (TASK-224.6 scenario 9).
+    // Method: append ticks 0 to 5, each with Surge's processes at two cores and at one core, the
+    // second of which exec'd so the collector withheld its CPU time, and Quiet's process,
+    // withheld too, and read the Apps page's last four seconds a second after the newest.
+    let processes = [
+        (101, 1, 2_000_000_000, Attribution::App),
+        (102, 1, 1_000_000_000, Attribution::WithheldAcrossExec),
+        (103, 2, 1_000_000_000, Attribution::WithheldAcrossExec),
+    ];
+    let path = recording_of_processes("the_apps_page_counts_the_processes_whose_cpu", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    let list = chart.app_list.unwrap();
+    let cpu = |row: &Value| {
+        (
+            row["display_name"].clone(),
+            row["members"].clone(),
+            row["cpu_ns"].clone(),
+            row["cpu_percent_one_core"].clone(),
+        )
+    };
+    assert_eq!(
+        list["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(cpu)
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                json!("Surge.app"),
+                json!(2),
+                json!({"known": 2_000_000_000, "measured_members": 1,
+                    "unavailable_members": 1, "overflowed": false}),
+                json!(200.0)
+            ),
+            (
+                json!("Quiet.app"),
+                json!(1),
+                json!({"known": 0, "measured_members": 0,
+                    "unavailable_members": 1, "overflowed": false}),
+                Value::Null
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_apps_page_reads_no_line_of_the_whole_mac() {
+    // Goal: the Apps page reads of the files only what it shows, its Apps, and no reading of the
+    // whole Mac, since it shows none (TASK-224, reading only what is on screen).
+    // Method: append ticks 0 to 5 of two Apps, read the Apps page's last four seconds a second
+    // after the newest, and list the lines the read took.
+    let path = recording_of_two_apps("the_apps_page_reads_no_line_of_the_whole_mac");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("apps", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    assert_eq!(chart.points.lines(), &[]);
+}
+
+#[gpui::test]
+fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext) {
+    // Goal: the Apps page's picker lists the Apps the files hold at their newest second, so a
+    // test build given `--files` lists them whether or not the worker gave the page a reading
+    // (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files in a window whose worker reads nothing, open its picker, and look for each App's disk
+    // reading among the picker's rows.
+    let recording = recording_of_two_apps_from("the_apps_page_s_picker_lists", now_second() - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+
+    page.update(&mut context, |page, cx| {
+        page.picker = Some(Picker::App);
+        page.rebuild();
+        cx.notify();
+    });
+    context.run_until_parked();
+
+    let listed = [(SURGE, "2 MB/s"), (STEADY, "500 kB/s")].map(|(path, disk)| {
+        let hex = app_key_bytes_hex(path.as_bytes());
+        let selector = format!("app-disk:bundle:{hex}:{disk}").leak();
+        context.debug_bounds(selector).is_some()
+    });
+    assert_eq!(listed, [true, true]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, as
+/// `recording_of_two_apps_from` appends them.
+fn recording_of_two_apps(label: &str) -> PathBuf {
+    recording_of_two_apps_from(label, MORNING)
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from wall second `first`, each with
+/// Steady's process, reading `STEADY_READINGS`, and Surge's, reading `SURGE_READINGS`.
+fn recording_of_two_apps_from(label: &str, first: u64) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        tick_at(&mut second, first + tick, tick);
+        for (program, readings) in [(0, &STEADY_READINGS), (1, &SURGE_READINGS)] {
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 100 + i32::try_from(program).unwrap(),
+                    unique_id: 100 + u64::from(program),
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program,
+                usage: Usage::read(process_values(readings)),
+                attribution: Attribution::App,
+            });
+        }
+        assert_eq!(appender.append(&second, two_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+/// `readings` in the places of a process's readings.
+fn process_values(readings: &Readings) -> [i64; PROCESS_READINGS] {
+    let mut values = [0; PROCESS_READINGS];
+    values[USER_NS] = readings.user_ns;
+    values[ENERGY_NJ] = readings.energy_nj;
+    values[DISK_READ_BYTES] = readings.disk_read_bytes;
+    values[DISK_WRITTEN_BYTES] = readings.disk_written_bytes;
+    values[RESIDENT_BYTES] = readings.resident_bytes;
+    values[FOOTPRINT_BYTES] = readings.footprint_bytes;
+    values
+}
+
+/// The row the Apps page lists at `index` for the bundle at `path` named `name`, of one measured
+/// process that read `readings` over a second, as the worker's App list gives it.
+fn app_row(index: usize, (path, name): (&str, &str), readings: &Readings) -> Value {
+    let disk_io_bytes = readings.disk_read_bytes + readings.disk_written_bytes;
+    json!({
+        "app_index": index,
+        "display_name": name,
+        "key": {"kind": "bundle", "bytes_hex": app_key_bytes_hex(path.as_bytes()), "display": path},
+        "members": 1,
+        "cpu_ns": measured(readings.user_ns),
+        "energy_nj": measured(readings.energy_nj),
+        "disk_io_bytes": measured(disk_io_bytes),
+        "resident_bytes": measured(readings.resident_bytes),
+        "footprint_bytes": measured(readings.footprint_bytes),
+        "cpu_percent_one_core": float(readings.user_ns) / 1e7,
+        "energy_joules": float(readings.energy_nj) / 1e9,
+        "energy_watts": float(readings.energy_nj) / 1e9,
+        "disk_io_bps": float(disk_io_bytes),
+    })
+}
+
+/// A measure the worker's App list gives of `known`, read of one process.
+fn measured(known: i64) -> Value {
+    json!({"known": known, "measured_members": 1, "unavailable_members": 0, "overflowed": false})
+}
+
+/// `value` as a float, which every value of these tests is exactly.
+fn float(value: i64) -> f64 {
+    value.to_f64().unwrap()
+}
+
+/// The names of the Apps `list` lists, in its order.
+fn list_names(list: &Value) -> Vec<&str> {
+    let apps = list["apps"].as_array().unwrap();
+    apps.iter()
+        .map(|app| app["display_name"].as_str().unwrap())
+        .collect()
+}

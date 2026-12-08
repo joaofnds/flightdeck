@@ -190,7 +190,7 @@ impl LiveDashboard {
                 },
             ));
         }
-        if let Some(page) = snapshot.and_then(|snapshot| snapshot.apps.as_deref()) {
+        if let Some(page) = self.apps_page_list() {
             if page["ungrouped_members"]
                 .as_u64()
                 .is_some_and(|count| count > 0)
@@ -226,7 +226,7 @@ impl LiveDashboard {
     /// second's Apps, then the open App where they leave it out. None before the second's Apps
     /// arrive.
     fn app_candidates(&self) -> Option<Vec<(usize, &Value)>> {
-        let apps = self.reading_snapshot()?.apps.as_ref()?["apps"].as_array()?;
+        let apps = self.apps_page_list()?["apps"].as_array()?;
 
         let mut candidates: Vec<(usize, &Value)> = Vec::with_capacity(PAGE_APPS_MAX + 1);
         candidates.extend(apps.iter().take(PAGE_APPS_MAX).enumerate());
@@ -505,7 +505,16 @@ impl LiveDashboard {
         if index == SELECTED_APP_INDEX {
             return self.current_app();
         }
-        self.reading_snapshot()?.apps.as_ref()?["apps"].get(index)
+        self.apps_page_list()?["apps"].get(index)
+    }
+
+    /// The list of the Apps of the shown second the page lists: the files' where they draw the
+    /// page, and the worker's otherwise. None before either arrives.
+    pub(crate) fn apps_page_list(&self) -> Option<&Value> {
+        if let Some(list) = self.files_app_list() {
+            return Some(list);
+        }
+        self.reading_snapshot()?.apps.as_deref()
     }
 }
 

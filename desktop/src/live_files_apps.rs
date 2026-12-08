@@ -184,11 +184,28 @@ pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
         .collect()
 }
 
+/// The page that lists the Apps of the newest second, with the readings of each.
+pub const APP_LIST_ROUTE: &str = "apps";
+
+/// The measures of `MEASURES` whose readings the Apps page lists for each App: its CPU time,
+/// resident memory, memory footprint, energy and disk bytes.
+pub const APP_LIST_MEASURES: [&str; 5] = [
+    "cpu_ns",
+    "resident_bytes",
+    "footprint_bytes",
+    "energy_nj",
+    "disk_bytes",
+];
+
 /// The measures of `MEASURES` whose Apps the readouts of page `route` read at its newest second,
 /// whether or not its charts are in view: those of its charts by App, which its Top apps cards
 /// rank, and on the Energy page the energy its Process power card adds up, which is its chart's.
+/// On the Apps page they are those its App list lists.
 #[must_use]
 pub fn readout_app_measures(route: &str) -> Vec<usize> {
+    if route == APP_LIST_ROUTE {
+        return APP_LIST_MEASURES.map(measure_index).into();
+    }
     AppChart::of(route).map(AppChart::measure_index).collect()
 }
 
@@ -349,6 +366,17 @@ impl AppsDrawn {
 /// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app`.
 #[must_use]
 pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
+    let name = app_display_name(kind, key);
+    match name.strip_suffix(".app") {
+        Some(stem) => stem.to_owned(),
+        None => name,
+    }
+}
+
+/// The name of the App of key `key` of kind `kind` as the worker's App list gives it, a bundle's
+/// with its `.app`.
+#[must_use]
+pub fn app_display_name(kind: KeyKind, key: &[u8]) -> String {
     let key = match kind {
         KeyKind::Bundle => model::programs::AppKey::Bundle(key),
         KeyKind::Executable => model::programs::AppKey::Executable(key),
@@ -356,10 +384,7 @@ pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     };
     let mut name = String::with_capacity(key.name().len());
     model::byte_display::append(&mut name, key.name());
-    match name.strip_suffix(".app") {
-        Some(stem) => stem.to_owned(),
-        None => name,
-    }
+    name
 }
 
 /// The place in `points` of the point of each of `drawn` that stands for the same second or

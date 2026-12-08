@@ -1,0 +1,159 @@
+//! The Apps page's list of the Apps of the newest second the files hold, in the shape the worker's
+//! App list gives the live Mac's, so the page reads both alike.
+use std::collections::BTreeMap;
+
+use num_traits::ToPrimitive;
+use recording_files::apps::KeyKind;
+use recording_files::read::{AppReading, Points, RankedApp};
+use serde_json::{Value, json};
+
+use super::FilesError;
+use super::rankings::{app_kind, reading_known};
+use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
+use crate::live_source::app_key_bytes_hex;
+
+/// The Apps of the newest second `seconds` hold, a read at the second level, highest CPU first,
+/// each with its readings, and the processes of no App counted apart: none where they hold no
+/// second.
+pub fn second_app_list(seconds: &Points) -> Result<Option<Value>, FilesError> {
+    let Some(newest) = seconds.count().checked_sub(1) else {
+        return Ok(None);
+    };
+    let second = seconds.wall_second(newest);
+
+    let mut apps: Vec<ListedApp> = Vec::new();
+    let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
+    let mut ungrouped_members: u64 = 0;
+    for (place, name) in APP_LIST_MEASURES.into_iter().enumerate() {
+        let measure = measure_index(name);
+        let ranked = seconds
+            .ranked_apps_in(measure, second..second + 1)
+            .map_err(FilesError::Read)?;
+        for app in ranked.ranked() {
+            let reading = ranked.reading(app);
+            if app.kind == KeyKind::Ungrouped {
+                ungrouped_members = ungrouped_members.max(reading_members(reading));
+                continue;
+            }
+            let index = *places
+                .entry((app.kind, app.key.clone()))
+                .or_insert_with(|| {
+                    apps.push(ListedApp::of(app));
+                    apps.len() - 1
+                });
+            apps[index].readings[place] = Some(reading);
+        }
+    }
+
+    let rows: Vec<Value> = apps
+        .iter()
+        .enumerate()
+        .map(|(index, app)| app.row(index))
+        .collect::<Result<_, _>>()?;
+    Ok(Some(json!({
+        "apps": rows,
+        "app_count": apps.len(),
+        "ungrouped_members": ungrouped_members,
+    })))
+}
+
+// CPU time comes first, so the list holds the Apps in its order, highest first, and an App with no
+// CPU time read after them.
+const _: () = assert!(matches!(APP_LIST_MEASURES[0].as_bytes(), b"cpu_ns"));
+
+/// An App of the list and what it read at the list's second under each of `APP_LIST_MEASURES`,
+/// in that order, none under a measure that holds no reading of it.
+struct ListedApp {
+    kind: KeyKind,
+    key: Vec<u8>,
+    readings: [Option<AppReading>; APP_LIST_MEASURES.len()],
+}
+
+impl ListedApp {
+    /// `app` before any of its readings.
+    fn of(app: &RankedApp) -> Self {
+        Self {
+            kind: app.kind,
+            key: app.key.clone(),
+            readings: [None; APP_LIST_MEASURES.len()],
+        }
+    }
+
+    /// The App's row at place `index` of the list, as the worker's App list gives an App: its
+    /// key and name, its processes, each measure the list reads, and the rates the page shows.
+    fn row(&self, index: usize) -> Result<Value, FilesError> {
+        let reading = |name| self.readings[list_place(name)];
+        let cpu = reading("cpu_ns");
+        let energy = reading("energy_nj");
+        let disk = reading("disk_bytes");
+        let mut key_display = String::with_capacity(self.key.len().strict_mul(4));
+        model::byte_display::append(&mut key_display, &self.key);
+        let rate = |reading: Option<AppReading>, divisor: f64| {
+            reading
+                .and_then(|reading| reading.value)
+                .map(|value| value / divisor)
+        };
+
+        Ok(json!({
+            "app_index": index,
+            "display_name": app_display_name(self.kind, &self.key),
+            "key": {
+                "kind": app_kind(self.kind),
+                "bytes_hex": app_key_bytes_hex(&self.key),
+                "display": key_display,
+            },
+            "members": self.readings.iter().flatten().copied().map(reading_members).max(),
+            "cpu_ns": measure(cpu)?,
+            "energy_nj": measure(energy)?,
+            "disk_io_bytes": measure(disk)?,
+            "resident_bytes": measure(reading("resident_bytes"))?,
+            "footprint_bytes": measure(reading("footprint_bytes"))?,
+            // Nanoseconds of CPU time a second, of which one core's 1e9 is 100%.
+            "cpu_percent_one_core": rate(cpu, 1e7),
+            // Nanojoules over the second, to joules.
+            "energy_joules": energy
+                .filter(|energy| energy.value.is_some())
+                .and_then(|energy| energy.sum.to_f64())
+                .map(|nanojoules| nanojoules / 1e9),
+            // Nanojoules a second, to watts.
+            "energy_watts": rate(energy, 1e9),
+            // Bytes a second.
+            "disk_io_bps": rate(disk, 1.0),
+        }))
+    }
+}
+
+/// A measure of an App's readings in the shape the worker's App list gives it: the readings of
+/// its processes the second knew added up, how many processes those were, and how many it did
+/// not know, all none where the second holds no reading of the App under it.
+fn measure(reading: Option<AppReading>) -> Result<Value, FilesError> {
+    let Some(reading) = reading else {
+        return Ok(Value::Null);
+    };
+    let known = u64::try_from(reading.sum).map_err(|_| {
+        FilesError::Chart("An App's reading in the recording's files is below zero".into())
+    })?;
+    Ok(json!({
+        "known": known,
+        "measured_members": reading_known(reading.known),
+        "unavailable_members": reading.unknown,
+        "overflowed": false,
+    }))
+}
+
+/// The processes of an App `reading` read, those whose reading the second knew and those it did
+/// not.
+fn reading_members(reading: AppReading) -> u64 {
+    reading_known(reading.known).strict_add(reading.unknown)
+}
+
+/// The place in `APP_LIST_MEASURES` of the measure named `name`.
+fn list_place(name: &str) -> usize {
+    let Some(place) = APP_LIST_MEASURES
+        .iter()
+        .position(|measure| *measure == name)
+    else {
+        unreachable!("the Apps page lists no {name} measure");
+    };
+    place
+}

@@ -147,7 +147,7 @@ fn counted(count: impl TryInto<u32>, what: &str) -> Result<u32, FilesError> {
 
 /// The count of an App's processes whose value one second's readings knew, which the files keep
 /// for every second.
-fn reading_known(known: Option<u64>) -> u64 {
+pub(super) fn reading_known(known: Option<u64>) -> u64 {
     let Some(known) = known else {
         unreachable!("the files keep the count of each second's processes");
     };
@@ -182,7 +182,7 @@ fn metric_rate(metric: Metric, value: f64) -> Option<f64> {
 }
 
 /// The kind of App key `kind` as the pages name it.
-fn app_kind(kind: KeyKind) -> &'static str {
+pub(super) fn app_kind(kind: KeyKind) -> &'static str {
     match kind {
         KeyKind::Bundle => "bundle",
         KeyKind::Executable => "executable",

@@ -376,11 +376,11 @@ fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: a page outside `FILES_ROUTES` reads none of the files, though it draws charts.
-    // Method: append three seconds ending a second ago, open the Apps page over the files, and
-    // tick it.
-    let recording = recording_ending_now("files-chart-apps-page");
-    let page = page_from_files(cx, "apps", recording);
+    // Goal: a page outside `FILES_ROUTES` reads none of the files.
+    // Method: append three seconds ending a second ago, open the Computer page over the files,
+    // and tick it.
+    let recording = recording_ending_now("files-chart-computer-page");
+    let page = page_from_files(cx, "computer", recording);
 
     page.update(cx, LiveDashboard::tick);
 
@@ -1072,11 +1072,20 @@ fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppCo
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
-/// The Overview drawn from `recording` in a window, as a test build given `--files` opens it,
-/// once a frame has measured its plots and the files have been read for them. Its clock stays at
-/// the second the window opened, so a second passing during the test moves no range.
+/// The Overview drawn from `recording` in a window, as `window_from_files_on` draws a page.
 fn window_from_files(
     cx: &mut TestAppContext,
+    recording: PathBuf,
+) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
+    window_from_files_on(cx, "overview", recording)
+}
+
+/// Page `route` drawn from `recording` in a window, as a test build given `--files` opens it,
+/// once a frame has measured its plots and the files have been read for them. Its clock stays at
+/// the second the window opened, so a second passing during the test moves no range.
+pub(super) fn window_from_files_on(
+    cx: &mut TestAppContext,
+    route: &str,
     recording: PathBuf,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     let opened = SystemTime::now();
@@ -1084,7 +1093,7 @@ fn window_from_files(
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
             cx.new(|_| {
-                let mut page = LiveDashboard::new(worker, "overview".into(), None);
+                let mut page = LiveDashboard::new(worker, route.into(), None);
                 page.draw_charts_from_files(recording);
                 if let Some(chart) = &mut page.files_chart {
                     chart.clock = Box::new(move || opened);

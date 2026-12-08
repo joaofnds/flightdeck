@@ -24,13 +24,14 @@ use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_hover::Target;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measures,
-    page_apps, page_lines, page_panels, readout_app_measures, readout_apps_watts, readout_lines,
-    readout_summary, readout_summary_of,
+    APP_LIST_ROUTE, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end,
+    page_app_measures, page_apps, page_lines, page_panels, readout_app_measures,
+    readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_source::Presentation;
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
+use app_list::second_app_list;
 use cores::{CoresDrawn, FilesCores};
 use rankings::{SecondApps, second_apps};
 use timings::{FilesTiming, FilesTimings};
@@ -41,6 +42,11 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// the tick of a second lands in them during the next.
 const NEWEST_TRAIL_SECONDS: u64 = 1;
 
+#[path = "live_files_app_list.rs"]
+mod app_list;
+#[cfg(test)]
+#[path = "live_files_app_list_tests.rs"]
+mod app_list_tests;
 #[cfg(test)]
 #[path = "live_files_apps_tests.rs"]
 mod apps_tests;
@@ -216,6 +222,13 @@ impl LiveDashboard {
         Some((&apps.top, target))
     }
 
+    /// The Apps page's list of the Apps of the newest second the files hold, in the shape the
+    /// worker's App list gives, which the page lists in place of the worker's: none where the files
+    /// draw no Apps page, and none before they first read for it.
+    pub(crate) fn files_app_list(&self) -> Option<&Value> {
+        self.files_chart_shown()?.app_list.as_ref()
+    }
+
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
@@ -318,11 +331,15 @@ pub(super) struct FilesChart {
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
     /// What the readouts read of the newest second the last read drew, keyed as the worker's
-    /// summary of a second keys them, none before the first read of the page.
+    /// summary of a second keys them, none before the first read of the page and on the Apps
+    /// page, which shows no reading of the whole Mac.
     summary: Option<Value>,
     /// The Apps the Top apps cards rank at the newest second the readouts read, none before the
     /// first read of the page and on a page that draws no such card.
     rankings: Option<SecondApps>,
+    /// The Apps page's list of the Apps of the newest second the readouts read, in the shape the
+    /// worker's App list gives, none before the first read of the page and on another page.
+    app_list: Option<Value>,
     /// The CPU page's heatmap and bars, which read nothing on another page.
     cores: FilesCores,
     /// What wakes the page when the files change, none before the app gives it.
@@ -410,6 +427,7 @@ impl FilesChart {
             seconds: Points::new(&readout_lines()),
             summary: None,
             rankings: None,
+            app_list: None,
             cores: FilesCores::new(),
             signal: None,
             watch: None,
@@ -480,6 +498,7 @@ impl FilesChart {
             self.panels = Vec::new();
             self.summary = None;
             self.rankings = None;
+            self.app_list = None;
             self.cores = FilesCores::new();
         }
         self.read_shown.clone_from(&self.shown);
@@ -506,15 +525,21 @@ impl FilesChart {
         let apps = page_apps(route, &self.points).map_err(FilesError::Read)?;
         let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
-        let summary = self.readouts()?;
-        let rankings = second_apps(self.seconds_points())?;
+        let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
+            (None, None, second_app_list(self.seconds_points())?)
+        } else {
+            let summary = self.readouts()?;
+            (Some(summary), second_apps(self.seconds_points())?, None)
+        };
         let changed = self.panels != panels
-            || self.summary.as_ref() != Some(&summary)
+            || self.summary != summary
             || self.rankings != rankings
+            || self.app_list != app_list
             || cores_changed;
         self.panels = panels;
-        self.summary = Some(summary);
+        self.summary = summary;
         self.rankings = rankings;
+        self.app_list = app_list;
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
@@ -597,8 +622,12 @@ impl FilesChart {
         Ok(())
     }
 
-    /// The lines the readouts, and on the CPU page the heatmap and bars, read.
+    /// The lines the readouts, and on the CPU page the heatmap and bars, read, none on the Apps
+    /// page, which shows no reading of the whole Mac.
     fn seconds_lines_read(&self) -> Vec<Line> {
+        if self.route == APP_LIST_ROUTE {
+            return Vec::new();
+        }
         let mut lines = readout_lines();
         if self.route == "cpu" {
             lines_join(&mut lines, self.cores.lines());

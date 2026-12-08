@@ -22,8 +22,8 @@ use crate::live_rankings::{App, Entry, Metric, Ranking};
 use crate::live_source::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
-const STEADY: &str = "/Applications/Steady.app";
-const SURGE: &str = "/Applications/Surge.app";
+pub(super) const STEADY: &str = "/Applications/Steady.app";
+pub(super) const SURGE: &str = "/Applications/Surge.app";
 
 macro_rules! chart_by_app_cases {
     ($($name:ident, $route:literal, $id:literal, $reading:expr, [$steady:expr, $surge:expr],
@@ -460,7 +460,7 @@ fn whole_mac_busy_and_disk() -> Vec<MachineValue> {
 }
 
 /// Program 0 runs from Steady's bundle and program 1 from Surge's.
-fn two_apps(program: u32) -> Program<'static> {
+pub(super) fn two_apps(program: u32) -> Program<'static> {
     let (executable_name, app_path) = match program {
         0 => (b"steady".as_slice(), STEADY.as_bytes()),
         _ => (b"surge".as_slice(), SURGE.as_bytes()),
@@ -498,7 +498,10 @@ fn app_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<f32
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, each with `processes`,
 /// each its pid, its program, as `three_apps` names them, the CPU time it took in user mode, and
 /// how the collector attributed it.
-fn recording_of_processes(label: &str, processes: &[(i32, u32, u64, Attribution)]) -> PathBuf {
+pub(super) fn recording_of_processes(
+    label: &str,
+    processes: &[(i32, u32, u64, Attribution)],
+) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
