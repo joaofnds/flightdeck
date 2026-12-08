@@ -222,6 +222,14 @@ pub struct SpanTotals {
     pub elapsed_ns: u64,
 }
 
+impl SpanTotals {
+    /// Takes in the totals of other seconds, `other`.
+    pub fn add(&mut self, other: SpanTotals) {
+        self.seconds = self.seconds.strict_add(other.seconds);
+        self.elapsed_ns = self.elapsed_ns.strict_add(other.elapsed_ns);
+    }
+}
+
 /// A second's offset in its wall minute.
 #[must_use]
 pub fn minute_offset(wall_ns: u64) -> u32 {

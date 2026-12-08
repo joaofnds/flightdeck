@@ -20,6 +20,10 @@ use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadError, Refusal};
 
+mod points;
+
+pub use points::{AppLine, AppPoints};
+
 /// The Apps of a range ranked under one measure, each with its summary over the range.
 pub struct RankedApps {
     measure: usize,
@@ -114,8 +118,7 @@ impl AppsFile for FileApps {
     }
 
     fn totals_add(&mut self, _second: u64, totals: SpanTotals) {
-        self.totals.seconds = self.totals.seconds.strict_add(totals.seconds);
-        self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(totals.elapsed_ns);
+        self.totals.add(totals);
     }
 
     fn merge_span(
@@ -181,8 +184,7 @@ impl AppsRead for RankedApps {
     fn merge(&mut self, file: FileApps) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
         assert_eq!(file.kind, kind);
-        self.totals.seconds = self.totals.seconds.strict_add(file.totals.seconds);
-        self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(file.totals.elapsed_ns);
+        self.totals.add(file.totals);
         for FileApp {
             key: (app_kind, key),
             summary,

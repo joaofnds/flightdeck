@@ -23,7 +23,7 @@ mod apps;
 mod plan;
 mod summaries;
 
-pub use apps::{RankedApp, RankedApps};
+pub use apps::{AppLine, AppPoints, RankedApp, RankedApps};
 use plan::Plan;
 
 #[cfg(test)]

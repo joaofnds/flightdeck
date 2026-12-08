@@ -3,7 +3,8 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::{RankedApps, Reader};
+use super::{AppLine, AppPoints, RankedApps, Reader};
+use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
@@ -354,6 +355,155 @@ fn an_ended_day_ranks_from_its_day_file_alone() {
     assert_eq!((keys(&apps), reader.files_read()), (vec![SURGE, STEADY], 1));
 }
 
+#[test]
+fn a_chart_by_app_draws_its_drawn_apps_and_the_others_together_second_by_second() {
+    // Goal: a chart by App over sixteen minutes or less draws each App it draws at each second's
+    // rate, and every other App together as one Other line, so the lines add up to the Apps' use.
+    // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU for five
+    // seconds only, seal the ended minutes, and read ten seconds around the surge with Surge
+    // drawn and Steady left to Other.
+    let scratch = Scratch::new("read-app-points");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if (75..80).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = AppPoints::new(CPU, [(KeyKind::Bundle, SURGE.as_bytes().to_vec())]);
+
+    Reader::new()
+        .read_app_points(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    let surge = |second: u64| if second >= 75 { 1e9 } else { 0.0 };
+    let expected: Vec<_> = (70..80)
+        .map(|second| (first + second, Some(surge(second)), Some(3e8)))
+        .collect();
+    assert_eq!(drawn_and_other(&points), expected);
+}
+
+#[test]
+fn a_chart_by_app_at_ten_seconds_draws_each_span_s_mean() {
+    // Goal: a chart by App over more than sixteen minutes draws each App at its mean over each
+    // ten-second span, from the minute files' App summaries.
+    // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU for five
+    // seconds only, seal the ended minutes, and read three ten-second spans at the ten-second
+    // level with Surge drawn.
+    let scratch = Scratch::new("read-app-points-spans");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if (75..80).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = AppPoints::new(CPU, [(KeyKind::Bundle, SURGE.as_bytes().to_vec())]);
+
+    Reader::new()
+        .read_app_points(
+            &path,
+            first + 60..first + 90,
+            Level::TenSeconds,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(
+        drawn_and_other(&points),
+        [
+            (first + 60, Some(0.0), Some(3e8)),
+            (first + 70, Some(5e8), Some(3e8)),
+            (first + 80, Some(0.0), Some(3e8)),
+        ]
+    );
+}
+
+#[test]
+fn an_hour_file_s_minutes_draw_as_the_spans_of_the_chart_s_level() {
+    // Goal: a chart by App at ten minutes draws each ten-minute span of an ended hour as one
+    // point, though the hour file keeps its Apps by the minute (docs/recording-format.md, Hour
+    // and day files).
+    // Method: record from 10:57 to past 11:00, Steady reading 300 kB from disk each second and
+    // Surge 1 MB, seal, which builds hour 10's file, and read 10:50 to 11:00 at ten minutes with
+    // Steady drawn.
+    let scratch = Scratch::new("read-app-points-hour");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING + 56 * MINUTE);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..200), |_| {
+        [Ran::Using(300_000), Ran::Using(1_000_000)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
+    let mut points = AppPoints::new(DISK_READ, [(KeyKind::Bundle, STEADY.as_bytes().to_vec())]);
+
+    Reader::new()
+        .read_app_points(
+            &path,
+            MORNING + 50 * MINUTE..MORNING + HOUR,
+            Level::TenMinutes,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(
+        drawn_and_other(&points),
+        [(MORNING + 50 * MINUTE, Some(300_000.0), Some(1_000_000.0))]
+    );
+}
+
+#[test]
+fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
+    // Goal: a chart by App breaks an App's line over the seconds it had no process, rather than
+    // drawing it at zero, and draws no Other line where it draws every App.
+    // Method: record Steady at 500 MB resident each second and Surge at 100 MB for five seconds
+    // only, seal the ended minutes, and read the memory of ten seconds with both drawn.
+    let scratch = Scratch::new("read-app-points-absent");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (RESIDENT_BYTES, 0..130), |tick| {
+        let surge = if (75..80).contains(&tick) {
+            Ran::Using(100 << 20)
+        } else {
+            Ran::Not
+        };
+        [Ran::Using(500 << 20), surge]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = AppPoints::new(
+        MEMORY,
+        [
+            (KeyKind::Bundle, SURGE.as_bytes().to_vec()),
+            (KeyKind::Bundle, STEADY.as_bytes().to_vec()),
+        ],
+    );
+
+    Reader::new()
+        .read_app_points(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    let surge = |second: u64| (second >= 75).then_some(f64::from(100 << 20));
+    let expected: Vec<_> = (70..80)
+        .map(|second| (first + second, surge(second), None))
+        .collect();
+    assert_eq!(drawn_and_other(&points), expected);
+}
+
 /// What one of the Apps' processes did in a tick.
 #[derive(Clone, Copy)]
 enum Ran {
@@ -419,6 +569,19 @@ fn keys(apps: &RankedApps) -> Vec<&str> {
     apps.ranked()
         .iter()
         .map(|app| std::str::from_utf8(&app.key).unwrap())
+        .collect()
+}
+
+/// Each point's first wall second, the first drawn App's value and the Other line's.
+fn drawn_and_other(points: &AppPoints) -> Vec<(u64, Option<f64>, Option<f64>)> {
+    (0..points.count())
+        .map(|index| {
+            (
+                points.wall_second(index),
+                points.value(index, AppLine::Drawn(0)),
+                points.value(index, AppLine::Other),
+            )
+        })
         .collect()
 }
 
