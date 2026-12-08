@@ -270,38 +270,105 @@ fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
     );
 }
 
-#[test]
-fn a_read_of_another_app_s_groups_takes_none_of_the_groups_kept_from_the_last() {
-    // Goal: a reader that keeps a sealed file's spans for the next read keeps them by the App
-    // whose groups it read, so choosing another App on the Apps page draws that App's groups.
-    // Method: record Steady's two processes and Surge's for 130 seconds, seal the ended minutes,
-    // read Steady's groups over a sealed minute at the ten-second level, then Surge's through the
-    // same reader, and rank Surge's.
-    let scratch = Scratch::new("read-groups-kept");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_programs(
-        &mut process,
-        &mut mac,
-        (&[USER_NS], 0..130, two_groups),
-        |_| [Ran::Using(50_000_000); 3],
-    );
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut reader = Reader::new();
-    let minute = first + 60..first + 120;
-    let mut steady = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
-    reader
-        .read_at(&path, minute.clone(), Level::TenSeconds, &mut steady)
-        .unwrap();
-    let mut surge = Points::new(&[]).with_groups((KeyKind::Bundle, SURGE.into()), &[CPU]);
+macro_rules! groups_kept_cases {
+    ($($name:ident: $level:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a reader that keeps a sealed file's points or spans for the next read
+                // keeps them by the App whose groups it read, so choosing another App on the
+                // Apps page draws that App's groups, at the second level and at a level of spans.
+                // Method: record Steady's two processes and Surge's for 130 seconds, seal the
+                // ended minutes, read Steady's groups over a sealed minute at the level, then
+                // Surge's through the same reader, and rank Surge's.
+                let scratch = Scratch::new("read-groups-kept");
+                let path = recording_path(&scratch.0);
+                let mut mac = Mac::booted_at(MORNING);
+                let first = mac.wall_ns / SECOND_NS;
+                let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+                record_programs(
+                    &mut process,
+                    &mut mac,
+                    (&[USER_NS], 0..130, two_groups),
+                    |_| [Ran::Using(50_000_000); 3],
+                );
+                process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+                let mut reader = Reader::new();
+                let minute = first + 60..first + 120;
+                let mut steady =
+                    Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+                reader
+                    .read_at(&path, minute.clone(), $level, &mut steady)
+                    .unwrap();
+                let mut surge =
+                    Points::new(&[]).with_groups((KeyKind::Bundle, SURGE.into()), &[CPU]);
 
-    reader
-        .read_at(&path, minute, Level::TenSeconds, &mut surge)
-        .unwrap();
+                reader.read_at(&path, minute, $level, &mut surge).unwrap();
 
-    assert_eq!(keys(&surge.ranked_groups(CPU).unwrap()), ["surge"]);
+                assert_eq!(keys(&surge.ranked_groups(CPU).unwrap()), ["surge"]);
+            }
+        )*
+    };
+}
+
+groups_kept_cases! {
+    a_read_of_another_app_s_groups_takes_none_of_the_groups_kept_from_the_last:
+        Level::TenSeconds;
+    a_second_level_read_of_another_app_s_groups_takes_none_of_the_points_kept_from_the_last:
+        Level::Second;
+}
+
+macro_rules! absent_app_cases {
+    ($($name:ident: $level:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: the chosen App's process groups over a range that takes a file where the
+                // App ran no process hold only the App's own groups, and none of another App's.
+                // Method: record Steady's main process at 0.05 s of CPU and its helper at 0.1 s
+                // for the first minute only, and Surge at 0.01 s for 130 seconds, seal the ended
+                // minutes, and rank Steady's groups over the ten seconds either side of the
+                // second minute's start at the level.
+                let scratch = Scratch::new("read-groups-absent");
+                let path = recording_path(&scratch.0);
+                let mut mac = Mac::booted_at(MORNING);
+                let first = mac.wall_ns / SECOND_NS;
+                let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+                record_programs(
+                    &mut process,
+                    &mut mac,
+                    (&[USER_NS], 0..130, two_groups),
+                    |tick| {
+                        let surge = Ran::Using(10_000_000);
+                        if tick < MINUTE {
+                            [Ran::Using(50_000_000), Ran::Using(100_000_000), surge]
+                        } else {
+                            [Ran::Not, Ran::Not, surge]
+                        }
+                    },
+                );
+                process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+                let mut points =
+                    Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
+
+                Reader::new()
+                    .read_at(&path, first + 50..first + 70, $level, &mut points)
+                    .unwrap();
+
+                assert_eq!(
+                    keys(&points.ranked_groups(CPU).unwrap()),
+                    [STEADY_HELPER, STEADY_MAIN]
+                );
+            }
+        )*
+    };
+}
+
+absent_app_cases! {
+    an_app_s_groups_read_at_the_second_level_take_no_group_of_a_file_it_ran_none_in:
+        Level::Second;
+    an_app_s_groups_read_at_ten_seconds_take_no_group_of_a_file_it_ran_none_in:
+        Level::TenSeconds;
 }
 
 #[test]
