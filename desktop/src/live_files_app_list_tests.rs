@@ -226,6 +226,35 @@ fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn the_apps_page_s_cards_read_the_files_while_the_worker_owes_its_first_answer(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the Apps page's cards read the chosen App from the files while the worker has not
+    // answered the page's first request, rather than saying they are loading, since the files
+    // already hold the readings (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files, choose Steady, put the page back where the worker owes its first answer, with no
+    // reading and no error from it, and read the cards' readings.
+    let recording = recording_of_two_apps_from(
+        "the_apps_page_s_cards_read_the_files_while",
+        now_second() - 6,
+    );
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+    page.update(&mut context, |page, _| {
+        page.request.app = Some(bundle_key(STEADY));
+        page.reply_pending = true;
+        page.snapshot = None;
+        page.error = None;
+    });
+
+    page.update(&mut context, |page, _| page.rebuild());
+
+    let readings = card_readings(&page, &context);
+    assert_eq!(readings, ["50%", "512 MiB", "500 kB/s", "500 mW"]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn the_apps_page_s_cards_read_nothing_of_a_chosen_app_the_newest_second_lacks(
     cx: &mut TestAppContext,
 ) {
