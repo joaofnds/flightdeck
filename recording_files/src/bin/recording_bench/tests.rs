@@ -196,6 +196,19 @@ fn a_day_read_each_minute_shares_its_hours_among_threads() {
 }
 
 #[test]
+fn six_hours_read_each_ten_seconds_share_their_hours_among_threads() {
+    // Goal: a read at the ten-second level takes its ended hours from hour files, so its shares
+    // meet at whole hours and no two threads read one hour file. Method: split six hours not
+    // starting on an hour among 8 threads.
+    let from = NEWEST_HOUR * 3_600 - 6 * 3_600 + 1_800;
+
+    let shares = lines_shares(&(from..from + 6 * 3_600), Level::TenSeconds, 8);
+
+    let starts: Vec<u64> = shares.iter().map(|share| share.start - from).collect();
+    assert_eq!(starts, [0, 1_800, 5_400, 9_000, 12_600, 16_200]);
+}
+
+#[test]
 fn a_range_shorter_than_its_threads_files_takes_one_share_a_file() {
     // Goal: no thread is handed an empty share. Method: split three minutes among 8 threads.
     let minute = NEWEST_HOUR * 3_600;

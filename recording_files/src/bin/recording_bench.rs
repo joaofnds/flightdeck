@@ -1806,15 +1806,15 @@ fn recording_copied(recording: &Path) -> io::Result<PathBuf> {
 
 /// The shares of wall seconds `seconds` that `threads` threads reading at `level` each take, in
 /// order and together the whole range: about equal, each meeting the next at a bound of the files
-/// `level` reads, a minute for the second and ten-second levels, an hour for the minute level and
-/// a day above, so each file is read by one thread. A range of fewer such files than `threads`
-/// takes one share a file.
+/// `level` reads, a minute for the second level, an hour for the ten-second and minute levels and
+/// a day above (read/plan.rs), so each file is read by one thread. A range of fewer such files
+/// than `threads` takes one share a file.
 fn lines_shares(seconds: &Range<u64>, level: Level, threads: usize) -> Vec<Range<u64>> {
     assert!(seconds.start < seconds.end);
     assert!(threads > 0);
     let file_seconds = match level {
-        Level::Second | Level::TenSeconds => 60,
-        Level::Minute => 3_600,
+        Level::Second => 60,
+        Level::TenSeconds | Level::Minute => 3_600,
         Level::TenMinutes | Level::Hour => 86_400,
     };
     let length = seconds.end - seconds.start;
