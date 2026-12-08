@@ -18,11 +18,15 @@ use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodFile};
 use crate::retention::{Clock, RetentionPeriod};
 
+mod apps;
 mod plan;
 mod summaries;
 
+pub use apps::{RankedApp, RankedApps};
 use plan::Plan;
 
+#[cfg(test)]
+mod apps_tests;
 #[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
