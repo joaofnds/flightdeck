@@ -8,6 +8,7 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
+use recording_files::machine::FANS_MAX;
 use recording_files::read::{NamedLevel, Place, Points};
 use serde_json::{Value, json};
 use viewer::store::FAN_CHANNELS_MAX;
@@ -26,6 +27,12 @@ pub(crate) mod tests;
 /// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
 /// read each second. The files' charts read for it until a frame measured the page's plots.
 pub const OVERVIEW_PLOT_PIXELS: u32 = 568;
+
+/// The most fans the files hold, each of which the Energy page's fan chart has a channel for.
+const FILES_FANS_MAX: usize = 10;
+const _: () = assert!(FANS_MAX == 10);
+const _: () = assert!(FILES_FANS_MAX == 10);
+const _: () = assert!(FILES_FANS_MAX <= FAN_CHANNELS_MAX);
 
 /// The second after the newest point of `points`, its reading's second or its span's last, where
 /// a chart that follows the newest second ends, none where they hold no point.
@@ -66,7 +73,7 @@ pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     let mut lines = Vec::new();
     // The Energy page reads every fan the files can hold, since its fan chart draws those they
     // read.
-    let specifications = page_specifications(route, None, FAN_CHANNELS_MAX);
+    let specifications = page_specifications(route, None, FILES_FANS_MAX);
     for specification in specifications.iter().filter(|chart| shown.shows(chart.id)) {
         for reading in &specification.lines {
             for key in [Some(reading.key), reading.reach].into_iter().flatten() {
@@ -280,14 +287,16 @@ fn page_specifications(
 
     match super::energy_specifications(fan_count) {
         Ok(specifications) => specifications,
-        Err(error) => unreachable!("the files hold at most {FAN_CHANNELS_MAX} fans: {error}"),
+        Err(error) => {
+            unreachable!("the fan chart draws the {FILES_FANS_MAX} fans files hold: {error}")
+        }
     }
 }
 
 /// The fans `points` read: one past the last fan with a reading, as the worker counts the fans
 /// its readings list, since the files keep no count of fans.
 fn files_fan_count(points: &Points) -> usize {
-    (0..FAN_CHANNELS_MAX)
+    (0..FILES_FANS_MAX)
         .rev()
         .find(|&fan| {
             line_of(None, "fan_rpm", Some(fan)).is_some_and(|line| {
