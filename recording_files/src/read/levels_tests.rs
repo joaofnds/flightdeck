@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -14,8 +14,11 @@ use crate::second::Second;
 
 const MINUTE: u64 = 60;
 const HOUR: u64 = 3_600;
+const DAY: u64 = 86_400;
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
+/// 2026-12-02 at 00:00 UTC.
+const MIDNIGHT: u64 = (MORNING / DAY + 1) * DAY;
 
 /// A span's first wall second, its first reading and its highest reading with that reading's
 /// name.
@@ -91,6 +94,62 @@ fn minute_spans_of_an_ended_hour_come_from_its_hour_file_across_runs() {
 
     assert_eq!(spans_drawn(&points, Line::CpuBusy), expected);
     assert_eq!(reader.files_read(), 1);
+}
+
+#[test]
+fn ten_minute_and_hour_spans_of_an_ended_day_come_from_its_day_file() {
+    // Goal: a chart at the ten-minute or hour level reads an ended day from its day file alone,
+    // not from the hour files the day file replaces, and merges into each span the readings of
+    // every file after midnight that holds one (docs/recording-format.md, Which file a reader
+    // takes). Method: record from 22:58:30 to 23:00, crash, and record again from 23:58 to
+    // 00:03, so the seal builds the files of hours 22 and 23 and the day's; then read across
+    // midnight at each level and count the files opened: the day file, the two minute files
+    // after midnight and the open file of the current minute.
+    let scratch = Scratch::new("read-day-file");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MIDNIGHT - HOUR - MINUTE - 30);
+    let mut written = Vec::new();
+    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..90, &mut written);
+    drop(first);
+    mac.wait(58 * MINUTE);
+    let mut second = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..5 * MINUTE, &mut written);
+    let periods = |path: &Path| {
+        files(path)
+            .iter()
+            .filter_map(|(directory, name)| match name_parse(directory, name) {
+                Ok(FileName::Hour { wall_hour, .. }) => Some(wall_hour * HOUR),
+                Ok(FileName::Day { wall_day, .. }) => Some(wall_day * DAY),
+                _ => None,
+            })
+            .collect::<BTreeSet<u64>>()
+    };
+    for _ in 0..3 {
+        second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    parts_named(&path, &mut written);
+    assert_eq!(
+        periods(&path),
+        BTreeSet::from([MIDNIGHT - DAY, MIDNIGHT - 2 * HOUR, MIDNIGHT - HOUR])
+    );
+    let reads = [
+        (
+            Level::TenMinutes,
+            MIDNIGHT - 70 * MINUTE..MIDNIGHT + 10 * MINUTE,
+        ),
+        (Level::Hour, MIDNIGHT - 2 * HOUR..MIDNIGHT + HOUR),
+    ];
+
+    let drawn = reads.clone().map(|(level, range)| {
+        let mut points = Points::new(&[Line::CpuBusy]);
+        let mut reader = Reader::new();
+        reader.read(&path, range, level, &mut points).unwrap();
+        (spans_drawn(&points, Line::CpuBusy), reader.files_read())
+    });
+
+    let expected = reads.map(|(level, range)| (spans_of(&written, level, range), 4));
+    assert_eq!(drawn, expected);
 }
 
 /// A Mac whose wall clock reads `wall_second`, booted a minute before.
