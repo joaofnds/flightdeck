@@ -781,6 +781,50 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
     assert_eq!(chart.points.level(), Level::TenMinutes);
 }
 
+#[test]
+fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
+    // Goal: a range need not be a whole number of its level's spans, since the user picks or
+    // drags any length, and a span the chart's edge cuts draws nothing.
+    // Method: read 1,435 minutes over a plot 100 pixels wide, which reads ten-minute spans, so
+    // the range's first second cuts a span in half.
+    let path = recording_each_minute("files-chart-cut-span", 30);
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 100;
+
+    let read = chart.read(
+        "overview",
+        Range::minutes(1435),
+        wall_second(MORNING + 29 * 60),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.points.level(), Level::TenMinutes);
+}
+
+#[test]
+fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
+    // Goal: a range dragged to end inside a span draws the spans before it, though the read
+    // gives a point for the span the range's last second lies in.
+    // Method: read a range of about 19 hours that ends five minutes into the third ten-minute
+    // span of a recording of 30 minutes, over a plot 100 pixels wide.
+    let path = recording_each_minute("files-chart-cut-last-span", 30);
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 100;
+    let last = MORNING + 25 * 60;
+
+    let read = chart.read(
+        "overview",
+        Range::Between {
+            first: last - 70_000,
+            last,
+        },
+        wall_second(MORNING + 29 * 60),
+    );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.points.level(), Level::TenMinutes);
+}
+
 #[gpui::test]
 fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) {
     // Goal: the files' charts read for the widest plot the page drew, in the display's pixels,

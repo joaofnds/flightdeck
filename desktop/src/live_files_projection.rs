@@ -253,28 +253,37 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
     })
 }
 
-/// The charts of `specifications` over wall seconds `seconds` of `points`, leaving out the points
-/// before the range.
+/// The charts of `specifications` over the whole spans of `points`' level inside wall seconds
+/// `seconds`, leaving out the points outside them. A span the range's edge cuts draws nothing,
+/// since a range is any length the user picks or drags.
 fn files_panels(
     specifications: &[super::Specification],
     points: &Points,
     seconds: &Range<u64>,
     shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
+    let stride = points.level().span_seconds();
+    // Floors the end, so the last span lies whole inside the range.
+    let whole = seconds.start.div_ceil(stride).strict_mul(stride)..seconds.end / stride * stride;
     let mut panels = Vec::with_capacity(specifications.len());
-    if points.count() == 0 {
+    if points.count() == 0 || whole.is_empty() {
         for specification in specifications {
             panels.push(Rc::new(super::empty_panel(specification)?));
         }
         return Ok(panels);
     }
 
-    let domain = Domain::spanning(seconds, points.level().span_seconds());
-    // The points run oldest first, so those before the charts' first second come first.
+    let domain = Domain::spanning(&whole, stride);
+    // The points run oldest first, so those before the charts' first second come first and
+    // those from their end on come last.
     let first = (0..points.count())
         .take_while(|&index| points.wall_second(index) < domain.first)
         .count();
-    let drawn = FilesPoints { points, first };
+    let end = first
+        + (first..points.count())
+            .take_while(|&index| points.wall_second(index) < domain.end)
+            .count();
+    let drawn = FilesPoints { points, first, end };
     let coordinates = files_panels_coordinates(&drawn, &domain)?;
     for specification in specifications {
         let panel = if shown.shows(specification.id) {
@@ -493,10 +502,11 @@ fn line_of_battery(key: &str) -> Option<Line> {
     }
 }
 
-/// The points the chart draws: those of `points` from `first`.
+/// The points the chart draws: those of `points` from `first` up to `end`.
 struct FilesPoints<'points> {
     points: &'points Points,
     first: usize,
+    end: usize,
 }
 
 impl FilesPoints<'_> {
@@ -507,7 +517,7 @@ impl FilesPoints<'_> {
 
 impl Observations for FilesPoints<'_> {
     fn count(&self) -> usize {
-        self.points.count() - self.first
+        self.end - self.first
     }
 
     /// When the point's reading was taken, or its span's first second.
