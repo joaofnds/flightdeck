@@ -89,10 +89,10 @@ macro_rules! plan_cases {
                 // range over a plot's width on a recording that keeps every kind of file.
                 let (level, mut files) = planned($range, $pixels);
 
-                files.sort();
+                files.sort_by_cached_key(|file| file.name().as_str().to_owned());
 
                 let mut expected: Vec<FileName> = $files;
-                expected.sort();
+                expected.sort_by_cached_key(|file| file.name().as_str().to_owned());
                 assert_eq!((level, files), ($level, expected));
             }
         )*
