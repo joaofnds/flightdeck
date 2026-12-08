@@ -424,7 +424,7 @@ things follow, the last two by inference:
    the tools research (What other tools do), the owner agreed ("agree") to the drawing
    `desktop/src/charts.rs` draws now. Each chart draws one line per measure, in the card's look
    and with no band. Time splits into clock-aligned spans, the shortest of 1, 2, 5, 10, 15, 20,
-   30 or 60 seconds and on up to an hour that leaves each point at least 4 points of the plot
+   30 or 60 seconds and on up to a day that leaves each point at least 4 points of the plot
    (`POINT_SPACING_PIXELS_MIN`) and holds whole readings, either lying inside one reading or
    holding several whole. The span follows the plot's width, not
    a fixed count of points, on the owner's direction: "we should have a amount of points per
