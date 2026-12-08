@@ -391,6 +391,30 @@ fn an_hour_file_gone_after_its_listing_is_read_from_the_next_listing() {
 }
 
 #[test]
+fn a_day_file_gone_after_its_listing_is_read_from_the_next_listing() {
+    // Goal: a day file gone after the listing is read from the next listing and drawn as if it
+    // had never gone, rather than drawn as a gap with its hours read from their hour files
+    // (TASK-224 AC #9). Method: record 23:58 to 00:03 and seal, so the seal builds the day's
+    // file, and read 22:00 to 01:00 at the hour level with the day file gone after the first
+    // listing and back by the second.
+    let scratch = Scratch::new("read-gone-day");
+    let midnight = (MORNING / DAY + 1) * DAY;
+    let path = recorded_from(&scratch.0, midnight - 2 * MINUTE, 5 * MINUTE);
+    let file = file_named(&path, |name| matches!(name, FileName::Day { .. }));
+    let lines = [Line::CpuBusy, Line::MemoryWired];
+    let range = midnight - 2 * HOUR..midnight + HOUR;
+
+    let (points, _) = read_with_file_gone(&path, &file, 1, Level::Hour, range.clone(), &lines);
+
+    let whole = read_whole(&path, Level::Hour, range, &lines);
+    assert_eq!(
+        (points.gaps(), spans_drawn(&points, &lines)),
+        ([].as_slice(), spans_drawn(&whole, &lines))
+    );
+    assert_ne!(spans_drawn(&whole, &lines), Vec::new());
+}
+
+#[test]
 fn an_hour_file_gone_at_three_listings_is_a_gap_of_its_hour() {
     // Goal: at a level of summaries, a file gone at each of the three listings is drawn as a
     // gap of its seconds within the range (TASK-224 AC #9). Method: record 10:58 to 11:00:30 and
