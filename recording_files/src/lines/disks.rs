@@ -41,23 +41,24 @@ pub(super) fn line_value_disks_sum(readings: &[u16], second: &SecondReadings<'_>
     let &[_, _, counter] = readings else {
         unreachable!("a disk sum reads the scan, the failures and its counter");
     };
-    let changes = line_value_disks_every(second.machine, counter)?;
-    let sum = changes
-        .iter()
-        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))?;
-    rate(sum, second)
+    rate(line_value_disks_change(second, counter)?, second)
 }
 
 /// The bytes every disk read and wrote per second.
 pub(super) fn line_value_disks_read_written(second: &SecondReadings<'_>) -> Option<f64> {
     let &[_, _, read, written] = &READ_WRITTEN;
-    let mut sum = 0_u64;
-    for counter in [read, written] {
-        for value in line_value_disks_every(second.machine, counter)? {
-            sum = sum.checked_add(change_of(value)?)?;
-        }
-    }
-    rate(sum, second)
+    let read = line_value_disks_change(second, read)?;
+    let written = line_value_disks_change(second, written)?;
+    rate(read.checked_add(written)?, second)
+}
+
+/// The change of reading `counter` summed over every disk, none where a disk lacks it or the sum
+/// passes a `u64`.
+fn line_value_disks_change(second: &SecondReadings<'_>, counter: u16) -> Option<u64> {
+    let changes = line_value_disks_every(second.machine, counter)?;
+    changes
+        .iter()
+        .try_fold(0_u64, |sum, value| sum.checked_add(change_of(value)?))
 }
 
 /// The mean time of the disks' operations of one direction, in milliseconds, where `readings` are
