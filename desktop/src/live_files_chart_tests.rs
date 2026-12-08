@@ -12,11 +12,12 @@ use recording_files::machine::code;
 use recording_files::names::open_name;
 use recording_files::read::NamedLevel;
 use recording_files::retention::RetentionPeriod;
-use recording_files::second::{MachineValue, Second, Series};
+use recording_files::second::{MachineValue, PROCESS_READINGS, RESIDENT_BYTES, Second, Series};
 
 use super::super::{LiveDashboard, Presence, Row};
 use super::app_list_tests::bundle_key;
 use super::apps_tests::STEADY;
+use super::groups_tests::{Readings, recording_of_programs, steady_groups};
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Chosen, Drawn, FilesChart, FilesError, NEWEST_TRAIL_SECONDS};
@@ -1091,6 +1092,54 @@ refused_request_cases! {
     an_app_key_of_no_kind_of_app_is_refused_as_the_request: "process", "41", None;
     an_app_key_that_is_not_hexadecimal_is_refused_as_the_request: "bundle", "zz", None;
     an_executable_filter_without_its_prefix_is_refused_as_the_request: "bundle", "41", Some("41");
+}
+
+macro_rules! refused_reading_cases {
+    ($($name:ident: $route:literal, $residents:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a reading the files hold that no Mac reads, memory below zero, is reported as
+            // bytes of the files that fail their checks, as the read layer reports them, rather
+            // than as charts that failed to draw.
+            // Method: read page `$route` of a recording of ticks 0 to 5 in which each process of
+            // Steady's main executable and its helper reads its resident memory of `$residents`
+            // each second, choosing no App.
+            let processes = $residents.map(|(program, resident_bytes)| {
+                let mut readings: Readings = [0; PROCESS_READINGS];
+                readings[RESIDENT_BYTES] = resident_bytes;
+                (program, readings)
+            });
+            let path = recording_of_programs(stringify!($name), steady_groups, &processes);
+            let mut chart = FilesChart::new(path);
+
+            let read = chart.read($route, Range::Last(4), wall_second(MORNING + 6), app_chosen(None));
+
+            assert!(matches!(read, Err(FilesError::Read(ReadError::Refused))), "{read:?}");
+        }
+    )*};
+}
+
+refused_reading_cases! {
+    an_app_s_reading_below_zero_in_the_app_list_is_refused_as_the_files_bytes:
+        "apps", [(0, -(1 << 30))];
+    an_app_s_reading_below_zero_in_top_apps_is_refused_as_the_files_bytes:
+        "overview", [(0, -(1 << 30))];
+    a_process_group_s_reading_below_zero_is_refused_as_the_files_bytes:
+        "apps", [(0, 1 << 31), (1, -(1 << 30))];
+}
+
+#[test]
+fn a_count_of_processes_past_what_a_card_counts_is_refused_as_the_files_bytes() {
+    // Goal: a second the files say ran more processes than a card counts, which no Mac runs, is
+    // reported as bytes of the files that fail their checks, rather than as charts that failed to
+    // draw.
+    // Method: count one more process than a `u32` holds, which no recording a test can write
+    // reaches.
+    let count = u64::from(u32::MAX) + 1;
+
+    let counted = super::rankings::counted(count);
+
+    assert_eq!(counted, Err(FilesError::Read(ReadError::Refused)));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
+use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{Points, RankedOwners};
 use serde_json::Value;
@@ -86,10 +87,7 @@ fn second_apps_members(ranked: &[Option<RankedOwners>]) -> Result<(u32, u32), Fi
             ungrouped_members = ungrouped_members.max(members);
         }
     }
-    Ok((
-        counted(app_count, "Apps")?,
-        counted(ungrouped_members, "ungrouped processes")?,
-    ))
+    Ok((counted(app_count)?, counted(ungrouped_members)?))
 }
 
 /// Ranks in `ranking` the Apps of `apps`, of the `app_count` Apps of their second, highest first:
@@ -116,9 +114,10 @@ fn second_apps_rank(
             ranking.partial = ranking.partial.strict_add(1);
         }
         if ranking.entries.len() < RANKS_MAX {
-            let amount = value.round().to_u64().ok_or_else(|| {
-                FilesError::Chart("An App's reading in the recording's files is below zero".into())
-            })?;
+            let amount = value
+                .round()
+                .to_u64()
+                .ok_or(FilesError::Read(ReadError::Refused))?;
             ranking.entries.push(Entry {
                 app: Arc::new(App {
                     key: page_app_key(app.kind, &app.key),
@@ -126,8 +125,8 @@ fn second_apps_rank(
                 }),
                 amount,
                 rate: metric_rate(ranking.metric, value),
-                measured_members: counted(reading_known(reading.known), "processes")?,
-                unavailable_members: counted(reading.unknown, "processes")?,
+                measured_members: counted(reading_known(reading.known))?,
+                unavailable_members: counted(reading.unknown)?,
             });
         }
     }
@@ -135,11 +134,18 @@ fn second_apps_rank(
     Ok(())
 }
 
-/// `count`, a count of `what`, in the width a card counts in.
-fn counted(count: impl TryInto<u32>, what: &str) -> Result<u32, FilesError> {
+/// `count`, a count of one second's Apps or processes, in the width a card counts in, refused as
+/// bytes of the files that fail their checks where it is wider, since no Mac runs that many.
+pub(super) fn counted(count: impl TryInto<u32>) -> Result<u32, FilesError> {
     count
         .try_into()
-        .map_err(|_| FilesError::Chart(format!("Too many {what} to rank in one second")))
+        .map_err(|_| FilesError::Read(ReadError::Refused))
+}
+
+/// An owner's readings added up, `sum`, refused as bytes of the files that fail their checks where
+/// it is below zero, which no reading of a Mac is.
+pub(super) fn reading_sum(sum: i64) -> Result<u64, FilesError> {
+    u64::try_from(sum).map_err(|_| FilesError::Read(ReadError::Refused))
 }
 
 /// The count of an App's processes whose value one second's readings knew, which the files keep

@@ -8,7 +8,7 @@ use recording_files::read::{OwnerReading, Points, RankedOwner};
 use serde_json::{Value, json};
 
 use super::FilesError;
-use super::rankings::{app_kind, reading_known};
+use super::rankings::{app_kind, reading_known, reading_sum};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
 use crate::live_source::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
@@ -143,9 +143,7 @@ fn measure(reading: Option<OwnerReading>) -> Result<Value, FilesError> {
     let Some(reading) = reading else {
         return Ok(Value::Null);
     };
-    let known = u64::try_from(reading.sum).map_err(|_| {
-        FilesError::Chart("An App's reading in the recording's files is below zero".into())
-    })?;
+    let known = reading_sum(reading.sum)?;
     Ok(json!({
         "known": known,
         "measured_members": reading_known(reading.known),

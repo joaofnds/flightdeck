@@ -6,7 +6,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerReading, Points};
 
 use super::FilesError;
-use super::rankings::reading_known;
+use super::rankings::{counted, reading_known, reading_sum};
 use crate::live_executables::{Executable, Subtotal};
 use crate::live_projection::{APP_LIST_ROUTE, app_display_name, measure_index};
 use crate::live_source::app_key_bytes_hex;
@@ -120,13 +120,11 @@ fn second_executables_group(
 /// A group's reading as the worker's table adds it up: the readings of its processes the second
 /// knew, how many those were, and how many it did not know.
 fn subtotal(reading: OwnerReading) -> Result<Subtotal, FilesError> {
-    let known = u64::try_from(reading.sum).map_err(|_| {
-        FilesError::Chart("A process group's reading in the recording's files is below zero".into())
-    })?;
+    let known = reading_sum(reading.sum)?;
     Ok(Subtotal {
         known,
-        measured: members(reading_known(reading.known))?,
-        unavailable: members(reading.unknown)?,
+        measured: counted(reading_known(reading.known))?,
+        unavailable: counted(reading.unknown)?,
         overflowed: false,
     })
 }
@@ -134,12 +132,5 @@ fn subtotal(reading: OwnerReading) -> Result<Subtotal, FilesError> {
 /// The processes of a group `reading` read, those whose reading the second knew and those it did
 /// not.
 fn reading_members(reading: OwnerReading) -> Result<u32, FilesError> {
-    members(reading_known(reading.known).strict_add(reading.unknown))
-}
-
-/// `count` processes, as the table counts them.
-fn members(count: u64) -> Result<u32, FilesError> {
-    u32::try_from(count).map_err(|_| {
-        FilesError::Chart("A process group in the recording's files has too many processes".into())
-    })
+    counted(reading_known(reading.known).strict_add(reading.unknown))
 }
