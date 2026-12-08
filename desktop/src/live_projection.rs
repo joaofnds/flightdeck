@@ -21,8 +21,8 @@ pub use held_projection::{
 pub(crate) mod files_projection;
 #[cfg(debug_assertions)]
 pub use files_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_lines, page_panels, readout_lines,
-    readout_summary, readout_summary_of,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_app_measure, page_apps, page_lines,
+    page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 #[path = "live_resource_projection.rs"]
 mod resource_projection;
@@ -1336,6 +1336,11 @@ fn gpu_power() -> Specification {
         vec![reading("gpu_watts", "GPU", "#b877d9", 1.0)],
     )
 }
+
+/// What a chart by App leaves out, and where to find it.
+pub(crate) const APP_STATISTICS_HELP: &str = "Each point is the App's mean over the seconds it \
+    covers. An App that ran only for a short peak may have no line here: hold the highest reading \
+    from the Data table of the Mac's chart and read the top Apps of that reading.";
 
 /// The colors of an App chart's lines, Other first and then each of its eight leaders.
 pub const APP_COLORS: [&str; 9] = [

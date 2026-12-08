@@ -20,11 +20,6 @@ pub(crate) mod view;
 
 use machine_reference::MachineReference;
 
-/// What a chart by App leaves out, and where to find it.
-pub(crate) const APP_STATISTICS_HELP: &str = "Each point is the App's mean over the seconds it \
-    covers. An App that ran only for a short peak may have no line here: hold the highest reading \
-    from the Data table of the Mac's chart and read the top Apps of that reading.";
-
 pub enum AppAttributionHistory {
     Ready(History),
     Unavailable(String),
@@ -431,7 +426,7 @@ impl History {
             Some(_) => "Eight leaders use their mean rate over the range shown.",
             None => "Eight leaders use the complete context's mean rate.",
         };
-        let leaders = format!("{leaders} {APP_STATISTICS_HELP}");
+        let leaders = format!("{leaders} {}", crate::live_projection::APP_STATISTICS_HELP);
         match self.metric {
             Metric::Cpu => format!(
                 "Captured process CPU time per interval. 100% equals one core; \

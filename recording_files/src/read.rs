@@ -195,6 +195,13 @@ impl Points {
         AppPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
     }
 
+    /// The measure of `crate::summary::MEASURES` the points rank the Apps under, none where they
+    /// rank none.
+    #[must_use]
+    pub fn app_measure(&self) -> Option<usize> {
+        self.app_measure
+    }
+
     /// The measure the points rank the Apps under.
     fn apps_measure(&self) -> usize {
         let Some(measure) = self.app_measure else {

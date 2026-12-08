@@ -23,8 +23,8 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_lines, page_panels, readout_lines,
-    readout_summary, readout_summary_of,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, newest_end, page_app_measure, page_apps, page_lines,
+    page_panels, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_source::Presentation;
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
@@ -37,6 +37,9 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// the tick of a second lands in them during the next.
 const NEWEST_TRAIL_SECONDS: u64 = 1;
 
+#[cfg(test)]
+#[path = "live_files_apps_tests.rs"]
+mod apps_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
 #[cfg(test)]
@@ -473,8 +476,15 @@ impl FilesChart {
         }
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
-        let panels = page_panels(route, &self.points, seconds, self.read_charts())
-            .map_err(FilesError::Chart)?;
+        let apps = page_apps(route, &self.points).map_err(FilesError::Read)?;
+        let panels = page_panels(
+            route,
+            &self.points,
+            apps.as_ref(),
+            seconds,
+            self.read_charts(),
+        )
+        .map_err(FilesError::Chart)?;
         let summary = self.readouts();
         let changed =
             self.panels != panels || self.summary.as_ref() != Some(&summary) || cores_changed;
@@ -510,7 +520,8 @@ impl FilesChart {
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
         }
-        points_holding(&mut self.points, &lines);
+        let app_measure = page_app_measure(self.route, self.read_charts());
+        points_holding(&mut self.points, (&lines, app_measure));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -532,7 +543,7 @@ impl FilesChart {
     /// that minute, and the whole span only where the minute holds no reading.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
-        points_holding(&mut self.seconds, &lines);
+        points_holding(&mut self.seconds, (&lines, None));
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
@@ -693,11 +704,17 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
     }
 }
 
-/// Makes `points` hold `lines`, keeping them where they already do, so a read reuses their room.
-fn points_holding(points: &mut Points, lines: &[Line]) {
-    if points.lines() != lines {
-        *points = Points::new(lines);
+/// Makes `points` hold `lines` and rank the Apps under measure `app_measure`, where it names
+/// one, keeping them where they already do, so a read reuses their room.
+fn points_holding(points: &mut Points, (lines, app_measure): (&[Line], Option<usize>)) {
+    if points.lines() == lines && points.app_measure() == app_measure {
+        return;
     }
+
+    *points = match app_measure {
+        Some(measure) => Points::with_apps(lines, measure),
+        None => Points::new(lines),
+    };
 }
 
 /// The seconds the readouts, the heatmap and the bars read: the charts' `points` where those are

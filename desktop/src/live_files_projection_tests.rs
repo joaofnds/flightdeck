@@ -6,6 +6,7 @@ use std::rc::Rc;
 use collector::battery::BatteryReading;
 use collector::machine::Pressure;
 use collector::ring::{Identity, RunIdentity};
+use model::programs::Program;
 use num_traits::ToPrimitive;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
@@ -13,7 +14,10 @@ use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Ru
 use recording_files::lines::{SecondReadings, line_value};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, Kind, code, machine_reading};
 use recording_files::read::{Points, Reader};
-use recording_files::second::{Label, MachineValue, Second, Series, Tick};
+use recording_files::second::{
+    Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess,
+    Series, Tick, Usage,
+};
 use viewer::store::{MachineSecond, MachineStretch, MemorySecond, Traffic};
 
 use super::{OVERVIEW_PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
@@ -292,7 +296,7 @@ macro_rules! page_cases {
                 .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
                 .unwrap();
 
-            let panels = page_panels($route, &points, minutes, Shown::Every).unwrap();
+            let panels = page_panels($route, &points, None, minutes, Shown::Every).unwrap();
 
             let drawn: Vec<_> = panels
                 .iter()
@@ -351,7 +355,7 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels("energy", &points, minutes, Shown::Every).unwrap();
+    let panels = page_panels("energy", &points, None, minutes, Shown::Every).unwrap();
 
     let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
     let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
@@ -434,7 +438,7 @@ fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
 
 /// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels("overview", points, seconds, Shown::Every).unwrap();
+    let panels = page_panels("overview", points, None, seconds, Shown::Every).unwrap();
     let chart = panels.into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }
@@ -471,7 +475,8 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
 }
 
 /// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each holding every reading of
-/// `files_second`, of a chip of six Super and twelve Performance CPUs.
+/// `files_second`, of a chip of six Super and twelve Performance CPUs, and a process of Every.app
+/// whose every reading grows a million a tick, so each chart by App draws it.
 pub(crate) fn append_every_reading(recording: &Recording, first: u64) {
     let mut appender = appender_start_of_levels(recording, [1; 16], [6, 12]);
     let (_, machine, labels) = files_second();
@@ -489,7 +494,22 @@ pub(crate) fn append_every_reading(recording: &Recording, first: u64) {
         };
         second.machine.extend_from_slice(&machine);
         second.labels.extend_from_slice(&labels);
-        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        let reading = i64::try_from(tick + 1).unwrap() * 1_000_000;
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100,
+                unique_id: 100,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program: 0,
+            usage: Usage::read([reading; PROCESS_READINGS]),
+            attribution: Attribution::App,
+        });
+        let outcome = appender.append(&second, |_| Program {
+            executable_name: b"every",
+            app_path: Some(b"/Applications/Every.app"),
+        });
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();

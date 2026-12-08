@@ -10,7 +10,7 @@ use recording_files::level::Level;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
 use recording_files::machine::code;
 use recording_files::names::open_name;
-use recording_files::read::NamedLevel;
+use recording_files::read::{NamedLevel, Points};
 use recording_files::retention::RetentionPeriod;
 use recording_files::second::{MachineValue, Second, Series};
 
@@ -25,15 +25,17 @@ use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
     recording_path,
 };
-use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
+use crate::live_projection::{
+    FILES_ROUTES, Shown, THERMAL_STATE_ID, empty_panels, page_apps, page_panels,
+};
 use crate::live_source::Worker;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
 /// 2026-12-01 at 10:00 UTC, the first second of a minute.
-const MORNING: u64 = 1_796_119_200;
+pub(super) const MORNING: u64 = 1_796_119_200;
 const HOUR_SECONDS: u64 = 3600;
 const DAY_SECONDS: u64 = 86_400;
-const SECOND_NS: u64 = 1_000_000_000;
+pub(super) const SECOND_NS: u64 = 1_000_000_000;
 
 macro_rules! readout_cases {
     ($($name:ident, $route:literal, [$($unread:literal),*];)*) => {$(
@@ -1136,7 +1138,7 @@ fn recording_of_every_reading(label: &str) -> PathBuf {
 }
 
 /// The clock at the start of wall second `second`.
-fn wall_second(second: u64) -> SystemTime {
+pub(super) fn wall_second(second: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(second)
 }
 
@@ -1552,9 +1554,11 @@ fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
         .any(|line| line.values.iter().any(Option::is_some))
 }
 
-/// Each chart of page `route`, each with readings.
+/// Each chart of page `route` the files draw, its chart by App too, each with readings.
 fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
-    let panels = empty_panels(route).unwrap();
+    let points = Points::new(&[]);
+    let apps = page_apps(route, &points).unwrap();
+    let panels = page_panels(route, &points, apps.as_ref(), 0..1, Shown::Every).unwrap();
     panels
         .iter()
         .map(|panel| (panel.id.clone(), true))

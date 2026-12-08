@@ -340,10 +340,7 @@ impl History {
             Some(_) => "Eight leaders use their mean over the range shown.",
             None => "Eight leaders use the complete interval's mean.",
         };
-        let leaders = format!(
-            "{leaders} {}",
-            crate::live_app_attribution_history::APP_STATISTICS_HELP
-        );
+        let leaders = format!("{leaders} {}", crate::live_projection::APP_STATISTICS_HELP);
         format!(
             "Process resident memory counts shared pages for each process. It can \
             exceed machine memory. {leaders} Other sums remaining captured Apps. Known \

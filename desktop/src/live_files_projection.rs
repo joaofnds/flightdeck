@@ -19,9 +19,13 @@ use super::{
 };
 use crate::data::MachinePlace;
 
+#[path = "live_files_apps.rs"]
+mod apps;
 #[cfg(test)]
 #[path = "live_files_projection_tests.rs"]
 pub(crate) mod tests;
+
+pub use apps::{AppsDrawn, page_app_measure, page_apps};
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
 /// (docs/recording-format.md, Which level a chart reads), at which the minutes its charts draw
@@ -258,10 +262,12 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
 /// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
-/// range gave them, and the others with no reading, since they read none.
+/// range gave them, then its chart by App `apps` where it draws one, and the others with no
+/// reading, since they read none.
 pub fn page_panels(
     route: &str,
     points: &Points,
+    apps: Option<&AppsDrawn>,
     seconds: Range<u64>,
     shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
@@ -269,7 +275,7 @@ pub fn page_panels(
     let levels = files_levels(points);
     let specifications = page_specifications(route, levels.as_ref(), files_fan_count(points));
 
-    files_panels(&specifications, points, &seconds, shown)
+    files_panels((&specifications, apps), points, &seconds, shown)
 }
 
 /// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
@@ -313,11 +319,12 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
     })
 }
 
-/// The charts of `specifications` over the whole spans of `points`' level inside wall seconds
-/// `seconds`, leaving out the points outside them. A span the range's edge cuts draws nothing,
-/// since a range is any length the user picks or drags.
+/// The charts of `specifications`, then the chart by App `apps` where there is one, over the
+/// whole spans of `points`' level inside wall seconds `seconds`, leaving out the points outside
+/// them. A span the range's edge cuts draws nothing, since a range is any length the user picks
+/// or drags.
 fn files_panels(
-    specifications: &[super::Specification],
+    (specifications, apps): (&[super::Specification], Option<&AppsDrawn>),
     points: &Points,
     seconds: &Range<u64>,
     shown: Shown<'_>,
@@ -325,10 +332,13 @@ fn files_panels(
     let stride = points.level().span_seconds();
     // Floors the end, so the last span lies whole inside the range.
     let whole = seconds.start.div_ceil(stride).strict_mul(stride)..seconds.end / stride * stride;
-    let mut panels = Vec::with_capacity(specifications.len());
+    let mut panels = Vec::with_capacity(specifications.len() + 1);
     if points.count() == 0 || whole.is_empty() {
         for specification in specifications {
             panels.push(Rc::new(super::empty_panel(specification)?));
+        }
+        if let Some(apps) = apps {
+            panels.push(Rc::new(apps.empty_panel()?));
         }
         return Ok(panels);
     }
@@ -352,6 +362,9 @@ fn files_panels(
             super::empty_panel(specification)?
         };
         panels.push(Rc::new(panel));
+    }
+    if let Some(apps) = apps {
+        panels.push(Rc::new(apps.panel(&domain, &drawn, &coordinates, shown)?));
     }
     Ok(panels)
 }
@@ -575,6 +588,11 @@ struct FilesPoints<'points> {
 impl FilesPoints<'_> {
     fn place(&self, index: usize) -> &Place {
         self.points.place(self.first + index)
+    }
+
+    /// The wall second of the point's reading, or its span's first.
+    fn wall_second(&self, index: usize) -> u64 {
+        self.points.wall_second(self.first + index)
     }
 }
 
