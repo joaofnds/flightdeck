@@ -10,7 +10,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::charts::{self, GRID, Inspection, MUTED, PANEL};
-use crate::data::{Panel, Peak};
+use crate::data::Panel;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_hover::Origin;
 use crate::live_presentation::clock;
@@ -1394,11 +1394,8 @@ fn chart_hover_state(
 
     // The hover names a reading only with its boot, which a span's highest from the recording's
     // files leaves out, so the pointer then names the second under it.
-    match reach.peak {
-        Peak::Place(place) => Some(crate::live_hover::Target::of_place(&place)),
-        #[cfg(debug_assertions)]
-        Peak::Name(_) => None,
-    }
+    let place = reach.peak.place()?;
+    Some(crate::live_hover::Target::of_place(&place))
 }
 
 /// Inspects the hovered reading, else the selected second, else the newest reading.
@@ -1560,6 +1557,8 @@ mod tests {
         // pointer names the second under it, while a cell whose reading names its boot names it.
         // Method: a chart of states of two cells, the first's state read by a reading of the
         // worker and the second's by one of the files, and hover each cell.
+        use crate::data::Peak;
+
         let mut panel: Panel = serde_json::from_value(json!({
             "id": "pressure", "title": "Pressure", "unit": "", "kind": "timeline",
             "lines": [{"name": "Pressure", "color": "#5794f2", "values": [1.0, 2.0]}],

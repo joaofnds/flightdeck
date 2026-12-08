@@ -104,6 +104,26 @@ impl Peak {
             Self::Name(name) => name.wall_second,
         }
     }
+
+    /// The reading named with its boot, which a hold and a hover name, none where the files
+    /// named it, since they leave the boot out of a span's highest.
+    #[must_use]
+    // An allowance rather than an expectation, since projection_bench, which includes this file
+    // and never calls this, draws no such warning.
+    #[cfg_attr(
+        not(debug_assertions),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "a debug build also names readings of the files, which name no boot"
+        )
+    )]
+    pub fn place(&self) -> Option<MachinePlace> {
+        match self {
+            Self::Place(place) => Some(*place),
+            #[cfg(debug_assertions)]
+            Self::Name(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
