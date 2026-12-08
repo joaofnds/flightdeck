@@ -1730,7 +1730,7 @@ fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
 }
 
 /// The files every reader of `chart` has opened, for its charts, readouts, heatmap and bars.
-fn page_files_read(chart: &FilesChart) -> u64 {
+pub(super) fn page_files_read(chart: &FilesChart) -> u64 {
     chart.reader.files_read() + chart.seconds_reader.files_read()
 }
 
