@@ -169,7 +169,7 @@ impl LiveDashboard {
 
         let mut panels = chart.panels.clone();
         if let Some(anchor) = self.files_anchor() {
-            let window = self.range.window(anchor);
+            let window = self.range.window(&anchor);
             for panel in panels.iter_mut().filter(|panel| panel.window.is_some()) {
                 zoom_panel(panel, window);
             }
@@ -543,7 +543,7 @@ impl FilesChart {
             context_last: last,
             reach_seconds: self.reach_seconds(),
         };
-        let TimeWindow { first, span } = self.range.window(anchor);
+        let TimeWindow { first, span } = self.range.window(&anchor);
         first..first + span
     }
 

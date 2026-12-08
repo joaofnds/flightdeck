@@ -1538,10 +1538,10 @@ impl LiveDashboard {
     pub(crate) fn view_window(&self) -> Option<crate::chart_axes::TimeWindow> {
         let anchor = self.range_anchor()?;
         if self.hold.is_some() {
-            return Some(self.range.held_window(anchor));
+            return Some(self.range.held_window(&anchor));
         }
 
-        Some(self.range.window(anchor))
+        Some(self.range.window(&anchor))
     }
 
     /// What the range is laid against: the selected second, or the hold's anchor second while

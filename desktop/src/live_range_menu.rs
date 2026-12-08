@@ -10,7 +10,7 @@ const RAISED: u32 = 0x002c_2f35;
 impl LiveDashboard {
     /// What the picker reads: the stretch the charts show.
     pub(crate) fn range_label(&self) -> String {
-        self.range.label(self.picker_anchor())
+        self.range.label(&self.picker_anchor())
     }
 
     /// The buttons beside the picker: back to the last 15 minutes while zoomed, and to the
@@ -64,7 +64,7 @@ impl LiveDashboard {
             .id(gpui::SharedString::from(format!("range-{minutes}")))
             .debug_selector(move || format!("time-range-{minutes}m"))
             .role(gpui::Role::Button)
-            .aria_label(range.label(self.picker_anchor()))
+            .aria_label(range.label(&self.picker_anchor()))
             .flex()
             .items_center()
             .justify_between()
@@ -80,7 +80,7 @@ impl LiveDashboard {
                 this.native.time_menu_open = false;
                 this.set_range(range, cx);
             }))
-            .child(range.label(self.picker_anchor()))
+            .child(range.label(&self.picker_anchor()))
             .children(chosen.then_some("✓"))
     }
 
@@ -142,7 +142,7 @@ impl LiveDashboard {
     /// the page has a reading.
     fn picker_window(&self) -> crate::chart_axes::TimeWindow {
         self.view_window()
-            .unwrap_or_else(|| self.range.window(self.picker_anchor()))
+            .unwrap_or_else(|| self.range.window(&self.picker_anchor()))
     }
 
     /// What the picker lays the range against, which is second 0 until the page has a reading.

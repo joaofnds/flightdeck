@@ -45,7 +45,7 @@ pub struct Anchor {
 
 impl Anchor {
     /// The oldest second a range may show.
-    fn reach_first(self) -> u64 {
+    fn reach_first(&self) -> u64 {
         assert!(self.reach_seconds > 0);
         self.context_last.saturating_sub(self.reach_seconds - 1)
     }
@@ -78,11 +78,12 @@ impl Range {
 
     /// How the picker names the range, as much of it as the page reaches back.
     #[must_use]
-    pub fn label(self, anchor: Anchor) -> String {
-        match self {
-            Self::Last(seconds) if seconds > anchor.reach_seconds => {
-                Self::Last(anchor.reach_seconds).label(anchor)
-            }
+    pub fn label(self, anchor: &Anchor) -> String {
+        let shown = match self {
+            Self::Last(seconds) => Self::Last(seconds.min(anchor.reach_seconds)),
+            Self::History | Self::Between { .. } => self,
+        };
+        match shown {
             Self::History => "Last 15 minutes".into(),
             Self::Last(60) => "Last 1 minute".into(),
             Self::Last(DAY_SECONDS) => "Last 1 day".into(),
@@ -108,7 +109,7 @@ impl Range {
 
     /// The seconds the range covers, clipped to what the page holds.
     #[must_use]
-    pub fn window(self, anchor: Anchor) -> TimeWindow {
+    pub fn window(self, anchor: &Anchor) -> TimeWindow {
         assert!(anchor.selected <= anchor.context_last);
         let history = window_around(anchor, HISTORY_SECONDS);
         let reach_first = anchor.reach_first();
@@ -138,11 +139,11 @@ impl Range {
     /// the charts stay as they were drawn, and otherwise those around it, moved later where they
     /// would start before the oldest second the page reaches, so the range keeps its length.
     #[must_use]
-    pub fn held_window(self, anchor: Anchor) -> TimeWindow {
+    pub fn held_window(self, anchor: &Anchor) -> TimeWindow {
         assert!(anchor.selected <= anchor.context_last);
-        let drawn = self.window(Anchor {
+        let drawn = self.window(&Anchor {
             selected: anchor.context_last,
-            ..anchor
+            ..*anchor
         });
         if drawn.first <= anchor.selected {
             return drawn;
@@ -187,7 +188,7 @@ pub fn whole_minutes(window: TimeWindow) -> u64 {
 /// The `seconds` around the selected second, which end at it while it is the newest the page
 /// holds, and hold it at their middle once the page holds half as many after it, so a step past
 /// the selected second stays in view.
-fn window_around(anchor: Anchor, seconds: u64) -> TimeWindow {
+fn window_around(anchor: &Anchor, seconds: u64) -> TimeWindow {
     // The half floors, so an odd count holds one more second before the selection than after.
     let after = anchor.selected.saturating_add(seconds / 2);
     let last = after.min(anchor.context_last);
@@ -328,7 +329,7 @@ mod tests {
         // Method: resolve a day and a stretch from the oldest second on a page that reaches back
         // a day, and a day on one that reaches back an hour.
         assert_eq!(
-            Range::Last(DAY_SECONDS).window(newest_reaching(200_000, DAY_SECONDS)),
+            Range::Last(DAY_SECONDS).window(&newest_reaching(200_000, DAY_SECONDS)),
             TimeWindow {
                 first: 113_601,
                 span: DAY_SECONDS
@@ -339,14 +340,14 @@ mod tests {
                 first: 113_601,
                 last: 120_000
             }
-            .window(newest_reaching(200_000, DAY_SECONDS)),
+            .window(&newest_reaching(200_000, DAY_SECONDS)),
             TimeWindow {
                 first: 113_601,
                 span: 6400
             }
         );
         assert_eq!(
-            Range::Last(DAY_SECONDS).window(newest(200_000)),
+            Range::Last(DAY_SECONDS).window(&newest(200_000)),
             TimeWindow {
                 first: 196_401,
                 span: 3600
@@ -366,7 +367,7 @@ mod tests {
             reach_seconds: DAY_SECONDS,
         };
 
-        let window = Range::Last(3600).held_window(anchor);
+        let window = Range::Last(3600).held_window(&anchor);
 
         assert_eq!(
             window,
@@ -413,14 +414,14 @@ mod tests {
         // Goal: the default range shows the 900 seconds the viewer loaded.
         // Method: resolve it for a long recording and for one younger than 900 seconds.
         assert_eq!(
-            Range::History.window(newest(2000)),
+            Range::History.window(&newest(2000)),
             TimeWindow {
                 first: 1101,
                 span: 900
             }
         );
         assert_eq!(
-            Range::History.window(newest(100)),
+            Range::History.window(&newest(100)),
             TimeWindow {
                 first: 0,
                 span: 101
@@ -433,14 +434,14 @@ mod tests {
         // Goal: "Last 5 minutes" keeps its end on the newest second as the recording grows.
         // Method: resolve it for two selected seconds one apart.
         assert_eq!(
-            Range::Last(300).window(newest(2000)),
+            Range::Last(300).window(&newest(2000)),
             TimeWindow {
                 first: 1701,
                 span: 300
             }
         );
         assert_eq!(
-            Range::Last(300).window(newest(2001)),
+            Range::Last(300).window(&newest(2001)),
             TimeWindow {
                 first: 1702,
                 span: 300
@@ -453,14 +454,14 @@ mod tests {
         // Goal: a range longer than the loaded hour, or one that slid out of it, shows what is
         // loaded. Method: ask for more than 3600 seconds and for a stretch that ended before it.
         assert_eq!(
-            Range::Last(7200).window(newest(2000)),
+            Range::Last(7200).window(&newest(2000)),
             TimeWindow {
                 first: 0,
                 span: 2001
             }
         );
         assert_eq!(
-            Range::Last(7200).window(newest(5000)),
+            Range::Last(7200).window(&newest(5000)),
             TimeWindow {
                 first: 1401,
                 span: 3600
@@ -471,15 +472,15 @@ mod tests {
                 first: 500,
                 last: 600
             }
-            .window(newest(5000)),
-            Range::History.window(newest(5000))
+            .window(&newest(5000)),
+            Range::History.window(&newest(5000))
         );
         assert_eq!(
             Range::Between {
                 first: 4000,
                 last: 4500
             }
-            .window(newest(5000)),
+            .window(&newest(5000)),
             TimeWindow {
                 first: 4000,
                 span: 501
@@ -492,21 +493,21 @@ mod tests {
         // Goal: "Last 30 minutes" shows 1800 seconds, which is beyond the 900 of the default view.
         // Method: resolve 30 and 60 minutes for a long recording and for a short one.
         assert_eq!(
-            Range::Last(1800).window(newest(5000)),
+            Range::Last(1800).window(&newest(5000)),
             TimeWindow {
                 first: 3201,
                 span: 1800
             }
         );
         assert_eq!(
-            Range::Last(3600).window(newest(5000)),
+            Range::Last(3600).window(&newest(5000)),
             TimeWindow {
                 first: 1401,
                 span: 3600
             }
         );
         assert_eq!(
-            Range::Last(1800).window(newest(100)),
+            Range::Last(1800).window(&newest(100)),
             TimeWindow {
                 first: 0,
                 span: 101
@@ -523,7 +524,7 @@ mod tests {
                 first: 2600,
                 last: 2700
             }
-            .window(newest(5000)),
+            .window(&newest(5000)),
             TimeWindow {
                 first: 2600,
                 span: 101
@@ -544,8 +545,8 @@ mod tests {
             span: 60,
         };
 
-        assert_eq!(range.window(newest(1900)), expected);
-        assert_eq!(range.window(newest(1950)), expected);
+        assert_eq!(range.window(&newest(1900)), expected);
+        assert_eq!(range.window(&newest(1950)), expected);
     }
 
     #[test]
@@ -554,7 +555,7 @@ mod tests {
         // second that has 450 seconds after it.
         // Method: resolve it for second 1000 with seconds held to 1450.
         assert_eq!(
-            Range::History.window(Anchor {
+            Range::History.window(&Anchor {
                 selected: 1000,
                 context_last: 1450,
                 reach_seconds: LOADED_SECONDS
@@ -572,7 +573,7 @@ mod tests {
         // second, at its middle, with the seconds a step past it reaches.
         // Method: resolve the last 60 seconds for second 1000 with seconds held to 1450.
         assert_eq!(
-            Range::Last(60).window(Anchor {
+            Range::Last(60).window(&Anchor {
                 selected: 1000,
                 context_last: 1450,
                 reach_seconds: LOADED_SECONDS
@@ -590,7 +591,7 @@ mod tests {
         // with fewer seconds after it than half the range sits right of the middle.
         // Method: resolve the last 60 seconds for second 1000 with seconds held to 1010.
         assert_eq!(
-            Range::Last(60).window(Anchor {
+            Range::Last(60).window(&Anchor {
                 selected: 1000,
                 context_last: 1010,
                 reach_seconds: LOADED_SECONDS
@@ -609,7 +610,7 @@ mod tests {
         // Method: hold second 4701, the oldest of the last 5 minutes of charts drawn to 5000, and
         // resolve the last 5 minutes.
         assert_eq!(
-            Range::Last(300).held_window(Anchor {
+            Range::Last(300).held_window(&Anchor {
                 selected: 4701,
                 context_last: 5000,
                 reach_seconds: LOADED_SECONDS
@@ -627,7 +628,7 @@ mod tests {
         // it at its middle. Method: hold second 3000 over charts drawn to 5000 and resolve the
         // last 5 minutes and the default 15.
         assert_eq!(
-            Range::Last(300).held_window(Anchor {
+            Range::Last(300).held_window(&Anchor {
                 selected: 3000,
                 context_last: 5000,
                 reach_seconds: LOADED_SECONDS
@@ -638,7 +639,7 @@ mod tests {
             }
         );
         assert_eq!(
-            Range::History.held_window(Anchor {
+            Range::History.held_window(&Anchor {
                 selected: 3000,
                 context_last: 5000,
                 reach_seconds: LOADED_SECONDS
@@ -657,7 +658,7 @@ mod tests {
         // second 1500 over charts drawn to 5000, whose hour starts at 1401, and resolve the last
         // 30 minutes.
         assert_eq!(
-            Range::Last(1800).held_window(Anchor {
+            Range::Last(1800).held_window(&Anchor {
                 selected: 1500,
                 context_last: 5000,
                 reach_seconds: LOADED_SECONDS
@@ -679,7 +680,7 @@ mod tests {
                 first: 4000,
                 last: 4100
             }
-            .held_window(Anchor {
+            .held_window(&Anchor {
                 selected: 3000,
                 context_last: 5000,
                 reach_seconds: LOADED_SECONDS
@@ -813,7 +814,7 @@ mod tests {
             "lines": [{"name": "a", "color": "#fff", "values": [1.0, 2.0, 3.0]}],
         });
         let mut panel: crate::data::Panel = serde_json::from_value(panel).unwrap();
-        panel.window = Some(Range::History.window(newest(2000)));
+        panel.window = Some(Range::History.window(&newest(2000)));
         panel
     }
 
@@ -838,7 +839,7 @@ mod tests {
         assert!(positions[1].abs() < 1e-6);
         assert!((positions[2] - 0.996).abs() < 1e-4);
 
-        zoom(&mut panel, Range::History.window(newest(2000)));
+        zoom(&mut panel, Range::History.window(&newest(2000)));
 
         let restored = panel.positions.unwrap();
         assert!((restored[1] - 0.5).abs() < 1e-6);
@@ -912,9 +913,9 @@ mod tests {
         // Goal: the picker names the seconds the charts show where the page reaches back less
         // than the range.
         // Method: name ninety minutes and a day on a page that reaches back an hour.
-        assert_eq!(Range::Last(5400).label(newest(9000)), "Last 60 minutes");
+        assert_eq!(Range::Last(5400).label(&newest(9000)), "Last 60 minutes");
         assert_eq!(
-            Range::Last(DAY_SECONDS).label(newest(90_000)),
+            Range::Last(DAY_SECONDS).label(&newest(90_000)),
             "Last 60 minutes"
         );
     }
@@ -924,38 +925,38 @@ mod tests {
         // Goal: the picker says what the charts show.
         // Method: name the whole history, whole and part minutes, hours, days, and a selected
         // stretch.
-        assert_eq!(Range::History.label(newest(2000)), "Last 15 minutes");
-        assert_eq!(Range::Last(60).label(newest(2000)), "Last 1 minute");
-        assert_eq!(Range::Last(300).label(newest(2000)), "Last 5 minutes");
-        assert_eq!(Range::Last(90).label(newest(2000)), "Last 90 seconds");
-        assert_eq!(Range::Last(1800).label(newest(2000)), "Last 30 minutes");
-        assert_eq!(Range::Last(3600).label(newest(5000)), "Last 60 minutes");
+        assert_eq!(Range::History.label(&newest(2000)), "Last 15 minutes");
+        assert_eq!(Range::Last(60).label(&newest(2000)), "Last 1 minute");
+        assert_eq!(Range::Last(300).label(&newest(2000)), "Last 5 minutes");
+        assert_eq!(Range::Last(90).label(&newest(2000)), "Last 90 seconds");
+        assert_eq!(Range::Last(1800).label(&newest(2000)), "Last 30 minutes");
+        assert_eq!(Range::Last(3600).label(&newest(5000)), "Last 60 minutes");
         let month = newest_reaching(3_000_000, 30 * DAY_SECONDS);
-        assert_eq!(Range::Last(5400).label(month), "Last 90 minutes");
-        assert_eq!(Range::Last(7200).label(month), "Last 2 hours");
-        assert_eq!(Range::Last(21_600).label(month), "Last 6 hours");
-        assert_eq!(Range::Last(DAY_SECONDS).label(month), "Last 1 day");
-        assert_eq!(Range::Last(7 * DAY_SECONDS).label(month), "Last 7 days");
-        assert_eq!(Range::Last(30 * DAY_SECONDS).label(month), "Last 30 days");
+        assert_eq!(Range::Last(5400).label(&month), "Last 90 minutes");
+        assert_eq!(Range::Last(7200).label(&month), "Last 2 hours");
+        assert_eq!(Range::Last(21_600).label(&month), "Last 6 hours");
+        assert_eq!(Range::Last(DAY_SECONDS).label(&month), "Last 1 day");
+        assert_eq!(Range::Last(7 * DAY_SECONDS).label(&month), "Last 7 days");
+        assert_eq!(Range::Last(30 * DAY_SECONDS).label(&month), "Last 30 days");
         let stretch = Range::Between {
             first: 1800,
             last: 1859,
         };
-        assert!(stretch.label(newest(2000)).contains(" to "));
+        assert!(stretch.label(&newest(2000)).contains(" to "));
     }
 
     #[test]
     fn the_minutes_shown_round_up_to_a_whole_minute() {
         // Goal: the custom stepper starts from the minutes the charts now show.
         // Method: read the minutes of each kind of range.
-        assert_eq!(whole_minutes(Range::History.window(newest(2000))), 15);
-        assert_eq!(whole_minutes(Range::Last(300).window(newest(2000))), 5);
-        assert_eq!(whole_minutes(Range::Last(90).window(newest(2000))), 2);
-        assert_eq!(whole_minutes(Range::Last(3600).window(newest(5000))), 60);
+        assert_eq!(whole_minutes(Range::History.window(&newest(2000))), 15);
+        assert_eq!(whole_minutes(Range::Last(300).window(&newest(2000))), 5);
+        assert_eq!(whole_minutes(Range::Last(90).window(&newest(2000))), 2);
+        assert_eq!(whole_minutes(Range::Last(3600).window(&newest(5000))), 60);
         let stretch = Range::Between {
             first: 1800,
             last: 1859,
         };
-        assert_eq!(whole_minutes(stretch.window(newest(2000))), 1);
+        assert_eq!(whole_minutes(stretch.window(&newest(2000))), 1);
     }
 }
