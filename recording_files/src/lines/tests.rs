@@ -153,13 +153,19 @@ fn the_cpus_busy_sum_adds_up_each_cpu_s_busy_share() {
     // Goal: the dashed All CPU line of the CPU chart by App adds up each CPU's busy share, so it
     // reads on the Apps' scale, where 100% is one CPU busy all second, as the viewer's
     // cpu_percent_one_core reads it.
-    // Method: the three CPUs at 0%, 50% and 100%, and a second that holds no CPU's ticks.
+    // Method: the three CPUs at 0%, 50% and 100%.
     let machine = three_cpus();
 
     let sum = line_value(Line::CpuBusySum, &second(&FOLLOWING, &machine, None));
-    let none = read(Line::CpuBusySum, Vec::new());
 
-    assert_eq!((sum, none), (Some(150.0), None));
+    assert_eq!(sum, Some(150.0));
+}
+
+#[test]
+fn the_cpus_busy_sum_reads_nothing_of_a_second_without_a_cpu() {
+    // Goal: the All CPU line breaks at a second that holds no CPU's ticks, rather than drawing
+    // the Mac idle. Method: a second that holds no machine reading.
+    assert_eq!(read(Line::CpuBusySum, Vec::new()), None);
 }
 
 #[test]
@@ -682,26 +688,42 @@ fn the_disks_read_and_written_line_sums_both_directions_of_every_disk() {
     assert_eq!(bytes, Some(10_000_000.0));
 }
 
-#[test]
-fn a_disk_line_needs_a_complete_scan_and_every_disk_s_change() {
-    // Goal: a disk total is none where the scan was not complete, a disk failed or a disk lacks
-    // its change, since the total of some disks is not the Mac's, as the viewer's point_totals
-    // withholds it.
-    // Method: the two disks with a partial scan, with disk 1 failed, without disk 1's change,
-    // and with disk 1's change under a disk the scan did not name.
-    let counters = [("disk_read_bytes", [1_000_000, 3_000_000])];
-    let mut partial = disks(&counters);
-    partial[0] = value("disks_scan_state", 0, 3);
-    let mut failed = disks(&counters);
-    failed[2] = value("disk_failed", 1, 1);
-    let mut lacking = disks(&counters);
-    lacking.pop();
-    let mut unnamed = disks(&counters);
-    unnamed[4] = value("disk_read_bytes", 2, 3_000_000);
+macro_rules! disk_gate_cases {
+    ($($name:ident: $line:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a disk total is none where the scan was not complete, a disk failed or a
+                // disk lacks its change, since the total of some disks is not the Mac's, as the
+                // viewer's point_totals withholds it.
+                // Method: two disks that read and wrote, with a partial scan, with disk 1 failed,
+                // without disk 1's read bytes, and with disk 1's read bytes under a disk the scan
+                // did not name.
+                let counters = [
+                    ("disk_read_bytes", [1_000_000, 3_000_000]),
+                    ("disk_written_bytes", [2_000_000, 4_000_000]),
+                ];
+                let mut partial = disks(&counters);
+                partial[0] = value("disks_scan_state", 0, 3);
+                let mut failed = disks(&counters);
+                failed[2] = value("disk_failed", 1, 1);
+                let mut lacking = disks(&counters);
+                lacking.remove(4);
+                let mut unnamed = disks(&counters);
+                unnamed[4] = value("disk_read_bytes", 2, 3_000_000);
 
-    let lines = [partial, failed, lacking, unnamed].map(|machine| read(Line::DiskRead, machine));
+                let lines = [partial, failed, lacking, unnamed].map(|machine| read($line, machine));
 
-    assert_eq!(lines, [None, None, None, None]);
+                assert_eq!(lines, [None, None, None, None]);
+            }
+        )*
+    };
+}
+
+disk_gate_cases! {
+    a_disk_line_needs_a_complete_scan_and_every_disk_s_change: Line::DiskRead;
+    the_disks_read_and_written_line_needs_a_complete_scan_and_every_disk_s_change:
+        Line::DiskReadWritten;
 }
 
 #[test]
