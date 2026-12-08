@@ -1579,8 +1579,9 @@ fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page
     let recording = recording_path("files-chart-many-cores");
     let mut appender = appender_start(&Recording::open(&recording).unwrap(), [1; 16]);
     let mut second = Second::new();
+    let now = now_second();
     for tick in 0..3 {
-        cpu_second_at(&mut second, now_second() - 3 + tick, tick);
+        cpu_second_at(&mut second, now - 3 + tick, tick);
         second.machine.clear();
         for cpu in 0..40 {
             push_cpu_ticks(&mut second, cpu, 10 * tick);
