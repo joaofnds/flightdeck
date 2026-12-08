@@ -267,8 +267,9 @@ impl LiveDashboard {
             .map_or(Value::Null, FilesChart::report)
     }
 
-    /// Puts the charts the files drew in place of the page's own, over the range the page shows
-    /// laid against the files' newest second.
+    /// Makes the charts the files drew the page's charts, over the range the page shows laid
+    /// against the files' newest second. A page the files draw asks its reader nothing, so a
+    /// chart the files no longer draw, such as every group's once a group is named, leaves it.
     pub(crate) fn files_chart_splice(&mut self) {
         let Some(chart) = self.files_chart_shown() else {
             return;
@@ -281,14 +282,7 @@ impl LiveDashboard {
                 zoom_panel(panel, window);
             }
         }
-        // The files' charts draw whether or not the recording `--recording` names gave the page
-        // a reading, and a page's charts of the whole Mac come before its charts by App.
-        for (index, panel) in panels.into_iter().enumerate() {
-            match self.panels.iter_mut().find(|place| place.id == panel.id) {
-                Some(place) => *place = panel,
-                None => self.panels.insert(index.min(self.panels.len()), panel),
-            }
-        }
+        self.panels = panels;
     }
 
     /// The readings of the newest second the files' charts drew, keyed as the worker's summary of

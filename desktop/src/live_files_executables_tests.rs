@@ -218,6 +218,40 @@ fn the_app_picker_counts_the_process_groups_the_files_list_at_their_second(
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn naming_a_process_group_on_a_page_the_files_draw_leaves_none_of_every_group_s_charts(
+    cx: &mut TestAppContext,
+) {
+    // Goal: naming a process group where the files draw the Apps page draws the group's own
+    // charts and leaves none of the charts of every group, as the worker's answer did, though
+    // the page now asks the worker nothing (TASK-224.6 scenario 35).
+    // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
+    // the Apps page over the files with Steady chosen in a window whose worker reads nothing,
+    // name the helper's group, draw, and count the page's charts of every group and of the
+    // named one.
+    let recording = recording_of_steady_groups("naming_a_process_group_leaves_none");
+    let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
+        page.request.app = Some(bundle_key(STEADY));
+    });
+
+    page.update(&mut context, |page, _| {
+        page.select_executable(Some("hex:7374656164792068656c706572".into()));
+    });
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let counts = page.read_with(&context, |page, _| {
+        let ids = page.panels.iter().map(|panel| panel.id.as_str());
+        let every = ids
+            .clone()
+            .filter(|id| id.starts_with("live-process-groups-"));
+        let named = ids.filter(|id| id.starts_with(crate::live_process_history::PANEL_PREFIX));
+        (every.count(), named.count())
+    });
+    assert_eq!(counts, (0, 8));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 /// The name of the group of each row of the process group table `page` shows.
 fn table_names(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext) -> Vec<String> {
     page.read_with(context, |page, _| {
