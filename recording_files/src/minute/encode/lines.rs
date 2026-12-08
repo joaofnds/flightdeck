@@ -167,10 +167,7 @@ fn summarize_add(
             place
         }
     };
-    let reading = Reading {
-        value: value.to_bits().cast_signed(),
-        elapsed: 1,
-    };
+    let reading = Reading::line(value);
     let span = usize_from_u32(name.offset / 10);
     lines[place].spans[span].add(Kind::Float, Named { reading, name });
     Ok(())

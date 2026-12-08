@@ -26,6 +26,21 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// A line's value as a summary keeps it: the float's bits, over one second.
+    #[must_use]
+    pub fn line(value: f64) -> Self {
+        Self {
+            value: value.to_bits().cast_signed(),
+            elapsed: 1,
+        }
+    }
+
+    /// The value of the line reading [`Reading::line`] made.
+    #[must_use]
+    pub fn line_value(self) -> f64 {
+        float(self.value)
+    }
+
     /// Orders two readings of a series of `kind`: rates by multiplying across in 128 bits, so
     /// no rounding decides it, and floats by their value.
     #[must_use]
@@ -145,25 +160,35 @@ pub struct Name {
     pub tick: u64,
 }
 
-/// A reading and its name.
+/// A reading and its name: within a file, the file's `Name`, and across files, a name that
+/// orders as that one does, which a reader gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Named {
+pub struct Named<N = Name> {
     pub reading: Reading,
-    pub name: Name,
+    pub name: N,
 }
 
 /// The summary of one whole-Mac series over one span.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SeriesSummary {
-    pub first: Option<Named>,
-    pub high: Option<Named>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeriesSummary<N = Name> {
+    pub first: Option<Named<N>>,
+    pub high: Option<Named<N>>,
 }
 
-impl SeriesSummary {
+impl<N> Default for SeriesSummary<N> {
+    fn default() -> Self {
+        Self {
+            first: None,
+            high: None,
+        }
+    }
+}
+
+impl<N: Copy + Ord> SeriesSummary<N> {
     /// Takes in one reading. A counter's reading of a second with no elapsed time has no rate,
     /// and a float that is not a number or is infinite is no reading every reader takes, so
     /// neither is first or highest.
-    pub fn add(&mut self, kind: Kind, reading: Named) {
+    pub fn add(&mut self, kind: Kind, reading: Named<N>) {
         if kind == Kind::Counter && reading.reading.elapsed == 0 {
             return;
         }
