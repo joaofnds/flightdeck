@@ -1530,10 +1530,11 @@ and 3,395 ms a minute against 3,433 and 3,480 ms, and peaked at 33.3 to 33.4 MB 
 installed app's collector, at a one-minute load of 1.1 to 1.7. A collector and hour builder built
 from 5993ba85 recorded this Mac into a recording of its own from 02:41 to 04:05 UTC, with a restart
 at 03:00, about 576 processes a tick. So the wall hour 03Z holds 60 sealed minutes and an hour file
-of 20.9 MB built from them, and 02Z holds 19 minutes and their hour file. `recording_bench lines`
-read the Overview's 18 lines of the whole Mac through the crate's reader, 20 runs a row. It split
-the range among the threads at the bounds of the files its level reads. A cold run read a fresh
-copy of the range's days written through `F_NOCACHE`, and a warm run read the recording itself:
+of 20.9 MB built from them, and 02Z holds 19 minutes and their hour file. `recording_bench lines`,
+built from 47743e49, read the Overview's 18 lines of the whole Mac through the crate's reader, 20
+runs a row. It split the range among the threads at the bounds of the files its level reads,
+moving each equal share's start back to the bound before it. A cold run read a fresh copy of the
+range's days written through `F_NOCACHE`, and a warm run read the recording itself:
 
 | Range, plot | Level | Files | Threads | Cold, p50 | Cold, p95 | Warm, p50 |
 |---|---|---|---|---|---|---|
@@ -1543,17 +1544,23 @@ copy of the range's days written through `F_NOCACHE`, and a warm run read the re
 | | | | 8 | 15.7 ms | 16.8 ms | 8.3 ms |
 | 02:41 to 04:05, 84 px | Minute | 7 | 1 | 11.9 ms | 12.8 ms | 3.1 ms |
 | | | | 2, 4 or 8 | 11.1 to 11.3 ms | 12.2 to 12.7 ms | 3.1 ms |
+| | | | 64 | 10.0 ms | 11.2 ms | |
 
 - The hour at the second level reads the hour's 60 minute files and the shorter file the first run
   sealed for 03:00 when it stopped. Eight threads read it in under a quarter of one thread's time
   cold, and in two fifths of it warm, so most of a cold read on one thread waits for the disk one
   file at a time, as on generated files (The recording's files measured).
-- The longer range reads the hour files of 02Z and 03Z, and 04Z's four minute files and its open
-  file. Its only bound between files is the hour, so it splits into two shares at most, and a
-  second thread saves under a millisecond.
-- Not measured: a day or more on a recording the collector wrote, since this one holds 84 minutes,
-  a cold read after `purge` rather than a copy through `F_NOCACHE`, and a read beside a heavy
-  build.
+- The longer range reads seven files: the hour files of 02Z and 03Z, and 04Z's four minute files
+  and its open file. At the minute level the bounds are the hours, 03:00 and 04:00. On two to eight
+  threads every share's start falls back to 03:00, so the range splits in two, 19 minutes and 65,
+  and a second thread saves under a millisecond. On 64 a start passes 04:00 and the range splits in
+  three, read in 10.0 ms at p50 against 11.7 ms on one thread in the same session. That row ran
+  later on 2026-12-08, at a load of 1.2 to 1.6, on the bench built from cf5540ba, which changed no
+  read this range makes.
+- Not measured: a day or more on a recording the collector wrote, since this one holds 85 minutes,
+  a cold read after `purge` rather than a copy through `F_NOCACHE`, which on generated files was
+  slower on one thread (The recording's files measured), each App's seconds and the other pages'
+  lines, and a read beside a heavy build.
 
 ### The recording process's footprint
 

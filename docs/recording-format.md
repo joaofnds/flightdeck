@@ -99,7 +99,9 @@ list without end.
 - A reader stops at the bound and draws the files it listed. A listing's order says nothing about
   which files it left out, so the reader draws a gap over every second they may hold: the day of a
   day directory, and for `open/` the whole range, since an open file's name gives only its minute
-  of the day and a dead run's leftover may be of any day.
+  of the day and a dead run's leftover may be of any day. A link, or any entry but a directory,
+  where a day directory belongs is a gap over its day, as a reader opens a day only as a directory
+  (`Directory::open_real_directory`).
 - A name that does not parse is skipped by readers and left alone by the process: it is never
   deleted, opened or asserted on, and holds no retention back. A start counts such names in
   `open/`, Finder's `.DS_Store` among them, and reports how many it found. Of the dot names in
@@ -386,15 +388,16 @@ the second, which reads as the readings themselves.
 
 **The rule.** A chart reads the coarsest level whose span is no wider than the time one pixel of its
 plot covers, its range over its width in device pixels, and each second where even a second is wider
-(`recording_files::level::level_for`). A chart of `R` seconds over `P` pixels so reads `R / s`
-points at a level of span `s`, with `s <= R / P`, so at least `P` points; and since the next level up
-is at most ten times as wide, and was too wide, fewer than `10 P` points, up to the hour level, past
-which nothing coarser is kept. A read takes the plot's width rather than a level and picks the
-level itself (`recording_files::read::Reader::read`), and a plot wider than 8,192 device pixels
-reads as one that wide (`PLOT_PIXELS_MAX`), so a read at the second level covers fewer than
-81,920 seconds, about 23 hours of minute files, whatever chart asks. A span keeps its first and
-its highest reading, so a peak stays exact at every level, and an App's span keeps integer sums with
-the counts beneath them, so a coarser span is the exact merge of the finer spans within it.
+(`recording_files::level::level_for`). A chart of `R` seconds over `P` pixels, `P` at most 8,192 as
+below, so reads `R / s` points at a level of span `s`, with `s <= R / P`, so at least `P` points;
+and since the next level up is at most ten times as wide, and was too wide, fewer than `10 P`
+points, up to the hour level, past which nothing coarser is kept. A read takes the plot's width
+rather than a level and picks the level itself (`recording_files::read::Reader::read`), and a plot
+wider than 8,192 device pixels reads as one that wide (`PLOT_PIXELS_MAX`), so a read at the second
+level covers fewer than 81,920 seconds, about 23 hours of minute files, whatever chart asks. A span
+keeps its first and its highest reading, so a peak stays exact at every level, and an App's span
+keeps integer sums with the counts beneath them, so a coarser span is the exact merge of the finer
+spans within it.
 
 *Measured* on 2026-12-01 with a test of the app's input harness, run once and not kept: at the
 default window of 1,320 by 900 points the Overview's plots are 254.5 to 284 points wide, 509 to 568
@@ -699,7 +702,10 @@ earlier recordings need not be read (owner, 2026-11-02).
   minute, run and part.
 - **Hours.** The current hour, and any ended hour that has no hour file yet, are read from minute
   files. For a range that reads summaries, an hour file replaces its hour's minute files. Of two
-  hour files of one hour, a reader takes the one with the larger stamp.
+  hour files of one hour, a reader takes the one with the larger stamp. An hour file whose header
+  or a column fails its checks is a gap over its hour, or of the column's lines over it, and the
+  reader does not read the hour's minute files in its place, since it finds the failure while it
+  reads the file, after the plan has left the minute files out.
 - **Days.** For a range at the ten-minute or the hour level, a day file replaces its day's hour and
   minute files, except an hour its header's bits do not name, which the reader reads from its hour
   file or its minute files. Of two day files of one day, a reader takes the one with the larger
@@ -714,14 +720,14 @@ earlier recordings need not be read (owner, 2026-11-02).
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that
   draws a few Apps loads the rows of every measure it draws together.
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
-  period by the clock as the last seal saved it, the files that seal deleted or would have deleted
-  past its 4,096, so what a chart draws ends where retention does, though retention may not have
-  deleted every such file yet (`Clock::kept_from`). A period that does not read or does not open
-  leaves out no file, as it keeps the process from deleting any. A lost clock, or one that does not
-  open, leaves out no file either, as the process takes it for a lost clock, until the process
-  saves a new one at its next seal, so a reader may find a file it planned to read gone, which it
-  handles as any file gone when opened. A period or a clock that is not a regular file is damage,
-  read as a period that does not read or a lost clock.
+  period by the clock as the last seal saved it, so what a chart draws ends where retention does,
+  though retention may not have deleted every such file yet (`Clock::kept_from`). A period that
+  does not read or does not open leaves out no file, as it keeps the process from deleting any. A
+  lost clock, or one that does not open, leaves out no file either, as a reader cannot advance a
+  lost clock without the Mac's clocks, until the process saves a new one at its next seal, so a
+  reader may find a file it planned to read gone, which it handles as any file gone when opened. A
+  period or a clock that is not a regular file is damage, read as a period that does not read or a
+  lost clock.
 
 ## Bounds and what the writer does at each
 
@@ -1065,8 +1071,8 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   expired shows the summary's value and a gap for the second's other readings.
 - **An opened recording**, through File > Open Recording, uses its own period and its own clock as
   saved, and is read-only: the app never deletes from it. A reader never advances the clock, since
-  the process that holds the lock saves it at each seal that deletes, so a recording copied last
-  week still shows what it kept when it was copied.
+  the process that holds the lock saves it at each seal, so a recording copied last week still
+  shows what it kept when it was copied.
 
 ## How the app runs the recording process
 
@@ -1259,9 +1265,11 @@ summary of the current hour so far, which would make the current hour one file, 
 in a directory of their own, which would make a long range one listing.
 
 On a recording the collector wrote, of about 576 processes on this Mac, an hour at the second
-level read the Overview's 18 lines cold in 67.3 ms at p50 and 68.3 ms at p95 on one thread, and in
-15.7 and 16.8 ms on eight (recording-research.md, A chart's lines on a recording the collector
-wrote).
+level read the Overview's 18 lines cold, from a copy written through `F_NOCACHE`, in 67.3 ms at p50
+and 68.3 ms at p95 on one thread, and in 15.7 and 16.8 ms on eight. A range of 84 minutes at the
+minute level, from two hour files, four minute files and an open file, read in 11.9 ms at p50 on one
+thread and 10.0 ms split three ways (recording-research.md, A chart's lines on a recording the
+collector wrote). A day on such a recording is not yet measured, since none holds one.
 
 ## What the recording process allocates
 
@@ -1447,22 +1455,21 @@ control, `collector/src/recording`, until the switch deletes that module.
    unbuilt, and bring it to the owner only if a heavy day measures past the budget.
 3. **The program dictionary against the 64 MiB cap.** Settled: the dictionary gives back at each
    new open file what the run no longer names, within a 16 MiB arena.
-4. **Cold reads.** Not settled. On generated files, under Reading costs, with reads at the level
-   the plot's width needs, day files, frames behind rankings, merged reads and the current
-   minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`, well under 500 ms.
-   A day read on one thread takes 91 to 96 ms at p50 and its p95 comes within 1 ms of 100 ms at
-   60% of processes changing, and passed it by 1.5 ms in an earlier run. With `purge` before
-   each read, one thread misses: a day took 99.1 ms at p50 and 118.4 ms at p95, and 30 days 123 ms
-   at p95. A reader that takes a range's files on eight threads reads the same day in 21 ms at p95
-   through `F_NOCACHE`, since about half of a cold read on one thread waits for the disk one read
-   at a time (recording-research.md, The recording's files measured). An hour of each App's seconds
-   with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). On a recording
-   the collector wrote, an hour of the Overview's lines at the second level read cold in 68.3 ms at
-   p95 on one thread and 16.8 ms on eight, and a range of seven hour and minute files in about
-   12 ms on any number (recording-research.md, A chart's lines on a recording the collector wrote).
-   A day on such a recording is not yet measured, since none holds one. Recommendation: the app's
-   reader takes a range's files on several threads, split at the bounds of the files its level
-   reads.
+4. **Cold reads.** Threads settled, targets on a real day open. On generated files, under Reading
+   costs, with reads at the level the plot's width needs, day files, frames behind rankings, merged
+   reads and the current minute's open file, 30 days read in 84 to 89 ms cold through `F_NOCACHE`,
+   well under 500 ms. A day read on one thread takes 91 to 96 ms at p50 and its p95 comes within 1
+   ms of 100 ms at 60% of processes changing, and passed it by 1.5 ms in an earlier run. With
+   `purge` before each read, one thread misses: a day took 99.1 ms at p50 and 118.4 ms at p95, and
+   30 days 123 ms at p95. A reader that takes a range's files on eight threads reads the same day in
+   21 ms at p95 through `F_NOCACHE`, since about half of a cold read on one thread waits for the
+   disk one read at a time (recording-research.md, The recording's files measured). An hour of each
+   App's seconds with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). A
+   recording the collector wrote reads the same way, under Reading costs. Settled for threads, by
+   those measurements (`backlog/docs/doc-154 - Shape-draw-every-page-from-the-files.md`, unknown 6):
+   the app's reader takes a range's files on several threads, split at the bounds of the files its
+   level reads. Open: whether a day and 30 days on a recording the collector wrote read cold within
+   100 and 500 ms, which waits for a recording that holds them.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). A window of 15 minutes reads them
    in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms decoding
