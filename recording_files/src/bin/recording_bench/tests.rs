@@ -42,10 +42,11 @@ fn a_minute_of_more_rows_than_a_file_holds_seals_as_parts_holding_its_60_seconds
 }
 
 #[test]
-fn a_generated_minute_draws_each_line_every_second_and_the_battery_s_once() {
+fn a_generated_minute_draws_each_line_every_second() {
     // Goal: the bench times the reads of what a real recording draws. A real minute gives each
-    // line a value every second, except the battery's, which the collector reads once a minute,
-    // so a line a generated minute draws less often would be timed reading less than a real one.
+    // line a value every second, the battery's too, since each tick holds the battery's reading
+    // while it is fresh, so a line a generated minute draws less often would be timed reading
+    // less than a real one.
     // Method: seal a generated minute into a recording, read it through the crate's reader at the
     // second level, and list each line a generated second draws with the count of the minute's
     // points it has a value at, where that is fewer than 60.
@@ -73,16 +74,7 @@ fn a_generated_minute_draws_each_line_every_second_and_the_battery_s_once() {
         .filter(|&(_, seconds)| seconds < 60)
         .collect();
     assert_eq!(points.count(), 60);
-    assert_eq!(
-        fewer,
-        [
-            (Line::BatteryCharge, 1),
-            (Line::BatteryPower, 1),
-            (Line::BatteryCharging, 1),
-            (Line::BatteryHealth, 1),
-            (Line::BatteryCycles, 1),
-        ]
-    );
+    assert_eq!(fewer, []);
 }
 
 /// A recording of one generated minute of ten processes, under `name` in the test's scratch

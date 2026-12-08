@@ -256,13 +256,16 @@ impl SecondFill {
             machine.second.tick.sources |= SOURCE_SMC;
             fill_machine_smc(machine, &reading);
         }
+        // The battery is read once a minute, so each tick holds the reading while it is fresh, as
+        // the ring does, and only the tick that read it names the battery among its sources.
         let battery = collector
             .battery
             .as_ref()
-            .and_then(|battery| battery.reading(times.continuous_ns))
-            .filter(|battery| battery.source_continuous_ns == times.continuous_ns);
+            .and_then(|battery| battery.reading(times.continuous_ns));
         if let Some(battery) = battery {
-            machine.second.tick.sources |= SOURCE_BATTERY;
+            if battery.source_continuous_ns == times.continuous_ns {
+                machine.second.tick.sources |= SOURCE_BATTERY;
+            }
             fill_machine_battery(machine, battery);
         }
         let disks = collector

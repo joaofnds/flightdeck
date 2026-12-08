@@ -151,9 +151,10 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
 
 - **Sources.** Bit 1 of a tick's sources is IOReport, 2 the SMC, 4 the battery, 8 the disks and 16
   the system readings. A source that failed sets no bit and leaves its readings absent.
-- **The battery** is read once a minute, and the ring repeats that reading in every tick until it
-  is a minute old. A second holds it only in the tick that read it, under the battery's bit, so a
-  reader carries it forward and nothing is stored twice.
+- **The battery** is read once a minute, and every tick holds that reading until it is a minute
+  old, as the ring does, while only the tick that read it sets the battery's bit. A reader takes
+  each second as it is, so a hold of any second finds the battery in that second's own file, and
+  the repeated gauges cost little, since a file stores a gauge as its change within the file.
 - **The disks** are a snapshot the tick took, whose state (complete, failed, exhausted or
   partial, 0 to 3) is a gauge, and whose disks each hold their counters, a failed flag and read
   and write errors. A disk's counter that the snapshot left unread is absent.
@@ -550,7 +551,7 @@ the day. An input that fails its checks, belongs to another period, comes past t
 runs past the run table's room, is left out and counted, so a page can say so. So is a column of a
 kept input that fails its checks. A whole-Mac reading an input holds no column of is not left out,
 since an input holds a reading's column only where it read the reading: a minute holds none where
-no second of it read the reading, such as a minute the battery's once-a-minute read fell outside,
+no second of it read the reading, such as a minute in which the battery held no fresh reading,
 and the period merges the inputs that hold it. The recording
 process lists every input of the period, keeps the first up to the bound in the order of their
 places, then their runs and parts, the newer of two hour files of one hour first, and passes the

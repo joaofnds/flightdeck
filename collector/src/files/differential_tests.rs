@@ -550,6 +550,8 @@ fn smc_check(after: &Tick, second: &Second) {
     }
 }
 
+/// The second holds the battery reading the ring repeats in its tick while the reading is fresh,
+/// and names the battery among its sources only in the tick that read it.
 fn battery_check(after: &Tick, second: &Second, times: &ObservationTimes) {
     let read = after
         .battery
@@ -577,7 +579,7 @@ fn battery_check(after: &Tick, second: &Second, times: &ObservationTimes) {
             ("battery_adapter_watts", battery.adapter_watts.map(gauge)),
         ]
     };
-    for (name, expected) in fields(read) {
+    for (name, expected) in fields(after.battery) {
         assert_eq!(value(second, series(name, 0)), expected, "{name}");
     }
 }
