@@ -1,4 +1,4 @@
-//! The summary of each line a chart draws of the whole Mac (docs/recording-format.md,
+//! The summary of each line a page reads of the whole Mac (docs/recording-format.md,
 //! Summaries): each second's line values read by `crate::lines` from the whole-Mac values the
 //! first staging pass staged, kept as floats, the first and the highest of each span.
 use std::io;

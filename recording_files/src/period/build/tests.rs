@@ -972,8 +972,8 @@ fn line_spans_computed(
         .collect()
 }
 
-/// The battery's charge, a whole-Mac reading the collector reads once a minute, so a minute
-/// file may hold none of it.
+/// The battery's charge, a whole-Mac reading a minute file holds none of where every read of the
+/// battery failed.
 const BATTERY_CHARGE: Series = Series {
     reading: 60,
     instance: 0,
@@ -1000,8 +1000,8 @@ fn minute_of_battery(hour: u64, minute: u64, battery: bool) -> Vec<u8> {
 
 #[test]
 fn an_hour_of_a_minute_that_never_read_a_reading_counts_no_column_left_out() {
-    // Goal: a minute that holds none of a reading another minute of its hour holds, as the
-    // battery read once a minute leaves, is whole: the hour leaves nothing out, counts nothing
+    // Goal: a minute that holds none of a reading another minute of its hour holds, as a battery
+    // whose reads failed leaves, is whole: the hour leaves nothing out, counts nothing
     // and keeps the other minute's reading.
     // Method: build an hour from a minute holding the battery's charge and one without it.
     let minutes = [
@@ -1146,7 +1146,7 @@ fn building_a_day_allocates_nothing() {
 
 #[test]
 fn an_hour_and_a_day_hold_every_line_a_chart_draws_at_every_level() {
-    // Goal: every whole-Mac line a chart draws keeps its summaries in the hour and the day
+    // Goal: every whole-Mac line a page reads keeps its summaries in the hour and the day
     // files, at each of their levels (TASK-224 AC #1).
     // Method: build an hour from minutes that read every reading a line reads, and its day,
     // and compare the line codes each level's summaries name with every line the full second

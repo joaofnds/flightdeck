@@ -1,4 +1,4 @@
-//! The lines a chart draws of the whole Mac, each computed from one second by the one function
+//! The lines a page reads of the whole Mac, each computed from one second by the one function
 //! here, so every reader and every summary of a line reads it the same way
 //! (docs/recording-format.md, Summaries).
 use crate::convert::{f64_from_i64, f64_from_u64};
@@ -25,7 +25,7 @@ const LINE_FANS_COUNT: usize = 10;
 const _: () = assert!(CPUS_MAX == 1_024);
 const _: () = assert!(FANS_MAX == 10);
 
-/// A line a chart draws of the whole Mac. A summary column names it by its code, and a line of
+/// A line a page reads of the whole Mac. A summary column names it by its code, and a line of
 /// several series, such as one of each CPU, by its instance too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Line {

@@ -1,5 +1,5 @@
-//! The charts of Overview, CPU, Memory and GPU a test build given `--files` draws from the
-//! recording's files.
+//! The charts of the pages a test build given `--files` draws from the recording's files, each of
+//! `FILES_ROUTES`.
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
@@ -244,8 +244,8 @@ impl LiveDashboard {
             .filter(|chart| chart.route == route)
     }
 
-    /// The page whose charts the files draw, none where they draw none: Overview, CPU, Memory
-    /// or GPU in a window macOS shows, from the moment macOS reports it shown until it reports
+    /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
+    /// a window macOS shows, from the moment macOS reports it shown until it reports
     /// it hidden, while it names no second, since the files' charts follow their newest second
     /// alone. A held second is a second the page names, so a page that holds one draws its own.
     /// The files are the live Mac of a test build given `--files`, whatever its reader of the

@@ -334,8 +334,8 @@ columns one page reads next to each other, so a reader merges them into one read
   the ten-second summaries add them.
 - The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
   of the minute read, holding every instance of it, since a page draws a reading's instances
-  together, such as every CPU; one column for each line a chart draws of the whole Mac that a
-  second of the minute drew, holding every instance of it, such as each CPU's busy share; and one
+  together, such as every CPU; one column for each line a page reads of the whole Mac that a
+  second of the minute held, holding every instance of it, such as each CPU's busy share; and one
   column for each App measure and each process group measure. A reader takes a reading or a line
   with no column as one the minute never read, not as damage. A minute file sealed by a build that
   summarized no lines holds no line columns, so its lines are missing from its summaries and from
@@ -463,7 +463,7 @@ table.
    lie nearest its header:
    1. the columns of each whole-Mac reading, holding its instances' summaries over the level's
       spans, since a page draws a reading's instances together, such as every CPU, then the columns
-      of each line a chart draws of the whole Mac the same way. Each column holds a chunk of 256
+      of each line a page reads of the whole Mac the same way. Each column holds a chunk of 256
       instances, so a reading or a line of more instances takes a column for each chunk, next to
       each other;
    2. for each App measure, in the order CPU, memory, disk, power, then the other measures, its
@@ -621,9 +621,9 @@ A summary is written once, when its file is sealed. It covers a wall ten seconds
 **A summary is of the reading a chart draws.** A gauge is its value. A counter is its rate, its
 change over the second's elapsed time. A quantity made of several counters, such as a CPU's busy
 share from its four tick counts, is its own summary series, a line. `recording_files/src/lines.rs`
-lists every line a chart draws of the whole Mac, each with a code it keeps for good, and computes
+lists every line a page reads of the whole Mac, each with a code it keeps for good, and computes
 each line's value of a second in one function, `line_value`. The seal summarizes each line with that
-function and a chart draws each second with it, so a line's summary and its seconds cannot disagree.
+function and a page reads each second with it, so a line's summary and its seconds cannot disagree.
 A second that holds a series twice, which only a hand or a fault writes, gives both the same value,
 since the series' column in a minute file, the seal's lines and a read of an open file all keep the
 first.
@@ -1290,7 +1290,7 @@ sized for a file's bounds, the open file's process, coalition, series and label 
 process's gauges, are zeroed memory, which macOS gives untouched, and lists with room for every key,
 so a file of a thousand processes touches the pages of a thousand. The seal holds a chunk of a
 minute's readings, not the minute (How a seal transposes): 4 MiB of staged readings, the summaries
-of at most 16,385 Apps or groups, the six spans of each line a chart draws, and one second's
+of at most 16,385 Apps or groups, the six spans of each line a page reads, and one second's
 whole-Mac values and the file's labels sorted by series to compute them from, a 128 KiB chunk of a
 column and a streaming context of zstd's window. What it keeps across passes is sized by the file:
 the tables it reads whole, the minute's programs, processes, coalitions and labels, each row's
@@ -1424,7 +1424,7 @@ desktop both link it.
   and their builder, `build_process` for the builder's own process, `frames`, `column` for the
   container and its loads, `compression`, `varint`, `level` for the rule a chart reads by, `names`
   for the files' names, `directory` for the descriptors and listings, `retention` for the clock and
-  the period, `lifecycle`, `summary`, `lines` for the lines a chart draws of the whole Mac and the
+  the period, `lifecycle`, `summary`, `lines` for the lines a page reads of the whole Mac and the
   function that computes each, `read` for a chart's read of the files, which the desktop and
   `recording_bench` call, `apps` and `bounds`; within the crate, `crc`, `interner` for the tables'
   keys, `read_at` for reads at an offset and `convert` for integer conversions; and for tests,

@@ -1,4 +1,4 @@
-//! Reads the lines a chart draws from the recording's files (docs/recording-format.md, Which file
+//! Reads the lines a page shows from the recording's files (docs/recording-format.md, Which file
 //! a reader takes).
 use std::fs::File;
 use std::io;

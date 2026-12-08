@@ -253,8 +253,8 @@ pub struct SecondCoalition {
 /// The sources a tick read, a bit each of its `sources`.
 pub const SOURCE_IOREPORT: u8 = 1;
 pub const SOURCE_SMC: u8 = 1 << 1;
-/// The battery, which the collector reads once a minute, so a second holds its readings only
-/// where its tick read it.
+/// The battery, which the collector reads once a minute. Every second holds the reading while it
+/// is fresh, and only the second whose tick read it sets this bit.
 pub const SOURCE_BATTERY: u8 = 1 << 2;
 pub const SOURCE_DISKS: u8 = 1 << 3;
 pub const SOURCE_SYSTEM: u8 = 1 << 4;

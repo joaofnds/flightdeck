@@ -103,7 +103,7 @@ pub struct LiveDashboard {
     /// The store's newest View the window took, which a hidden window lets go of.
     store_view: Option<std::sync::Arc<viewer::store::View>>,
     store_panels: store_view::StorePanels,
-    /// In a test build given `--files`, the charts of Overview, CPU, Memory and GPU drawn from the
+    /// In a test build given `--files`, the charts of each of `FILES_ROUTES` drawn from the
     /// recording's files.
     #[cfg(debug_assertions)]
     files_chart: Option<files_chart::FilesChart>,

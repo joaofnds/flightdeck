@@ -142,8 +142,8 @@ impl MinuteFile {
 
     /// The summaries of each instance of the reading or line `summarized`: its instance and its
     /// six spans. One the file holds no column of has none, since no second of the minute read
-    /// the reading or drew the line: the battery is read once a minute, and a source can fail
-    /// every second of a minute.
+    /// the reading or drew the line, as on a Mac with no battery, or where a source failed every
+    /// second of the minute.
     pub fn summaries(
         &mut self,
         source: &(impl ReadAt + ?Sized),

@@ -1558,7 +1558,7 @@ fn processes_and_events_out_of_order_read_back() {
 }
 
 /// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
-/// pinned when the seal began summarizing the lines a chart draws. Before the seal was chunked,
+/// pinned when the seal began summarizing the lines a page reads. Before the seal was chunked,
 /// the seal that decoded the whole minute wrote each to the byte but the minute of 2,000
 /// processes: its CPU
 /// column, 632,750 bytes decompressed, goes to zstd in five chunks, whose block splitter then cuts

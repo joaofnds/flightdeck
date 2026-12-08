@@ -151,7 +151,8 @@ impl Readout {
 
 /// What the readouts of the pages the files draw read of a second: the summary cards, the
 /// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
-/// Memory page's quantities and the Battery page's details. A key's channels come in order.
+/// Memory page's quantities, the Energy page's fan readings and the Battery page's details. A
+/// key's channels come in order.
 const READOUTS: [Readout; 38] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
@@ -600,7 +601,7 @@ impl Observations for FilesPoints<'_> {
             unreachable!("the files hold no {} line", reading.key);
         };
 
-        // A line's value is finite, and no line a chart draws comes near an f32's largest, so
+        // A line's value is finite, and no line a page reads comes near an f32's largest, so
         // narrowing it only rounds.
         let value = self.points.value(self.first + index, line);
         Ok(value.and_then(|value| value.to_f32()))
