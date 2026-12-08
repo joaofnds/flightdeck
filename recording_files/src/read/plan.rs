@@ -62,6 +62,19 @@ impl Plan {
         since_first < minutes
     }
 
+    /// The newest wall minute of the plan's seconds that is minute `minute_of_day` of its day,
+    /// which the plan takes an open file of: an open file whose header fails its checks names
+    /// no day, and the current run's open files hold the newest minutes.
+    pub(crate) fn open_minute(&self, minute_of_day: u64) -> u64 {
+        assert!(self.takes_open(minute_of_day));
+        let last = self.seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(1);
+        let before = (last % DAY_MINUTES)
+            .strict_add(DAY_MINUTES)
+            .strict_sub(minute_of_day)
+            % DAY_MINUTES;
+        last.strict_sub(before)
+    }
+
     /// Of the files `listed` in the plan's day directories, the day files a read takes: at the
     /// ten-minute and hour levels, of each day the plan reaches, the one with the larger stamp.
     pub(crate) fn day_files(&self, listed: &[FileName]) -> Vec<FileName> {

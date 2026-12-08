@@ -24,11 +24,14 @@ mod summaries;
 use plan::Plan;
 
 #[cfg(test)]
+mod gaps_tests;
+#[cfg(test)]
 mod levels_tests;
 #[cfg(test)]
 mod tests;
 
 const SECOND_NS: u64 = 1_000_000_000;
+const MINUTE_SECONDS: u64 = 60;
 
 /// The points of a chart's lines, oldest first: at the second level, each reading, and at a
 /// level of summaries, each span the files hold a reading of.
@@ -48,6 +51,17 @@ pub struct Points {
     /// The levels the facts of the file that holds the newest reading name, and that reading's
     /// name.
     levels: Option<(ReadingName, [NamedLevel; 2])>,
+    /// The seconds of each line that a file holds and the read could not take, since the file's
+    /// bytes failed their checks.
+    gaps: Vec<Gap>,
+}
+
+/// Wall seconds `seconds` of `line`, which a file holds and whose bytes failed their checks, so
+/// a chart draws them as a gap and a hold of one of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gap {
+    pub line: Line,
+    pub seconds: Range<u64>,
 }
 
 /// One performance level of the chip, as a file's facts name it.
@@ -110,6 +124,7 @@ impl Points {
             values: Vec::new(),
             highs: Vec::new(),
             levels: None,
+            gaps: Vec::new(),
         }
     }
 
@@ -155,6 +170,12 @@ impl Points {
         self.highs[self.position(index, line)]
     }
 
+    /// The seconds of each line the read could not take, oldest first.
+    #[must_use]
+    pub fn gaps(&self) -> &[Gap] {
+        &self.gaps
+    }
+
     /// What `line`, which the points hold, reads at point `index`.
     #[must_use]
     pub fn value(&self, index: usize, line: Line) -> Option<f64> {
@@ -195,10 +216,12 @@ impl Points {
         self.values.clear();
         self.highs.clear();
         self.levels = None;
+        self.gaps.clear();
     }
 
-    /// The points of each second of `file`, of the lines of these points.
-    fn of_file(&self, file: &DecodedFile) -> Result<Self, ReadError> {
+    /// The points of each second of `file`, of the lines of these points, a line that reads one
+    /// of `refused`, the readings whose columns failed their checks, a gap of the file's minute.
+    fn of_file(&self, file: &DecodedFile, refused: &[u16]) -> Result<Self, ReadError> {
         // Every decoded second has its tick, so the zip below leaves none out.
         assert_eq!(file.tables.ticks.len(), file.seconds.len());
         let mut points = Self::new(&self.lines);
@@ -208,6 +231,15 @@ impl Points {
             .map(|levels| levels.each_ref().map(|level| level.logical_cpus));
         let mut labels = file.tables.labels.clone();
         labels.sort_unstable_by_key(|label| label.series);
+        let gaps: Vec<bool> = points
+            .lines
+            .iter()
+            .map(|&line| {
+                line_readings(line)
+                    .iter()
+                    .any(|reading| refused.contains(reading))
+            })
+            .collect();
         for (tick, second) in file.tables.ticks.iter().zip(&file.seconds) {
             let machine = &file.machine
                 [usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end)];
@@ -219,14 +251,40 @@ impl Points {
                 part: file.tables.part,
                 tick: tick.tick,
             });
-            for &line in &points.lines {
-                points.values.push(line_value(line, &readings));
+            for (&line, &gap) in points.lines.iter().zip(&gaps) {
+                points.values.push(if gap {
+                    None
+                } else {
+                    line_value(line, &readings)
+                });
             }
         }
         if let (Some(named), Some(&newest)) = (named, points.places.last()) {
             points.levels = Some((newest.name(), named));
         }
+        let minute = minute_seconds(file.tables.wall_minute);
+        for (&line, &gap) in points.lines.iter().zip(&gaps) {
+            if gap {
+                points.gaps.push(Gap {
+                    line,
+                    seconds: minute.clone(),
+                });
+            }
+        }
         Ok(points)
+    }
+
+    /// Points of the lines of these points that hold no reading and a gap of each line over wall
+    /// seconds `seconds`, the seconds of a file whose bytes failed their checks.
+    fn refused(&self, seconds: &Range<u64>) -> Self {
+        let mut points = Self::new(&self.lines);
+        for &line in &self.lines {
+            points.gaps.push(Gap {
+                line,
+                seconds: seconds.clone(),
+            });
+        }
+        points
     }
 
     /// Adds the points of `other` within wall seconds `seconds`.
@@ -241,6 +299,15 @@ impl Points {
                 self.values
                     .extend_from_slice(&other.values[start..start.strict_add(lines)]);
                 newest = Some(*place);
+            }
+        }
+        for gap in &other.gaps {
+            let within = gap.seconds.start.max(seconds.start)..gap.seconds.end.min(seconds.end);
+            if !within.is_empty() {
+                self.gaps.push(Gap {
+                    line: gap.line,
+                    seconds: within,
+                });
             }
         }
         if let (Some(newest), Some((_, levels))) = (newest, &other.levels) {
@@ -269,6 +336,9 @@ impl Points {
             .collect();
         self.places = places;
         self.values = values;
+        self.gaps
+            .sort_by_key(|gap| (gap.seconds.start, gap.seconds.end, gap.line));
+        self.gaps.dedup();
     }
 }
 
@@ -372,8 +442,23 @@ impl Reader {
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
         for name in self.read_opens_names(&open, plan)? {
-            if let Some(file) = self.read_opens_file(&open, &name, points)? {
-                opens.push(file);
+            let FileName::Open {
+                minute_of_day,
+                run,
+                part,
+            } = name
+            else {
+                unreachable!("the open files' listing takes only open files");
+            };
+            match self.read_opens_file(&open, &name, points) {
+                Ok(Some(file)) => opens.push(file),
+                Ok(None) => {}
+                Err(ReadError::Refused) => {
+                    let wall_minute = plan.open_minute(minute_of_day);
+                    let refused = points.refused(&minute_seconds(wall_minute));
+                    opens.push(((wall_minute, run, part), refused));
+                }
+                Err(error) => return Err(error),
             }
         }
         Ok(opens)
@@ -410,7 +495,7 @@ impl Reader {
         read_opens_file_sort(&mut self.decoded);
         Ok(Some((
             read_opens_file_minute(&self.decoded),
-            points.of_file(&self.decoded)?,
+            points.of_file(&self.decoded, &[])?,
         )))
     }
 
@@ -448,7 +533,11 @@ impl Reader {
                     .position(|kept| kept.name == name && kept.points.lines == points.lines);
                 let file = match kept {
                     Some(index) => self.sealed.swap_remove(index).points,
-                    None => self.read_sealed_minute(&day, &name, points, &readings)?,
+                    None => match self.read_sealed_minute(&day, &name, points, &readings) {
+                        Ok(file) => file,
+                        Err(ReadError::Refused) => points.refused(&minute_seconds(wall_minute)),
+                        Err(error) => return Err(error),
+                    },
                 };
                 points.extend(&file, plan.seconds());
                 sealed.push(SealedMinute {
@@ -477,9 +566,10 @@ impl Reader {
         self.files_read = self.files_read.strict_add(1);
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
-        self.minute
+        let refused = self
+            .minute
             .decode_machine(&file, &mut self.decoded, readings)?;
-        points.of_file(&self.decoded)
+        points.of_file(&self.decoded, &refused)
     }
 
     /// The open files of `open` that may hold a second of `plan`.
@@ -569,6 +659,12 @@ fn regular_check(file: &File) -> Result<(), ReadError> {
     } else {
         Err(ReadError::Refused)
     }
+}
+
+/// The wall seconds of wall minute `wall_minute`.
+fn minute_seconds(wall_minute: u64) -> Range<u64> {
+    let start = wall_minute.strict_mul(MINUTE_SECONDS);
+    start..start.strict_add(MINUTE_SECONDS)
 }
 
 /// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them

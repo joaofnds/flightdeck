@@ -339,6 +339,55 @@ fn a_whole_mac_column_whose_id_this_build_does_not_make_names_no_series() {
 }
 
 #[test]
+fn a_whole_mac_reading_a_column_of_which_fails_its_checks_holds_no_value() {
+    // Goal: a line that adds up a reading's series reads wrong without one of them, so the
+    // read keeps no value of a reading one of whose columns fails its checks, keeps the values
+    // of the readings beside it, and names the reading it left out (TASK-224 AC #9). Method:
+    // seal a minute of CPU 3's and CPU 4's user ticks and the power reading, write it again
+    // with a byte past the values of CPU 4's column, whose CRC still matches, and decode the
+    // whole-Mac values of both readings.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::columns_written;
+    let cpu_4 = Series {
+        reading: CPU_USER.reading,
+        instance: 4,
+    };
+    let power = Series {
+        reading: POWER,
+        instance: 0,
+    };
+    let bytes = sealed(&open_minute_with(4, 3, |offset, second| {
+        for series in [cpu_4, power] {
+            let value = i64::try_from(offset).unwrap();
+            second.machine.push(MachineValue { series, value });
+        }
+    }));
+    let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
+    let column = columns
+        .iter_mut()
+        .find(|column| column.id == ids::machine(cpu_4))
+        .unwrap();
+    column.bytes.push(0);
+    let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+    let mut read = DecodedFile::new();
+
+    let refused = MinuteFile::read(altered.as_slice())
+        .unwrap()
+        .decode_machine(altered.as_slice(), &mut read, &[CPU_USER.reading, POWER])
+        .unwrap();
+
+    let series: std::collections::BTreeSet<Series> =
+        read.machine.iter().map(|value| value.series).collect();
+    assert_eq!(
+        (refused, series),
+        (
+            vec![CPU_USER.reading],
+            std::collections::BTreeSet::from([power])
+        )
+    );
+}
+
+#[test]
 fn a_whole_mac_reading_the_minute_never_held_has_no_summaries() {
     // Goal: a reading this build knows that no second of the minute read is a gap to a page,
     // not damage (commit c7281434).

@@ -33,7 +33,9 @@ impl MinuteFile {
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;
         self.coalitions_and_labels_read(source, file)?;
-        self.machine_read(source, file, |_| true)?;
+        if !self.machine_read(source, file, |_| true)?.is_empty() {
+            return Err(ReadError::Refused);
+        }
         let process_rows = self.owner_rows::<PROCESS_READINGS>(source, file, false)?;
         let coalition_rows = self.owner_rows::<COALITION_READINGS>(source, file, true)?;
         let events = self.events_read(source, file)?;
@@ -42,12 +44,14 @@ impl MinuteFile {
 
     /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each
     /// second, into `file`, which it clears first, for a chart that draws only those readings.
+    /// Returns the readings of `readings` a column of which failed its checks. `file` holds no
+    /// value of those, since a line that adds up a reading's series would be wrong without one.
     pub fn decode_machine(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         readings: &[u16],
-    ) -> Result<(), ReadError> {
+    ) -> Result<Vec<u16>, ReadError> {
         self.header_and_seconds_read(source, file)?;
         self.machine_read(source, file, |reading| readings.contains(&reading))
     }
@@ -279,13 +283,14 @@ struct OwnerRow<const READINGS: usize> {
 }
 
 impl MinuteFile {
-    /// Reads the whole-Mac values of each reading `wanted` keeps into `file`'s seconds.
+    /// Reads the whole-Mac values of each reading `wanted` keeps into `file`'s seconds, and
+    /// returns the readings a column of which failed its checks, which `file` holds no value of.
     fn machine_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         wanted: impl Fn(u16) -> bool,
-    ) -> Result<(), ReadError> {
+    ) -> Result<Vec<u16>, ReadError> {
         let seconds = file.seconds.len();
         // Only the ids this build makes name a series, so two ids never name the same one.
         let entries: Vec<Series> = self
@@ -298,27 +303,21 @@ impl MinuteFile {
             })
             .collect();
         let mut values = Vec::new();
+        let mut refused = Vec::new();
         for series in entries {
-            if !wanted(series.reading) {
+            if !wanted(series.reading) || refused.contains(&series.reading) {
                 continue;
             }
-            let (entry, bytes) = self.column(source, ids::machine(series))?;
-            let mut cursor = Cursor::new(bytes);
-            let bitmap = bitmap_read(&mut cursor, seconds)?;
-            if usize::try_from(entry.value_count) != Ok(bits(bitmap).strict_add(2)) {
-                return Err(ReadError::Refused);
+            match self.machine_read_series(source, series, seconds, &mut values) {
+                Ok(()) => {}
+                Err(ReadError::Refused) => refused.push(series.reading),
+                Err(error) => return Err(error),
             }
-            for second in 0..seconds {
-                if bitmap & (1 << second) != 0 {
-                    let value = cursor.signed()?;
-                    let second = u32::try_from(second).map_err(|_| Refusal)?;
-                    values.push((second, MachineValue { series, value }));
-                }
-            }
-            if !cursor.is_empty() || values.len() > SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX {
+            if values.len() > SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX {
                 return Err(ReadError::Refused);
             }
         }
+        values.retain(|(_, value)| !refused.contains(&value.series.reading));
         values.sort_by_key(|(second, value)| (*second, value.series));
         let mut next = 0;
         for (second, decoded) in file.seconds.iter_mut().enumerate() {
@@ -329,7 +328,36 @@ impl MinuteFile {
             }
             decoded.machine = u32_from_usize(start)..u32_from_usize(file.machine.len());
         }
-        Ok(())
+        Ok(refused)
+    }
+
+    /// Adds to `values` each value of `series` in the file's `seconds` seconds, with its
+    /// second's index, some of them where the column fails its checks part way.
+    fn machine_read_series(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        series: Series,
+        seconds: usize,
+        values: &mut Vec<(u32, MachineValue)>,
+    ) -> Result<(), ReadError> {
+        let (entry, bytes) = self.column(source, ids::machine(series))?;
+        let mut cursor = Cursor::new(bytes);
+        let bitmap = bitmap_read(&mut cursor, seconds)?;
+        if usize::try_from(entry.value_count) != Ok(bits(bitmap).strict_add(2)) {
+            return Err(ReadError::Refused);
+        }
+        for second in 0..seconds {
+            if bitmap & (1 << second) != 0 {
+                let value = cursor.signed()?;
+                let second = u32::try_from(second).map_err(|_| Refusal)?;
+                values.push((second, MachineValue { series, value }));
+            }
+        }
+        if cursor.is_empty() {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
     }
 
     /// Reads one kind of owner's rows: the bitmaps that place them, each reading's absences and

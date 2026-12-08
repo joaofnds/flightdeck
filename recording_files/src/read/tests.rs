@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::Path;
 
-use super::{NamedLevel, Points, Reader};
+use super::{Gap, NamedLevel, Points, Reader};
 use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
@@ -179,10 +179,10 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
 }
 
 #[test]
-fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
-    // Goal: a FIFO in a crafted recording, named like an open file, is refused rather than read
-    // as a file that holds nothing (docs/recording-format.md, Every read checks its bytes and
-    // bounds).
+fn a_fifo_named_like_an_open_file_reads_as_a_gap_of_its_minute() {
+    // Goal: a FIFO in a crafted recording, named like an open file, is refused and drawn as a
+    // gap rather than read as a file that holds nothing (docs/recording-format.md, Every read
+    // checks its bytes and bounds).
     // Method: record a second, make a FIFO named as an open file of its minute for another run,
     // and read the range.
     let scratch = Scratch::new("read-fifo");
@@ -202,14 +202,17 @@ fn a_fifo_named_like_an_open_file_fails_the_read_s_checks() {
 
     let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
-    assert_eq!(read, Err(ReadError::Refused));
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 1, cpu_gap(MORNING..MORNING + 60).as_slice())
+    );
 }
 
 #[test]
-fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
+fn a_directory_named_like_a_minute_file_reads_as_a_gap_of_its_minute() {
     // Goal: a directory in a crafted recording, named like a minute file, is refused as bytes
-    // that fail their checks rather than reported as a file the reader could not read
-    // (docs/recording-format.md, Every read checks its bytes and bounds).
+    // that fail their checks and drawn as a gap, rather than reported as a file the reader could
+    // not read (docs/recording-format.md, Every read checks its bytes and bounds).
     // Method: record a second, make a directory named as a minute file of its minute for another
     // run, and read the range.
     let scratch = Scratch::new("read-directory");
@@ -231,7 +234,10 @@ fn a_directory_named_like_a_minute_file_fails_the_read_s_checks() {
 
     let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
-    assert_eq!(read, Err(ReadError::Refused));
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 1, cpu_gap(MORNING..MORNING + 60).as_slice())
+    );
 }
 
 #[test]
@@ -258,9 +264,9 @@ fn an_open_directory_past_the_entries_a_recording_keeps_fails_the_read_s_checks(
 }
 
 #[test]
-fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
-    // Goal: a file whose facts fail their checks is refused, as any bytes that fail their checks
-    // are, rather than drawn as a chip of no named levels.
+fn a_file_whose_facts_fail_their_checks_reads_as_a_gap_of_its_seconds_in_the_range() {
+    // Goal: a file whose facts fail their checks is refused and drawn as a gap, as any bytes that
+    // fail their checks are, rather than drawn as a chip of no named levels.
     // Method: record a second, write its open file again with bytes that are not encoded facts
     // in its header, which no appender writes, and read the range.
     let scratch = Scratch::new("read-facts-refused");
@@ -275,7 +281,10 @@ fn a_file_whose_facts_fail_their_checks_fails_the_read_s_checks() {
 
     let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
-    assert_eq!(read, Err(ReadError::Refused));
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 0, cpu_gap(MORNING + 60..newest).as_slice())
+    );
 }
 
 /// Writes the one open file of the recording at `path` again with the facts `facts` in its
@@ -311,9 +320,9 @@ fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
 }
 
 #[test]
-fn a_file_whose_level_names_are_not_text_fails_the_read_s_checks() {
-    // Goal: a level name that is not UTF-8, which macOS never gives, is refused rather than
-    // drawn with the bytes it could not read replaced.
+fn a_file_whose_level_names_are_not_text_reads_as_a_gap_of_its_seconds_in_the_range() {
+    // Goal: a level name that is not UTF-8, which macOS never gives, is refused and drawn as a
+    // gap rather than drawn with the bytes it could not read replaced.
     // Method: record a second through a process whose files' facts name a level with bytes that
     // are not UTF-8, and read the range.
     let scratch = Scratch::new("read-level-name");
@@ -343,7 +352,10 @@ fn a_file_whose_level_names_are_not_text_fails_the_read_s_checks() {
 
     let read = Reader::new().read(&path, newest - 960..newest, Level::Second, &mut points);
 
-    assert_eq!(read, Err(ReadError::Refused));
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 0, cpu_gap(MORNING + 60..newest).as_slice())
+    );
 }
 
 #[test]
@@ -706,6 +718,14 @@ pub(super) fn machine_sorted(second: &Second) -> Vec<MachineValue> {
     let mut machine = second.machine.clone();
     machine.sort_by_key(|value| value.series);
     machine
+}
+
+/// The gap of the CPU busy share over wall seconds `seconds`.
+fn cpu_gap(seconds: Range<u64>) -> [Gap; 1] {
+    [Gap {
+        line: Line::CpuBusy,
+        seconds,
+    }]
 }
 
 /// Each point's wall clock and what `line` reads there.
