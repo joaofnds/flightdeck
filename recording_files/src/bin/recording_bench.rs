@@ -10,12 +10,21 @@
 //! `recording_bench read --directory PATH --range quarter-hour|hour|day|week|month|year
 //!     [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N]
 //!     [--app-seconds yes|no]`
+//! `recording_bench lines --directory RECORDING --from SECOND --to SECOND [--runs N]
+//!     [--cold yes|no] [--pixels N] [--threads N]`
 //! `recording_bench seal --directory PATH [--processes N] [--changing PERCENT] [--minutes N]`
 //!
 //! Each run of `read` reads the Overview's lines through the crate's reader, `read::Reader`, as a
 //! chart does, then the Apps through the bench's own reads, which TASK-224.6 moves into the crate.
 //! `--cold` and `--threads` apply to the Apps' reads only: the reader reads its files on one
 //! thread through the page cache, so its runs after the first read them warm.
+//! `lines` reads the Overview's lines of wall seconds `--from` to `--to` of any recording, one
+//! the collector wrote included, through the crate's reader. With `--threads N` each of N threads
+//! reads a share of the range with a reader of its own, the shares meeting at the bounds of the
+//! files the level reads. With `--cold yes` each run reads a copy of the recording made beside it
+//! before the run's timing starts, written past the page cache, so its reads find the files on
+//! the disk, as after `purge` but without root.
+//!
 //! A read of the Apps at the second level takes each App's seconds the seal wrote into each minute
 //! file with `--app-seconds yes`, and otherwise decodes every process row.
 //!
@@ -37,7 +46,7 @@ use recording_files::apps::{AppGrouping, KeyKind, slice as apps_slice};
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::column::{ColumnFile, open_checked};
 use recording_files::facts::{self, Facts, facts_encode};
-use recording_files::level::{Level, level_for};
+use recording_files::level::{Level, PLOT_PIXELS_MAX, level_for};
 use recording_files::lines::{CpuLevel, Line};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
 use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
@@ -152,26 +161,17 @@ fn main() -> io::Result<()> {
     let Some((command, flags)) = arguments.split_first() else {
         return Err(usage());
     };
-    let flags = flags_parsed(flags, FLAGS)?;
-    let flag = |name: &str| {
-        flags
-            .iter()
-            .find(|(flag, _)| flag == name)
-            .map(|(_, value)| value.clone())
-    };
-    let number = |name: &str, default: u64| -> io::Result<u64> {
-        flag(name).map_or(Ok(default), |value| value.parse().map_err(io::Error::other))
-    };
-    let directory = PathBuf::from(flag("--directory").ok_or_else(usage)?);
+    let flags = Flags(flags_parsed(flags, FLAGS)?);
+    let directory = PathBuf::from(flags.value("--directory").ok_or_else(usage)?);
     match command.as_str() {
         "generate" => generate(
             &directory,
-            number("--processes", 1_000)?,
-            number("--changing", 25)?,
-            number("--days", 31)?,
+            flags.number("--processes", 1_000)?,
+            flags.number("--changing", 25)?,
+            flags.number("--days", 31)?,
         ),
         "read" => {
-            let range_seconds = match flag("--range").as_deref() {
+            let range_seconds = match flags.value("--range") {
                 Some("quarter-hour") => 900,
                 Some("hour") => 3_600,
                 Some("day") => 86_400,
@@ -180,45 +180,82 @@ fn main() -> io::Result<()> {
                 Some("year") => 365 * 86_400,
                 _ => return Err(usage()),
             };
-            let cold = match flag("--cold").as_deref() {
-                None | Some("yes") => true,
-                Some("no") => false,
-                Some(_) => return Err(usage()),
-            };
-            let pixels = u32::try_from(number("--pixels", u64::from(OVERVIEW_PIXELS))?)
-                .map_err(io::Error::other)?;
-            let threads = usize::try_from(number("--threads", 1)?)
-                .ok()
-                .filter(|&threads| (1..=THREADS_MAX).contains(&threads))
-                .ok_or_else(usage)?;
-            let app_seconds = match flag("--app-seconds").as_deref() {
+            let app_seconds = match flags.value("--app-seconds") {
                 None | Some("no") => false,
                 Some("yes") => true,
                 Some(_) => return Err(usage()),
             };
             read(
                 &directory,
-                (range_seconds, number("--ago-days", 0)?, pixels),
-                Run {
-                    runs: number("--runs", 20)?,
-                    cold,
-                    threads,
-                    app_seconds,
-                },
+                (
+                    range_seconds,
+                    flags.number("--ago-days", 0)?,
+                    flags.pixels()?,
+                ),
+                flags.run(app_seconds)?,
             )
+        }
+        "lines" => {
+            let (from, to) = (flags.number("--from", 0)?, flags.number("--to", 0)?);
+            if from >= to {
+                return Err(usage());
+            }
+            lines(&directory, (from..to, flags.pixels()?), flags.run(false)?)
         }
         "seal" => seal(
             &directory,
-            number("--processes", 1_000)?,
-            number("--changing", 25)?,
-            number("--minutes", 3)?,
+            flags.number("--processes", 1_000)?,
+            flags.number("--changing", 25)?,
+            flags.number("--minutes", 3)?,
         ),
         _ => Err(usage()),
     }
 }
 
+/// The flags a command was given, each with its value.
+struct Flags(Vec<(String, String)>);
+
+impl Flags {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(flag, _)| flag == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn number(&self, name: &str, default: u64) -> io::Result<u64> {
+        self.value(name)
+            .map_or(Ok(default), |value| value.parse().map_err(io::Error::other))
+    }
+
+    /// The width of the plots a read draws, in device pixels, the Overview's by default.
+    fn pixels(&self) -> io::Result<u32> {
+        u32::try_from(self.number("--pixels", u64::from(OVERVIEW_PIXELS))?)
+            .map_err(io::Error::other)
+    }
+
+    /// How a read is run: 20 times, cold, on one thread unless the flags say otherwise.
+    fn run(&self, app_seconds: bool) -> io::Result<Run> {
+        let cold = match self.value("--cold") {
+            None | Some("yes") => true,
+            Some("no") => false,
+            Some(_) => return Err(usage()),
+        };
+        let threads = usize::try_from(self.number("--threads", 1)?)
+            .ok()
+            .filter(|&threads| (1..=THREADS_MAX).contains(&threads))
+            .ok_or_else(usage)?;
+        Ok(Run {
+            runs: self.number("--runs", 20)?,
+            cold,
+            threads,
+            app_seconds,
+        })
+    }
+}
+
 /// The flags the bench takes, each with a value.
-const FLAGS: [&str; 12] = [
+const FLAGS: [&str; 14] = [
     "--minutes",
     "--directory",
     "--processes",
@@ -231,11 +268,13 @@ const FLAGS: [&str; 12] = [
     "--pixels",
     "--threads",
     "--app-seconds",
+    "--from",
+    "--to",
 ];
 
 /// `flags` as pairs of a known flag and its value, refusing an unknown flag, a flag without its
 /// value and a flag given twice.
-fn flags_parsed(flags: &[String], known: [&str; 12]) -> io::Result<Vec<(String, String)>> {
+fn flags_parsed(flags: &[String], known: [&str; 14]) -> io::Result<Vec<(String, String)>> {
     let (pairs, rest) = flags.as_chunks::<2>();
     if !rest.is_empty() {
         return Err(usage());
@@ -256,8 +295,9 @@ fn usage() -> io::Error {
         "usage: recording_bench generate --directory PATH [--processes N] [--changing PERCENT] \
          [--days N] | read --directory PATH --range quarter-hour|hour|day|week|month|year \
          [--ago-days N] [--runs N] [--cold yes|no] [--pixels N] [--threads N] \
-         [--app-seconds yes|no] | seal --directory PATH [--processes N] \
-         [--changing PERCENT] [--minutes N]",
+         [--app-seconds yes|no] | lines --directory RECORDING --from SECOND --to SECOND \
+         [--runs N] [--cold yes|no] [--pixels N] [--threads N] | seal --directory PATH \
+         [--processes N] [--changing PERCENT] [--minutes N]",
     )
 }
 
@@ -1566,6 +1606,142 @@ fn lines_read(recording: &Path, seconds: Range<u64>, pixels: u32) -> io::Result<
         files: reader.files_read(),
         values,
     })
+}
+
+/// Reads the Overview's lines of wall seconds `seconds` of the recording at `recording` for plots
+/// `pixels` wide, `run.runs` times, each run on `run.threads` threads, each reading its share of
+/// the range (`lines_shares`) with a reader of its own. Every run must read the values one reader
+/// reads of the whole range, so a share that drew less or more fails the run.
+fn lines(recording: &Path, (seconds, pixels): (Range<u64>, u32), run: Run) -> io::Result<()> {
+    let level = level_for(seconds.end - seconds.start, pixels);
+    let mut shares = Vec::new();
+    for share in lines_shares(&seconds, level, run.threads) {
+        let share_pixels = lines_share_pixels(&share, level)?;
+        shares.push((share, share_pixels));
+    }
+    let whole = lines_read(recording, seconds.clone(), pixels)?;
+    let mut times = Vec::new();
+    let mut files = 0;
+    for _run in 0..run.runs {
+        let copy = if run.cold {
+            Some(recording_copied(recording)?)
+        } else {
+            None
+        };
+        let read_from = copy.as_deref().unwrap_or(recording);
+        let started = Instant::now();
+        let reads = shared(&mut shares, run.threads, |shares| {
+            shares
+                .iter()
+                .map(|(share, share_pixels)| lines_read(read_from, share.clone(), *share_pixels))
+                .collect::<Vec<_>>()
+        });
+        let elapsed = started.elapsed().as_secs_f64();
+        if let Some(copy) = &copy {
+            fs::remove_dir_all(copy)?;
+        }
+        let mut values = 0;
+        files = 0;
+        for read in reads.into_iter().flatten() {
+            let read = read?;
+            values += read.values;
+            files += read.files;
+        }
+        if values != whole.values {
+            return Err(io::Error::other(format!(
+                "{} shares read {values} values where one reader read {}",
+                shares.len(),
+                whole.values
+            )));
+        }
+        times.push(elapsed * 1_000.0);
+    }
+    writeln!(
+        io::stdout(),
+        "level {level:?}, {} shares, {files} files, {} values a run",
+        shares.len(),
+        whole.values
+    )?;
+    let values = whole.values * usize::try_from(run.runs).map_err(io::Error::other)?;
+    percentiles_write(
+        (seconds.end - seconds.start, run),
+        &mut times,
+        (run.runs, values),
+    )
+}
+
+/// The widest plot whose read of `share` takes `level`, which a thread reading a share of a range
+/// passes, so it reads at the level of the whole range.
+fn lines_share_pixels(share: &Range<u64>, level: Level) -> io::Result<u32> {
+    let seconds = share.end - share.start;
+    let widest = (seconds / level.span_seconds()).clamp(1, u64::from(PLOT_PIXELS_MAX));
+    let pixels = u32::try_from(widest).map_err(io::Error::other)?;
+    if level_for(seconds, pixels) != level {
+        return Err(io::Error::other(format!(
+            "a share of {seconds} s reads at {:?}, not {level:?}",
+            level_for(seconds, pixels)
+        )));
+    }
+    Ok(pixels)
+}
+
+/// A copy of the recording at `recording` made beside it, under its name and `.cold`, with its
+/// files and those of its directories written past the page cache, so a read of the copy finds
+/// them on the disk. Fails where the copy's path already exists, so it never writes into a
+/// directory it did not make.
+fn recording_copied(recording: &Path) -> io::Result<PathBuf> {
+    let mut name = recording.as_os_str().to_owned();
+    name.push(".cold");
+    let copy = PathBuf::from(name);
+    fs::create_dir(&copy)?;
+    for entry in fs::read_dir(recording)? {
+        let entry = entry?;
+        let target = copy.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            fs::create_dir(&target)?;
+            for inner in fs::read_dir(entry.path())? {
+                let inner = inner?;
+                if inner.file_type()?.is_file() {
+                    uncached_write(&target.join(inner.file_name()), &fs::read(inner.path())?)?;
+                }
+            }
+        } else if entry.file_type()?.is_file() {
+            uncached_write(&target, &fs::read(entry.path())?)?;
+        }
+    }
+    Ok(copy)
+}
+
+/// The shares of wall seconds `seconds` that `threads` threads reading at `level` each take, in
+/// order and together the whole range: about equal, each meeting the next at a bound of the files
+/// `level` reads, a minute for the second and ten-second levels, an hour for the minute level and
+/// a day above, so each file is read by one thread. A range of fewer such files than `threads`
+/// takes one share a file.
+fn lines_shares(seconds: &Range<u64>, level: Level, threads: usize) -> Vec<Range<u64>> {
+    assert!(seconds.start < seconds.end);
+    assert!(threads > 0);
+    let file_seconds = match level {
+        Level::Second | Level::TenSeconds => 60,
+        Level::Minute => 3_600,
+        Level::TenMinutes | Level::Hour => 86_400,
+    };
+    let length = seconds.end - seconds.start;
+    let threads = u64::try_from(threads).unwrap_or(u64::MAX);
+    let mut starts = vec![seconds.start];
+    for thread in 1..threads {
+        // Both divisions floor, so a share starts at the bound before its equal share's start.
+        let start = (seconds.start + length * thread / threads) / file_seconds * file_seconds;
+        if start > starts[starts.len() - 1] {
+            starts.push(start);
+        }
+    }
+    let mut ends = starts[1..].to_vec();
+    ends.push(seconds.end);
+    starts
+        .into_iter()
+        .zip(ends)
+        .map(|(start, end)| start..end)
+        .collect()
 }
 
 /// Runs `work` on `threads` equal shares of `items`, each on a thread of its own where there are

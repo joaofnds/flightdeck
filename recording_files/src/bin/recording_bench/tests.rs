@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use recording_files::facts::facts_decode;
+use recording_files::level::Level;
 use recording_files::lines::{Line, SecondReadings, line_each};
 use recording_files::minute::MinuteFile;
 use recording_files::open_file::DecodedFile;
@@ -9,8 +10,8 @@ use recording_files::read::{Points, Reader};
 use recording_files::second::Second;
 
 use super::{
-    NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, facts_m5_pro, lines_read, minute_bytes,
-    minute_parts_write, second_fill,
+    NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, facts_m5_pro, lines_read, lines_shares,
+    minute_bytes, minute_parts_write, second_fill,
 };
 
 #[test]
@@ -163,4 +164,50 @@ fn minute_file_path(recording: &Path) -> PathBuf {
     }
     assert_eq!(found.len(), 1);
     found.remove(0)
+}
+
+#[test]
+fn an_hour_read_each_second_shares_its_minutes_among_threads() {
+    // Goal: threads that each read a share of a range read each file once, so the shares of a
+    // read at the second level meet at whole minutes, the minute files' bounds. Method: split an
+    // hour starting on an hour among 8 threads.
+    let hour = NEWEST_HOUR * 3_600;
+
+    let shares = lines_shares(&(hour..hour + 3_600), Level::Second, 8);
+
+    let bounds: Vec<u64> = shares.iter().map(|share| share.start - hour).collect();
+    assert_eq!(bounds, [0, 420, 900, 1_320, 1_800, 2_220, 2_700, 3_120]);
+    assert_eq!(shares.last().map(|share| share.end), Some(hour + 3_600));
+}
+
+#[test]
+fn a_day_read_each_minute_shares_its_hours_among_threads() {
+    // Goal: a read at the minute level takes hour files, so its shares meet at whole hours.
+    // Method: split a day not starting on an hour among 8 threads.
+    let from = NEWEST_HOUR * 3_600 - 86_400 + 1_800;
+
+    let shares = lines_shares(&(from..from + 86_400), Level::Minute, 8);
+
+    let starts: Vec<u64> = shares.iter().map(|share| share.start - from).collect();
+    assert_eq!(
+        starts,
+        [0, 9_000, 19_800, 30_600, 41_400, 52_200, 63_000, 73_800]
+    );
+}
+
+#[test]
+fn a_range_shorter_than_its_threads_files_takes_one_share_a_file() {
+    // Goal: no thread is handed an empty share. Method: split three minutes among 8 threads.
+    let minute = NEWEST_HOUR * 3_600;
+
+    let shares = lines_shares(&(minute..minute + 180), Level::Second, 8);
+
+    assert_eq!(
+        shares,
+        [
+            minute..minute + 60,
+            minute + 60..minute + 120,
+            minute + 120..minute + 180
+        ]
+    );
 }
