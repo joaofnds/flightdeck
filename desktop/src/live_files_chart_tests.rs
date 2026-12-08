@@ -1002,6 +1002,34 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppContext) {
+    // Goal: a frame that draws no chart, such as one of the settings, leaves the files read for
+    // the charts the frame before it drew, so those charts keep their readings while the
+    // settings are open rather than reading none.
+    // Method: draw the Overview of the files in a window, note which of its charts have
+    // readings, open the settings over it, and note them again once frames have drawn.
+    let (recording, _) = recording_ending_now_at("files-chart-under-settings");
+    let (page, mut context) = window_from_files(cx, recording);
+    let with_readings = |context: &mut gpui::VisualTestContext| {
+        page.read_with(context, |page, _| {
+            let panels = page.panels.iter();
+            let drawn = panels.filter(|panel| panel.window.is_some());
+            drawn.map(|panel| panel.id.clone()).collect::<Vec<_>>()
+        })
+    };
+    let before = with_readings(&mut context);
+
+    page.update(&mut context, LiveDashboard::open_settings);
+    context.run_until_parked();
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    assert!(!before.is_empty());
+    assert_eq!(with_readings(&mut context), before);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 /// The Overview drawn from `recording` in a window, as a test build given `--files` opens it,
 /// once a frame has measured its plots and the files have been read for them.
 fn window_from_files(
