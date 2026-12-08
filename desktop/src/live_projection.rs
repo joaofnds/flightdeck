@@ -581,18 +581,31 @@ impl Domain {
     }
 
     /// The wall seconds `seconds`, a chart's range, each reading of which stands for `stride`
-    /// seconds, a read's level's span.
+    /// seconds, a read's level's span. The range starts and ends on a span's edge, so each span
+    /// lies whole inside it or wholly outside.
     fn spanning(seconds: &std::ops::Range<u64>, stride: u64) -> Self {
         let span = seconds.end - seconds.start;
         assert!(span > 0);
         assert!(span <= SPAN_SECONDS_MAX);
         assert!(stride > 0);
+        assert!(seconds.start.is_multiple_of(stride));
+        assert!(seconds.end.is_multiple_of(stride));
         Self {
             first: seconds.start,
             end: seconds.end,
             span,
             recent_first: seconds.end,
             stride,
+        }
+    }
+
+    /// The seconds one cell of a chart of states covers: each reading's `stride` where every
+    /// reading stands for that many, and each second otherwise.
+    fn cell_seconds(&self) -> u64 {
+        if self.recent_first == self.end {
+            self.stride
+        } else {
+            1
         }
     }
 
@@ -1621,19 +1634,24 @@ fn timeline_cells<O: Observations + ?Sized>(
     coordinates: &Coordinates,
     state: impl Fn(Option<f32>) -> Option<f32>,
 ) -> Result<(), String> {
-    let span = usize::try_from(domain.span).map_err(|error| error.to_string())?;
-    let mut cells = vec![None; span];
-    let mut reaches = vec![None; span];
+    let cell_seconds = domain.cell_seconds();
+    assert!(domain.span.is_multiple_of(cell_seconds));
+    let cell_count = domain.span / cell_seconds;
+    let count = usize::try_from(cell_count).map_err(|error| error.to_string())?;
+    let mut cells = vec![None; count];
+    let mut reaches = vec![None; count];
     let mut places = coordinates
         .places
         .as_ref()
-        .map(|_| vec![MachinePlace::default(); span]);
+        .map(|_| vec![MachinePlace::default(); count]);
     let mut selected = None;
 
     for index in 0..points.count() {
         let second = points.wall_ns(index)? / NANOSECONDS_PER_SECOND;
-        let cell = usize::try_from(second - domain.first).map_err(|error| error.to_string())?;
-        assert!(cell < span);
+        let offset = second - domain.first;
+        assert!(offset.is_multiple_of(cell_seconds));
+        let cell = usize::try_from(offset / cell_seconds).map_err(|error| error.to_string())?;
+        assert!(cell < count);
         if Some(cell) != selected {
             // A point that stands for a stretch shows the worst state the stretch reached, since
             // a state has no mean and a short spell in a worse one is what the chart is for. The
@@ -1651,7 +1669,9 @@ fn timeline_cells<O: Observations + ?Sized>(
             } else {
                 1
             };
-            let stretch = usize::try_from(stretch).map_err(|error| error.to_string())?;
+            assert!(stretch.is_multiple_of(cell_seconds));
+            let stretch =
+                usize::try_from(stretch / cell_seconds).map_err(|error| error.to_string())?;
             let covered = cell..cell + stretch;
             cells[covered.clone()].fill(value);
             reaches[covered.clone()].fill(named);
@@ -1668,17 +1688,23 @@ fn timeline_cells<O: Observations + ?Sized>(
     panel.lines[0].values = cells;
     panel.lines[0].extremes = Some(reaches);
     panel.places = places.map(Into::into);
-    let span = domain.span.to_f32().ok_or("Live chart span exceeds f32")?;
-    let positions = (0..domain.span)
-        .map(|cell| {
-            let cell = cell.to_f32().ok_or("Live chart cell exceeds f32")?;
-            Ok((cell + 0.5) / span)
-        })
-        .collect::<Result<_, String>>()?;
+    let positions = timeline_cells_positions(cell_count)?;
     panel.positions = Some(positions);
     panel.segments = None;
     panel.selected_index = selected;
     Ok(())
+}
+
+/// Where each of `cell_count` equal cells across a chart's range stands, at its middle.
+fn timeline_cells_positions(cell_count: u64) -> Result<Vec<f32>, String> {
+    let cell_count_f32 = cell_count.to_f32().ok_or("Live chart cells exceed f32")?;
+
+    (0..cell_count)
+        .map(|cell| {
+            let cell = cell.to_f32().ok_or("Live chart cell exceeds f32")?;
+            Ok((cell + 0.5) / cell_count_f32)
+        })
+        .collect()
 }
 
 fn pressure_state(value: Option<f32>) -> Option<f32> {

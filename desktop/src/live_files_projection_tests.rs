@@ -291,11 +291,42 @@ fn the_overview_draws_each_of_its_charts_from_the_files() {
     assert_eq!(drawn, charts);
 }
 
+#[test]
+fn a_chart_of_states_over_a_day_draws_a_cell_for_each_minute() {
+    // Goal: a chart of states over a day draws a cell for each minute of its range, since a day
+    // has more seconds than its plot has pixels, and a cell for each second would hold 86,400.
+    // Method: append a run whose three ticks read normal memory pressure, read the day up to the
+    // end of the minute after at the Overview's plot width, which reads minutes, and draw the
+    // Overview's chart of memory pressure.
+    let path = recording_path("files-day-states");
+    let recording = Recording::open(&path).unwrap();
+    append_states(&recording, MORNING, [0, 0, 0]);
+    let end = MORNING + 120;
+    let day = end - 86_400..end;
+    let mut points = Points::new(&page_lines("overview"));
+    Reader::new()
+        .read(&path, day.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panel = chart(&points, day, "live-memory-pressure");
+
+    let cells = &panel.lines[0].values;
+    let positions = panel.positions.as_ref().unwrap();
+    assert_eq!(cells.len(), 1_440);
+    assert_eq!(cells[1_437..], [None, Some(0.0), None]);
+    assert_eq!(positions.get(1_438).copied(), Some(1_438.5 / 1_440.0));
+}
+
 /// The Overview's CPU chart drawn from `points` over wall seconds `seconds`.
 fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
+    chart(points, seconds, "live-cpu")
+}
+
+/// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
+fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
     let panels = page_panels("overview", points, seconds).unwrap();
-    let cpu = panels.into_iter().find(|panel| panel.id == "live-cpu");
-    cpu.unwrap()
+    let chart = panels.into_iter().find(|panel| panel.id == id);
+    chart.unwrap()
 }
 
 /// The place of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
@@ -356,6 +387,27 @@ pub(crate) fn appender_start(recording: &Recording, run: [u8; 16]) -> Appender {
         shared: Shared::new(),
     };
     Appender::new(recording, run, &start).unwrap()
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
+/// `cpu_second_at` and the memory pressure of `pressures`, 0 normal, 1 warning and 2 critical.
+fn append_states<const COUNT: usize>(recording: &Recording, first: u64, pressures: [i64; COUNT]) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for (tick, pressure) in (0..).zip(pressures) {
+        cpu_second_at(&mut second, first + tick, tick);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("memory_pressure"),
+                instance: 0,
+            },
+            value: pressure,
+        });
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
 }
 
 /// Tick `tick` of a run at wall second `wall_second`, which reads the busy ticks of CPU 0 as
