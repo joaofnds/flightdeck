@@ -296,7 +296,7 @@ macro_rules! page_cases {
                 .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
                 .unwrap();
 
-            let panels = page_panels($route, &points, None, minutes, Shown::Every).unwrap();
+            let panels = page_panels($route, &points, &[], minutes, Shown::Every).unwrap();
 
             let drawn: Vec<_> = panels
                 .iter()
@@ -355,7 +355,7 @@ fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
         .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
         .unwrap();
 
-    let panels = page_panels("energy", &points, None, minutes, Shown::Every).unwrap();
+    let panels = page_panels("energy", &points, &[], minutes, Shown::Every).unwrap();
 
     let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
     let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
@@ -438,7 +438,7 @@ fn cpu_panel(points: &Points, seconds: Range<u64>) -> Rc<Panel> {
 
 /// The Overview's chart `id` drawn from `points` over wall seconds `seconds`.
 fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
-    let panels = page_panels("overview", points, None, seconds, Shown::Every).unwrap();
+    let panels = page_panels("overview", points, &[], seconds, Shown::Every).unwrap();
     let chart = panels.into_iter().find(|panel| panel.id == id);
     chart.unwrap()
 }

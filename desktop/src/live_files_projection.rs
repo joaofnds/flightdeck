@@ -26,7 +26,7 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    AppsDrawn, app_measures_join, page_app_measures, page_apps, page_total_line,
+    AppsDrawn, app_measures_join, page_app_measures, page_apps, page_total_lines,
     readout_app_measure, readout_apps_watts,
 };
 
@@ -73,8 +73,8 @@ impl Shown<'_> {
 }
 
 /// The lines the `shown` charts of page `route`, one of `FILES_ROUTES`, read of the files: each
-/// line such a chart draws and each its peaks stand for, and the whole Mac's total its chart by
-/// App draws, once.
+/// line such a chart draws and each its peaks stand for, and the whole Mac's total each of its
+/// charts by App draws, once.
 #[must_use]
 pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
@@ -94,8 +94,10 @@ pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
             }
         }
     }
-    if let Some(line) = page_total_line(route, shown).filter(|line| !lines.contains(line)) {
-        lines.push(line);
+    for line in page_total_lines(route, shown) {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
     }
     lines
 }
@@ -274,12 +276,12 @@ fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
 
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'
 /// range: the `shown` charts of `points`, which hold their lines as a read that ends with the
-/// range gave them, then its chart by App `apps` where it draws one, and the others with no
-/// reading, since they read none.
+/// range gave them, then its charts by App `apps`, and the others with no reading, since they
+/// read none.
 pub fn page_panels(
     route: &str,
     points: &Points,
-    apps: Option<&AppsDrawn>,
+    apps: &[AppsDrawn],
     seconds: Range<u64>,
     shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
@@ -331,12 +333,12 @@ fn files_levels(points: &Points) -> Option<[PerformanceLevel; 2]> {
     })
 }
 
-/// The charts of `specifications`, then the chart by App `apps` where there is one, over the
+/// The charts of `specifications`, then the charts by App `apps`, over the
 /// whole spans of `points`' level inside wall seconds `seconds`, leaving out the points outside
 /// them. A span the range's edge cuts draws nothing, since a range is any length the user picks
 /// or drags.
 fn files_panels(
-    (specifications, apps): (&[super::Specification], Option<&AppsDrawn>),
+    (specifications, apps): (&[super::Specification], &[AppsDrawn]),
     points: &Points,
     seconds: &Range<u64>,
     shown: Shown<'_>,
@@ -349,7 +351,7 @@ fn files_panels(
         for specification in specifications {
             panels.push(Rc::new(super::empty_panel(specification)?));
         }
-        if let Some(apps) = apps {
+        for apps in apps {
             panels.push(Rc::new(apps.empty_panel()?));
         }
         return Ok(panels);
@@ -375,7 +377,7 @@ fn files_panels(
         };
         panels.push(Rc::new(panel));
     }
-    if let Some(apps) = apps {
+    for apps in apps {
         panels.push(Rc::new(apps.panel(&domain, &drawn, &coordinates, shown)?));
     }
     Ok(panels)

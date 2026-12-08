@@ -60,6 +60,14 @@ chart_by_app_cases! {
         ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
     the_memory_page_draws_its_chart_by_app_from_the_files, "memory",
         "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], [0.5, 2.0];
+    the_overview_draws_its_cpu_chart_by_app_from_the_files, "overview", "live-cpu-apps",
+        USER_NS, [SECOND_NS / 2, 2 * SECOND_NS], [50.0, 200.0];
+    the_overview_draws_its_memory_chart_by_app_from_the_files, "overview",
+        "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], [0.5, 2.0];
+    the_overview_draws_its_disk_chart_by_app_from_the_files, "overview", "live-disk-apps",
+        DISK_READ_BYTES, [500_000, 2_000_000], [0.5, 2.0];
+    the_overview_draws_its_energy_chart_by_app_from_the_files, "overview", "live-power-apps",
+        ENERGY_NJ, [500_000_000, 2_000_000_000], [0.5, 2.0];
 }
 
 macro_rules! whole_mac_total_cases {

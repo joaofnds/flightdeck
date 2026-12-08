@@ -114,10 +114,19 @@ const CHARTS: [AppChart; 4] = [
     },
 ];
 
+/// The page that draws every chart by App, beside the page each belongs to.
+const EVERY_CHART_ROUTE: &str = "overview";
+
 impl AppChart {
-    /// The chart by App of page `route`, none where it draws none.
-    fn of(route: &str) -> Option<&'static Self> {
-        CHARTS.iter().find(|chart| chart.route == route)
+    /// The charts by App of page `route`, none where it draws none: every one on the Overview, in
+    /// the order of `MEASURES`, which is the Overview's, and on another page its own.
+    fn of(route: &str) -> impl Iterator<Item = &'static Self> {
+        let mut charts: Vec<&'static Self> = CHARTS
+            .iter()
+            .filter(|chart| route == EVERY_CHART_ROUTE || chart.route == route)
+            .collect();
+        charts.sort_by_key(|chart| chart.measure_index());
+        charts.into_iter()
     }
 
     /// The place in `MEASURES` of the measure the chart draws.
@@ -152,16 +161,17 @@ impl AppChart {
     }
 }
 
-/// The whole-Mac line the chart by App of page `route` draws dashed where the `shown` charts
-/// hold it, which the page's read of the files reads, none where it draws none.
-#[must_use]
-pub fn page_total_line(route: &str, shown: Shown<'_>) -> Option<Line> {
-    let chart = AppChart::of(route).filter(|chart| shown.shows(chart.id))?;
-    let total = chart.total.as_ref()?;
-    let Some(line) = line_of(total.resource, total.key, None) else {
-        unreachable!("the files hold no {} line", total.key);
-    };
-    Some(line)
+/// The whole-Mac lines the charts by App of page `route` draw dashed where the `shown` charts
+/// hold them, which the page's read of the files reads.
+pub fn page_total_lines(route: &str, shown: Shown<'_>) -> impl Iterator<Item = Line> {
+    let charts = AppChart::of(route).filter(move |chart| shown.shows(chart.id));
+    charts.filter_map(|chart| {
+        let total = chart.total.as_ref()?;
+        let Some(line) = line_of(total.resource, total.key, None) else {
+            unreachable!("the files hold no {} line", total.key);
+        };
+        Some(line)
+    })
 }
 
 /// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
@@ -171,7 +181,6 @@ pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
     AppChart::of(route)
         .filter(|chart| shown.shows(chart.id))
         .map(AppChart::measure_index)
-        .into_iter()
         .collect()
 }
 
@@ -229,16 +238,21 @@ pub struct AppsDrawn {
     points: Option<AppPoints>,
 }
 
-/// The chart by App of page `route`, of the Apps `points` ranked, none where the page draws
-/// none. The Apps that led the range draw on lines of their own, highest first, after Other.
-pub fn page_apps(route: &str, points: &Points) -> Result<Option<AppsDrawn>, ReadError> {
-    let Some(chart) = AppChart::of(route) else {
-        return Ok(None);
-    };
+/// The charts by App of page `route`, of the Apps `points` ranked, none where the page draws
+/// none.
+pub fn page_apps(route: &str, points: &Points) -> Result<Vec<AppsDrawn>, ReadError> {
+    AppChart::of(route)
+        .map(|chart| page_apps_chart(chart, points))
+        .collect()
+}
+
+/// The chart by App `chart` of the Apps `points` ranked. The Apps that led the range draw on lines
+/// of their own, highest first, after Other.
+fn page_apps_chart(chart: &'static AppChart, points: &Points) -> Result<AppsDrawn, ReadError> {
     let mut lines = vec![chart.reading(AppLine::Other, Cow::Borrowed("Other"))];
     let measure = chart.measure_index();
     if !points.app_measures().contains(&measure) {
-        return Ok(Some(AppsDrawn::of(chart, lines, None)));
+        return Ok(AppsDrawn::of(chart, lines, None));
     }
 
     let ranked = points.ranked_apps(measure)?;
@@ -252,7 +266,7 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Option<AppsDrawn>, Read
         lines.push(chart.reading(AppLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
     }
     let app_points = points.app_points(measure, &drawn)?;
-    Ok(Some(AppsDrawn::of(chart, lines, Some(app_points))))
+    Ok(AppsDrawn::of(chart, lines, Some(app_points)))
 }
 
 impl AppsDrawn {

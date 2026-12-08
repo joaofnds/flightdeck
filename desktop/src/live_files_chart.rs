@@ -482,14 +482,8 @@ impl FilesChart {
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let apps = page_apps(route, &self.points).map_err(FilesError::Read)?;
-        let panels = page_panels(
-            route,
-            &self.points,
-            apps.as_ref(),
-            seconds,
-            self.read_charts(),
-        )
-        .map_err(FilesError::Chart)?;
+        let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
+            .map_err(FilesError::Chart)?;
         let summary = self.readouts()?;
         let changed =
             self.panels != panels || self.summary.as_ref() != Some(&summary) || cores_changed;

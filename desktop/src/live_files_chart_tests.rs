@@ -204,7 +204,7 @@ fn a_page_moved_to_from_overview_draws_its_own_charts_from_the_files(cx: &mut Te
 #[gpui::test]
 fn the_files_charts_take_the_place_of_the_charts_the_page_drew(cx: &mut TestAppContext) {
     // Goal: where the recording `--recording` names gave the page its own charts, the files'
-    // charts take the place of its own, in the same places.
+    // charts take the place of its own, in the same places, and its charts by App follow them.
     // Method: append three seconds ending a second ago, open Overview over the files with the
     // charts a reading of the Overview draws, empty, and read the files. The page's own tick
     // would read the recording `--recording` names, which holds nothing here, and clear them.
@@ -219,8 +219,15 @@ fn the_files_charts_take_the_place_of_the_charts_the_page_drew(cx: &mut TestAppC
         let ids: Vec<_> = page.panels.iter().map(|panel| panel.id.clone()).collect();
         (ids, page.panels[0].lines[0].values.clone())
     });
-    let drawn_ids: Vec<_> = drawn.iter().map(|panel| panel.id.clone()).collect();
-    assert_eq!(shown, (drawn_ids, vec![None, Some(15.0), Some(30.0)]));
+    let mut ids: Vec<_> = drawn.iter().map(|panel| panel.id.clone()).collect();
+    let by_app = [
+        "live-cpu-apps",
+        "live-memory-app-resident",
+        "live-disk-apps",
+        "live-power-apps",
+    ];
+    ids.extend(by_app.map(String::from));
+    assert_eq!(shown, (ids, vec![None, Some(15.0), Some(30.0)]));
 }
 
 #[gpui::test]
@@ -1563,7 +1570,7 @@ fn panel_holds_a_reading(panel: &crate::data::Panel) -> bool {
 fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
     let points = Points::new(&[]);
     let apps = page_apps(route, &points).unwrap();
-    let panels = page_panels(route, &points, apps.as_ref(), 0..1, Shown::Every).unwrap();
+    let panels = page_panels(route, &points, &apps, 0..1, Shown::Every).unwrap();
     panels
         .iter()
         .map(|panel| (panel.id.clone(), true))
