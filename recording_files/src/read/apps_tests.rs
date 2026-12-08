@@ -607,6 +607,40 @@ fn a_chart_by_app_at_ten_seconds_draws_each_span_s_mean() {
 }
 
 #[test]
+fn a_read_at_ten_seconds_of_no_line_holds_each_span_of_the_apps_it_ranks() {
+    // Goal: a read that ranks the Apps and asks no line, as the Apps page's does, holds each span
+    // whose seconds hold the Apps' readings, from the minute files and the open file alike, as a
+    // read at the second level holds each second, so the page finds the newest span.
+    // Method: record two Apps for 130 seconds, seal the ended minutes, which leaves the last ten
+    // seconds in the open file, and read the last seventy seconds at ten seconds by CPU time.
+    let scratch = Scratch::new("read-app-spans-no-line");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |_| {
+        [Ran::Using(300_000_000), Ran::Using(SECOND_NS)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::with_apps(&[], &[CPU]);
+
+    Reader::new()
+        .read_at(
+            &path,
+            first + 60..first + 130,
+            Level::TenSeconds,
+            &mut points,
+        )
+        .unwrap();
+
+    let spans: Vec<_> = (0..points.count())
+        .map(|index| points.wall_second(index))
+        .collect();
+    let expected: Vec<_> = (60..130).step_by(10).map(|second| first + second).collect();
+    assert_eq!(spans, expected);
+}
+
+#[test]
 fn an_hour_file_s_minutes_draw_as_the_spans_of_the_chart_s_level() {
     // Goal: a chart by App at ten minutes draws each ten-minute span of an ended hour as one
     // point, though the hour file keeps its Apps by the minute (docs/recording-format.md, Hour

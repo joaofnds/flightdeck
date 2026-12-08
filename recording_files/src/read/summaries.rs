@@ -1,7 +1,7 @@
 //! A read at a level of summaries (docs/recording-format.md, Which level a chart reads): each
 //! span's first and highest reading of each line, merged from the coarsest files that keep the
 //! span and, for the spans the files have not summarized yet, from the open files' seconds.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
@@ -135,21 +135,17 @@ impl Spans {
         }
     }
 
-    /// Puts in `points` each span that holds a reading of a line, oldest first, and each gap
-    /// within the spans.
+    /// Puts in `points` each span that holds a reading of a line or of the Apps, oldest first,
+    /// and each gap within the spans.
     fn points(self, points: &mut Points) {
         assert_eq!(points.lines, self.lines);
         assert_eq!(points.level, self.level);
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
-        points.facts = self.facts;
-        points.apps = self.apps;
-        for (start, summaries) in self.summaries {
-            if summaries.iter().all(|summary| summary.first.is_none()) {
-                continue;
-            }
+        let none = vec![SeriesSummary::default(); self.lines.len()];
+        for start in self.points_held() {
             points.spans.push(start);
-            for summary in summaries {
+            for summary in self.summaries.get(&start).unwrap_or(&none) {
                 points
                     .values
                     .push(summary.first.map(|first| first.reading.line_value()));
@@ -159,6 +155,25 @@ impl Spans {
                 }));
             }
         }
+        points.facts = self.facts;
+        points.apps = self.apps;
+    }
+
+    /// The first wall second of each span that holds a reading of a line or of the Apps, as a
+    /// read at the second level holds each second the files hold, whatever it asks.
+    fn points_held(&self) -> BTreeSet<u64> {
+        let span = self.level.span_seconds();
+        let lines = self
+            .summaries
+            .iter()
+            .filter(|(_, summaries)| summaries.iter().any(|summary| summary.first.is_some()))
+            .map(|(&start, _)| start);
+        let apps = self
+            .apps
+            .iter()
+            .flat_map(|apps| apps.starts(&self.seconds))
+            .map(|second| second.strict_div(span).strict_mul(span)); // floors to its span's start
+        lines.chain(apps).collect()
     }
 }
 

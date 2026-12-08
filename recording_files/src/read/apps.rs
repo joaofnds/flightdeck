@@ -97,6 +97,12 @@ impl FileApps {
             .map(|(&second, point)| (second, point))
     }
 
+    /// The first wall second of each point that starts within wall seconds `seconds`, oldest
+    /// first.
+    pub(super) fn starts(&self, seconds: &Range<u64>) -> impl Iterator<Item = u64> {
+        self.taken(seconds).map(|(second, _)| second)
+    }
+
     /// The point that starts at wall second `second`.
     fn point(&mut self, second: u64) -> &mut FilePoint {
         let apps = self.keys.len();
