@@ -13,7 +13,7 @@ use crate::convert::{u32_from_u64, u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::{SPANS, SpanTotals, member_add};
+use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile};
 use crate::second::Tick;
@@ -267,6 +267,12 @@ impl Reader {
         let Some(minute) = self.read_opens_file_decode(open, name)? else {
             return Ok(None);
         };
+        Ok(Some((minute, self.read_apps_rows(plan, measure)?)))
+    }
+
+    /// The Apps of the file `decoded` holds, each with its summary under measure `measure` over
+    /// the file's seconds of `plan`, grouped from its rows by the seal's rule.
+    fn read_apps_rows(&mut self, plan: &Plan, measure: usize) -> Result<FileApps, Refusal> {
         let decoded = &self.decoded;
         let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
         grouping.group(&decoded.tables);
@@ -298,7 +304,7 @@ impl Reader {
             }
         }
         file.totals = read_apps_totals(&decoded.tables.ticks, seconds);
-        Ok(Some((minute, file)))
+        Ok(file)
     }
 
     /// Takes into `apps` the Apps of each file of `listing` that `plan` reads and `taken` does not
@@ -377,7 +383,8 @@ impl Reader {
     }
 
     /// The Apps of the minute file `name` in `day`, each with its summary under measure
-    /// `measure` over the file's seconds of `plan`, from its column of each App's seconds.
+    /// `measure` over the file's seconds of `plan`, from its column of each App's seconds where
+    /// it keeps one, and from its rows where it does not.
     fn read_apps_minute(
         &mut self,
         day: &Directory,
@@ -388,6 +395,12 @@ impl Reader {
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
+        if !SECOND_MEASURES.contains(&measure) {
+            // A minute file keeps each App's seconds only of the Overview's measures, so a read
+            // of another groups the file's rows by App.
+            self.minute.decode_whole(&file, &mut self.decoded)?;
+            return Ok(self.read_apps_rows(plan, measure)?);
+        }
         let refused = self.minute.decode_machine(&file, &mut self.decoded, &[])?;
         assert!(refused.is_empty());
         let keys = self.minute.apps(&file)?;

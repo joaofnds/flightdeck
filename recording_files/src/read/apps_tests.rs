@@ -178,6 +178,37 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
 }
 
 #[test]
+fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep() {
+    // Goal: a chart by App over sixteen minutes or less ranks its Apps under every measure from
+    // the seconds, though a minute file keeps each App's seconds only of the Overview's four
+    // measures (decision 9; docs/recording-format.md, The minute file).
+    // Method: record Steady reading 300 kB from disk each second and Spike 1 MB for five seconds
+    // only, seal the ended minutes, and rank ten seconds that hold the spike at the second level
+    // by the bytes read.
+    let scratch = Scratch::new("read-apps-rows");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..130), |tick| {
+        let spike_bytes = if (75..80).contains(&tick) {
+            1_000_000
+        } else {
+            0
+        };
+        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(DISK_READ);
+
+    Reader::new()
+        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
+#[test]
 fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
     // Goal: a chart by App over a range longer than sixteen minutes ranks its Apps from the
     // minute files' ten-second summaries, which keep every measure, while their seconds keep
