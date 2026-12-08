@@ -757,9 +757,10 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
 
 #[test]
 fn every_page_the_files_draw_opens_each_file_once() {
-    // Goal: every reading a page shows of the files, its charts, its summary cards, and on the
-    // CPU page its heatmap and bars, comes of one read, so a file opens once however many of them
-    // show it (TASK-224 AC #5).
+    // Goal: at a range whose charts read seconds, every reading a page shows of the files, its
+    // charts, its summary cards, and on the CPU page its heatmap and bars, comes of one read, so
+    // a file opens once however many of them show it (TASK-224 AC #5). Where the charts read
+    // spans, the readouts read the newest minute apart from them.
     // Method: read each page of `FILES_ROUTES` over the last 15 minutes of a recording of five
     // minutes, one file each, as the newest of them ends, and count the files every reader of the
     // page opened.
