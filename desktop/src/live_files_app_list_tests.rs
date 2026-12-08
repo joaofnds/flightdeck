@@ -289,6 +289,39 @@ fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was
     assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
 }
 
+#[test]
+fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
+    // Goal: the Apps page's totals charts draw from the files the chosen App's mean over each
+    // span where the charts read spans rather than seconds, so an App that took CPU in the newest
+    // seconds alone draws in the newest span alone (TASK-224.6 review, testing finding 2).
+    // Method: append 30 ticks, Steady's process at half a core each second and Surge's at two
+    // cores in the last two, choose Surge, and read the Apps page over its 15 minutes of history
+    // on a plot 90 pixels wide, which draws ten-second spans, a second after the newest.
+    let path = recording_of_apps(
+        (
+            "the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans",
+            30,
+        ),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 90;
+
+    chart
+        .read(
+            "apps",
+            Range::History,
+            wall_second(MORNING + 30),
+            app_chosen(Some(&bundle_key(SURGE))),
+        )
+        .unwrap();
+
+    let cpu = app_totals(&chart).into_iter().next();
+    let expected = vec![("CPU".to_owned(), vec![None, None, Some(40.0)])];
+    assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
+}
+
 #[gpui::test]
 fn the_apps_page_s_totals_draw_the_app_the_user_picks_before_another_second_lands(
     cx: &mut TestAppContext,

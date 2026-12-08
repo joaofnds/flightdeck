@@ -110,6 +110,45 @@ fn the_cpu_page_ranks_its_chart_by_app_over_the_range_it_shows() {
 }
 
 #[test]
+fn the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans() {
+    // Goal: the CPU page's chart by App draws from the files each App's CPU over each span where
+    // the charts read spans rather than seconds, so an App that took CPU in the newest seconds
+    // alone draws in the newest span alone (TASK-224 AC #8; TASK-224.6 review, testing finding
+    // 2).
+    // Method: append 30 ticks, Steady's process at half a core each second and Surge's at two
+    // cores in the last two, and read the CPU page over its 15 minutes of history on a plot 90
+    // pixels wide, which draws ten-second spans, a second after the newest.
+    let path = recording_of_apps(
+        (
+            "the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans",
+            30,
+        ),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 90;
+
+    chart
+        .read(
+            "cpu",
+            Range::History,
+            wall_second(MORNING + 30),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    assert_eq!(
+        app_lines(&chart, "live-cpu-apps"),
+        Some(vec![
+            ("Other".into(), vec![None; 3]),
+            ("Steady".into(), vec![Some(50.0); 3]),
+            ("Surge".into(), vec![None, None, Some(40.0)]),
+        ])
+    );
+}
+
+#[test]
 fn the_cpu_page_s_chart_by_app_draws_the_processes_of_no_app_as_other() {
     // Goal: the CPU page's chart by App draws no line for the processes whose program the
     // collector could not read, since they belong to no App, and counts them in Other, as the
