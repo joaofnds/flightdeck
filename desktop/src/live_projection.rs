@@ -30,8 +30,6 @@ mod resource_projection;
 pub const OBSERVATIONS_MAX: usize = 4096;
 /// The seconds a selection with an older tail holds: the loaded hour and the lead-in before it.
 const HELD_SECONDS: u64 = viewer::LOADED_SECONDS + viewer::LEAD_IN_SECONDS;
-/// The longest range a chart draws, the longest a read of the recording covers.
-const SPAN_SECONDS_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX;
 /// The seconds of full-detail readings a selection holds, which end at the last second of its
 /// context: the 15 minutes of the shortest range and their lead-in.
 const DETAIL_SECONDS: u64 = viewer::CHARTED_SECONDS;
@@ -581,25 +579,6 @@ impl Domain {
             recent_first,
             stride,
         })
-    }
-
-    /// The wall seconds `seconds`, a chart's range, each reading of which stands for `stride`
-    /// seconds, a read's level's span. The range starts and ends on a span's edge, so each span
-    /// lies whole inside it or wholly outside.
-    fn spanning(seconds: &std::ops::Range<u64>, stride: u64) -> Self {
-        let span = seconds.end - seconds.start;
-        assert!(span > 0);
-        assert!(span <= SPAN_SECONDS_MAX);
-        assert!(stride > 0);
-        assert!(seconds.start.is_multiple_of(stride));
-        assert!(seconds.end.is_multiple_of(stride));
-        Self {
-            first: seconds.start,
-            end: seconds.end,
-            span,
-            recent_first: seconds.end,
-            stride,
-        }
     }
 
     /// The seconds one cell of a chart of states covers: each reading's `stride` where every

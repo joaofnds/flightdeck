@@ -51,6 +51,7 @@ impl SampleMaximum {
     fn held_place(&self) -> Option<MachinePlace> {
         match self.place? {
             Peak::Place(place) => Some(place),
+            #[cfg(debug_assertions)]
             Peak::Name(_) => None,
         }
     }

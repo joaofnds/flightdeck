@@ -1396,6 +1396,7 @@ fn chart_hover_state(
     // files leaves out, so the pointer then names the second under it.
     match reach.peak {
         Peak::Place(place) => Some(crate::live_hover::Target::of_place(&place)),
+        #[cfg(debug_assertions)]
         Peak::Name(_) => None,
     }
 }

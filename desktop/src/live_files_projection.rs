@@ -260,6 +260,30 @@ fn files_panels(
     Ok(panels)
 }
 
+/// The longest range a chart draws, the longest a read of the recording covers.
+const SPAN_SECONDS_MAX: u64 = recording_files::retention::RetentionPeriod::SECONDS_MAX;
+
+impl Domain {
+    /// The wall seconds `seconds`, a chart's range, each reading of which stands for `stride`
+    /// seconds, a read's level's span. The range starts and ends on a span's edge, so each span
+    /// lies whole inside it or wholly outside.
+    fn spanning(seconds: &std::ops::Range<u64>, stride: u64) -> Self {
+        let span = seconds.end - seconds.start;
+        assert!(span > 0);
+        assert!(span <= SPAN_SECONDS_MAX);
+        assert!(stride > 0);
+        assert!(seconds.start.is_multiple_of(stride));
+        assert!(seconds.end.is_multiple_of(stride));
+        Self {
+            first: seconds.start,
+            end: seconds.end,
+            span,
+            recent_first: seconds.end,
+            stride,
+        }
+    }
+}
+
 /// Where each of `points` sits in `domain`, its segment and, where it is a reading, the reading
 /// it is. The newest point is selected.
 fn files_panels_coordinates(
