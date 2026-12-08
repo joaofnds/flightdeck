@@ -181,18 +181,16 @@ fn metric_rate(metric: Metric, value: f64) -> Option<f64> {
     }
 }
 
-/// The kind and bytes of App key `key`, as the files keep an App's key.
-pub(super) fn files_app_key(key: &AppKey) -> (KeyKind, Vec<u8>) {
+/// The kind and bytes of App key `key`, as the files keep an App's key, refused as the worker
+/// refuses it.
+pub(super) fn files_app_key(key: &AppKey) -> Result<(KeyKind, Vec<u8>), String> {
     let kind = match key.kind.as_str() {
         "bundle" => KeyKind::Bundle,
         "executable" => KeyKind::Executable,
-        kind => unreachable!("the pages key no App of kind {kind}"),
+        _ => return Err("Invalid live App key kind".to_owned()),
     };
-    // The page parsed each key it chose when it took it in, from the worker's list or the files'.
-    match app_key_bytes(&key.bytes_hex) {
-        Ok(bytes) => (kind, bytes),
-        Err(error) => unreachable!("the page chose an App by a key it parsed: {error}"),
-    }
+
+    Ok((kind, app_key_bytes(&key.bytes_hex)?))
 }
 
 /// The kind of App key `kind` as the pages name it.

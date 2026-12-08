@@ -1062,6 +1062,37 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     assert!(chart.read_for_frame(app_chosen(None)));
 }
 
+macro_rules! refused_request_cases {
+    ($($name:ident: $kind:literal, $bytes_hex:literal, $executable:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: what a page chose that fails the checks the worker makes of it, its App's key
+            // or its executable filter, is reported as the page's request, which the worker
+            // refuses too, rather than stopping the app or reading as charts that failed to draw.
+            // Method: read the Apps page of a recording that holds every reading with that choice.
+            let mut chart = FilesChart::new(recording_of_every_reading(stringify!($name)));
+            let app = AppKey {
+                kind: $kind.into(),
+                bytes_hex: $bytes_hex.into(),
+            };
+            let chosen = Chosen {
+                app: Some(&app),
+                executable: $executable,
+            };
+
+            let read = chart.read("apps", Range::History, wall_second(now_second()), chosen);
+
+            assert!(matches!(read, Err(FilesError::Request(_))), "{read:?}");
+        }
+    )*};
+}
+
+refused_request_cases! {
+    an_app_key_of_no_kind_of_app_is_refused_as_the_request: "process", "41", None;
+    an_app_key_that_is_not_hexadecimal_is_refused_as_the_request: "bundle", "zz", None;
+    an_executable_filter_without_its_prefix_is_refused_as_the_request: "bundle", "41", Some("41");
+}
+
 #[test]
 fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
     // Goal: a range dragged to end inside a span draws the spans before it, though the read

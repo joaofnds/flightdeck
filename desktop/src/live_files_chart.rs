@@ -491,6 +491,8 @@ pub(crate) enum FilesError {
     Watch(io::ErrorKind),
     /// The clock, or the drawing of the charts, failed.
     Chart(String),
+    /// What the page chose, its App's key or its executable filter, failed its checks.
+    Request(String),
 }
 
 impl fmt::Display for FilesError {
@@ -508,7 +510,7 @@ impl fmt::Display for FilesError {
                     "The recording's files could not be watched: {kind}"
                 )
             }
-            Self::Chart(message) => formatter.write_str(message),
+            Self::Chart(message) | Self::Request(message) => formatter.write_str(message),
         }
     }
 }
@@ -629,7 +631,7 @@ impl FilesChart {
         chosen: Chosen<'_>,
     ) -> Result<bool, FilesError> {
         self.read_for(route, chosen)?;
-        let groups = chosen_groups(chosen.executable).map_err(FilesError::Chart)?;
+        let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
@@ -647,7 +649,8 @@ impl FilesChart {
         } else {
             None
         };
-        let groups_of = app.as_ref().map(files_app_key);
+        let groups_of = app.as_ref().map(files_app_key).transpose();
+        let groups_of = groups_of.map_err(FilesError::Request)?;
         let mut seconds =
             self.read_range(range, now_second, (groups_of.as_ref(), &group_measures))?;
 
@@ -661,13 +664,14 @@ impl FilesChart {
         // Where the newest seconds listed no App, as once the collector stopped, the page draws the
         // first App the charts' newest second lists, whose process groups they read again.
         let app = app.or_else(|| app_listed_first(app_list.as_ref()));
-        let app_groups = app.as_ref().map(files_app_key);
+        let app_groups = app.as_ref().map(files_app_key).transpose();
+        let app_groups = app_groups.map_err(FilesError::Request)?;
         if app_groups != groups_of {
             seconds = self.read_range(range, now_second, (app_groups.as_ref(), &group_measures))?;
         }
         let executables = second_executables(self.seconds_points())?;
         let apps = self
-            .read_apps(route, app.as_ref(), &groups, &seconds)
+            .read_apps(route, app_groups.as_ref(), &groups, &seconds)
             .map_err(FilesError::Read)?;
         let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
@@ -754,18 +758,17 @@ impl FilesChart {
     }
 
     /// The charts by owner of page `route` of the owners the read took, ranked over wall seconds
-    /// `shown`, the range the charts show: on the Apps page those of the totals of App `app`, the
-    /// App the page chose, and those of its `groups`.
+    /// `shown`, the range the charts show: on the Apps page those of the totals of the App whose
+    /// key is `app`, the App the page chose, and those of its `groups`.
     fn read_apps(
         &self,
         route: &str,
-        app: Option<&AppKey>,
+        app: Option<&(KeyKind, Vec<u8>)>,
         groups: &ChosenGroups,
         shown: &std::ops::Range<u64>,
     ) -> Result<Vec<OwnersDrawn>, ReadError> {
         if route == APP_LIST_ROUTE {
-            let app = app.map(files_app_key);
-            let mut drawn = page_app_totals(&self.points, app.as_ref())?;
+            let mut drawn = page_app_totals(&self.points, app)?;
             drawn.extend(page_app_groups(&self.points, groups, shown)?);
             Ok(drawn)
         } else {
