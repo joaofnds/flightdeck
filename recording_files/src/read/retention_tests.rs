@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::gaps_tests::{RANGE, file_named, recorded, values_per_minute};
+use super::gaps_tests::{RANGE, minute_file_of, recorded, values_per_minute};
 use super::{Points, Reader};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
@@ -106,10 +106,7 @@ fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
 
 /// The stamp of the minute file of 10:01 in the recording at `path`.
 fn middle_stamp(path: &Path) -> u64 {
-    let file = file_named(
-        path,
-        |name| matches!(name, FileName::Minute { wall_minute, .. } if *wall_minute == RANGE.start / MINUTE + 1),
-    );
+    let file = minute_file_of(path, RANGE.start / MINUTE + 1);
     let directory = file
         .parent()
         .unwrap()

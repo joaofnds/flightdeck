@@ -640,11 +640,21 @@ fn received_bytes(instance: u32) -> Series {
 
 /// The path of the minute file of 10:01 in the recording at `path`.
 fn minute_file(path: &Path) -> PathBuf {
-    let damaged_minute = DAMAGED.start / MINUTE;
-    file_named(
-        path,
-        |name| matches!(name, FileName::Minute { wall_minute, .. } if *wall_minute == damaged_minute),
-    )
+    minute_file_of(path, DAMAGED.start / MINUTE)
+}
+
+/// The path of the minute file of `wall_minute` in the recording at `path`.
+pub(super) fn minute_file_of(path: &Path, wall_minute: u64) -> PathBuf {
+    file_named(path, |name| {
+        let FileName::Minute {
+            wall_minute: minute,
+            ..
+        } = name
+        else {
+            return false;
+        };
+        *minute == wall_minute
+    })
 }
 
 /// The path of the one file of the recording at `path` whose name `wanted` takes.

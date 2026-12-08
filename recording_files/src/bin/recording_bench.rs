@@ -1168,14 +1168,14 @@ fn read(
     let lines = (lines_to - range_seconds..lines_to, pixels);
     if level <= Level::TenSeconds {
         let to = NOW_MINUTE * 60 - ago_days * 86_400;
-        return window_read(directory, (to - range_seconds, to, level), lines, run);
+        return window_read(directory, (to - range_seconds, to, level), &lines, run);
     }
     if ago_days > 0 {
         return Err(io::Error::other(
             "--ago-days reads a window of minute files, at the second or ten-second level",
         ));
     }
-    periods_read(directory, (range_seconds, level), lines, run)
+    periods_read(directory, (range_seconds, level), &lines, run)
 }
 
 /// Reads a range of `range_seconds` ending now at `level`, a coarser one than ten seconds,
@@ -1185,79 +1185,98 @@ fn read(
 fn periods_read(
     directory: &Path,
     (range_seconds, level): (u64, Level),
-    (lines, pixels): (Range<u64>, u32),
+    lines: &(Range<u64>, u32),
     run: Run,
 ) -> io::Result<()> {
-    let Run { runs, threads, .. } = run;
-    let mut times = Vec::new();
-    let mut phases = [0.0_f64; 5];
-    let mut phase_reads = [[0_u64; 2]; 5];
-    let mut files = [0, 0];
-    let mut values = 0;
-    for _run in 0..runs {
-        let started = Instant::now();
-        let read = lines_read(&directory.join("recording"), lines.clone(), pixels)?;
-        let lines_elapsed = started.elapsed().as_secs_f64();
-        let reads_started = reads_counted();
-        let plan = plan(directory, range_seconds, level)?;
-        let listed = started.elapsed().as_secs_f64();
-        let mut gathered = Gathered::default();
-        let mut periods = periods_ranked(&plan, (level, run), &mut gathered)?;
-        let ranked = started.elapsed().as_secs_f64();
-        let reads_ranked = reads_counted();
-        current_hour_read(&plan, run, &mut gathered)?;
-        let summarized = started.elapsed().as_secs_f64();
-        let reads_summarized = reads_counted();
-        let drawn = drawn_apps(&gathered.sums);
-        gathered.values += shared(&mut periods, threads, |periods| {
-            periods
-                .iter_mut()
-                .filter_map(|(file, period)| Some(period_frames(file, period.as_mut()?, &drawn)))
-                .sum::<usize>()
-        })
-        .into_iter()
-        .sum::<usize>();
-        let whole = started.elapsed().as_secs_f64();
-        let reads_whole = reads_counted();
-        for (phase, (from, to)) in phase_reads.iter_mut().skip(1).zip([
-            (reads_started, reads_started),
-            (reads_started, reads_ranked),
-            (reads_ranked, reads_summarized),
-            (reads_summarized, reads_whole),
-        ]) {
-            for (sum, (from, to)) in phase.iter_mut().zip(from.into_iter().zip(to)) {
-                *sum += to - from;
-            }
-        }
-        for (phase, (from, to)) in phases.iter_mut().zip([
+    let mut runs = ReadRuns::default();
+    for _run in 0..run.runs {
+        runs.add(&periods_read_once(
+            directory,
+            (range_seconds, level),
+            lines,
+            run,
+        )?);
+    }
+
+    let ReadRuns {
+        phases_ms,
+        phase_reads,
+        mut times,
+        files,
+        values,
+    } = runs;
+    report(
+        (level, files, range_seconds, run),
+        (&phases_ms, &phase_reads),
+        &mut times,
+        (run.runs, values),
+    )
+}
+
+/// One run of `periods_read`, whose phases are the lines, the listing, the day and hour
+/// rankings, the current hour's summaries and open file, and the drawn Apps' frames.
+fn periods_read_once(
+    directory: &Path,
+    (range_seconds, level): (u64, Level),
+    (lines, pixels): &(Range<u64>, u32),
+    run: Run,
+) -> io::Result<ReadRun<5>> {
+    let started = Instant::now();
+    let read = lines_read(&directory.join("recording"), lines.clone(), *pixels)?;
+    let lines_elapsed = started.elapsed().as_secs_f64();
+    let reads_started = reads_counted();
+    let plan = plan(directory, range_seconds, level)?;
+    let listed = started.elapsed().as_secs_f64();
+    let mut gathered = Gathered::default();
+    let mut periods = periods_ranked(&plan, (level, run), &mut gathered)?;
+    let ranked = started.elapsed().as_secs_f64();
+    let reads_ranked = reads_counted();
+    current_hour_read(&plan, run, &mut gathered)?;
+    let summarized = started.elapsed().as_secs_f64();
+    let reads_summarized = reads_counted();
+    let drawn = drawn_apps(&gathered.sums);
+    gathered.values += shared(&mut periods, run.threads, |periods| {
+        periods
+            .iter_mut()
+            .filter_map(|(file, period)| Some(period_frames(file, period.as_mut()?, &drawn)))
+            .sum::<usize>()
+    })
+    .into_iter()
+    .sum::<usize>();
+    let whole = started.elapsed().as_secs_f64();
+    let reads_whole = reads_counted();
+
+    if gathered.decoded != plan.files() {
+        return Err(io::Error::other(format!(
+            "{} of {} files decoded",
+            gathered.decoded,
+            plan.files()
+        )));
+    }
+    Ok(ReadRun {
+        phases_ms: [
             (0.0, lines_elapsed),
             (lines_elapsed, listed),
             (listed, ranked),
             (ranked, summarized),
             (summarized, whole),
-        ]) {
-            *phase += (to - from) * 1_000.0;
-        }
-        times.push(whole * 1_000.0);
-        files = [
+        ]
+        .map(|(from, to)| (to - from) * 1_000.0),
+        phase_reads: [
+            (reads_started, reads_started),
+            (reads_started, reads_started),
+            (reads_started, reads_ranked),
+            (reads_ranked, reads_summarized),
+            (reads_summarized, reads_whole),
+        ]
+        .map(|(from, to)| [to[0] - from[0], to[1] - from[1]]),
+        whole_ms: whole * 1_000.0,
+        files: [
             read.files,
             u64::try_from(plan.files()).map_err(io::Error::other)?,
-        ];
-        values += read.values + gathered.values;
-        if gathered.decoded != plan.files() {
-            return Err(io::Error::other(format!(
-                "{} of {} files decoded",
-                gathered.decoded,
-                plan.files()
-            )));
-        }
-    }
-    report(
-        (level, files, range_seconds, run),
-        (&phases, &phase_reads),
-        &mut times,
-        (runs, values),
-    )
+        ],
+        values: read.values + gathered.values,
+    })
 }
 
 /// Reads a chart's window `from..to` at `level`, the second or ten seconds, `run.runs` times: the
@@ -1268,44 +1287,17 @@ fn periods_read(
 fn window_read(
     directory: &Path,
     (from, to, level): (u64, u64, Level),
-    (lines, pixels): (Range<u64>, u32),
+    lines: &(Range<u64>, u32),
     run: Run,
 ) -> io::Result<()> {
     assert!(level <= Level::TenSeconds, "a window reads minute files");
     assert!(from < to);
-    let mut times = Vec::new();
-    let mut phases = [0.0_f64; 3];
-    let mut reads = [0_u64; 2];
-    let mut files = [0, 0];
-    let mut values = 0;
+    let mut runs = ReadRuns::default();
     let mut apps = 0;
     let mut totals = [0_i64; 4];
     for _run in 0..run.runs {
-        let started = Instant::now();
-        let read = lines_read(&directory.join("recording"), lines.clone(), pixels)?;
-        let lines_elapsed = started.elapsed().as_secs_f64();
-        let reads_started = reads_counted();
-        let mut paths = window_plan(directory, from, to)?;
-        let listed = started.elapsed().as_secs_f64();
-        let gathered = window_files_read(&mut paths, level, run)?;
-        let whole = started.elapsed().as_secs_f64();
-        let reads_whole = reads_counted();
-
-        phases[0] += lines_elapsed * 1_000.0;
-        phases[1] += (listed - lines_elapsed) * 1_000.0;
-        phases[2] += (whole - listed) * 1_000.0;
-        for (sum, (start, end)) in reads
-            .iter_mut()
-            .zip(reads_started.into_iter().zip(reads_whole))
-        {
-            *sum += end - start;
-        }
-        times.push(whole * 1_000.0);
-        files = [
-            read.files,
-            u64::try_from(paths.len()).map_err(io::Error::other)?,
-        ];
-        values += read.values + gathered.values;
+        let (read, gathered) = window_read_once(directory, (from, to, level), lines, run)?;
+        runs.add(&read);
         apps = gathered.sums.len();
         totals = gathered.sums.values().fold([0; 4], |mut totals, sums| {
             for (total, sum) in totals.iter_mut().zip(sums) {
@@ -1313,28 +1305,128 @@ fn window_read(
             }
             totals
         });
-        if gathered.decoded != paths.len() {
-            return Err(io::Error::other(format!(
-                "{} of {} files decoded",
-                gathered.decoded,
-                paths.len()
-            )));
-        }
     }
+
+    let ReadRuns {
+        phases_ms,
+        phase_reads,
+        mut times,
+        files,
+        values,
+    } = runs;
     let runs_count = f64::from(u32::try_from(run.runs).map_err(io::Error::other)?);
-    let [reads_count, read_bytes] = reads.map(|sum| sum / run.runs.max(1));
+    let [reads_count, read_bytes] = phase_reads[2].map(|sum| sum / run.runs.max(1));
     writeln!(
         io::stdout(),
         "level {level:?}, lines {} files, Apps {} files; mean ms: lines {:.1}, listing {:.1}, \
          minute and open files {:.1} ({reads_count} reads {:.0} KB); {apps} Apps, sums {totals:?}",
         files[0],
         files[1],
-        phases[0] / runs_count,
-        phases[1] / runs_count,
-        phases[2] / runs_count,
+        phases_ms[0] / runs_count,
+        phases_ms[1] / runs_count,
+        phases_ms[2] / runs_count,
         f64::from(u32::try_from(read_bytes / 1_000).map_err(io::Error::other)?)
     )?;
     percentiles_write((to - from, run), &mut times, (run.runs, values))
+}
+
+/// One run of `window_read`, whose phases are the lines, the listing, and the minute and open
+/// files, with the Apps it gathered.
+fn window_read_once(
+    directory: &Path,
+    (from, to, level): (u64, u64, Level),
+    (lines, pixels): &(Range<u64>, u32),
+    run: Run,
+) -> io::Result<(ReadRun<3>, Gathered)> {
+    let started = Instant::now();
+    let read = lines_read(&directory.join("recording"), lines.clone(), *pixels)?;
+    let lines_elapsed = started.elapsed().as_secs_f64();
+    let reads_started = reads_counted();
+    let mut paths = window_plan(directory, from, to)?;
+    let listed = started.elapsed().as_secs_f64();
+    let gathered = window_files_read(&mut paths, level, run)?;
+    let whole = started.elapsed().as_secs_f64();
+    let reads_whole = reads_counted();
+
+    if gathered.decoded != paths.len() {
+        return Err(io::Error::other(format!(
+            "{} of {} files decoded",
+            gathered.decoded,
+            paths.len()
+        )));
+    }
+    let run = ReadRun {
+        phases_ms: [
+            (0.0, lines_elapsed),
+            (lines_elapsed, listed),
+            (listed, whole),
+        ]
+        .map(|(from, to)| (to - from) * 1_000.0),
+        phase_reads: [
+            [0, 0],
+            [0, 0],
+            [
+                reads_whole[0] - reads_started[0],
+                reads_whole[1] - reads_started[1],
+            ],
+        ],
+        whole_ms: whole * 1_000.0,
+        files: [
+            read.files,
+            u64::try_from(paths.len()).map_err(io::Error::other)?,
+        ],
+        values: read.values + gathered.values,
+    };
+    Ok((run, gathered))
+}
+
+/// One run of a read: each phase's milliseconds and its reads and bytes, the whole run's
+/// milliseconds, the files its lines and its Apps read, and the values it drew, which keep the
+/// timing from being optimized away.
+struct ReadRun<const PHASES: usize> {
+    phases_ms: [f64; PHASES],
+    phase_reads: [[u64; 2]; PHASES],
+    whole_ms: f64,
+    files: [u64; 2],
+    values: usize,
+}
+
+/// The runs of a read so far: each phase's milliseconds and its reads and bytes summed over the
+/// runs, each run's milliseconds, the files of the last run, and the values of every run.
+struct ReadRuns<const PHASES: usize> {
+    phases_ms: [f64; PHASES],
+    phase_reads: [[u64; 2]; PHASES],
+    times: Vec<f64>,
+    files: [u64; 2],
+    values: usize,
+}
+
+impl<const PHASES: usize> Default for ReadRuns<PHASES> {
+    fn default() -> Self {
+        Self {
+            phases_ms: [0.0; PHASES],
+            phase_reads: [[0; 2]; PHASES],
+            times: Vec::new(),
+            files: [0; 2],
+            values: 0,
+        }
+    }
+}
+
+impl<const PHASES: usize> ReadRuns<PHASES> {
+    fn add(&mut self, run: &ReadRun<PHASES>) {
+        for (sum, phase_ms) in self.phases_ms.iter_mut().zip(run.phases_ms) {
+            *sum += phase_ms;
+        }
+        for (sums, reads) in self.phase_reads.iter_mut().zip(run.phase_reads) {
+            for (sum, read) in sums.iter_mut().zip(reads) {
+                *sum += read;
+            }
+        }
+        self.times.push(run.whole_ms);
+        self.files = run.files;
+        self.values += run.values;
+    }
 }
 
 /// The files a window `from..to` reads, each with whether it is an open file: the open files
