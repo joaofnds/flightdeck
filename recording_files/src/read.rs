@@ -505,7 +505,7 @@ impl Reader {
         );
         points.clear(level);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
-        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)?);
+        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root));
         if level > Level::Second {
             return self.read_summaries(&root, &plan, points);
         }
@@ -817,19 +817,16 @@ fn of_file_levels_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadE
 
 /// The oldest stamp the recording at `root` keeps, by its period and its clock as saved: the
 /// process saves the clock at each seal, at which it deletes what the period no longer keeps, so
-/// a reader keeps what the last seal kept. Every file is kept where the period does not read, as
-/// the process then deletes none, and where the clock is lost, which a reader cannot advance
-/// without the Mac's clocks, until the process saves a clock.
-fn read_stamp_kept_min(root: &Directory) -> Result<u64, ReadError> {
-    let period = match RetentionPeriod::read(root) {
-        Ok(period) => period,
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(0),
-        Err(error) => return Err(ReadError::of(&error)),
+/// a reader keeps what the last seal kept. Every file is kept where the period does not read or
+/// open, as the process then deletes none, and where the clock is lost or does not open, which a
+/// reader cannot advance without the Mac's clocks, until the process saves a clock.
+fn read_stamp_kept_min(root: &Directory) -> u64 {
+    let Ok(period) = RetentionPeriod::read(root) else {
+        return 0;
     };
     match Clock::saved(root) {
-        Ok(Some(clock)) => Ok(clock.kept_from(period)),
-        Ok(None) => Ok(0),
-        Err(error) => Err(ReadError::of(&error)),
+        Ok(Some(clock)) => clock.kept_from(period),
+        Ok(None) | Err(_) => 0,
     }
 }
 

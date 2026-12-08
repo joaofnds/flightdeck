@@ -213,8 +213,8 @@ impl RetentionPeriod {
     }
 
     /// The period `root` holds, a day where it holds none. A period that does not read is
-    /// `InvalidData`, which says nothing of how long the user meant, so no caller takes a
-    /// default for it.
+    /// `InvalidData`, which says nothing of how long the user meant, so a caller keeps every file
+    /// rather than take a default period.
     pub fn read(root: &Directory) -> io::Result<Self> {
         let mut text = [0_u8; PERIOD_DIGITS_MAX + 2];
         let Some(length) = bounded_read(root, &Name::text("period"), &mut text)? else {

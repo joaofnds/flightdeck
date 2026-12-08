@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::gaps_tests::{RANGE, minute_file_of, recorded, values_per_minute};
@@ -109,6 +110,40 @@ fn every_file_draws_where_the_clock_is_a_link() {
         .unwrap();
 
     assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+macro_rules! retention_unopened_cases {
+    ($($name:ident: $file:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a period or a clock that fails to open keeps every file, as the process
+                // then deletes none or takes a lost clock, rather than fail every chart's read
+                // (docs/recording-format.md, Retention). Method: record and seal three minutes,
+                // save a period of a minute and the clock of the first test, make the file
+                // unreadable to its owner, and read the three minutes.
+                let scratch = Scratch::new("read-retention-unopened");
+                let path = recorded(&scratch.0);
+                retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+                let file = path.join($file);
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+                let mut points = Points::new(&[Line::CpuBusy]);
+
+                let read = Reader::new().read_at(&path, RANGE, Level::Second, &mut points);
+
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(
+                    (read, values_per_minute(&points, Line::CpuBusy)),
+                    (Ok(()), [59, 60, 60])
+                );
+            }
+        )*
+    };
+}
+
+retention_unopened_cases! {
+    every_file_draws_where_the_period_does_not_open: "period";
+    every_file_draws_where_the_clock_does_not_open: "clock";
 }
 
 /// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
