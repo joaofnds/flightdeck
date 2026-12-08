@@ -961,7 +961,8 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     // comes into view (TASK-224 AC #5; decision.md decision 6).
     // Method: draw the Overview of the files in a window short enough to show only its first
     // charts, and read whether its last chart, the thermal state, drew from the files before
-    // and after the list scrolls to it.
+    // and after the list scrolls to it, and how many files the scroll opened, here the open file
+    // once for the charts and once for the readouts.
     let (recording, _) = recording_ending_now_at("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files(cx, recording);
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
@@ -972,12 +973,12 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
         page.read_with(context, |page, _| {
             let panels = page.panels.iter();
             let thermal = panels.filter(|panel| panel.id == THERMAL_STATE_ID);
-            thermal
-                .map(|panel| panel.window.is_some())
-                .collect::<Vec<_>>()
+            let drawn = thermal.map(|panel| panel.window.is_some());
+            let read = page.files_chart.as_ref().map(page_files_read);
+            (drawn.collect::<Vec<_>>(), read.unwrap_or_default())
         })
     };
-    let before = thermal_drawn(&mut context);
+    let (before, read_before) = thermal_drawn(&mut context);
 
     page.update(&mut context, |page, cx| {
         // The Overview's row of status cards draws the thermal state.
@@ -995,10 +996,9 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     page.update(&mut context, |_, cx| cx.notify());
     context.run_until_parked();
 
-    assert_eq!(
-        (before, thermal_drawn(&mut context)),
-        (vec![false], vec![true])
-    );
+    let (after, read_after) = thermal_drawn(&mut context);
+    assert_eq!((before, after), (vec![false], vec![true]));
+    assert_eq!(read_after - read_before, 2);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
