@@ -54,9 +54,9 @@ pub struct Points {
     /// Each span's highest reading of each line, in the order of `values`, at a level of
     /// summaries.
     highs: Vec<Option<High>>,
-    /// The levels the facts of the file that holds the newest reading name, and that reading's
-    /// name.
-    levels: Option<(ReadingName, [NamedLevel; 2])>,
+    /// The levels the facts of the newest file the read took a point from name, and that file's
+    /// minute, run and part.
+    levels: Option<(Minute, [NamedLevel; 2])>,
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
@@ -276,8 +276,11 @@ impl Points {
                 });
             }
         }
-        if let (Some(named), Some(&newest)) = (named, points.places.last()) {
-            points.levels = Some((newest.name(), named));
+        if let Some(named) = named
+            && !points.places.is_empty()
+        {
+            let minute = (file.tables.wall_minute, file.tables.run, file.tables.part);
+            points.levels = Some((minute, named));
         }
         let minute = minute_seconds(file.tables.wall_minute);
         for (&line, &gap) in points.lines.iter().zip(&gaps) {
@@ -308,25 +311,20 @@ impl Points {
     fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
         assert_eq!(other.lines, self.lines);
         let lines = self.lines.len();
-        let mut newest = None;
+        let count = self.places.len();
         for (index, place) in other.places.iter().enumerate() {
             if seconds.contains(&(place.wall_ns / SECOND_NS)) {
                 let start = index.strict_mul(lines);
                 self.places.push(*place);
                 self.values
                     .extend_from_slice(&other.values[start..start.strict_add(lines)]);
-                newest = Some(*place);
             }
         }
         self.gaps_take(&other.gaps, seconds);
-        if let (Some(newest), Some((_, levels))) = (newest, &other.levels) {
-            let newer = self
-                .levels
-                .as_ref()
-                .is_none_or(|(held, _)| newest.name() > *held);
-            if newer {
-                self.levels = Some((newest.name(), levels.clone()));
-            }
+        if let Some(levels) = &other.levels
+            && self.places.len() > count
+        {
+            levels_newer(&mut self.levels, levels);
         }
     }
 
@@ -434,6 +432,14 @@ enum Untaken {
 /// The wall minute, run and part of a file's seconds, which a minute file and the open file it
 /// replaces share.
 type Minute = (u64, [u8; 16], u32);
+
+/// Keeps in `held` the levels of `taken` where its file is newer than the one `held` names, by
+/// their minute, then run and part, or where `held` names none.
+fn levels_newer(held: &mut Option<(Minute, [NamedLevel; 2])>, taken: &(Minute, [NamedLevel; 2])) {
+    if held.as_ref().is_none_or(|(minute, _)| taken.0 > *minute) {
+        *held = Some(taken.clone());
+    }
+}
 
 impl Reader {
     #[must_use]

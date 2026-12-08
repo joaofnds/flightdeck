@@ -447,6 +447,37 @@ fn a_file_whose_level_names_are_not_text_reads_as_a_gap_of_its_seconds_in_the_ra
 }
 
 #[test]
+fn a_sealed_minute_whose_level_names_are_not_text_reads_as_a_gap_at_a_level_of_summaries() {
+    // Goal: at a level of summaries too, a minute file whose facts name a level with bytes that
+    // are not UTF-8 is refused and drawn as a gap, so a chart never names a level no Mac gave.
+    // Method: record 90 seconds through a process whose files' facts name a level with bytes that
+    // are not UTF-8, seal the first minute, and read that minute at the minute level.
+    let scratch = Scratch::new("read-level-name-sealed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let facts = levels_facts(b"Super\xff", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..90, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let minute = MORNING + 60..MORNING + 120;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    let read = Reader::new().read_at(&path, minute.clone(), Level::Minute, &mut points);
+
+    assert!(
+        files(&path)
+            .iter()
+            .any(|(_, name)| name.ends_with(".minute"))
+    );
+    assert_eq!(
+        (read, points.count(), points.gaps()),
+        (Ok(()), 0, cpu_gap(minute).as_slice())
+    );
+}
+
+#[test]
 fn a_second_read_of_the_range_reads_only_the_open_files_again() {
     // Goal: a chart that follows the newest second reads again only what can still change,
     // since a sealed minute file never does, so a read each second costs one open file
@@ -681,6 +712,78 @@ fn the_levels_named_are_those_of_the_file_that_holds_the_newest_point() {
     assert_eq!(
         points.levels().map(|[fastest, _]| fastest.name.as_str()),
         Some("Newer")
+    );
+}
+
+#[test]
+fn a_read_of_minutes_names_the_levels_of_the_newest_file_it_takes() {
+    // Goal: a chart of a day names the levels of the Mac as it recorded its newest minute, as a
+    // chart at the second level does.
+    // Method: record 90 seconds of a run whose facts name its levels one way and seal its first
+    // minute, start a run five seconds later whose facts name them another way and record 30
+    // seconds, and read both runs at the minute level.
+    let scratch = Scratch::new("read-levels-minutes");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let older = levels_facts(b"Older", b"Slower");
+    let mut first = Process::start_with_facts(&path, &mac, [1; 16], &older, &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..90, &mut written);
+    first.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    drop(first);
+    mac.wait(5);
+    let newer = levels_facts(b"Newer", b"Slower");
+    let mut second =
+        Process::start_with_facts(&path, &mac, [2; 16], &newer, &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..30, &mut written);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(
+            &path,
+            MORNING + 60..MORNING + 240,
+            Level::Minute,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(points.count(), 3);
+    assert_eq!(
+        points.levels().map(|[fastest, _]| fastest.name.as_str()),
+        Some("Newer")
+    );
+}
+
+#[test]
+fn a_read_of_sealed_minutes_names_the_levels_their_facts_give() {
+    // Goal: a chart of a day names the levels of a recording whose newest minutes are sealed,
+    // since a minute file keeps the facts of the open file it replaced.
+    // Method: record 90 seconds of a run whose facts name its levels, seal its first minute,
+    // and read that minute alone at the minute level.
+    let scratch = Scratch::new("read-levels-sealed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let facts = levels_facts(b"Super", b"Performance");
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &facts, &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..90, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(
+            &path,
+            MORNING + 60..MORNING + 120,
+            Level::Minute,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(points.count(), 1);
+    assert_eq!(
+        points.levels().map(|[fastest, _]| fastest.name.as_str()),
+        Some("Super")
     );
 }
 
