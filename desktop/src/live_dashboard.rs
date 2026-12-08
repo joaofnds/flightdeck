@@ -1173,12 +1173,14 @@ impl LiveDashboard {
     }
 
     /// Whether the page has no reading to show yet and the worker is still reading it, which
-    /// takes a few milliseconds and is not a failure.
+    /// takes a few milliseconds and is not a failure. A page the files gave a second shows it,
+    /// whether or not the worker answered.
     pub(crate) fn is_opening(&self) -> bool {
         let opening = self.reply_pending && self.error.is_none();
 
         opening
             && self.snapshot.is_none()
+            && self.files_summary().is_none()
             && !matches!(self.request.route.as_str(), "self" | "computer")
     }
 

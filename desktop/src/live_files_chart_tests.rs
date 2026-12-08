@@ -1268,6 +1268,40 @@ fn a_shown_battery_page_s_details_read_the_newest_second_of_the_files(cx: &mut T
 }
 
 #[gpui::test]
+fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_reading(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a page drawn from the files shows the files' readings once they gave it a second,
+    // rather than reading Loading until the worker answers the page's first request, as the
+    // summary cards already do.
+    // Method: append a second of the battery ending a second ago, open Battery over a reader of
+    // no recording, tick it, put the page back to owing the worker's first answer, and read its
+    // details.
+    let recording = recording_path("files-chart-opening");
+    let battery = [
+        ("battery_full_charge_capacity", 3_820),
+        ("battery_design_capacity", 4_000),
+        ("battery_cycle_count", 11),
+        ("battery_adapter_watts", 96),
+    ];
+    append_machine(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 1,
+        [battery],
+    );
+    let page = page_from_files(cx, "battery", recording);
+    page.update(cx, LiveDashboard::tick);
+
+    let details = page.update(cx, |page, _| {
+        page.reply_pending = true;
+        page.error = None;
+        page.battery_details_readings()
+    });
+
+    assert_eq!(details, ["95.5%", "11", "96 W"]);
+}
+
+#[gpui::test]
 fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: in a test build given `--files`, the CPU page's uptime is that of the newest second
     // the files hold, as its charts are (TASK-224 AC #2).
