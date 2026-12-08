@@ -67,13 +67,14 @@ impl Plan {
 
     /// The wall days whose directories hold the files of the plan's seconds.
     pub(crate) fn days(&self) -> Range<u64> {
+        // The start floors to the day that holds it.
         self.seconds.start / DAY_SECONDS..self.seconds.end.div_ceil(DAY_SECONDS)
     }
 
     /// Whether an open file of minute `minute_of_day` of its day may hold a second of the plan,
     /// which only its header's wall minute settles, since its name gives no day.
     pub(crate) fn takes_open(&self, minute_of_day: u64) -> bool {
-        let first = self.seconds.start / MINUTE_SECONDS;
+        let first = self.seconds.start / MINUTE_SECONDS; // floors to the minute that holds it
         let minutes = self.seconds.end.div_ceil(MINUTE_SECONDS).strict_sub(first);
         let since_first = minute_of_day
             .strict_add(DAY_MINUTES)
@@ -166,7 +167,7 @@ impl Plan {
             FileName::Minute {
                 wall_minute, stamp, ..
             } => {
-                let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS);
+                let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS); // floors
                 self.reaches(wall_minute, MINUTE_SECONDS)
                     && !by_days.contains(&wall_hour)
                     && !by_hours.contains(&wall_hour)

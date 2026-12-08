@@ -1376,6 +1376,7 @@ fn window_read(
         values,
     } = runs;
     let runs_count = f64::from(u32::try_from(run.runs).map_err(io::Error::other)?);
+    // Each mean floors to a whole read or byte.
     let [reads_count, read_bytes] = phase_reads[2].map(|sum| sum / run.runs.max(1));
     writeln!(
         io::stdout(),
@@ -1827,6 +1828,7 @@ fn lines(recording: &Path, (seconds, pixels): (Range<u64>, u32), run: Run) -> io
 /// passes, so it reads at the level of the whole range.
 fn lines_share_pixels(share: &Range<u64>, level: Level) -> io::Result<u32> {
     let seconds = share.end - share.start;
+    // Floors, so each pixel holds at least one whole span and the read takes this level.
     let widest = (seconds / level.span_seconds()).clamp(1, u64::from(PLOT_PIXELS_MAX));
     let pixels = u32::try_from(widest).map_err(io::Error::other)?;
     if level_for(seconds, pixels) != level {

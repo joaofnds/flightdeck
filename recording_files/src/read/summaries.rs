@@ -63,7 +63,7 @@ impl Spans {
         let lines = self.lines.len();
         let summaries = self
             .summaries
-            .entry(start.strict_div(span).strict_mul(span))
+            .entry(start.strict_div(span).strict_mul(span)) // floors to its span's start
             .or_insert_with(|| vec![SeriesSummary::default(); lines]);
         summaries[position].merge(Kind::Float, summary);
     }

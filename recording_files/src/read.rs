@@ -93,7 +93,7 @@ impl Place {
     #[must_use]
     pub fn name(&self) -> ReadingName {
         ReadingName {
-            wall_second: self.wall_ns / SECOND_NS,
+            wall_second: self.wall_ns / SECOND_NS, // floors to the second it was taken in
             run: self.run,
             part: self.part,
             tick: self.tick,
@@ -160,7 +160,7 @@ impl Points {
     #[must_use]
     pub fn wall_second(&self, index: usize) -> u64 {
         if self.level == Level::Second {
-            self.places[index].wall_ns / SECOND_NS
+            self.places[index].wall_ns / SECOND_NS // floors to the second it was taken in
         } else {
             self.spans[index]
         }
