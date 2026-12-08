@@ -327,6 +327,39 @@ fn the_top_apps_count_the_processes_of_no_app_apart_from_the_apps() {
 }
 
 #[test]
+fn the_top_apps_rank_no_app_by_gpu_time() {
+    // Goal: the Top apps a page the files draw reads rank no App by GPU time, which the files
+    // keep for no App, while they rank the Apps by CPU (TASK-224 AC #12; TASK-224.6 scenario 12).
+    // Method: append ticks 0 to 5 of Steady's process at half a core, read the Overview's last
+    // four seconds a second after the newest, and count the Apps its CPU and GPU cards rank.
+    let processes = [(100, 0, SECOND_NS / 2, Attribution::App)];
+    let path = recording_of_processes("the_top_apps_rank_no_app_by_gpu_time", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "overview",
+            Range::Last(4),
+            wall_second(MORNING + 6),
+            app_chosen(None),
+        )
+        .unwrap();
+
+    let top = chart.rankings.as_ref().map(|apps| &apps.top);
+    let ranked = |metric: Metric| {
+        let ranking = top?
+            .metrics
+            .iter()
+            .find(|ranking| ranking.metric == metric)?;
+        Some(ranking.entries.len())
+    };
+    assert_eq!(
+        (ranked(Metric::Cpu), ranked(Metric::Gpu)),
+        (Some(1), Some(0))
+    );
+}
+
+#[test]
 fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure() {
     // Goal: a Top apps card of a page the files draw ranks no App whose processes all went
     // unmeasured, counting it unavailable, since an unknown reading is not an idle App, and
