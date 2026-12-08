@@ -173,45 +173,79 @@ fn a_day_file_and_hour_files_whose_stamps_the_retention_period_no_longer_keeps_a
     );
 }
 
-#[test]
-fn of_two_hour_files_of_one_hour_the_one_with_the_larger_stamp_is_read() {
-    // Goal: a rebuilt hour file replaces the one it was rebuilt from (docs/recording-format.md,
-    // Which file a reader takes). Method: list an older and a newer build of one hour, the newer
-    // first.
-    let wall_hour = NOW / HOUR - 1;
-    let rebuilt = FileName::Hour {
-        wall_hour,
-        stamp: NOW,
+macro_rules! rebuilt_hour_cases {
+    ($($name:ident: $rebuilt_first:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a rebuilt hour file replaces the one it was rebuilt from, in whichever
+                // order a directory lists them (docs/recording-format.md, Which file a reader
+                // takes). Method: list an older and a newer build of one hour in the order given.
+                let wall_hour = NOW / HOUR - 1;
+                let rebuilt = FileName::Hour {
+                    wall_hour,
+                    stamp: NOW,
+                };
+                let listed = listed_in_order(rebuilt, hour_file(wall_hour), $rebuilt_first);
+                let plan = Plan::new(
+                    &(NOW + 1 - 6 * HOUR..NOW + 1),
+                    Level::TenSeconds,
+                    EVERY_STAMP,
+                );
+
+                let files = plan.files(&listed, &[]);
+
+                assert_eq!(files, vec![rebuilt]);
+            }
+        )*
     };
-    let plan = Plan::new(
-        &(NOW + 1 - 6 * HOUR..NOW + 1),
-        Level::TenSeconds,
-        EVERY_STAMP,
-    );
-
-    let files = plan.files(&[rebuilt, hour_file(wall_hour)], &[]);
-
-    assert_eq!(files, vec![rebuilt]);
 }
 
-#[test]
-fn of_two_day_files_of_one_day_the_one_with_the_larger_stamp_is_read() {
-    // Goal: a rebuilt day file replaces the one it was rebuilt from. Method: list an older and a
-    // newer build of one day, the newer first.
-    let wall_day = TODAY - 1;
-    let rebuilt = FileName::Day {
-        wall_day,
-        stamp: NOW,
+rebuilt_hour_cases! {
+    of_two_hour_files_listed_newer_first_the_newer_is_read: true;
+    of_two_hour_files_listed_newer_last_the_newer_is_read: false;
+}
+
+macro_rules! rebuilt_day_cases {
+    ($($name:ident: $rebuilt_first:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a rebuilt day file replaces the one it was rebuilt from, in whichever
+                // order a directory lists them. Method: list an older and a newer build of one day
+                // in the order given.
+                let wall_day = TODAY - 1;
+                let rebuilt = FileName::Day {
+                    wall_day,
+                    stamp: NOW,
+                };
+                let listed = listed_in_order(rebuilt, day_file(wall_day), $rebuilt_first);
+                let plan = Plan::new(
+                    &(NOW + 1 - 7 * DAY..NOW + 1),
+                    Level::TenMinutes,
+                    EVERY_STAMP,
+                );
+
+                let days = plan.day_files(&listed);
+
+                assert_eq!(days, vec![rebuilt]);
+            }
+        )*
     };
-    let plan = Plan::new(
-        &(NOW + 1 - 7 * DAY..NOW + 1),
-        Level::TenMinutes,
-        EVERY_STAMP,
-    );
+}
 
-    let days = plan.day_files(&[rebuilt, day_file(wall_day)]);
+rebuilt_day_cases! {
+    of_two_day_files_listed_newer_first_the_newer_is_read: true;
+    of_two_day_files_listed_newer_last_the_newer_is_read: false;
+}
 
-    assert_eq!(days, vec![rebuilt]);
+/// `rebuilt` and `older`, `rebuilt` first where `rebuilt_first`.
+fn listed_in_order(rebuilt: FileName, older: FileName, rebuilt_first: bool) -> [FileName; 2] {
+    if rebuilt_first {
+        [rebuilt, older]
+    } else {
+        [older, rebuilt]
+    }
 }
 
 #[test]
