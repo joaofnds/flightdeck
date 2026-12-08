@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use crate::ReadError;
+use crate::apps::AppGrouping;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
@@ -409,6 +410,9 @@ pub struct Reader {
     /// The spans of each sealed file the last read at a level of summaries took, which a later
     /// read takes rather than read the file again.
     summarized: Vec<summaries::SummarizedFile>,
+    /// The grouping of an open file's processes into Apps, made at the first read of Apps, since
+    /// most readers read none.
+    grouping: Option<AppGrouping>,
     /// The test's hold on a read between its steps. Production watches none.
     steps: Box<dyn FnMut(ReadStep) + Send>,
     bounds: ListingBounds,
@@ -482,6 +486,7 @@ impl Reader {
             files_read: 0,
             sealed: Vec::new(),
             summarized: Vec::new(),
+            grouping: None,
             steps: Box::new(|_| {}),
             bounds: ListingBounds {
                 open_entries: OPEN_ENTRIES_MAX,
@@ -663,6 +668,19 @@ impl Reader {
         name: &FileName,
         points: &Points,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
+        let Some(minute) = self.read_opens_file_decode(open, name)? else {
+            return Ok(None);
+        };
+        Ok(Some((minute, points.of_file(&self.decoded, &[])?)))
+    }
+
+    /// Reads the open file `name` in `open` into `self.decoded`, its whole-Mac values sorted as
+    /// a minute file's columns give them, and returns its minute, none where it holds nothing.
+    fn read_opens_file_decode(
+        &mut self,
+        open: &Directory,
+        name: &FileName,
+    ) -> Result<Option<Minute>, ReadError> {
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
             // A seal deleted the file after the listing, once it had renamed in the minute file
@@ -682,10 +700,7 @@ impl Reader {
 
         name.open_check(&self.decoded.tables)?;
         read_opens_file_sort(&mut self.decoded);
-        Ok(Some((
-            read_opens_file_minute(&self.decoded),
-            points.of_file(&self.decoded, &[])?,
-        )))
+        Ok(Some(read_opens_file_minute(&self.decoded)))
     }
 
     /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of

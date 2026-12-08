@@ -107,6 +107,36 @@ fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
     assert_eq!(keys(&apps), [SPIKE, STEADY]);
 }
 
+#[test]
+fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
+    // Goal: the newest minute, which no seal has taken yet, ranks its Apps as a sealed minute
+    // would, so a chart by App of the newest seconds ranks the App that spiked in them first
+    // (decision 9, "the open minute's seconds count as well").
+    // Method: record 130 seconds, Spike at a second of CPU for five of the last ten only, seal
+    // the ended minutes, which leaves the last ten seconds in an open file, and rank them.
+    let scratch = Scratch::new("read-apps-open");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, 0..130, |tick| {
+        let spike_ns = if (122..127).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Ran::Using(300_000_000), Ran::Using(spike_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(CPU);
+
+    Reader::new()
+        .read_apps(&path, first + 120..first + 130, Level::Second, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
 /// What one of the Apps' processes did in a tick.
 #[derive(Clone, Copy)]
 enum Ran {
