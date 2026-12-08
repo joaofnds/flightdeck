@@ -9,7 +9,7 @@ use crate::ReadError;
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
-use crate::level::{Level, level_for};
+use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
 use crate::minute::MinuteFile;
@@ -549,8 +549,16 @@ impl Reader {
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
     /// `level`: at the second level each reading, from the minute files and the open files, and at
     /// a level of summaries each span that starts within `seconds`, from the coarsest files that
-    /// keep it.
-    fn read_at(
+    /// keep it. The caller names the level, so a page can read the seconds its other readings need
+    /// at the level of its charts' range, though they run past that range.
+    ///
+    /// # Panics
+    ///
+    /// Where `seconds` ends before it starts or covers more than `RetentionPeriod::SECONDS_MAX`,
+    /// where it ends after `crate::names::WALL_DAY_END`, or where a read at the second level
+    /// covers ten times `crate::level::PLOT_PIXELS_MAX` seconds or more, which no chart reads
+    /// there.
+    pub fn read_at(
         &mut self,
         recording: &Path,
         seconds: Range<u64>,
@@ -568,6 +576,12 @@ impl Reader {
             seconds.end <= WALL_DAY_END.strict_mul(Period::Day.seconds()),
             "a read ends by the last day a day directory can be named for"
         );
+        if level == Level::Second {
+            assert!(
+                seconds.end.strict_sub(seconds.start) < u64::from(PLOT_PIXELS_MAX).strict_mul(10),
+                "a read of seconds covers fewer than any chart's widest plot reads"
+            );
+        }
         points.clear(level);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
         let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root));
