@@ -3,7 +3,7 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::gaps_tests::minute_file_of;
+use super::gaps_tests::{column_damaged, minute_file_of};
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
@@ -11,6 +11,7 @@ use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
+use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::{FileName, name_parse};
 use crate::second::{
     Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
@@ -160,6 +161,70 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
         ),
         (memory.to_vec(), cpu.to_vec(), 1)
     );
+}
+
+#[test]
+fn a_minute_whose_app_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines() {
+    // Goal: a minute file whose App columns fail their checks adds no App to the page, and its
+    // lines read as they would (docs/recording-format.md, The minute file).
+    // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU only in
+    // the second minute's first ten seconds, seal the ended minutes, flip a byte of the second
+    // minute's column of the Apps' CPU seconds, and read the CPU line and the Apps' CPU time of
+    // the ten seconds either side of that minute's start.
+    let scratch = Scratch::new("read-apps-damaged-seconds");
+    let (path, first) = recording_of_a_surge(&scratch, 60..70);
+    let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    column_damaged(&damaged, MINUTE_MAGIC, ids::app_seconds(CPU));
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
+
+    Reader::new()
+        .read_at(&path, first + 50..first + 70, Level::Second, &mut points)
+        .unwrap();
+
+    let steady = OwnerReading {
+        value: Some(3e8),
+        sum: 3_000_000_000,
+        known: Some(10),
+        unknown: 0,
+    };
+    let surge = OwnerReading {
+        value: Some(0.0),
+        sum: 0,
+        known: Some(10),
+        unknown: 0,
+    };
+    assert_eq!(
+        (
+            points.gaps().is_empty(),
+            points.count(),
+            readings(&points.ranked_apps(CPU).unwrap())
+        ),
+        (true, 20, vec![(STEADY, steady), (SURGE, surge)])
+    );
+}
+
+#[test]
+fn the_newest_sixteen_minutes_rank_their_apps_from_the_app_seconds() {
+    // Goal: a chart by App over sixteen minutes or less ranks a sealed minute's Apps from the
+    // minute file's columns of each App's seconds, without decoding the file's process rows
+    // (TASK-224 AC #8).
+    // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU for five
+    // seconds, seal the ended minutes, flip a byte of the surge's minute's column of the
+    // processes' CPU time, and rank the ten seconds around the surge.
+    let scratch = Scratch::new("read-apps-from-seconds");
+    let (path, first) = recording_of_a_surge(&scratch, 75..80);
+    let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    column_damaged(&damaged, MINUTE_MAGIC, ids::process_values(USER_NS));
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        CPU,
+    );
+
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
 #[test]
@@ -963,6 +1028,22 @@ fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
         .map(|second| (first + second, surge(second), None))
         .collect();
     assert_eq!(drawn_and_other(&points), expected);
+}
+
+/// The path of a recording in `scratch` of 130 seconds from `MORNING`, sealed but for its
+/// open minute, and its first wall second. Steady used 0.3 s of CPU each second, and Surge a
+/// second of CPU in the ticks of `surge` and none in the others.
+fn recording_of_a_surge(scratch: &Scratch, surge: Range<u64>) -> (std::path::PathBuf, u64) {
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if surge.contains(&tick) { SECOND_NS } else { 0 };
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    (path, first)
 }
 
 /// What one of the Apps' processes did in a tick.
