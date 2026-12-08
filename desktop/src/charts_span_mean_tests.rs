@@ -14,7 +14,7 @@ const FIFTEEN_MINUTES: Card = Card {
     first: FIRST,
     range_seconds: 900,
     width: 720.0,
-    detail_first: None,
+    thinning: None,
 };
 
 #[test]
@@ -45,13 +45,45 @@ fn a_span_weighs_each_reading_by_the_seconds_it_covers() {
         first: FIRST,
         range_seconds: 1800,
         width: 720.0,
-        detail_first: Some(join),
+        thinning: Some(Thinning {
+            detail_first: join,
+            seconds: viewer::EARLIER_STRIDE_SECONDS,
+        }),
     };
     let readings = card.thinned_then_each_second(|second| if second < join { 0.0 } else { 100.0 });
 
     let drawn = card.drawn_between(&readings, join - 5, join + 5);
 
     assert_eq!(drawn, vec![(card.x_at(join + 5), 50.0)]);
+}
+
+#[test]
+fn a_reading_that_stands_for_a_minute_draws_at_the_end_of_its_minute() {
+    // Goal: a chart whose readings each stand for a minute, as a summary of the recording's
+    // minutes does, draws each one where its minute ends. Method: chart two hours of one reading
+    // a minute on a plot that leaves each minute four pixels, and read the points of the first
+    // two minutes.
+    let card = Card {
+        first: FIRST,
+        range_seconds: 7200,
+        width: 480.0,
+        thinning: Some(Thinning {
+            detail_first: FIRST + 7200,
+            seconds: 60,
+        }),
+    };
+    let readings =
+        card.thinned_then_each_second(|second| if second == FIRST { 10.0 } else { 30.0 });
+
+    let drawn = card.drawn_between(&readings, FIRST, FIRST + 120);
+
+    assert_eq!(
+        drawn,
+        vec![
+            (card.x_at(FIRST + 60), 90.0),
+            (card.x_at(FIRST + 120), 70.0)
+        ]
+    );
 }
 
 #[test]
@@ -302,9 +334,9 @@ struct Card {
     first: u64,
     range_seconds: u16,
     width: f32,
-    /// The first second of full-detail readings, before which there is one reading in each
-    /// `viewer::EARLIER_STRIDE_SECONDS`.
-    detail_first: Option<u64>,
+    /// Where full-detail readings start, before which there is one reading in each of the
+    /// thinning's seconds.
+    thinning: Option<Thinning>,
 }
 
 impl Card {
@@ -321,13 +353,14 @@ impl Card {
             .collect()
     }
 
-    /// A reading of `reading` in each ten seconds before `detail_first`, taken in the first of
-    /// them, and in each second from it.
+    /// A reading of `reading` in each of the thinning's seconds before full detail starts,
+    /// taken in the first of them, and in each second from it.
     fn thinned_then_each_second(&self, reading: impl Fn(u64) -> f32) -> Vec<(u64, f32)> {
-        let join = self.detail_first.unwrap();
-        let thinned = (self.first..join).step_by(10);
+        let thinning = self.thinning.unwrap();
+        let thinned =
+            (self.first..thinning.detail_first).step_by(usize::try_from(thinning.seconds).unwrap());
         thinned
-            .chain(join..=self.newest())
+            .chain(thinning.detail_first..=self.newest())
             .map(|second| (second, reading(second)))
             .collect()
     }
@@ -447,7 +480,7 @@ impl Card {
             positions: Some(positions),
             segments: None,
             lower: 0,
-            clock: Some(ReadingClock::of(window, self.detail_first, TICK_SECONDS)),
+            clock: Some(ReadingClock::of(window, self.thinning, TICK_SECONDS)),
             partial_spans: &[],
         }
     }

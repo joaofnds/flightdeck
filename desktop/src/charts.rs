@@ -387,9 +387,13 @@ fn stacked_lines(
 
 /// The clock of a panel whose readings stand on one, or `None` for a chart of readings in order.
 fn panel_clock(panel: &Panel) -> Option<ReadingClock> {
-    panel
-        .window
-        .map(|window| ReadingClock::of(window, panel.detail_first, panel.reading_seconds))
+    panel.window.map(|window| {
+        let thinning = panel.detail_first.map(|detail_first| Thinning {
+            detail_first,
+            seconds: viewer::EARLIER_STRIDE_SECONDS,
+        });
+        ReadingClock::of(window, thinning, panel.reading_seconds)
+    })
 }
 
 pub(crate) struct Geometry<'a> {
@@ -1134,8 +1138,15 @@ const _: () = assert!(TICK_SECONDS < viewer::EARLIER_STRIDE_SECONDS);
 pub(crate) struct ReadingClock {
     window: TimeWindow,
     spacing: Spacing,
-    /// The first second of full-detail readings, before which readings are thinned.
-    detail_first: Option<u64>,
+    thinning: Option<Thinning>,
+}
+
+/// Where a chart's readings are thinned: each reading before `detail_first`, the first second of
+/// full-detail readings, stands for `seconds`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Thinning {
+    pub(crate) detail_first: u64,
+    pub(crate) seconds: u64,
 }
 
 /// How far apart a chart's full-detail readings stand, and which second of what it covers each
@@ -1150,13 +1161,13 @@ enum Spacing {
 }
 
 impl ReadingClock {
-    fn of(window: TimeWindow, detail_first: Option<u64>, reading_seconds: u64) -> Self {
+    fn of(window: TimeWindow, thinning: Option<Thinning>, reading_seconds: u64) -> Self {
         assert!(window.span > 0);
         assert!(reading_seconds >= TICK_SECONDS);
         let spacing = if reading_seconds == TICK_SECONDS {
             Spacing::Ticks
         } else {
-            assert!(detail_first.is_none(), "reports are never thinned");
+            assert!(thinning.is_none(), "reports are never thinned");
             Spacing::Reports {
                 seconds: reading_seconds,
             }
@@ -1164,7 +1175,7 @@ impl ReadingClock {
         Self {
             window,
             spacing,
-            detail_first,
+            thinning,
         }
     }
 
@@ -1172,10 +1183,10 @@ impl ReadingClock {
     fn stride(&self, second: u64) -> u64 {
         match self.spacing {
             Spacing::Reports { seconds } => seconds,
-            Spacing::Ticks if self.detail_first.is_some_and(|join| second < join) => {
-                viewer::EARLIER_STRIDE_SECONDS
-            }
-            Spacing::Ticks => TICK_SECONDS,
+            Spacing::Ticks => match self.thinning {
+                Some(thinning) if second < thinning.detail_first => thinning.seconds,
+                _ => TICK_SECONDS,
+            },
         }
     }
 
@@ -1188,8 +1199,8 @@ impl ReadingClock {
         }
 
         let end = second + self.stride(second);
-        match self.detail_first {
-            Some(join) if second < join => end.min(join),
+        match self.thinning {
+            Some(thinning) if second < thinning.detail_first => end.min(thinning.detail_first),
             _ => end,
         }
     }
@@ -2042,7 +2053,11 @@ mod live_tests {
             first,
             span: u64::from(span),
         };
-        geometry.clock = Some(ReadingClock::of(window, detail_first, TICK_SECONDS));
+        let thinning = detail_first.map(|detail_first| Thinning {
+            detail_first,
+            seconds: viewer::EARLIER_STRIDE_SECONDS,
+        });
+        geometry.clock = Some(ReadingClock::of(window, thinning, TICK_SECONDS));
         geometry
     }
 
