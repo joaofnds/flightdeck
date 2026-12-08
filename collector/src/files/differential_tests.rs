@@ -557,29 +557,27 @@ fn battery_check(after: &Tick, second: &Second, times: &ObservationTimes) {
         .battery
         .filter(|battery| battery.source_continuous_ns == times.continuous_ns);
     assert_eq!(second.tick.sources & SOURCE_BATTERY != 0, read.is_some());
-    let fields = |battery: Option<crate::battery::BatteryReading>| {
-        let battery = battery.unwrap_or_default();
-        let flag = |flag: Option<bool>| flag.map(i64::from);
-        [
-            ("battery_charge_current", battery.charge_current.map(gauge)),
-            ("battery_charge_maximum", battery.charge_maximum.map(gauge)),
-            (
-                "battery_full_charge_capacity",
-                battery.full_charge_capacity.map(gauge),
-            ),
-            (
-                "battery_design_capacity",
-                battery.design_capacity.map(gauge),
-            ),
-            ("battery_cycle_count", battery.cycle_count.map(gauge)),
-            ("battery_charging", flag(battery.charging)),
-            ("battery_external_power", flag(battery.external_power)),
-            ("battery_voltage_mv", battery.voltage_mv.map(gauge)),
-            ("battery_current_ma", battery.current_ma),
-            ("battery_adapter_watts", battery.adapter_watts.map(gauge)),
-        ]
-    };
-    for (name, expected) in fields(after.battery) {
+    let battery = after.battery.unwrap_or_default();
+    let flag = |flag: Option<bool>| flag.map(i64::from);
+    let fields = [
+        ("battery_charge_current", battery.charge_current.map(gauge)),
+        ("battery_charge_maximum", battery.charge_maximum.map(gauge)),
+        (
+            "battery_full_charge_capacity",
+            battery.full_charge_capacity.map(gauge),
+        ),
+        (
+            "battery_design_capacity",
+            battery.design_capacity.map(gauge),
+        ),
+        ("battery_cycle_count", battery.cycle_count.map(gauge)),
+        ("battery_charging", flag(battery.charging)),
+        ("battery_external_power", flag(battery.external_power)),
+        ("battery_voltage_mv", battery.voltage_mv.map(gauge)),
+        ("battery_current_ma", battery.current_ma),
+        ("battery_adapter_watts", battery.adapter_watts.map(gauge)),
+    ];
+    for (name, expected) in fields {
         assert_eq!(value(second, series(name, 0)), expected, "{name}");
     }
 }
