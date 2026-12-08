@@ -1,7 +1,7 @@
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, rgb};
 use num_traits::ToPrimitive;
 
-use super::{Entry, Metric, Ranking, Rankings, TopApps};
+use super::{Entry, Metric, RANKED_METRICS, Ranking, Rankings, TopApps};
 use crate::charts::{BLUE, GREEN, GRID, MUTED, ORANGE, PANEL, PURPLE, TEXT, YELLOW};
 use crate::live_app_attribution_history::Metric as Attribution;
 use crate::live_chart_view::{ChartHelp, chart_head_button};
@@ -30,15 +30,6 @@ const OVERVIEW_SLOTS: [usize; 4] = [
 /// The index of resident memory among the rankings' metrics, which no chart by App of a rate
 /// draws, so `Attribution` has no index for it.
 const RESIDENT_RANKING_INDEX: usize = 1;
-
-/// The measures a ranking card shows, by index, in the order the viewer ranks them.
-const RANKED_METRICS: [Metric; 5] = [
-    Metric::Cpu,
-    Metric::Resident,
-    Metric::Power,
-    Metric::Disk,
-    Metric::Gpu,
-];
 
 const _: () = {
     assert!(matches!(
@@ -116,16 +107,7 @@ impl LiveDashboard {
             }
         };
         let ranking = &rankings.metrics[index];
-        let membership = format!(
-            "{} Apps, membership {}, {} ungrouped processes",
-            rankings.app_count,
-            if rankings.membership_complete {
-                "complete"
-            } else {
-                "partial"
-            },
-            rankings.ungrouped_members
-        );
+        let membership = ranking_membership(rankings);
 
         card.id(SharedString::from(format!(
             "ranking-card-{}",
@@ -148,6 +130,10 @@ impl LiveDashboard {
     }
 
     pub(crate) fn ranking_reading(&self) -> Result<(&TopApps, Target), String> {
+        if let Some(reading) = self.files_top_apps() {
+            return Ok(reading);
+        }
+
         if let Some((rankings, second)) = self.store_view_rankings() {
             let rankings = ranking_reading_ready(rankings)?;
             let target = Target::exact(second, &rankings.selected)?;
@@ -290,6 +276,20 @@ impl LiveDashboard {
         self.picker = None;
         self.navigate("apps", cx);
     }
+}
+
+/// How many Apps and ungrouped processes `rankings` counted, and whether every process of the Apps
+/// was seen, where the reading says.
+fn ranking_membership(rankings: &TopApps) -> String {
+    let membership = match rankings.membership_complete {
+        Some(true) => "membership complete, ",
+        Some(false) => "membership partial, ",
+        None => "",
+    };
+    format!(
+        "{} Apps, {membership}{} ungrouped processes",
+        rankings.app_count, rankings.ungrouped_members
+    )
 }
 
 /// The top Apps `rankings` holds, or why the viewer could not rank them.
@@ -581,7 +581,48 @@ fn value(metric: Metric, entry: &Entry) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ranking_name;
+    use super::{Metric, RANKED_METRICS, Ranking, TopApps, ranking_membership, ranking_name};
+
+    macro_rules! membership_cases {
+        ($($name:ident, $complete:expr, $expected:literal;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a ranking card says whether its reading saw every process of its Apps
+                // where the reading says, and says nothing of it where it does not, as the files
+                // do not.
+                // Method: count three Apps and two ungrouped processes under each answer.
+                let rankings = TopApps {
+                    selected: serde_json::Value::Null,
+                    app_count: 3,
+                    membership_complete: $complete,
+                    ungrouped_members: 2,
+                    metrics: RANKED_METRICS.map(unranked),
+                };
+
+                assert_eq!(ranking_membership(&rankings), $expected);
+            }
+        )*};
+    }
+
+    membership_cases! {
+        a_card_names_a_complete_membership, Some(true),
+            "3 Apps, membership complete, 2 ungrouped processes";
+        a_card_names_a_partial_membership, Some(false),
+            "3 Apps, membership partial, 2 ungrouped processes";
+        a_card_of_a_reading_that_names_no_membership_names_none, None,
+            "3 Apps, 2 ungrouped processes";
+    }
+
+    /// A ranking of `metric` that ranks none of three Apps.
+    fn unranked(metric: Metric) -> Ranking {
+        Ranking {
+            metric,
+            entries: Vec::new(),
+            unavailable: 3,
+            overflowed: 0,
+            partial: 0,
+        }
+    }
 
     #[test]
     fn ranked_apps_drop_only_the_bundle_extension() {

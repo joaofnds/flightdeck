@@ -88,7 +88,7 @@ fn top_apps(selected: &Value, app_count: u32, metrics: [Ranking; 5]) -> Rankings
     Rankings::Ready(Box::new(TopApps {
         selected: json!({"run": run, "boot": boot, "publication": publication}),
         app_count,
-        membership_complete: true,
+        membership_complete: Some(true),
         ungrouped_members: 0,
         metrics,
     }))

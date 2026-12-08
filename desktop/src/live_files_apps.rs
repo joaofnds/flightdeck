@@ -184,18 +184,27 @@ pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
         .collect()
 }
 
-/// The measure of `MEASURES` whose Apps the readouts of page `route` read, none where they read
-/// none: on the Energy page, the energy its Process power card adds up.
+/// The measures of `MEASURES` whose Apps the readouts of page `route` read at its newest second,
+/// whether or not its charts are in view: those of its charts by App, which its Top apps cards
+/// rank, and on the Energy page the energy its Process power card adds up, which is its chart's.
 #[must_use]
-pub fn readout_app_measure(route: &str) -> Option<usize> {
+pub fn readout_app_measures(route: &str) -> Vec<usize> {
+    AppChart::of(route).map(AppChart::measure_index).collect()
+}
+
+/// The measure of `MEASURES` whose Apps the Process power card of page `route` adds up, none where
+/// the page has no such card.
+fn apps_power_measure(route: &str) -> Option<usize> {
     (route == "energy").then(|| measure_index("energy_nj"))
 }
 
-/// Adds to the measures `charts` a read ranks its Apps under for its charts the measure its
-/// readouts ask for, `readouts`, where they ask for one the charts do not.
-pub fn app_measures_join(charts: &mut Vec<usize>, readouts: Option<usize>) {
-    if let Some(measure) = readouts.filter(|measure| !charts.contains(measure)) {
-        charts.push(measure);
+/// Adds to the measures `charts` a read ranks its Apps under for its charts each measure its
+/// readouts ask for, `readouts`, that the charts do not.
+pub fn app_measures_join(charts: &mut Vec<usize>, readouts: &[usize]) {
+    for measure in readouts {
+        if !charts.contains(measure) {
+            charts.push(*measure);
+        }
     }
 }
 
@@ -206,7 +215,7 @@ pub fn readout_apps_watts(
     points: &Points,
     index: usize,
 ) -> Result<Option<f64>, ReadError> {
-    let Some(measure) = readout_app_measure(route) else {
+    let Some(measure) = apps_power_measure(route) else {
         return Ok(None);
     };
     assert!(points.app_measures().contains(&measure));
@@ -223,7 +232,8 @@ pub fn readout_apps_watts(
 }
 
 /// The place in `MEASURES` of the measure named `name`.
-fn measure_index(name: &str) -> usize {
+#[must_use]
+pub fn measure_index(name: &str) -> usize {
     let Some(index) = MEASURES.iter().position(|measure| measure.name == name) else {
         unreachable!("the files keep no {name} measure");
     };
@@ -337,7 +347,8 @@ impl AppsDrawn {
 }
 
 /// The name of the App of key `key` of kind `kind` on its line, a bundle's without its `.app`.
-fn app_name(kind: KeyKind, key: &[u8]) -> String {
+#[must_use]
+pub fn app_name(kind: KeyKind, key: &[u8]) -> String {
     let key = match kind {
         KeyKind::Bundle => model::programs::AppKey::Bundle(key),
         KeyKind::Executable => model::programs::AppKey::Executable(key),

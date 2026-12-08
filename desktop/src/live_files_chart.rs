@@ -22,14 +22,17 @@ use crate::data::Panel;
 use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
+use crate::live_hover::Target;
 use crate::live_projection::{
     FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measures,
-    page_apps, page_lines, page_panels, readout_app_measure, readout_apps_watts, readout_lines,
+    page_apps, page_lines, page_panels, readout_app_measures, readout_apps_watts, readout_lines,
     readout_summary, readout_summary_of,
 };
+use crate::live_rankings::TopApps;
 use crate::live_source::Presentation;
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use cores::{CoresDrawn, FilesCores};
+use rankings::{SecondApps, second_apps};
 use timings::{FilesTiming, FilesTimings};
 use watch::{FilesWatch, Signal};
 
@@ -43,6 +46,8 @@ const NEWEST_TRAIL_SECONDS: u64 = 1;
 mod apps_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
+#[path = "live_files_rankings.rs"]
+mod rankings;
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
@@ -199,6 +204,18 @@ impl LiveDashboard {
         self.files_chart_shown()?.summary.as_ref()
     }
 
+    /// The Apps the Top apps cards of a page the files draw rank, at the newest second the
+    /// readouts read, and that second alone, since the files name no reading of the worker's: none
+    /// where the files draw none of the page's charts or the page has no such card.
+    pub(crate) fn files_top_apps(&self) -> Option<(&TopApps, Target)> {
+        let apps = self.files_chart_shown()?.rankings.as_ref()?;
+        let target = Target {
+            second: apps.second,
+            identity: None,
+        };
+        Some((&apps.top, target))
+    }
+
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
@@ -303,6 +320,9 @@ pub(super) struct FilesChart {
     /// What the readouts read of the newest second the last read drew, keyed as the worker's
     /// summary of a second keys them, none before the first read of the page.
     summary: Option<Value>,
+    /// The Apps the Top apps cards rank at the newest second the readouts read, none before the
+    /// first read of the page and on a page that draws no such card.
+    rankings: Option<SecondApps>,
     /// The CPU page's heatmap and bars, which read nothing on another page.
     cores: FilesCores,
     /// What wakes the page when the files change, none before the app gives it.
@@ -389,6 +409,7 @@ impl FilesChart {
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
             summary: None,
+            rankings: None,
             cores: FilesCores::new(),
             signal: None,
             watch: None,
@@ -458,6 +479,7 @@ impl FilesChart {
             self.route = route;
             self.panels = Vec::new();
             self.summary = None;
+            self.rankings = None;
             self.cores = FilesCores::new();
         }
         self.read_shown.clone_from(&self.shown);
@@ -485,10 +507,14 @@ impl FilesChart {
         let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
             .map_err(FilesError::Chart)?;
         let summary = self.readouts()?;
-        let changed =
-            self.panels != panels || self.summary.as_ref() != Some(&summary) || cores_changed;
+        let rankings = second_apps(self.seconds_points())?;
+        let changed = self.panels != panels
+            || self.summary.as_ref() != Some(&summary)
+            || self.rankings != rankings
+            || cores_changed;
         self.panels = panels;
         self.summary = Some(summary);
+        self.rankings = rankings;
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
@@ -519,7 +545,7 @@ impl FilesChart {
         let mut app_measures = page_app_measures(self.route, self.read_charts());
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
-            app_measures_join(&mut app_measures, readout_app_measure(self.route));
+            app_measures_join(&mut app_measures, &readout_app_measures(self.route));
         }
         points_holding(&mut self.points, (&lines, &app_measures));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
@@ -543,7 +569,7 @@ impl FilesChart {
     /// that minute, and the whole span only where the minute holds no reading.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
-        let app_measures: Vec<usize> = readout_app_measure(self.route).into_iter().collect();
+        let app_measures = readout_app_measures(self.route);
         points_holding(&mut self.seconds, (&lines, &app_measures));
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))

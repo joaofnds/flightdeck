@@ -26,9 +26,13 @@ pub enum Rankings {
 
 #[derive(Debug, PartialEq)]
 pub struct TopApps {
+    /// The reading the Apps were ranked at, as the worker names it, null where the files ranked
+    /// them, since they name no reading of the worker's.
     pub selected: Value,
     pub app_count: u32,
-    pub membership_complete: bool,
+    /// Whether the reading saw every process of the Apps, none where it does not say, as the
+    /// files do not.
+    pub membership_complete: Option<bool>,
     pub ungrouped_members: u32,
     pub metrics: [Ranking; 5],
 }
@@ -42,6 +46,16 @@ pub struct Ranking {
     pub partial: u32,
 }
 
+/// The measures a ranking card shows, by index, in the order the viewer ranks them, which is the
+/// order of `TopApps::metrics`.
+pub const RANKED_METRICS: [Metric; 5] = [
+    Metric::Cpu,
+    Metric::Resident,
+    Metric::Power,
+    Metric::Disk,
+    Metric::Gpu,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Metric {
     Cpu,
@@ -54,6 +68,9 @@ pub enum Metric {
 #[derive(Debug, PartialEq)]
 pub struct Entry {
     pub app: Arc<App>,
+    /// What ranks the App: its resident memory, or how much its measure changed over the
+    /// reading's interval, a second's change where the files ranked it, since the Apps of one
+    /// second share its interval and rank in the same order.
     pub amount: u64,
     pub rate: Option<f64>,
     pub measured_members: u32,
@@ -80,7 +97,7 @@ pub fn from_ranks(ranks: &Ranks) -> TopApps {
     TopApps {
         selected: stamp_identity(&ranks.selected.stamp),
         app_count: ranks.app_count,
-        membership_complete: ranks.membership_complete,
+        membership_complete: Some(ranks.membership_complete),
         ungrouped_members: ranks.ungrouped_members,
         metrics: ranks.metrics.each_ref().map(|ranking| Ranking {
             metric: ranking.metric.into(),
@@ -109,7 +126,7 @@ pub fn from_sampled(sample: &viewer::store::SampledSecond) -> Rankings {
     Rankings::Ready(Box::new(TopApps {
         selected: stamp_identity(&ranks.selected.stamp),
         app_count: ranks.app_count,
-        membership_complete: ranks.membership_complete,
+        membership_complete: Some(ranks.membership_complete),
         ungrouped_members: ranks.ungrouped_members,
         metrics: ranks.metrics.each_ref().map(|ranking| Ranking {
             metric: ranking.metric.into(),

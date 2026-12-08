@@ -1862,6 +1862,14 @@ impl LiveDashboard {
         None
     }
 
+    /// A release build ranks no App from the files.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_top_apps(
+        &self,
+    ) -> Option<(&crate::live_rankings::TopApps, crate::live_hover::Target)> {
+        None
+    }
+
     /// A release build draws no bars from the files.
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
     pub(crate) fn files_cpu_detail(&self) -> Option<&crate::live_cpu::CPUActivity> {

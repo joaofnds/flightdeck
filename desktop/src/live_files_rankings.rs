@@ -1,0 +1,191 @@
+//! The Top apps cards of the pages the files draw: the Apps of the newest second the readouts
+//! read, ranked under each measure the cards show, in the shape the live Mac's cards draw.
+use std::sync::Arc;
+
+use num_traits::ToPrimitive;
+use recording_files::apps::KeyKind;
+use recording_files::read::{Points, RankedApps};
+use serde_json::Value;
+
+use super::FilesError;
+use crate::live_projection::{app_name, measure_index};
+use crate::live_rankings::{App, Entry, Metric, RANKED_METRICS, RANKS_MAX, Ranking, TopApps};
+use crate::live_source::{AppKey, app_key_bytes_hex};
+
+/// The Top apps of one second the files ranked, and that second.
+#[derive(Debug, PartialEq)]
+pub struct SecondApps {
+    pub top: TopApps,
+    pub second: u64,
+}
+
+/// The Top apps of the newest second `seconds` hold, a read at the second level, under each
+/// measure it ranks the Apps under. None where it holds no second or ranks no App, as on a page
+/// with no Top apps card.
+pub fn second_apps(seconds: &Points) -> Result<Option<SecondApps>, FilesError> {
+    let Some(newest) = seconds.count().checked_sub(1) else {
+        return Ok(None);
+    };
+    let second = seconds.wall_second(newest);
+    let mut ranked: [Option<RankedApps>; 5] = [None, None, None, None, None];
+    for (place, metric) in ranked.iter_mut().zip(RANKED_METRICS) {
+        let Some(measure) = metric_measure(metric) else {
+            continue;
+        };
+        if seconds.app_measures().contains(&measure) {
+            let apps = seconds.ranked_apps_in(measure, second..second + 1);
+            *place = Some(apps.map_err(FilesError::Read)?);
+        }
+    }
+    if ranked.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+
+    let (app_count, ungrouped_members) = second_apps_members(&ranked)?;
+    let mut metrics = RANKED_METRICS.map(|metric| Ranking {
+        metric,
+        entries: Vec::new(),
+        unavailable: app_count,
+        overflowed: 0,
+        partial: 0,
+    });
+    for (ranking, apps) in metrics.iter_mut().zip(&ranked) {
+        if let Some(apps) = apps {
+            second_apps_rank(ranking, apps, app_count)?;
+        }
+    }
+    let top = TopApps {
+        // The files name no reading of the worker's.
+        selected: Value::Null,
+        app_count,
+        membership_complete: None,
+        ungrouped_members,
+        metrics,
+    };
+    Ok(Some(SecondApps { top, second }))
+}
+
+/// How many Apps `ranked` counts at its second and how many processes of no App, the most any of
+/// its measures counts, since a measure whose column failed its checks counts none.
+fn second_apps_members(ranked: &[Option<RankedApps>]) -> Result<(u32, u32), FilesError> {
+    let mut app_count = 0;
+    let mut ungrouped_members = 0;
+    for apps in ranked.iter().flatten() {
+        let grouped = apps
+            .ranked()
+            .iter()
+            .filter(|app| app.kind != KeyKind::Ungrouped);
+        app_count = app_count.max(grouped.count());
+        let ungrouped = apps
+            .ranked()
+            .iter()
+            .find(|app| app.kind == KeyKind::Ungrouped);
+        if let Some(app) = ungrouped {
+            let reading = apps.reading(app);
+            let members = reading_known(reading.known).strict_add(reading.unknown);
+            ungrouped_members = ungrouped_members.max(members);
+        }
+    }
+    Ok((
+        counted(app_count, "Apps")?,
+        counted(ungrouped_members, "ungrouped processes")?,
+    ))
+}
+
+/// Ranks in `ranking` the Apps of `apps`, of the `app_count` Apps of their second, highest first:
+/// as many as a card shows, each with a reading, and the others counted unavailable. The
+/// processes of no App rank as no App.
+fn second_apps_rank(
+    ranking: &mut Ranking,
+    apps: &RankedApps,
+    app_count: u32,
+) -> Result<(), FilesError> {
+    let mut ranked: u32 = 0;
+    for app in apps
+        .ranked()
+        .iter()
+        .filter(|app| app.kind != KeyKind::Ungrouped)
+    {
+        let reading = apps.reading(app);
+        let Some(value) = reading.value else {
+            continue;
+        };
+
+        ranked = ranked.strict_add(1);
+        if reading.unknown > 0 {
+            ranking.partial = ranking.partial.strict_add(1);
+        }
+        if ranking.entries.len() < RANKS_MAX {
+            let amount = value.round().to_u64().ok_or_else(|| {
+                FilesError::Chart("An App's reading in the recording's files is below zero".into())
+            })?;
+            ranking.entries.push(Entry {
+                app: Arc::new(App {
+                    key: AppKey {
+                        kind: app_kind(app.kind).into(),
+                        bytes_hex: app_key_bytes_hex(&app.key),
+                    },
+                    name: app_name(app.kind, &app.key),
+                }),
+                amount,
+                rate: metric_rate(ranking.metric, value),
+                measured_members: counted(reading_known(reading.known), "processes")?,
+                unavailable_members: counted(reading.unknown, "processes")?,
+            });
+        }
+    }
+    ranking.unavailable = app_count.strict_sub(ranked);
+    Ok(())
+}
+
+/// `count`, a count of `what`, in the width a card counts in.
+fn counted(count: impl TryInto<u32>, what: &str) -> Result<u32, FilesError> {
+    count
+        .try_into()
+        .map_err(|_| FilesError::Chart(format!("Too many {what} to rank in one second")))
+}
+
+/// The count of an App's processes whose value one second's readings knew, which the files keep
+/// for every second.
+fn reading_known(known: Option<u64>) -> u64 {
+    let Some(known) = known else {
+        unreachable!("the files keep the count of each second's processes");
+    };
+    known
+}
+
+/// The place in `MEASURES` of the measure the files rank `metric`'s Apps under, none where they
+/// keep no such measure, as for GPU time.
+fn metric_measure(metric: Metric) -> Option<usize> {
+    match metric {
+        Metric::Cpu => Some(measure_index("cpu_ns")),
+        Metric::Resident => Some(measure_index("resident_bytes")),
+        Metric::Power => Some(measure_index("energy_nj")),
+        Metric::Disk => Some(measure_index("disk_bytes")),
+        Metric::Gpu => None,
+    }
+}
+
+/// The rate the card of `metric` shows for an App whose measure changed by `value` a second, in
+/// the card's unit, none for resident memory, which is no rate.
+fn metric_rate(metric: Metric, value: f64) -> Option<f64> {
+    match metric {
+        // Nanoseconds of CPU time a second, of which one core's 1e9 is 100%.
+        Metric::Cpu => Some(value / 1e7),
+        Metric::Resident => None,
+        // Nanojoules a second, to watts.
+        Metric::Power => Some(value / 1e9),
+        // Bytes a second.
+        Metric::Disk => Some(value),
+        Metric::Gpu => unreachable!("the files keep no GPU time"),
+    }
+}
+
+/// The kind of App key `kind` as the pages name it.
+fn app_kind(kind: KeyKind) -> &'static str {
+    match kind {
+        KeyKind::Bundle => "bundle",
+        KeyKind::Executable => "executable",
+        KeyKind::Ungrouped => unreachable!("the processes of no App rank as no App"),
+    }
+}

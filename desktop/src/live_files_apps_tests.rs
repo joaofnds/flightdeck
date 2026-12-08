@@ -1,21 +1,25 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::TestAppContext;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
-    Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS, ProcessIdentity,
-    RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
+    Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS, PROGRAM_UNREAD,
+    ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
 };
 use serde_json::json;
 
 use super::super::LiveDashboard;
 use super::FilesChart;
 use super::tests::{MORNING, SECOND_NS, now_second, page_from_files, wall_second};
+use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
 };
 use crate::live_projection::{APPS_POWER_KEY, OVERVIEW_PLOT_PIXELS};
+use crate::live_rankings::{App, Entry, Metric, Ranking};
+use crate::live_source::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 const STEADY: &str = "/Applications/Steady.app";
@@ -189,6 +193,204 @@ process_power_cases! {
         Range::Last(4), OVERVIEW_PLOT_PIXELS, Some(&["live-power"]);
 }
 
+macro_rules! top_apps_cases {
+    ($($name:ident, $route:literal, $metric:expr, $reading:expr, [$steady:expr, $surge:expr],
+        [$steady_ranked:expr, $surge_ranked:expr];)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the page's Top apps card ranks from the files the Apps of the newest second,
+            // highest first, each with what it read and how many of its processes the files
+            // measured, in the card's units (TASK-224.6 scenario 8).
+            // Method: append ticks 0 to 5, Steady's process at one reading each tick and Surge's
+            // at four times it in ticks 4 and 5 alone, and read the last four seconds a second
+            // after the newest, whose newest second ranks Surge above Steady.
+            let path = recording_of_apps((stringify!($name), 6), $reading, [$steady, $surge]);
+            let mut chart = FilesChart::new(path);
+
+            chart.read($route, Range::Last(4), wall_second(MORNING + 6)).unwrap();
+
+            let (surge_amount, surge_rate) = $surge_ranked;
+            let (steady_amount, steady_rate) = $steady_ranked;
+            assert_eq!(
+                ranking_entries(&chart, $metric),
+                Some(&vec![
+                    measured_entry((SURGE, "Surge"), surge_amount, surge_rate),
+                    measured_entry((STEADY, "Steady"), steady_amount, steady_rate),
+                ])
+            );
+        }
+    )*};
+}
+
+top_apps_cases! {
+    the_cpu_page_ranks_its_top_apps_from_the_files, "cpu", Metric::Cpu, USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS], [(SECOND_NS / 2, Some(50.0)), (2 * SECOND_NS, Some(200.0))];
+    the_storage_page_ranks_its_top_apps_from_the_files, "storage", Metric::Disk,
+        DISK_READ_BYTES, [500_000, 2_000_000],
+        [(500_000, Some(500_000.0)), (2_000_000, Some(2_000_000.0))];
+    the_energy_page_ranks_its_top_apps_from_the_files, "energy", Metric::Power, ENERGY_NJ,
+        [500_000_000, 2_000_000_000], [(500_000_000, Some(0.5)), (2_000_000_000, Some(2.0))];
+    the_memory_page_ranks_its_top_apps_from_the_files, "memory", Metric::Resident,
+        RESIDENT_BYTES, [1 << 29, 1 << 31], [(1 << 29, None), (1 << 31, None)];
+    the_overview_ranks_its_cpu_top_apps_from_the_files, "overview", Metric::Cpu, USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS], [(SECOND_NS / 2, Some(50.0)), (2 * SECOND_NS, Some(200.0))];
+    the_overview_ranks_its_disk_top_apps_from_the_files, "overview", Metric::Disk,
+        DISK_READ_BYTES, [500_000, 2_000_000],
+        [(500_000, Some(500_000.0)), (2_000_000, Some(2_000_000.0))];
+    the_overview_ranks_its_power_top_apps_from_the_files, "overview", Metric::Power, ENERGY_NJ,
+        [500_000_000, 2_000_000_000], [(500_000_000, Some(0.5)), (2_000_000_000, Some(2.0))];
+    the_overview_ranks_its_memory_top_apps_from_the_files, "overview", Metric::Resident,
+        RESIDENT_BYTES, [1 << 29, 1 << 31], [(1 << 29, None), (1 << 31, None)];
+}
+
+macro_rules! top_apps_read_cases {
+    ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the CPU page's Top apps card ranks from the files the Apps of the newest
+            // second, whatever the charts read (TASK-224.6 scenario 8).
+            // Method: append `$ticks` ticks, Steady's process at half a core each second and
+            // Surge's at two cores in the last two, and read the page with the charts `$shown`
+            // names in view, or every chart where it names none, on a plot `$plot_pixels` wide
+            // over `$range` a second after the newest.
+            let path =
+                recording_of_apps((stringify!($name), $ticks), USER_NS, [SECOND_NS / 2, 2 * SECOND_NS]);
+            let mut chart = FilesChart::new(path);
+            chart.plot_pixels = $plot_pixels;
+            let shown: Option<&[&str]> = $shown;
+            chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+
+            chart.read("cpu", $range, wall_second(MORNING + $ticks)).unwrap();
+
+            assert_eq!(
+                ranking_entries(&chart, Metric::Cpu),
+                Some(&vec![
+                    measured_entry((SURGE, "Surge"), 2 * SECOND_NS, Some(200.0)),
+                    measured_entry((STEADY, "Steady"), SECOND_NS / 2, Some(50.0)),
+                ])
+            );
+        }
+    )*};
+}
+
+top_apps_read_cases! {
+    // Ninety pixels draw 15 minutes in ten-second spans, of which 30 ticks fill three.
+    the_cpu_page_ranks_its_top_apps_where_its_charts_read_spans, 30, Range::History, 90, None;
+    the_cpu_page_ranks_its_top_apps_with_its_chart_by_app_out_of_view, 6, Range::Last(4),
+        OVERVIEW_PLOT_PIXELS, Some(&["live-cpu"]);
+}
+
+#[test]
+fn the_top_apps_count_the_processes_of_no_app_apart_from_the_apps() {
+    // Goal: the Top apps cards of a page the files draw count the processes whose program the
+    // collector could not read apart, as ungrouped processes, and rank no App of them, as the
+    // cards of the live Mac do (TASK-224.6 scenario 8).
+    // Method: append ticks 0 to 5, each with Steady's process and one process of no program,
+    // each at half a core, and read the CPU page's last four seconds a second after the newest.
+    let processes = [
+        (100, 0, SECOND_NS / 2, Attribution::App),
+        (101, PROGRAM_UNREAD, SECOND_NS / 2, Attribution::App),
+    ];
+    let path = recording_of_processes("the_top_apps_count_the_processes_of_no_app", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("cpu", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    let top = chart.rankings.as_ref().map(|apps| &apps.top);
+    assert_eq!(
+        top.map(|top| (
+            top.app_count,
+            top.ungrouped_members,
+            &top.metrics[0].entries
+        )),
+        Some((
+            1,
+            1,
+            &vec![measured_entry(
+                (STEADY, "Steady"),
+                SECOND_NS / 2,
+                Some(50.0)
+            )]
+        ))
+    );
+}
+
+#[test]
+fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure() {
+    // Goal: a Top apps card of a page the files draw ranks no App whose processes all went
+    // unmeasured, counting it unavailable, since an unknown reading is not an idle App, and
+    // counts the unmeasured processes of the Apps it ranks, as the live Mac's cards do
+    // (TASK-224.6 scenario 8).
+    // Method: append ticks 0 to 5, each with Steady's process at half a core, two of Surge's at
+    // two cores and one core, the second of which exec'd so the collector withheld its CPU time,
+    // and one of Quiet's, withheld too, and read the CPU page's last four seconds a second after
+    // the newest.
+    let processes = [
+        (100, 0, SECOND_NS / 2, Attribution::App),
+        (101, 1, 2 * SECOND_NS, Attribution::App),
+        (102, 1, SECOND_NS, Attribution::WithheldAcrossExec),
+        (103, 2, SECOND_NS, Attribution::WithheldAcrossExec),
+    ];
+    let path = recording_of_processes("the_top_apps_count_apart_the_apps", &processes);
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read("cpu", Range::Last(4), wall_second(MORNING + 6))
+        .unwrap();
+
+    let mut surge = measured_entry((SURGE, "Surge"), 2 * SECOND_NS, Some(200.0));
+    surge.unavailable_members = 1;
+    assert_eq!(
+        chart.rankings.as_ref().map(|apps| &apps.top.metrics[0]),
+        Some(&Ranking {
+            metric: Metric::Cpu,
+            entries: vec![
+                surge,
+                measured_entry((STEADY, "Steady"), SECOND_NS / 2, Some(50.0))
+            ],
+            unavailable: 1,
+            overflowed: 0,
+            partial: 1,
+        })
+    );
+}
+
+#[gpui::test]
+fn a_files_page_s_top_apps_open_an_app_at_the_newest_second_alone(cx: &mut TestAppContext) {
+    // Goal: an App picked on a Top apps card of a page the files draw opens at the second the
+    // files ranked it at, naming no reading of the worker's, since the files name none
+    // (TASK-224.6 scenario 8).
+    // Method: append six ticks ending a second ago, open the CPU page over the files, tick it,
+    // and read what its cards rank and the second they name.
+    let first = now_second() - 6;
+    let recording = recording_of_apps_from(
+        ("a_files_page_s_top_apps_open_an_app", 6),
+        first,
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let page = page_from_files(cx, "cpu", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let reading = page.read_with(cx, |page, _| {
+        page.ranking_reading()
+            .map(|(top, target)| (top.metrics[0].entries.len(), target))
+    });
+    assert_eq!(
+        reading,
+        Ok((
+            2,
+            Target {
+                second: first + 5,
+                identity: None,
+            }
+        ))
+    );
+}
+
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, as
 /// `recording_of_apps_from` appends them.
 fn recording_of_apps(label_and_ticks: (&str, u64), reading: usize, values: [u64; 2]) -> PathBuf {
@@ -291,4 +493,75 @@ fn app_lines(chart: &FilesChart, id: &str) -> Option<Vec<(String, Vec<Option<f32
             .map(|line| (line.name.clone(), line.values.clone()))
             .collect(),
     )
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, each with `processes`,
+/// each its pid, its program, as `three_apps` names them, the CPU time it took in user mode, and
+/// how the collector attributed it.
+fn recording_of_processes(label: &str, processes: &[(i32, u32, u64, Attribution)]) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let mut second = Second::new();
+    for tick in 0..6 {
+        tick_at(&mut second, MORNING + tick, tick);
+        for &(pid, program, user_ns, attribution) in processes {
+            let mut values = [0; PROCESS_READINGS];
+            values[USER_NS] = i64::try_from(user_ns).unwrap();
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid,
+                    unique_id: u64::try_from(pid).unwrap(),
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program,
+                usage: Usage::read(values),
+                attribution,
+            });
+        }
+        assert_eq!(appender.append(&second, three_apps), Outcome::Written);
+    }
+    appender.close();
+    path
+}
+
+/// Program 0 runs from Steady's bundle, program 1 from Surge's and program 2 from Quiet's.
+fn three_apps(program: u32) -> Program<'static> {
+    if program == 2 {
+        return Program {
+            executable_name: b"quiet",
+            app_path: Some(b"/Applications/Quiet.app"),
+        };
+    }
+    two_apps(program)
+}
+
+/// The Apps the Top apps card of `metric` ranked from what `chart` read, none where it ranked
+/// none.
+fn ranking_entries(chart: &FilesChart, metric: Metric) -> Option<&Vec<Entry>> {
+    let top = &chart.rankings.as_ref()?.top;
+    let ranking = top
+        .metrics
+        .iter()
+        .find(|ranking| ranking.metric == metric)?;
+    Some(&ranking.entries)
+}
+
+/// The Top apps entry of the bundle at `path` named `name`, of one measured process, which read
+/// `amount` and `rate`.
+fn measured_entry((path, name): (&str, &str), amount: u64, rate: Option<f64>) -> Entry {
+    Entry {
+        app: Arc::new(App {
+            key: AppKey {
+                kind: "bundle".into(),
+                bytes_hex: app_key_bytes_hex(path.as_bytes()),
+            },
+            name: name.into(),
+        }),
+        amount,
+        rate,
+        measured_members: 1,
+        unavailable_members: 0,
+    }
 }

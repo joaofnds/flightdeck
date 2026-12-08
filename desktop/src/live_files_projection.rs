@@ -26,8 +26,8 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    AppsDrawn, app_measures_join, page_app_measures, page_apps, page_total_lines,
-    readout_app_measure, readout_apps_watts,
+    AppsDrawn, app_measures_join, app_name, measure_index, page_app_measures, page_apps,
+    page_total_lines, readout_app_measures, readout_apps_watts,
 };
 
 /// The Overview's plots' width at the default window, in a Retina display's device pixels
