@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,11 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{Context, Window};
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
-use recording_files::directory::Directory;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader};
-use recording_files::retention::RetentionPeriod;
+use recording_files::read::{Points, Reader, kept_seconds};
 use serde_json::Value;
 
 use super::{LiveDashboard, zoom_panel};
@@ -466,7 +464,7 @@ impl FilesChart {
         self.read_shown.clone_from(&self.shown);
         self.read_pixels = self.plot_pixels;
         self.range = range;
-        self.retention_seconds = retention_seconds(&self.recording)?;
+        self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
             .duration_since(UNIX_EPOCH)
@@ -685,22 +683,6 @@ impl FilesChart {
         report["error"] = self.error.as_ref().map(ToString::to_string).into();
         report
     }
-}
-
-/// The retention period of the files of `recording`, none where the recording has no directory
-/// yet. The files keep every reading where the period does not read, as their reader takes it,
-/// so they then reach back as far as a recording may keep.
-fn retention_seconds(recording: &Path) -> Result<Option<u64>, FilesError> {
-    let root = match Directory::open(recording) {
-        Ok(root) => root,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(FilesError::Read(ReadError::of(&error))),
-    };
-    let period = RetentionPeriod::read(&root);
-    Ok(Some(period.map_or(
-        RetentionPeriod::SECONDS_MAX,
-        RetentionPeriod::seconds,
-    )))
 }
 
 /// When a frame drew the charts, in nanoseconds since the epoch.

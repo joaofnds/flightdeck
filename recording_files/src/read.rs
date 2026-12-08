@@ -924,13 +924,39 @@ fn of_file_facts_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadEr
     })
 }
 
+/// How many seconds before its newest the recording at `recording` keeps: its retention period,
+/// or as long as a recording may keep where the period does not read, since a reader then keeps
+/// every file. None where the recording has no directory yet.
+///
+/// # Errors
+///
+/// Where the recording's directory does not open for any other reason.
+pub fn kept_seconds(recording: &Path) -> Result<Option<u64>, ReadError> {
+    let root = match Directory::open(recording) {
+        Ok(root) => root,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ReadError::of(&error)),
+    };
+    Ok(Some(period_kept(&root).map_or(
+        RetentionPeriod::SECONDS_MAX,
+        RetentionPeriod::seconds,
+    )))
+}
+
+/// The period whose files a reader of the recording at `root` keeps, none where it keeps every
+/// file, as where the period does not read or open, which says nothing of how long the user
+/// meant, so the process then deletes none.
+fn period_kept(root: &Directory) -> Option<RetentionPeriod> {
+    RetentionPeriod::read(root).ok()
+}
+
 /// The oldest stamp the recording at `root` keeps, by its period and its clock as saved: the
 /// process saves the clock at each seal, at which it deletes what the period no longer keeps, so
-/// a reader keeps what the last seal kept. Every file is kept where the period does not read or
-/// open, as the process then deletes none, and where the clock is lost or does not open, which a
-/// reader cannot advance without the Mac's clocks, until the process saves a clock.
+/// a reader keeps what the last seal kept. Every file is kept where `period_kept` keeps every
+/// file, and where the clock is lost or does not open, which a reader cannot advance without the
+/// Mac's clocks, until the process saves a clock.
 fn read_stamp_kept_min(root: &Directory) -> u64 {
-    let Ok(period) = RetentionPeriod::read(root) else {
+    let Some(period) = period_kept(root) else {
         return 0;
     };
     match Clock::saved(root) {

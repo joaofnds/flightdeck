@@ -2,13 +2,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::gaps_tests::{RANGE, minute_file_of, recorded, values_per_minute};
-use super::{Points, Reader};
+use super::{Points, Reader, kept_seconds};
 use crate::directory::Directory;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lines::Line;
 use crate::names::{FileName, name_parse};
-use crate::retention::{Clock, ClockReading};
+use crate::retention::{Clock, ClockReading, RetentionPeriod};
 
 const MINUTE: u64 = 60;
 const SECOND_NS: u64 = 1_000_000_000;
@@ -144,6 +144,34 @@ macro_rules! retention_unopened_cases {
 retention_unopened_cases! {
     every_file_draws_where_the_period_does_not_open: "period";
     every_file_draws_where_the_clock_does_not_open: "clock";
+}
+
+#[test]
+fn a_recording_keeps_the_seconds_of_its_period_and_every_second_where_it_does_not_read() {
+    // Goal: the seconds a chart may reach back are those a reader keeps, so a period that does
+    // not read reaches as far back as a recording may keep, where the reader keeps every file,
+    // and a recording with no directory yet keeps none (docs/recording-format.md, Retention).
+    // Method: ask what a missing recording keeps, then one with no period, one of a week and one
+    // whose period is not a number.
+    let scratch = Scratch::new("read-retention-kept-seconds");
+    let path = scratch.0.join("recording");
+    let missing = kept_seconds(&path);
+    std::fs::create_dir(&path).unwrap();
+    let unsaved = kept_seconds(&path);
+    std::fs::write(path.join("period"), b"604800").unwrap();
+    let week = kept_seconds(&path);
+    std::fs::write(path.join("period"), b"a week").unwrap();
+    let damaged = kept_seconds(&path);
+
+    assert_eq!(
+        [missing, unsaved, week, damaged],
+        [
+            Ok(None),
+            Ok(Some(RetentionPeriod::DEFAULT.seconds())),
+            Ok(Some(604_800)),
+            Ok(Some(RetentionPeriod::SECONDS_MAX)),
+        ]
+    );
 }
 
 /// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
