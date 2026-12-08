@@ -326,7 +326,8 @@ page_cases! {
 fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
     // Goal: the Energy page's fan chart draws a line for each fan the files read in its range,
     // as the worker's draws one for each fan its readings list, since the files keep no count of
-    // fans. Method: append a run whose ticks read two fans, read the page's lines and draw it.
+    // fans.
+    // Method: append a run whose ticks read two fans, read the page's lines and draw it.
     let path = recording_path("files-energy-fans");
     let recording = Recording::open(&path).unwrap();
     append_fans(&recording, MORNING, &[1_000.5, 1_400.5]);

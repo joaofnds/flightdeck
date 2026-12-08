@@ -23,7 +23,7 @@ use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_run, appender_start, cpu_second_at, recording_path,
 };
-use crate::live_projection::{THERMAL_STATE_ID, empty_panels};
+use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
 use crate::live_source::Worker;
 use crate::time_range::{HISTORY_SECONDS, Range};
 
@@ -751,34 +751,26 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
 }
 
 #[test]
-fn the_charts_of_a_page_open_each_file_once() {
-    // Goal: the charts of a page read the files in one read, so a file opens once however
-    // many charts draw its lines.
-    // Method: read the Overview, whose charts draw many lines, over the last 15 minutes of a
-    // recording of five minutes, one file each, as the newest of them ends.
+fn every_page_the_files_draw_opens_each_file_once() {
+    // Goal: every reading a page shows of the files, its charts, its summary cards, and on the
+    // CPU page its heatmap and bars, comes of one read, so a file opens once however many of them
+    // show it (TASK-224 AC #5).
+    // Method: read each page of `FILES_ROUTES` over the last 15 minutes of a recording of five
+    // minutes, one file each, as the newest of them ends, and count the files every reader of the
+    // page opened.
     let path = recording_each_minute("files-chart-each-file-once", 5);
-    let mut chart = FilesChart::new(path);
 
-    let read = chart.read("overview", Range::History, wall_second(MORNING + 4 * 60));
+    let read: Vec<_> = FILES_ROUTES
+        .into_iter()
+        .map(|route| {
+            let mut chart = FilesChart::new(path.clone());
+            let read = chart.read(route, Range::History, wall_second(MORNING + 4 * 60));
+            (route, read, page_files_read(&chart))
+        })
+        .collect();
 
-    assert_eq!(read, Ok(true));
-    assert_eq!(chart.reader.files_read(), 5);
-}
-
-#[test]
-fn the_cpu_page_opens_each_file_once_for_its_charts_cards_heatmap_and_bars() {
-    // Goal: every reading the CPU page shows of the files, its charts, its summary cards, its
-    // heatmap and its bars, comes of one read, so a file opens once however many of them show it
-    // (TASK-224 AC #5).
-    // Method: read the CPU page over the last 15 minutes of a recording of five minutes, one file
-    // each, as the newest of them ends, and count the files every reader of the page opened.
-    let path = recording_each_minute("files-chart-cpu-each-file-once", 5);
-    let mut chart = FilesChart::new(path);
-
-    let read = chart.read("cpu", Range::History, wall_second(MORNING + 4 * 60));
-
-    assert_eq!(read, Ok(true));
-    assert_eq!(page_files_read(&chart), 5);
+    let once: Vec<_> = FILES_ROUTES.map(|route| (route, Ok(true), 5)).into();
+    assert_eq!(read, once);
 }
 
 #[test]
