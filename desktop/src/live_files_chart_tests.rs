@@ -802,6 +802,24 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
 }
 
 #[test]
+fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
+    // Goal: a frame asks for a read only where the last read was not for what it drew, so a read
+    // that fails waits for the next tick or wake rather than being asked for again at every
+    // frame while its error lasts.
+    // Method: read a recording whose path names a file rather than a directory, for a plot
+    // width the chart was not read for.
+    let path = recording_path("files-chart-failed-read");
+    std::fs::write(&path, b"").unwrap();
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 100;
+
+    let read = chart.read("overview", Range::History, wall_second(MORNING));
+
+    assert!(read.is_err());
+    assert!(chart.read_for_frame());
+}
+
+#[test]
 fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
     // Goal: a range dragged to end inside a span draws the spans before it, though the read
     // gives a point for the span the range's last second lies in.

@@ -451,6 +451,7 @@ impl FilesChart {
             self.cores = FilesCores::new();
         }
         self.read_shown.clone_from(&self.shown);
+        self.read_pixels = self.plot_pixels;
         let lines = page_lines(route, self.read_charts());
         if lines != self.lines {
             self.points = Points::new(&lines);
@@ -464,7 +465,6 @@ impl FilesChart {
             .map_err(|error| FilesError::Chart(format!("Clock unavailable: {error}")))?
             .as_secs();
         let seconds = self.range_seconds(now_second);
-        self.read_pixels = self.plot_pixels;
         self.reader
             .read(
                 &self.recording,
