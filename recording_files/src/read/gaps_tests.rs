@@ -25,7 +25,7 @@ const DAY: u64 = 86_400;
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
 /// Three minutes from 10:00, the middle one the minute the tests damage.
-const RANGE: Range<u64> = MORNING..MORNING + 3 * MINUTE;
+pub(super) const RANGE: Range<u64> = MORNING..MORNING + 3 * MINUTE;
 const DAMAGED: Range<u64> = MORNING + MINUTE..MORNING + 2 * MINUTE;
 
 #[test]
@@ -500,7 +500,7 @@ fn name_of(path: &Path) -> FileName {
 
 /// A recording in `directory` of a run that read CPU ticks, wired memory and two interfaces'
 /// received bytes each second from 10:00 to 10:03:10, its first three minutes sealed.
-fn recorded(directory: &Path) -> PathBuf {
+pub(super) fn recorded(directory: &Path) -> PathBuf {
     recorded_from(directory, MORNING, 190)
 }
 
@@ -565,7 +565,7 @@ fn minute_file(path: &Path) -> PathBuf {
 }
 
 /// The path of the one file of the recording at `path` whose name `wanted` takes.
-fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> PathBuf {
+pub(super) fn file_named(path: &Path, wanted: impl Fn(&FileName) -> bool) -> PathBuf {
     let found: Vec<PathBuf> = files(path)
         .into_iter()
         .filter(|(directory, name)| name_parse(directory, name).is_ok_and(|name| wanted(&name)))
@@ -670,7 +670,7 @@ fn spans_drawn(points: &Points, lines: &[Line]) -> Vec<(u64, Vec<Drawn>)> {
 }
 
 /// How many points of each of the three minutes of `RANGE` give `line` a value.
-fn values_per_minute(points: &Points, line: Line) -> [usize; 3] {
+pub(super) fn values_per_minute(points: &Points, line: Line) -> [usize; 3] {
     let mut counts = [0; 3];
     for index in 0..points.count() {
         if points.value(index, line).is_some() {

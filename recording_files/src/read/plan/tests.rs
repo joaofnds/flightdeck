@@ -19,6 +19,8 @@ const DAYS_KEPT: u64 = 40;
 const RUN: [u8; 16] = [7; 16];
 /// A day file's bits when its build read every hour of the day.
 const EVERY_HOUR: u64 = (1 << 24) - 1;
+/// The oldest stamp a plan keeps where the retention period keeps every file listed.
+const EVERY_STAMP: u64 = 0;
 
 /// A recording of a day file for each of the last 40 ended days, an hour file for each of their
 /// hours and today's ended hours, a minute file for each minute of today, and the current
@@ -57,7 +59,7 @@ fn minute_file(wall_minute: u64) -> FileName {
 /// takes, each day file with every hour, and the level it reads.
 fn planned(range_seconds: u64, plot_pixels: u32) -> (Level, Vec<FileName>) {
     let level = level_for(range_seconds, plot_pixels);
-    let plan = Plan::new(&(NOW + 1 - range_seconds..NOW + 1), level);
+    let plan = Plan::new(&(NOW + 1 - range_seconds..NOW + 1), level, EVERY_STAMP);
     let listed = listed();
     let days: Vec<(FileName, u64)> = plan
         .day_files(&listed)
@@ -126,6 +128,52 @@ plan_cases! {
 }
 
 #[test]
+fn a_minute_file_whose_stamp_the_retention_period_no_longer_keeps_is_not_read() {
+    // Goal: a reader stops reading a file once the retention period no longer keeps its stamp,
+    // though retention has not deleted it yet, so a shorter period shows at once (docs/
+    // recording-format.md, Retention). Method: plan sixteen minutes at the second level
+    // keeping the stamps from the end of the minute ten minutes before the newest.
+    let plan = Plan::new(
+        &(NOW + 1 - 16 * MINUTE..NOW + 1),
+        Level::Second,
+        (NOW_MINUTE - 9) * MINUTE,
+    );
+
+    let files = plan.files(&listed(), &[]);
+
+    assert_eq!(files, sources(0..0, 0..0, NOW_MINUTE - 10..NOW_MINUTE));
+}
+
+#[test]
+fn a_day_file_and_hour_files_whose_stamps_the_retention_period_no_longer_keeps_are_not_read() {
+    // Goal: as for a minute file, a day or hour file whose stamp the period no longer keeps is
+    // not read, and no file of its hours stands in for it. Method: plan thirty days at the hour
+    // level keeping the stamps from the end of the day ten days before today.
+    let plan = Plan::new(
+        &(NOW + 1 - 30 * DAY..NOW + 1),
+        Level::Hour,
+        (TODAY - 9) * DAY,
+    );
+    let listed = listed();
+    let days: Vec<(FileName, u64)> = plan
+        .day_files(&listed)
+        .into_iter()
+        .map(|day| (day, EVERY_HOUR))
+        .collect();
+
+    let files = plan.files(&listed, &days);
+
+    assert_eq!(
+        files,
+        sources(
+            TODAY - 10..TODAY,
+            TODAY_HOUR..TODAY_HOUR + 10,
+            CURRENT_HOUR_MINUTE..NOW_MINUTE
+        )
+    );
+}
+
+#[test]
 fn of_two_hour_files_of_one_hour_the_one_with_the_larger_stamp_is_read() {
     // Goal: a rebuilt hour file replaces the one it was rebuilt from (docs/recording-format.md,
     // Which file a reader takes). Method: list an older and a newer build of one hour, the newer
@@ -135,7 +183,11 @@ fn of_two_hour_files_of_one_hour_the_one_with_the_larger_stamp_is_read() {
         wall_hour,
         stamp: NOW,
     };
-    let plan = Plan::new(&(NOW + 1 - 6 * HOUR..NOW + 1), Level::TenSeconds);
+    let plan = Plan::new(
+        &(NOW + 1 - 6 * HOUR..NOW + 1),
+        Level::TenSeconds,
+        EVERY_STAMP,
+    );
 
     let files = plan.files(&[rebuilt, hour_file(wall_hour)], &[]);
 
@@ -151,7 +203,11 @@ fn of_two_day_files_of_one_day_the_one_with_the_larger_stamp_is_read() {
         wall_day,
         stamp: NOW,
     };
-    let plan = Plan::new(&(NOW + 1 - 7 * DAY..NOW + 1), Level::TenMinutes);
+    let plan = Plan::new(
+        &(NOW + 1 - 7 * DAY..NOW + 1),
+        Level::TenMinutes,
+        EVERY_STAMP,
+    );
 
     let days = plan.day_files(&[rebuilt, day_file(wall_day)]);
 
@@ -169,7 +225,11 @@ fn an_hour_a_day_file_did_not_read_is_read_from_its_hour_file_or_its_minute_file
     let first_hour = wall_day * 24;
     let mut listed = vec![day, hour_file(first_hour + 2), hour_file(first_hour + 3)];
     listed.extend(((first_hour + 4) * 60..(first_hour + 5) * 60).map(minute_file));
-    let plan = Plan::new(&(NOW + 1 - 7 * DAY..NOW + 1), Level::TenMinutes);
+    let plan = Plan::new(
+        &(NOW + 1 - 7 * DAY..NOW + 1),
+        Level::TenMinutes,
+        EVERY_STAMP,
+    );
 
     let files = plan.files(&listed, &[(day, bits)]);
 
@@ -185,7 +245,7 @@ fn a_day_file_none_of_whose_hours_the_range_reaches_is_not_read() {
     let wall_day = TODAY - 1;
     let day = day_file(wall_day);
     let range = (TODAY * DAY - 10 * HOUR)..TODAY * DAY;
-    let plan = Plan::new(&range, Level::TenMinutes);
+    let plan = Plan::new(&range, Level::TenMinutes, EVERY_STAMP);
 
     let files = plan.files(&[day], &[(day, 1)]);
 
@@ -199,7 +259,7 @@ fn a_range_reads_the_spans_that_start_within_it_the_newest_whole() {
     // fall inside spans, on minute files of each minute the spans could reach.
     let range = NOW - 2 * MINUTE + 3..NOW + 1;
     let listed: Vec<FileName> = (NOW_MINUTE - 3..=NOW_MINUTE).map(minute_file).collect();
-    let plan = Plan::new(&range, Level::TenSeconds);
+    let plan = Plan::new(&range, Level::TenSeconds, EVERY_STAMP);
 
     let files = plan.files(&listed, &[]);
 

@@ -704,8 +704,14 @@ earlier recordings need not be read (owner, 2026-11-02).
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that
   draws a few Apps loads the rows of every measure it draws together.
-- A file whose retained stamp is past the retention period is never read, though retention may not
-  have deleted it yet.
+- A reader leaves out each minute, hour and day file whose stamp is older than the retention
+  period by the clock as the last seal saved it, the files that seal deleted or would have deleted
+  past its 4,096, so what a chart draws ends where retention does, though retention may not have
+  deleted every such file yet (`Clock::kept_from`). A period that does not read leaves out no file,
+  as it keeps the process from deleting any. A lost clock leaves out no file either, until the
+  process saves a new one at its next seal, so a reader may find a file it planned to read gone,
+  which it handles as any file gone when opened. A period or a clock that is not a regular file is
+  damage, read as a period that does not read or a lost clock.
 
 ## Bounds and what the writer does at each
 
@@ -1048,9 +1054,9 @@ Retention never compares a file's wall time with the wall clock. It follows toda
   a day outlives its hours by up to 23 hours. A hold of a summary's highest whose minute has
   expired shows the summary's value and a gap for the second's other readings.
 - **An opened recording**, through File > Open Recording, uses its own period and its own clock as
-  saved, and is read-only: the app never deletes from it. While another process holds its lock,
-  its clock is advanced as that process would. Otherwise it stays as saved, so a recording copied
-  last week still shows what it kept when it was copied.
+  saved, and is read-only: the app never deletes from it. A reader never advances the clock, since
+  the process that holds the lock saves it at each seal that deletes, so a recording copied last
+  week still shows what it kept when it was copied.
 
 ## How the app runs the recording process
 

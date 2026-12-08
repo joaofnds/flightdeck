@@ -16,7 +16,7 @@ use crate::minute::MinuteFile;
 use crate::names::{FileName, Name, date_name, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodFile};
-use crate::retention::RetentionPeriod;
+use crate::retention::{Clock, RetentionPeriod};
 
 mod plan;
 mod summaries;
@@ -27,6 +27,8 @@ use plan::Plan;
 mod gaps_tests;
 #[cfg(test)]
 mod levels_tests;
+#[cfg(test)]
+mod retention_tests;
 #[cfg(test)]
 mod tests;
 
@@ -476,8 +478,8 @@ impl Reader {
             "a read covers at most the longest retention period"
         );
         points.clear(level);
-        let plan = Plan::new(&seconds, level);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
+        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)?);
         if level > Level::Second {
             return self.read_summaries(&root, &plan, points);
         }
@@ -766,6 +768,24 @@ fn of_file_levels_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadE
 /// Refuses `file` unless it is a regular file, since a reader never waits on a FIFO or reads a
 /// device a crafted recording names (docs/recording-format.md, Every read checks its bytes and
 /// bounds).
+/// The oldest stamp the recording at `root` keeps, by its period and its clock as saved: the
+/// process saves the clock at each seal, at which it deletes what the period no longer keeps, so
+/// a reader keeps what the last seal kept. Every file is kept where the period does not read, as
+/// the process then deletes none, and where the clock is lost, which a reader cannot advance
+/// without the Mac's clocks, until the process saves a clock.
+fn read_stamp_kept_min(root: &Directory) -> Result<u64, ReadError> {
+    let period = match RetentionPeriod::read(root) {
+        Ok(period) => period,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(0),
+        Err(error) => return Err(ReadError::of(&error)),
+    };
+    match Clock::saved(root) {
+        Ok(Some(clock)) => Ok(clock.kept_from(period)),
+        Ok(None) => Ok(0),
+        Err(error) => Err(ReadError::of(&error)),
+    }
+}
+
 fn regular_check(file: &File) -> Result<(), ReadError> {
     let metadata = file.metadata().map_err(|error| ReadError::of(&error))?;
     if metadata.file_type().is_file() {

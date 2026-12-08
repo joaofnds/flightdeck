@@ -1,0 +1,124 @@
+use std::path::Path;
+
+use super::gaps_tests::{RANGE, file_named, recorded, values_per_minute};
+use super::{Points, Reader};
+use crate::directory::Directory;
+use crate::directory::tests::Scratch;
+use crate::level::Level;
+use crate::lines::Line;
+use crate::names::{FileName, name_parse};
+use crate::retention::{Clock, ClockReading};
+
+const MINUTE: u64 = 60;
+const SECOND_NS: u64 = 1_000_000_000;
+
+#[test]
+fn a_minute_file_whose_stamp_the_period_no_longer_keeps_draws_nothing() {
+    // Goal: a reader takes the recording's own period and its clock as saved, so a shorter
+    // period shows at once, before retention deletes what it no longer keeps (TASK-224 AC #10;
+    // docs/recording-format.md, Retention). Method: record and seal three minutes, save a
+    // period of a minute and a clock a minute past the stamp of the middle minute's file, and
+    // read the three minutes.
+    let scratch = Scratch::new("read-retention");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, RANGE, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        (points.gaps(), values_per_minute(&points, Line::CpuBusy)),
+        ([].as_slice(), [0, 60, 60])
+    );
+}
+
+#[test]
+fn every_file_draws_where_the_period_does_not_read() {
+    // Goal: a period that does not read says nothing of how long the user meant, so the reader
+    // keeps every file, as the process then deletes none (docs/recording-format.md, Retention).
+    // Method: record and seal three minutes, save a period that is not a number and the clock
+    // of the test above, and read the three minutes.
+    let scratch = Scratch::new("read-retention-period-damaged");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"a minute", middle_stamp(&path) + MINUTE);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, RANGE, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+#[test]
+fn every_file_draws_where_the_clock_is_lost() {
+    // Goal: a reader cannot advance a lost clock without the Mac's clocks, so it keeps every file
+    // until the process saves a clock at its next seal (docs/recording-format.md, Retention).
+    // Method: record and seal three minutes, save a period of a minute, delete the clock, and
+    // read the three minutes.
+    let scratch = Scratch::new("read-retention-clock-lost");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+    std::fs::remove_file(path.join("clock")).unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, RANGE, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+#[test]
+fn every_file_draws_where_the_clock_is_a_directory() {
+    // Goal: a crafted recording whose clock is a directory reads as a lost clock, as damaged
+    // bytes do, rather than fail every chart's read (docs/recording-format.md, Every read checks
+    // its bytes and bounds). Method: record and seal three minutes, save a period of a minute,
+    // put a directory where the clock was, and read the three minutes.
+    let scratch = Scratch::new("read-retention-clock-directory");
+    let path = recorded(&scratch.0);
+    retention_saved(&path, b"60", middle_stamp(&path) + MINUTE);
+    std::fs::remove_file(path.join("clock")).unwrap();
+    std::fs::create_dir(path.join("clock")).unwrap();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read(&path, RANGE, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(values_per_minute(&points, Line::CpuBusy), [59, 60, 60]);
+}
+
+/// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
+fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
+    std::fs::write(path.join("period"), period).unwrap();
+    let now = ClockReading {
+        boot: 1,
+        continuous_ns: 0,
+        wall_ns: clock_seconds * SECOND_NS,
+    };
+    Clock::started_at(&now)
+        .write(&Directory::open(path).unwrap())
+        .unwrap();
+}
+
+/// The stamp of the minute file of 10:01 in the recording at `path`.
+fn middle_stamp(path: &Path) -> u64 {
+    let file = file_named(
+        path,
+        |name| matches!(name, FileName::Minute { wall_minute, .. } if *wall_minute == RANGE.start / MINUTE + 1),
+    );
+    let directory = file
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    match name_parse(directory, file.file_name().unwrap().to_str().unwrap()).unwrap() {
+        FileName::Minute { stamp, .. } => stamp,
+        _ => unreachable!("the file named is a minute file"),
+    }
+}

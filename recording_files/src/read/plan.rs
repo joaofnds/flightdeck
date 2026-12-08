@@ -14,18 +14,20 @@ const DAY_SECONDS: u64 = 86_400;
 const DAY_HOURS: u64 = 24;
 const DAY_MINUTES: u64 = 1_440;
 
-/// What a read of a chart takes: its level, and the wall seconds of the level's spans that
-/// start within its range.
+/// What a read of a chart takes: its level, the wall seconds of the level's spans that start
+/// within its range, and the oldest stamp of a file it reads.
 pub(crate) struct Plan {
     level: Level,
     seconds: Range<u64>,
+    stamp_kept_min: u64,
 }
 
 impl Plan {
-    /// The plan of a read of wall seconds `range` at `level`. It takes each span of the level
-    /// that starts within the range, so the newest span, which grows each second until it ends,
-    /// is read whole, and a span the range's start cuts is not read.
-    pub(crate) fn new(range: &Range<u64>, level: Level) -> Self {
+    /// The plan of a read of wall seconds `range` at `level` of the files whose stamps are
+    /// `stamp_kept_min` or newer, those the retention period keeps. It takes each span of the
+    /// level that starts within the range, so the newest span, which grows each second until it
+    /// ends, is read whole, and a span the range's start cuts is not read.
+    pub(crate) fn new(range: &Range<u64>, level: Level, stamp_kept_min: u64) -> Self {
         assert!(range.start <= range.end);
         let span = level.span_seconds();
         let start = range.start.div_ceil(span).strict_mul(span);
@@ -33,6 +35,7 @@ impl Plan {
         Self {
             level,
             seconds: start..end,
+            stamp_kept_min,
         }
     }
 
@@ -91,7 +94,9 @@ impl Plan {
             return Vec::new();
         }
         newest(listed, |name| match *name {
-            FileName::Day { wall_day, stamp } if self.reaches(wall_day, DAY_SECONDS) => {
+            FileName::Day { wall_day, stamp }
+                if self.reaches(wall_day, DAY_SECONDS) && stamp >= self.stamp_kept_min =>
+            {
                 Some((wall_day, stamp))
             }
             _ => None,
@@ -126,7 +131,9 @@ impl Plan {
         let hours = if self.level >= Level::TenSeconds {
             newest(listed, |name| match *name {
                 FileName::Hour { wall_hour, stamp }
-                    if self.reaches(wall_hour, HOUR_SECONDS) && !by_days.contains(&wall_hour) =>
+                    if self.reaches(wall_hour, HOUR_SECONDS)
+                        && !by_days.contains(&wall_hour)
+                        && stamp >= self.stamp_kept_min =>
                 {
                     Some((wall_hour, stamp))
                 }
@@ -139,11 +146,14 @@ impl Plan {
         files.extend(hours);
 
         files.extend(listed.iter().filter(|name| match **name {
-            FileName::Minute { wall_minute, .. } => {
+            FileName::Minute {
+                wall_minute, stamp, ..
+            } => {
                 let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS);
                 self.reaches(wall_minute, MINUTE_SECONDS)
                     && !by_days.contains(&wall_hour)
                     && !by_hours.contains(&wall_hour)
+                    && stamp >= self.stamp_kept_min
             }
             _ => false,
         }));
