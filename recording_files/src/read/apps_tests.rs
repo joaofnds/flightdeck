@@ -16,7 +16,10 @@ use crate::second::{
 
 /// 2026-12-01 at 10:00 UTC.
 const MORNING: u64 = 1_796_119_200;
+/// 2026-12-02 at 00:00 UTC.
+const MIDNIGHT: u64 = MORNING + 14 * HOUR;
 const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
 /// The measures of CPU time and resident memory, as indexes into `crate::summary::MEASURES`.
 const CPU: usize = 0;
 const MEMORY: usize = 1;
@@ -226,7 +229,7 @@ fn an_ended_hour_ranks_from_its_hour_file() {
         [Ran::Using(300_000), Ran::Using(spike_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    assert!(hour_file_built(&path));
+    assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
     let mut apps = RankedApps::new(DISK_READ);
 
     Reader::new()
@@ -239,6 +242,49 @@ fn an_ended_hour_ranks_from_its_hour_file() {
         .unwrap();
 
     assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
+#[test]
+fn an_ended_day_ranks_from_its_day_file_alone() {
+    // Goal: a chart by App at the hour level reads an ended day from its day file, not from the
+    // hour files it replaces (docs/recording-format.md, Which file a reader takes).
+    // Method: record hour 22 into its last seconds, Spike reading 100 MB from disk for five of
+    // them, crash, record again from 23:58 past midnight, and seal, which builds the files of
+    // hours 22 and 23 and the day's; then rank the day's last two hours at the hour level by
+    // the bytes read, and count the files the read opened.
+    let scratch = Scratch::new("read-apps-day");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MIDNIGHT - HOUR - 2 * MINUTE - 30);
+    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut first, &mut mac, (DISK_READ_BYTES, 0..90), |tick| {
+        let spike_bytes = if (40..45).contains(&tick) {
+            100_000_000
+        } else {
+            0
+        };
+        [Ran::Using(300_000), Ran::Using(spike_bytes)]
+    });
+    drop(first);
+    mac.wait(58 * MINUTE);
+    let mut second = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    record_apps(
+        &mut second,
+        &mut mac,
+        (DISK_READ_BYTES, 0..5 * MINUTE),
+        |_| [Ran::Using(300_000), Ran::Not],
+    );
+    for _ in 0..3 {
+        second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    }
+    assert!(holds(&path, |name| matches!(name, FileName::Day { .. })));
+    let mut apps = RankedApps::new(DISK_READ);
+    let mut reader = Reader::new();
+
+    reader
+        .read_apps(&path, MIDNIGHT - 2 * HOUR..MIDNIGHT, Level::Hour, &mut apps)
+        .unwrap();
+
+    assert_eq!((keys(&apps), reader.files_read()), (vec![SPIKE, STEADY], 1));
 }
 
 /// What one of the Apps' processes did in a tick.
@@ -309,9 +355,10 @@ fn keys(apps: &RankedApps) -> Vec<&str> {
         .collect()
 }
 
-/// Whether the recording at `path` holds an hour file.
-fn hour_file_built(path: &Path) -> bool {
+/// Whether the recording at `path` holds a file whose name `kind` matches.
+fn holds(path: &Path, kind: impl Fn(&FileName) -> bool) -> bool {
     files(path)
         .iter()
-        .any(|(directory, name)| matches!(name_parse(directory, name), Ok(FileName::Hour { .. })))
+        .filter_map(|(directory, name)| name_parse(directory, name).ok())
+        .any(|name| kind(&name))
 }

@@ -212,11 +212,11 @@ impl Reader {
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let opens = self.read_apps_opens(&root, &plan, apps.measure)?;
-        let mut taken = Vec::new();
+        let (mut taken, mut days) = (Vec::new(), Vec::new());
         // A day whose directory failed its checks adds no App to the ranking, as a chart draws
         // its seconds as a gap.
         self.days_listed(&root, &plan, |reader, listing| {
-            reader.read_apps_listed(listing, &plan, apps, &mut taken)
+            reader.read_apps_listed(listing, &plan, apps, (&mut taken, &mut days))
         })?;
 
         for (minute, file) in opens {
@@ -301,18 +301,22 @@ impl Reader {
         Ok(Some((minute, file)))
     }
 
-    /// Takes into `apps` the Apps of each minute file of `listing` that `taken` does not name,
-    /// and adds each to `taken`. False where a file was gone when opened, on a listing before
-    /// the day's last, so that the day is to be listed again.
+    /// Takes into `apps` the Apps of each file of `listing` that `plan` reads and `taken` does not
+    /// name, its day files first, since they decide which hours the plan reads, and adds each to
+    /// `taken`. False where a file was gone when opened, on a listing before the day's last, so
+    /// that the day is to be listed again.
     fn read_apps_listed(
         &mut self,
         listing: &DayListing<'_>,
         plan: &Plan,
         apps: &mut RankedApps,
-        taken: &mut Vec<FileName>,
+        (taken, days): (&mut Vec<FileName>, &mut Vec<(FileName, u64)>),
     ) -> Result<bool, ReadError> {
+        if !self.read_apps_days(listing, plan, apps, (taken, days))? {
+            return Ok(false);
+        }
         let DayListing { day, listed, last } = *listing;
-        for name in plan.files(listed, &[]) {
+        for name in plan.files(listed, days) {
             if taken.contains(&name) {
                 continue;
             }
@@ -329,6 +333,45 @@ impl Reader {
                 },
             }
             taken.push(name);
+        }
+        Ok(true)
+    }
+
+    /// Adds to `apps` the Apps of each day file of `listing` that `plan` reads and `days` does not
+    /// hold yet, and adds each such file to `taken`, and to `days` with the bits of the hours its
+    /// header says it holds. False where a file was gone when opened, on a listing before the
+    /// day's last, so that the day is to be listed again.
+    fn read_apps_days(
+        &mut self,
+        listing: &DayListing<'_>,
+        plan: &Plan,
+        apps: &mut RankedApps,
+        (taken, days): (&mut Vec<FileName>, &mut Vec<(FileName, u64)>),
+    ) -> Result<bool, ReadError> {
+        let DayListing { day, listed, last } = *listing;
+        for name in plan.day_files(listed) {
+            if days.iter().any(|&(read, _)| read == name) {
+                continue;
+            }
+            let file = match self.read_summaries_period(day, &name, Period::Day) {
+                Ok((file, _runs)) => file,
+                // The plan reads the day's hours from the hour and minute files the day file
+                // would have replaced, as far as they remain.
+                Err(error) => match self.untaken(error, name, last)? {
+                    Untaken::Gap => continue,
+                    Untaken::Gone => return Ok(false),
+                },
+            };
+            days.push((name, self.day.header().places));
+            taken.push(name);
+            let level = plan.spans_level(&name);
+            match read_apps_spans_period(&mut self.day, &file, (plan, level), apps.measure) {
+                Ok(file) => apps.merge(file)?,
+                // A column that fails its checks adds no App over the day, whose hours the day
+                // file has already replaced.
+                Err(ReadError::Refused) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(true)
     }
@@ -392,7 +435,9 @@ impl Reader {
                 let level = plan.spans_level(name);
                 read_apps_spans_period(&mut self.hour, &file, (plan, level), measure)
             }
-            FileName::Day { .. } => unreachable!("a read of Apps takes no day file yet"),
+            FileName::Day { .. } => {
+                unreachable!("read_apps_days took each day file the plan reads")
+            }
             FileName::Open { .. } => unreachable!("the plan takes no open file from a day"),
         }
     }
