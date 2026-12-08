@@ -33,6 +33,7 @@
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
 //! the recording process's share of the format without acquisition.
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::ops::Range;
@@ -837,7 +838,7 @@ fn machine_fill(second: &mut Second, tick: u64) {
         );
     }
     for reading in [2, 3, 4, 5] {
-        let watts = 12.5 + f64::from(u32::try_from(random % 100).unwrap_or(0)) / 10.0;
+        let watts = 12.5 + f64::from(converted::<_, u32>(random % 100)) / 10.0;
         machine_push(second, (reading, 0), f64::to_bits(watts).cast_signed());
     }
     machine_push(second, (55, 0), f64::to_bits(1_800.0).cast_signed());
@@ -911,7 +912,7 @@ fn machine_fill_cores(second: &mut Second, random: u64) {
         } else {
             &SUPER_CLOCKS_KHZ
         };
-        let active = random % u64::try_from(clocks_khz.len()).unwrap_or(1);
+        let active = random % converted::<_, u64>(clocks_khz.len());
         for (state, &clock_khz) in (0..).zip(clocks_khz) {
             let series = (
                 code("core_state_active_ns"),
@@ -993,9 +994,9 @@ fn machine_push(second: &mut Second, (reading, instance): (u16, u32), value: i64
 }
 
 fn label_push(second: &mut Second, (reading, instance): (u16, u32), number: u64, text: &[u8]) {
-    let start = u32::try_from(second.label_text.len()).unwrap_or(u32::MAX);
+    let start: u32 = converted(second.label_text.len());
     second.label_text.extend_from_slice(text);
-    let end = u32::try_from(second.label_text.len()).unwrap_or(u32::MAX);
+    let end: u32 = converted(second.label_text.len());
     second.labels.push(Label {
         series: Series { reading, instance },
         number,
@@ -1932,7 +1933,7 @@ fn lines_shares(seconds: &Range<u64>, level: Level, threads: usize) -> Vec<Range
         Level::TenMinutes | Level::Hour => 86_400,
     };
     let length = seconds.end - seconds.start;
-    let threads = u64::try_from(threads).unwrap_or(u64::MAX);
+    let threads: u64 = converted(threads);
     let mut starts = vec![seconds.start];
     for thread in 1..threads {
         // Both divisions floor, so a share starts at the bound before its equal share's start.
@@ -2267,4 +2268,16 @@ fn minute_summaries_read(file: &Counted, name: Option<FileName>, gathered: &mut 
         }
     }
     whole
+}
+
+/// `value` as a `Target`, which holds every value the bench converts, so the program stops where it
+/// does not rather than make up a value.
+fn converted<Value: Copy + Display, Target: TryFrom<Value>>(value: Value) -> Target
+where
+    Target::Error: Display,
+{
+    match Target::try_from(value) {
+        Ok(target) => target,
+        Err(error) => unreachable!("{value} is in the bench's range: {error}"),
+    }
 }
