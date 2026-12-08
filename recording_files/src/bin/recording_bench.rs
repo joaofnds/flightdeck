@@ -1778,7 +1778,7 @@ fn lines(recording: &Path, (seconds, pixels): (Range<u64>, u32), run: Run) -> io
     let mut files = 0;
     for _run in 0..run.runs {
         let copy = if run.cold {
-            Some(recording_copied(recording, &seconds)?)
+            Some(lines_recording_copied(recording, &seconds)?)
         } else {
             None
         };
@@ -1876,7 +1876,7 @@ impl Drop for ColdCopy {
 /// finds it on the disk, and the copy is private to the user, as the recording is. Fails where
 /// the copy's path already exists, so it never writes into a directory it did not make, and a
 /// copy that fails part way is removed.
-fn recording_copied(recording: &Path, seconds: &Range<u64>) -> io::Result<ColdCopy> {
+fn lines_recording_copied(recording: &Path, seconds: &Range<u64>) -> io::Result<ColdCopy> {
     let (Some(parent), Some(name)) = (recording.parent(), recording.file_name()) else {
         return Err(io::Error::other("a recording's path names its directory"));
     };

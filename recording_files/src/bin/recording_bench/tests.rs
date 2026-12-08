@@ -14,8 +14,8 @@ use recording_files::second::Second;
 
 use super::{
     AGO_DAYS, ColdCopy, Flags, NEWEST_HOUR, OVERVIEW_LINES, OVERVIEW_PIXELS, Run, date,
-    facts_m5_pro, generate, lines_read, lines_shares, minute_bytes, minute_parts_write, read,
-    recording_copied, second_fill,
+    facts_m5_pro, generate, lines_read, lines_recording_copied, lines_shares, minute_bytes,
+    minute_parts_write, read, second_fill,
 };
 
 #[test]
@@ -296,7 +296,7 @@ fn a_cold_copy_beside_the_recording_holds_its_files_of_the_range_s_days_private_
     let minute = middle * 86_400 + 36_000;
     let written = format!("{}/", recording.display());
 
-    let copy = recording_copied(Path::new(&written), &(minute..minute + 60)).unwrap();
+    let copy = lines_recording_copied(Path::new(&written), &(minute..minute + 60)).unwrap();
 
     let copied = tree(copy.path());
     let path = copy.path().to_path_buf();
@@ -328,7 +328,8 @@ fn a_cold_copy_that_fails_leaves_nothing_beside_the_recording() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
     let minute = middle * 86_400 + 36_000;
 
-    let copied = recording_copied(&recording, &(minute..minute + 60)).and_then(ColdCopy::removed);
+    let copied =
+        lines_recording_copied(&recording, &(minute..minute + 60)).and_then(ColdCopy::removed);
 
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let left: Vec<_> = fs::read_dir(&parent)

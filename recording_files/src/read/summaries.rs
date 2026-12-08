@@ -199,7 +199,9 @@ impl Reader {
                 // The plan reads the day's hours from the hour and minute files the day file
                 // would have replaced, as far as they remain.
                 Err(error) => match self.untaken(error, name, last)? {
-                    Untaken::Gap => spans.gap(0..spans.lines.len(), &sealed_seconds(&name)),
+                    Untaken::Gap => {
+                        spans.gap(0..spans.lines.len(), &read_summaries_listed_seconds(&name));
+                    }
                     Untaken::Gone => return Ok(false),
                 },
             }
@@ -227,7 +229,9 @@ impl Reader {
             };
             if let Err(error) = read {
                 match self.untaken(error, name, last)? {
-                    Untaken::Gap => spans.gap(0..spans.lines.len(), &sealed_seconds(&name)),
+                    Untaken::Gap => {
+                        spans.gap(0..spans.lines.len(), &read_summaries_listed_seconds(&name));
+                    }
                     Untaken::Gone => return Ok(false),
                 }
             }
@@ -266,7 +270,7 @@ impl Reader {
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
         let (file, runs) = self.read_summaries_period(day, name, Period::Hour)?;
-        read_summaries_period_spans(&mut self.hour, (&file, &runs), level, spans)
+        period_spans_take(&mut self.hour, (&file, &runs), level, spans)
     }
 
     /// Takes the spans of `level` of the day file `name`, opened with its runs as `opened`, into
@@ -282,7 +286,7 @@ impl Reader {
         // file may have been read since.
         self.day.reread(file)?;
         name.period_check(Period::Day, self.day.header())?;
-        read_summaries_period_spans(&mut self.day, (file, runs), level, spans)
+        period_spans_take(&mut self.day, (file, runs), level, spans)
     }
 
     /// Takes the spans of `level`, the ten-second spans a minute file keeps, of the minute file
@@ -313,7 +317,7 @@ impl Reader {
 
 /// Takes the spans of `level` of the hour or day file `reader` last read, `file`, whose runs are
 /// `runs`, into `spans`.
-fn read_summaries_period_spans(
+fn period_spans_take(
     reader: &mut PeriodFile,
     (file, runs): (&File, &[[u8; 16]]),
     level: Level,
@@ -345,7 +349,7 @@ fn summaries_take(
         &mut dyn FnMut(u32, usize, &SeriesSummary),
     ) -> Result<(), ReadError>,
 ) -> Result<(), ReadError> {
-    for (code, positions) in lines_by_code(&spans.lines) {
+    for (code, positions) in summaries_take_lines_by_code(&spans.lines) {
         let Some(summarized) = Summarized::line(code) else {
             unreachable!("this build knows every line it draws");
         };
@@ -354,7 +358,7 @@ fn summaries_take(
                 .start
                 .strict_add(span_seconds.strict_mul(u64_from_usize(span)));
             assert!(seconds.contains(&span_start));
-            let named = summary_named(summary, |name| ReadingName {
+            let named = summaries_take_named(summary, |name| ReadingName {
                 wall_second: seconds.start.strict_add(u64::from(name.offset)),
                 run: run_of(name.run),
                 part: name.part,
@@ -376,7 +380,7 @@ fn summaries_take(
 }
 
 /// The wall seconds of the sealed file `name`.
-fn sealed_seconds(name: &FileName) -> Range<u64> {
+fn read_summaries_listed_seconds(name: &FileName) -> Range<u64> {
     let (start, period) = match *name {
         FileName::Minute { wall_minute, .. } => return minute_seconds(wall_minute),
         FileName::Hour { wall_hour, .. } => (wall_hour, Period::Hour.seconds()),
@@ -389,7 +393,7 @@ fn sealed_seconds(name: &FileName) -> Range<u64> {
 
 /// Each line code of `lines` and the positions of its lines in `lines`, so a file's column of a
 /// code is decoded once for all its instances.
-fn lines_by_code(lines: &[Line]) -> BTreeMap<u16, Vec<usize>> {
+fn summaries_take_lines_by_code(lines: &[Line]) -> BTreeMap<u16, Vec<usize>> {
     let mut by_code: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
     for (position, line) in lines.iter().enumerate() {
         by_code.entry(line.code()).or_default().push(position);
@@ -398,7 +402,7 @@ fn lines_by_code(lines: &[Line]) -> BTreeMap<u16, Vec<usize>> {
 }
 
 /// `summary` with each name the one `name_of` gives.
-fn summary_named(
+fn summaries_take_named(
     summary: &SeriesSummary,
     name_of: impl Fn(Name) -> ReadingName,
 ) -> SeriesSummary<ReadingName> {

@@ -160,7 +160,7 @@ impl Plan {
         } else {
             Vec::new()
         };
-        let by_hours: BTreeSet<u64> = hours.iter().filter_map(wall_hour_of).collect();
+        let by_hours: BTreeSet<u64> = hours.iter().filter_map(files_wall_hour).collect();
         files.extend(hours);
 
         files.extend(listed.iter().filter(|name| match **name {
@@ -200,7 +200,7 @@ fn newest(listed: &[FileName], period: impl Fn(&FileName) -> Option<(u64, u64)>)
     newest.into_values().map(|(_, name)| name).collect()
 }
 
-fn wall_hour_of(name: &FileName) -> Option<u64> {
+fn files_wall_hour(name: &FileName) -> Option<u64> {
     match *name {
         FileName::Hour { wall_hour, .. } => Some(wall_hour),
         _ => None,
