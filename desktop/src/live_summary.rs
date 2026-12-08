@@ -425,9 +425,13 @@ pub(crate) fn memory_in_use_bytes_of(app: u64, wired: u64, compressed: u64) -> O
 
 impl crate::live_dashboard::LiveDashboard {
     /// The readings of the second the page shows, keyed as the worker's summary of a second
-    /// keys them, which every readout reads: the store's View's record of that second where the
-    /// page draws it from the View, and otherwise the worker's reading of it.
+    /// keys them, which every readout reads: the files' newest second where the page draws its
+    /// charts from the files, the store's View's record of that second where the page draws it
+    /// from the View, and otherwise the worker's reading of it.
     pub(crate) fn shown_summary(&self) -> Cow<'_, Value> {
+        if let Some(summary) = self.files_summary() {
+            return Cow::Borrowed(summary);
+        }
         if let Some(summary) = self.store_view_summary() {
             return Cow::Owned(summary);
         }

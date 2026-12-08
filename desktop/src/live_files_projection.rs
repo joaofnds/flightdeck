@@ -7,7 +7,8 @@ use std::rc::Rc;
 use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
-use recording_files::read::{Place, Points};
+use recording_files::read::{NamedLevel, Place, Points};
+use serde_json::{Value, json};
 
 use super::{
     Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
@@ -54,6 +55,146 @@ pub fn page_lines(route: &str) -> Vec<Line> {
         }
     }
     lines
+}
+
+/// A reading the readouts of a second read, such as the summary cards, where the worker's summary
+/// of a second keeps it: the object it sits in, its key, and its place in the key's list, as a
+/// chart's reading names them.
+struct Readout {
+    resource: Option<&'static str>,
+    key: &'static str,
+    channel: Option<usize>,
+    /// Whether the summary keeps it as a whole number, as it keeps bytes and states, which the
+    /// readouts read only as one.
+    whole: bool,
+}
+
+impl Readout {
+    const fn machine(key: &'static str) -> Self {
+        Self {
+            resource: None,
+            key,
+            channel: None,
+            whole: false,
+        }
+    }
+
+    const fn whole(key: &'static str) -> Self {
+        Self {
+            whole: true,
+            ..Self::machine(key)
+        }
+    }
+
+    const fn channel(key: &'static str, channel: usize) -> Self {
+        Self {
+            channel: Some(channel),
+            ..Self::machine(key)
+        }
+    }
+
+    const fn within(resource: &'static str, key: &'static str) -> Self {
+        Self {
+            resource: Some(resource),
+            ..Self::machine(key)
+        }
+    }
+
+    fn line(&self) -> Line {
+        let Some(line) = line_of(self.resource, self.key, self.channel) else {
+            unreachable!("the files hold no {} line", self.key);
+        };
+        line
+    }
+}
+
+/// What the readouts of the pages the files draw read of a second: the summary cards, the
+/// Overview's cooling card, hardware figure and utilization panel, and the CPU temperature. A
+/// key's channels come in order.
+const READOUTS: [Readout; 25] = [
+    Readout::machine("cpu_celsius"),
+    Readout::machine("cpu_percent"),
+    Readout::channel("cpu_level_percent", 0),
+    Readout::channel("cpu_level_percent", 1),
+    Readout::channel("load_average", 0),
+    Readout::machine("gpu_celsius"),
+    Readout::machine("gpu_active_percent"),
+    Readout::machine("gpu_watts"),
+    Readout::whole("gpu_memory_in_use_bytes"),
+    Readout::whole("memory_app_bytes"),
+    Readout::whole("memory_wired_bytes"),
+    Readout::whole("memory_compressed_bytes"),
+    Readout::whole("memory_total_bytes"),
+    Readout::whole("swap_used_bytes"),
+    Readout::whole("swap_total_bytes"),
+    Readout::whole("pressure"),
+    Readout::machine("power_watts"),
+    Readout::within("storage", "read_bps"),
+    Readout::machine("network_rx_bps"),
+    Readout::machine("soc_celsius"),
+    Readout::channel("fan_rpm", 0),
+    Readout::channel("fan_rpm", 1),
+    Readout::whole("thermal_pressure"),
+    Readout::within("battery", "charge_percent"),
+    Readout::within("battery", "power_watts"),
+];
+
+/// The lines the readouts of a second read of the files.
+#[must_use]
+pub fn readout_lines() -> Vec<Line> {
+    READOUTS.iter().map(Readout::line).collect()
+}
+
+/// What the readouts read of point `index` of `points`, which hold `readout_lines`, keyed as the
+/// worker's summary of a second keys them.
+#[must_use]
+pub fn readout_summary(points: &Points, index: usize) -> Value {
+    readout_summary_of(points.levels(), |line| points.value(index, line))
+}
+
+/// The readings the readouts read, keyed as the worker's summary of a second keys them: the
+/// chip's performance levels `levels`, and each line's `value`.
+#[must_use]
+pub fn readout_summary_of(
+    levels: Option<&[NamedLevel; 2]>,
+    value: impl Fn(Line) -> Option<f64>,
+) -> Value {
+    let levels = levels.map(|levels| {
+        levels
+            .each_ref()
+            .map(|level| json!({"name": level.name.as_str(), "logical_cpus": level.logical_cpus}))
+    });
+    let mut summary = json!({ "performance_levels": levels });
+    for readout in &READOUTS {
+        let number = value(readout.line());
+        let number = if readout.whole {
+            number.and_then(|number| number.to_u64()).map(Value::from)
+        } else {
+            number.map(Value::from)
+        };
+        readout_summary_put(&mut summary, readout, number.unwrap_or(Value::Null));
+    }
+    summary
+}
+
+/// Puts `number` where `summary` keeps `readout`.
+fn readout_summary_put(summary: &mut Value, readout: &Readout, number: Value) {
+    match (readout.resource, readout.channel) {
+        (None, None) => summary[readout.key] = number,
+        (Some(resource), None) => summary[resource][readout.key] = number,
+        (None, Some(channel)) => {
+            let list = &mut summary[readout.key];
+            if list.is_null() {
+                *list = Value::Array(Vec::new());
+            }
+            let Value::Array(list) = list else {
+                unreachable!("a key with channels holds a list");
+            };
+            assert_eq!(list.len(), channel, "a key's channels come in order");
+            list.push(number);
+        }
+        (Some(_), Some(_)) => unreachable!("no readout reads a channel within an object"),
+    }
 }
 
 /// The charts of page `route`, one of `FILES_ROUTES`, over wall seconds `seconds`, the charts'

@@ -141,7 +141,8 @@ impl InputDriver {
 
     fn schematic_battery(&self) -> Result<[Option<f32>; 2], String> {
         self.view.read_with(&self.context, |dashboard, _| {
-            let (readings, error) = dashboard.live_hardware_projection([None, None]);
+            let (readings, [fans, error]) = dashboard.live_hardware_readings();
+            assert_eq!(fans, None);
 
             match error {
                 Some(error) => Err(error),
@@ -287,10 +288,11 @@ impl InputDriver {
     }
 
     fn assert_schematic_context_survives_battery_error(&mut self) {
-        let (readings, error) = self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.live_hardware_projection([Some(1500.0), Some(1600.0)])
+        let (readings, [fans, error]) = self.view.read_with(&self.context, |dashboard, _| {
+            dashboard.live_hardware_readings()
         });
 
+        assert_eq!(fans, None);
         assert!(error.is_some());
         assert!(self.reading_is_visible("schematic-error"));
         assert_eq!(readings.speeds, [Some(1500.0), Some(1600.0)]);

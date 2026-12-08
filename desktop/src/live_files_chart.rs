@@ -15,7 +15,8 @@ use serde_json::Value;
 use super::{LiveDashboard, zoom_panel};
 use crate::data::Panel;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, newest_end, page_lines, page_panels, readout_lines,
+    readout_summary, readout_summary_of,
 };
 use crate::time_range::Anchor;
 use timings::{FilesTiming, FilesTimings};
@@ -154,6 +155,19 @@ impl LiveDashboard {
         }
     }
 
+    /// The readings of the newest second the files' charts drew, keyed as the worker's summary of
+    /// a second keys them, which the page's readouts read in place of its own: none where the
+    /// files draw none of the page's charts, and none before they first read for the page.
+    pub(crate) fn files_summary(&self) -> Option<&Value> {
+        let route = self.files_chart_route()?;
+        let chart = self.files_chart.as_ref()?;
+        if route != chart.route {
+            return None;
+        }
+
+        chart.summary.as_ref()
+    }
+
     /// The page whose charts the files draw, none where they draw none: Overview, CPU, Memory
     /// or GPU in a window macOS shows, from the moment macOS reports it shown until it reports
     /// it hidden, while it names no second, since the files' charts follow their newest second
@@ -180,6 +194,14 @@ pub(super) struct FilesChart {
     points: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
+    /// The reader of the seconds the readouts read, apart from the charts' reader, since a read
+    /// of other lines reads the sealed minutes again.
+    readouts_reader: Reader,
+    /// The readouts' lines of the seconds of the charts' newest point.
+    readouts: Points,
+    /// What the readouts read of the newest second the last read drew, keyed as the worker's
+    /// summary of a second keys them, none before the first read of the page.
+    summary: Option<Value>,
     /// What wakes the page when the files change, none before the app gives it.
     signal: Option<Signal>,
     /// The watch on the files while the page draws the charts from them, none otherwise, and none
@@ -255,6 +277,9 @@ impl FilesChart {
             route: "overview",
             points: Points::new(&page_lines("overview")),
             panels: Vec::new(),
+            readouts_reader: Reader::new(),
+            readouts: Points::new(&readout_lines()),
+            summary: None,
             signal: None,
             watch: None,
             drawn: None,
@@ -317,6 +342,7 @@ impl FilesChart {
             self.route = route;
             self.points = Points::new(&page_lines(route));
             self.panels = Vec::new();
+            self.summary = None;
         }
         let newest_wall_ns_before = self.newest_wall_ns();
         let now_second = now
@@ -337,8 +363,10 @@ impl FilesChart {
             end.saturating_sub(viewer::CHARTED_SECONDS)..end
         });
         let panels = page_panels(route, &self.points, drawn).map_err(FilesError::Chart)?;
-        let changed = self.panels != panels;
+        let summary = self.readouts_read(now_second)?;
+        let changed = self.panels != panels || self.summary.as_ref() != Some(&summary);
         self.panels = panels;
+        self.summary = Some(summary);
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
         if let Some(wall_ns) = self.newest_wall_ns()
@@ -351,6 +379,30 @@ impl FilesChart {
             });
         }
         Ok(changed)
+    }
+
+    /// What the readouts read of the newest second the charts drew, the newest of the seconds of
+    /// their newest point up to `now_second`, keyed as the worker's summary of a second keys
+    /// them. Every reading is none where the charts drew no point.
+    fn readouts_read(&mut self, now_second: u64) -> Result<Value, FilesError> {
+        let (Some(newest), Some(end)) =
+            (self.points.count().checked_sub(1), newest_end(&self.points))
+        else {
+            return Ok(readout_summary_of(None, |_| None));
+        };
+        let first = self.points.wall_second(newest);
+
+        self.readouts_reader
+            .read_seconds(
+                &self.recording,
+                first..end.min(now_second + 1),
+                &mut self.readouts,
+            )
+            .map_err(FilesError::Read)?;
+        Ok(match self.readouts.count().checked_sub(1) {
+            Some(newest) => readout_summary(&self.readouts, newest),
+            None => readout_summary_of(None, |_| None),
+        })
     }
 
     /// When the tick took the newest readings the last read gave, none where it gave none.

@@ -5,8 +5,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{AppContext, Entity, TestAppContext};
 use recording_files::ReadError;
 use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::machine::code;
 use recording_files::names::open_name;
-use recording_files::second::Second;
+use recording_files::read::NamedLevel;
+use recording_files::second::{MachineValue, Second, Series};
 
 use super::super::{LiveDashboard, Presence};
 use super::watch::FilesWatch;
@@ -22,6 +24,39 @@ use crate::time_range::Range;
 
 /// 2026-12-01 at 10:00 UTC, the first second of a minute.
 const MORNING: u64 = 1_796_119_200;
+
+macro_rules! readout_cases {
+    ($($name:ident, $route:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: every summary card of a page the files draw reads its reading from the files'
+            // lines, so a key the readouts leave out fails rather than reading Unavailable.
+            // Method: the readouts' summary of a second at which every line reads 1 and the chip
+            // names both performance levels, and the cards of the page that read no reading.
+            let levels = ["Super", "Performance"].map(|name| NamedLevel {
+                name: name.into(),
+                logical_cpus: 1,
+            });
+            let summary = crate::live_projection::readout_summary_of(Some(&levels), |_| Some(1.0));
+
+            let cards = crate::live_views::summary::cards_of_summary($route, &summary);
+
+            let unread: Vec<_> = cards
+                .into_iter()
+                .filter(|card| card.reading == "Unavailable")
+                .map(|card| card.label)
+                .collect();
+            assert_eq!(unread, Vec::<String>::new());
+        }
+    )*};
+}
+
+readout_cases! {
+    every_card_of_the_overview_reads_a_line_of_the_files, "overview";
+    every_card_of_the_cpu_page_reads_a_line_of_the_files, "cpu";
+    every_card_of_the_memory_page_reads_a_line_of_the_files, "memory";
+    every_card_of_the_gpu_page_reads_a_line_of_the_files, "gpu";
+}
 
 #[gpui::test]
 fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) {
@@ -65,6 +100,41 @@ shown_page_cases! {
     a_shown_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
     a_shown_memory_page_draws_each_of_its_charts_from_the_files, "memory";
     a_shown_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
+}
+
+#[gpui::test]
+fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, the Overview's summary cards read the newest second
+    // the files hold, as its charts do (TASK-224 AC #2).
+    // Method: append three seconds ending a second ago, whose CPU temperature and memory pressure
+    // change each second, open Overview over a reader of no recording, tick it, and read the
+    // cards of the CPU and of the memory pressure.
+    let recording = recording_path("files-chart-cards");
+    let first = now_second() - 3;
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        first,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let cards = page.read_with(cx, |page, _| {
+        let cards = page.summary_cards();
+        let shown = |label: &str| {
+            let card = cards.iter().find(|card| card.label == label);
+            card.map(|card| (card.reading.clone(), card.note.clone()))
+        };
+        [shown("CPU"), shown("Memory pressure")]
+    });
+    assert_eq!(
+        cards,
+        [
+            Some(("61.5 °C".into(), "Utilization 30%".into())),
+            Some(("Critical".into(), "macOS verdict".into())),
+        ]
+    );
 }
 
 #[gpui::test]
@@ -542,6 +612,64 @@ fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
     assert_eq!(outcome, Outcome::Written);
 }
 
+/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
+/// `cpu_second_at` and the CPU temperature and memory pressure of `readouts`.
+fn append_readouts<const COUNT: usize>(
+    recording: &Recording,
+    first: u64,
+    readouts: [(f64, i64); COUNT],
+) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for (tick, (celsius, pressure)) in (0..).zip(readouts) {
+        cpu_second_at(&mut second, first + tick, tick);
+        let values = [
+            ("cpu_celsius", celsius.to_bits().cast_signed()),
+            ("memory_pressure", pressure),
+        ];
+        for (reading, value) in values {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: code(reading),
+                    instance: 0,
+                },
+                value,
+            });
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+#[gpui::test]
+fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
+    cx: &mut TestAppContext,
+) {
+    // Goal: in a test build given `--files`, the Overview's hardware figure reads the newest
+    // second the files hold, as its charts and cards do (TASK-224 AC #2).
+    // Method: append three seconds ending a second ago, whose CPU temperature and use change
+    // each second, open Overview over a reader of no recording, tick it, and read the figure's
+    // CPU temperature and use.
+    let recording = recording_path("files-chart-hardware");
+    let first = now_second() - 3;
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        first,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let figure = page.read_with(cx, |page, _| {
+        let (readings, failures) = page.live_hardware_readings();
+        (readings.temperatures[0], readings.utilization[0], failures)
+    });
+    assert_eq!(figure, (Some(61.5), Some(30.0), [None, None]));
+}
+
 /// A page `route` that draws Overview's charts from `recording`, as a test build given
 /// `--files` opens it: over a reader of the recording `--recording` names, opened read-only,
 /// which here holds no reading.
@@ -578,13 +706,13 @@ fn charts_with_readings(route: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The files `page` has opened to draw its charts.
+/// The files `page` has opened to draw its charts and their readouts.
 fn files_read(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> u64 {
     page.read_with(cx, |page, _| {
         let Some(chart) = &page.files_chart else {
             unreachable!("the page draws its charts from the files");
         };
-        chart.reader.files_read()
+        chart.reader.files_read() + chart.readouts_reader.files_read()
     })
 }
 

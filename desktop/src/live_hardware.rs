@@ -40,51 +40,54 @@ impl LiveDashboard {
             }))
     }
 
-    /// The figure's readings and what kept any of them from it: the second the store's View
-    /// shows where the page draws from it, and the worker's reading of the second it shows
-    /// otherwise.
+    /// The figure's readings and what kept any of them from it: the newest second of the files
+    /// where the page draws its charts from them, the second the store's View shows where the
+    /// page draws from it, and the worker's reading of the second it shows otherwise.
     pub(crate) fn live_hardware_readings(&self) -> (Readings, [Option<String>; 2]) {
+        if let Some(summary) = self.files_summary() {
+            return live_hardware_readings_of(summary);
+        }
         if let Some(readings) = self.store_view_hardware() {
             return (readings, [None, None]);
         }
 
-        let (speeds, failure) = match self.reading_fan_speeds() {
-            Ok(speeds) => (speeds, None),
-            Err(error) => ([None, None], Some(error)),
-        };
-        let (readings, summary_failure) = self.live_hardware_projection(speeds);
-
-        (readings, [failure, summary_failure])
+        live_hardware_readings_of(self.live_hardware_summary())
     }
 
-    pub(crate) fn live_hardware_projection(
-        &self,
-        speeds: [Option<f32>; 2],
-    ) -> (Readings, Option<String>) {
-        let summary = self
-            .reading_snapshot()
-            .map_or(&Value::Null, |snapshot| &snapshot.selection["summary"]);
-        let mut readings = match live_readings(summary, speeds) {
-            Ok(readings) => readings,
-            Err(error) => return (Readings::default(), Some(error)),
-        };
+    /// The worker's summary of the second it read, null before its first reading.
+    fn live_hardware_summary(&self) -> &Value {
+        self.reading_snapshot()
+            .map_or(&Value::Null, |snapshot| &snapshot.selection["summary"])
+    }
+}
 
-        match live_battery(summary) {
-            Ok(battery) => {
-                readings.battery = battery;
+/// The figure's readings of `summary` and what kept any of them from it, the fans' failure first.
+fn live_hardware_readings_of(summary: &Value) -> (Readings, [Option<String>; 2]) {
+    let (speeds, failure) = match fan_speeds(&summary["fan_rpm"]) {
+        Ok(speeds) => (speeds, None),
+        Err(error) => ([None, None], Some(error)),
+    };
+    let (readings, summary_failure) = live_hardware_projection_of(summary, speeds);
 
-                (readings, None)
-            }
-            Err(error) => (readings, Some(error)),
+    (readings, [failure, summary_failure])
+}
+
+fn live_hardware_projection_of(
+    summary: &Value,
+    speeds: [Option<f32>; 2],
+) -> (Readings, Option<String>) {
+    let mut readings = match live_readings(summary, speeds) {
+        Ok(readings) => readings,
+        Err(error) => return (Readings::default(), Some(error)),
+    };
+
+    match live_battery(summary) {
+        Ok(battery) => {
+            readings.battery = battery;
+
+            (readings, None)
         }
-    }
-
-    fn reading_fan_speeds(&self) -> Result<[Option<f32>; 2], String> {
-        let Some(snapshot) = self.reading_snapshot() else {
-            return Ok([None, None]);
-        };
-
-        fan_speeds(&snapshot.selection["summary"]["fan_rpm"])
+        Err(error) => (readings, Some(error)),
     }
 }
 

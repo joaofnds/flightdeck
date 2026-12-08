@@ -1819,6 +1819,15 @@ impl LiveDashboard {
 #[cfg(debug_assertions)]
 #[path = "live_files_chart.rs"]
 mod files_chart;
+
+#[cfg(not(debug_assertions))]
+impl LiveDashboard {
+    /// A release build draws no chart from the files, so its readouts read none of them.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_summary(&self) -> Option<&serde_json::Value> {
+        None
+    }
+}
 #[path = "live_hold.rs"]
 mod hold;
 #[path = "live_store_view.rs"]

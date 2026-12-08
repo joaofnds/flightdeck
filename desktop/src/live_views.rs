@@ -234,6 +234,11 @@ impl LiveDashboard {
 
     /// The summary cards of the page, as the screen shows them.
     pub(crate) fn summary_cards(&self) -> Vec<summary::Card> {
+        // The files draw whether or not the worker gave the page a reading.
+        if let Some(summary) = self.files_summary() {
+            let cards = summary::cards_of_summary(&self.request.route, summary);
+            return self.summary_cards_with_process_power(cards);
+        }
         // At launch the store's View draws Overview before the worker's first reading.
         if let Some(summary) = self.store_view_summary() {
             let cards = summary::cards_of_summary(&self.request.route, &summary);

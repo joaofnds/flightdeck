@@ -506,6 +506,27 @@ impl Reader {
         self.read_at(recording, seconds, level, points)
     }
 
+    /// Reads into `points` each reading the recording at `recording` holds of wall seconds
+    /// `seconds`, as a readout of the seconds of one span reads them, whatever level a chart of
+    /// them reads.
+    ///
+    /// # Panics
+    ///
+    /// Where `seconds` ends before it starts, or covers more than an hour, the widest span a
+    /// summary covers.
+    pub fn read_seconds(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
+        assert!(
+            seconds.end.strict_sub(seconds.start) <= Level::Hour.span_seconds(),
+            "a read of seconds covers at most an hour"
+        );
+        self.read_at(recording, seconds, Level::Second, points)
+    }
+
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
     /// `level`: at the second level each reading, from the minute files and the open files, and at
     /// a level of summaries each span that starts within `seconds`, from the coarsest files that
