@@ -510,6 +510,36 @@ fn the_apps_page_keeps_the_app_the_user_chose_over_the_first_the_files_list(
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn the_apps_page_s_note_on_process_grouping_counts_the_chosen_app_s_processes_from_the_files(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the note under the Apps page's process group table counts the chosen App's processes
+    // as the files hold them at the newest second, and claims no live members or membership the
+    // files do not record (TASK-224.6 review, Arch-desktop 2).
+    // Method: append six ticks of two Apps of one process each, open the Apps page over the files
+    // in a window whose worker reads nothing, choose Steady, and read the note.
+    let recording = recording_of_two_apps_from("the_apps_page_s_note_on_process_grouping", MORNING);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+
+    page.update(&mut context, |page, cx| {
+        page.request.app = Some(bundle_key(STEADY));
+        page.rebuild();
+        cx.notify();
+    });
+    context.run_until_parked();
+
+    let note = page.read_with(&context, |page, _| page.process_grouping_help());
+    assert_eq!(
+        note,
+        "Process groups gather the selected App's processes by executable name, so a row may \
+        stand for several processes and is not a PID. * marks a reading some of the group's \
+        processes lack. At this second the recording holds 1 process of the App, of which the \
+        table covers 1."
+    );
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 /// The readings of the cards of `page`, in their order.
 fn card_readings(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext) -> Vec<String> {
     page.read_with(context, |page, _| {

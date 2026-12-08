@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::charts::{BLUE, GREEN, MUTED, ORANGE, YELLOW};
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
+use crate::live_executables::Executable;
 use crate::live_source::{AppKey, PAGE_APPS_MAX};
 use crate::live_views::chrome::select;
 use crate::live_views::{summary, text};
@@ -161,7 +162,7 @@ impl LiveDashboard {
             })
     }
 
-    fn process_grouping_help(&self) -> String {
+    pub(crate) fn process_grouping_help(&self) -> String {
         let mut parts = Vec::with_capacity(3);
         parts.push(
             "Process groups gather the selected App's processes by executable name, so a row \
@@ -169,23 +170,12 @@ impl LiveDashboard {
             group's processes lack."
                 .to_owned(),
         );
-        let snapshot = self.reading_snapshot();
         if let Some(app) = self.current_app() {
-            let loaded = snapshot
-                .and_then(|snapshot| snapshot.detail.as_deref())
-                .and_then(|detail| detail["processes"].as_array())
-                .map_or(0, Vec::len);
-            parts.push(format!(
-                "At this second the App has {} live of {} members, and its membership is {}. \
-                The table covers the {loaded} processes loaded.",
-                text(&app["live_members"]),
-                text(&app["members"]),
-                if app["membership_complete"].as_bool() == Some(true) {
-                    "complete"
-                } else {
-                    "uncertain"
-                },
-            ));
+            if let Some(groups) = self.files_executables() {
+                parts.extend(process_grouping_help_files(app, groups));
+            } else {
+                parts.push(self.process_grouping_help_live(app));
+            }
         }
         if let Some(page) = self.apps_page_list() {
             if page["ungrouped_members"]
@@ -199,6 +189,27 @@ impl LiveDashboard {
             }
         }
         parts.join(" ")
+    }
+
+    /// How much of `app`, as the worker read it, the worker's table covers: its live members of
+    /// all, whether its membership is complete, and the processes the table loaded.
+    fn process_grouping_help_live(&self, app: &Value) -> String {
+        let loaded = self
+            .reading_snapshot()
+            .and_then(|snapshot| snapshot.detail.as_deref())
+            .and_then(|detail| detail["processes"].as_array())
+            .map_or(0, Vec::len);
+        format!(
+            "At this second the App has {} live of {} members, and its membership is {}. \
+            The table covers the {loaded} processes loaded.",
+            text(&app["live_members"]),
+            text(&app["members"]),
+            if app["membership_complete"].as_bool() == Some(true) {
+                "complete"
+            } else {
+                "uncertain"
+            },
+        )
     }
 
     /// Where the open picker's Apps stand among the shown second's, in the order the picker
@@ -520,6 +531,22 @@ impl LiveDashboard {
         }
         self.reading_snapshot()?.apps.as_deref()
     }
+}
+
+/// How much of `app`, as the files read it at their newest second, the files' table of its
+/// process groups `groups` covers: the processes the files hold of it and those the groups count.
+/// The files record no live members apart from the others and no completeness of membership, so
+/// the note claims neither. None where the files read no process of the App.
+fn process_grouping_help_files(app: &Value, groups: &[Executable]) -> Option<String> {
+    let members = app["members"].as_u64()?;
+    let covered = groups.iter().fold(0_u64, |covered, group| {
+        covered.strict_add(u64::from(group.instances))
+    });
+    let noun = if members == 1 { "process" } else { "processes" };
+    Some(format!(
+        "At this second the recording holds {members} {noun} of the App, of which the table \
+        covers {covered}."
+    ))
 }
 
 /// An App's name as the prototype shows it, without the bundle's `.app` extension.
