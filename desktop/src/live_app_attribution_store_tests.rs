@@ -254,8 +254,8 @@ mod over_the_loaded_hour {
             .into_iter()
             .find(|panel| panel.id == "live-cpu")
             .unwrap();
-        assert!(machine.detail_first.is_some());
-        assert_eq!(drawn.panel().unwrap().detail_first, machine.detail_first);
+        assert!(machine.thinning.is_some());
+        assert_eq!(drawn.panel().unwrap().thinning, machine.thinning);
     }
 
     #[test]

@@ -100,7 +100,9 @@ fn record_route_panels(route: &str, presentation: &crate::live_acceptance::Prese
 pub(super) fn panel_value(panel: &crate::data::Panel) -> Value {
     json!({"data": panel,
         "window": panel.window.map(|window| json!({"first": window.first,
-            "span": window.span})), "detail_first": panel.detail_first,
+            "span": window.span})),
+        "thinning": panel.thinning.map(|thinning| json!({
+            "detail_first": thinning.detail_first, "seconds": thinning.seconds})),
         "reading_seconds": panel.reading_seconds,
         "places": format!("{:?}", panel.places)})
 }

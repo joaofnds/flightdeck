@@ -334,7 +334,7 @@ pub fn hour_led_from_its_older_part() -> View {
 pub fn on_the_clock(panel: Option<Rc<Panel>>) -> Option<(Panel, Vec<u64>)> {
     let mut panel = Rc::unwrap_or_clone(panel?);
     panel.help.take()?;
-    panel.detail_first = None;
+    panel.thinning = None;
     let window = panel.window.take()?;
     let positions = panel.positions.take()?;
     let first = f64::from(u32::try_from(window.first).unwrap());

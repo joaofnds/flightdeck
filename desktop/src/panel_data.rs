@@ -40,16 +40,35 @@ pub struct Panel {
     /// with none holds a maximum by its second alone.
     #[serde(skip)]
     pub places: Option<Arc<[MachinePlace]>>,
-    /// The first second of full-detail readings, before which each reading stands for
-    /// `viewer::EARLIER_STRIDE_SECONDS`.
+    /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
-    pub detail_first: Option<u64>,
+    pub thinning: Option<Thinning>,
     /// The seconds between two of the panel's readings where none is missed: a tick for the
     /// readings of each tick, longer for reports the collector writes every few ticks, each of
-    /// which names the second this app read it, the end of the seconds it covers. Readings
-    /// before `detail_first` stand further apart.
+    /// which names the second this app read it, the end of the seconds it covers. Thinned
+    /// readings stand further apart.
     #[serde(skip, default = "tick_seconds")]
     pub reading_seconds: u64,
+}
+
+/// Where a chart's readings are thinned: each reading before `detail_first`, the first second of
+/// full-detail readings, stands for `seconds`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thinning {
+    pub detail_first: u64,
+    pub seconds: u64,
+}
+
+impl Thinning {
+    /// Readings before `detail_first` thinned to one in each `viewer::EARLIER_STRIDE_SECONDS`, as
+    /// the store keeps its older readings.
+    #[must_use]
+    pub fn earlier_stride(detail_first: u64) -> Self {
+        Self {
+            detail_first,
+            seconds: viewer::EARLIER_STRIDE_SECONDS,
+        }
+    }
 }
 
 /// The highest reading each value of a line stands for, where it names it.

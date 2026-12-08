@@ -223,7 +223,7 @@ fn panels_panel(
             .position(|point| point.observation == payload.selected),
         window: Some(window),
         places: Some(places.into()),
-        detail_first: None,
+        thinning: None,
         reading_seconds: crate::charts::TICK_SECONDS,
     })
 }

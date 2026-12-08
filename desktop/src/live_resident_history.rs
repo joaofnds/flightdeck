@@ -328,7 +328,7 @@ impl History {
                     .map(|point| point.observation.place())
                     .collect(),
             ),
-            detail_first: self.detail_first,
+            thinning: self.detail_first.map(crate::data::Thinning::earlier_stride),
             reading_seconds: crate::charts::TICK_SECONDS,
         }
     }

@@ -411,7 +411,7 @@ fn empty_panel(specification: &Specification) -> Result<Panel, String> {
     let mut panel = panels_panel(specification, &domain, &JoinedPoints::EMPTY, &coordinates)?;
     // No reading names the seconds a chart spans yet.
     panel.window = None;
-    panel.detail_first = None;
+    panel.thinning = None;
     Ok(panel)
 }
 
@@ -990,7 +990,9 @@ fn panel<O: Observations + ?Sized>(
         selected_index: coordinates.selected_index,
         window: Some(coordinates.window),
         places: Some(Arc::clone(&coordinates.places)),
-        detail_first: Some(coordinates.detail_first),
+        thinning: Some(crate::data::Thinning::earlier_stride(
+            coordinates.detail_first,
+        )),
         reading_seconds: crate::charts::TICK_SECONDS,
     })
 }

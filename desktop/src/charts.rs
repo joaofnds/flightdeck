@@ -13,7 +13,7 @@ use gpui::{
 };
 
 pub use crate::chart_axes::{AxisSide, TimeWindow, axis_column, axis_labels, time_labels};
-use crate::data::Panel;
+use crate::data::{Panel, Thinning};
 
 pub const BLUE: u32 = 0x0057_94f2;
 pub const GREEN: u32 = 0x0073_bf69;
@@ -387,13 +387,9 @@ fn stacked_lines(
 
 /// The clock of a panel whose readings stand on one, or `None` for a chart of readings in order.
 fn panel_clock(panel: &Panel) -> Option<ReadingClock> {
-    panel.window.map(|window| {
-        let thinning = panel.detail_first.map(|detail_first| Thinning {
-            detail_first,
-            seconds: viewer::EARLIER_STRIDE_SECONDS,
-        });
-        ReadingClock::of(window, thinning, panel.reading_seconds)
-    })
+    panel
+        .window
+        .map(|window| ReadingClock::of(window, panel.thinning, panel.reading_seconds))
 }
 
 pub(crate) struct Geometry<'a> {
@@ -1148,14 +1144,6 @@ pub(crate) struct ReadingClock {
     window: TimeWindow,
     spacing: Spacing,
     thinning: Option<Thinning>,
-}
-
-/// Where a chart's readings are thinned: each reading before `detail_first`, the first second of
-/// full-detail readings, stands for `seconds`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Thinning {
-    pub(crate) detail_first: u64,
-    pub(crate) seconds: u64,
 }
 
 /// How far apart a chart's full-detail readings stand, and which second of what it covers each
@@ -2065,11 +2053,11 @@ mod live_tests {
             first,
             span: u64::from(span),
         };
-        let thinning = detail_first.map(|detail_first| Thinning {
-            detail_first,
-            seconds: viewer::EARLIER_STRIDE_SECONDS,
-        });
-        geometry.clock = Some(ReadingClock::of(window, thinning, TICK_SECONDS));
+        geometry.clock = Some(ReadingClock::of(
+            window,
+            detail_first.map(Thinning::earlier_stride),
+            TICK_SECONDS,
+        ));
         geometry
     }
 
