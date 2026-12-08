@@ -164,12 +164,15 @@ pub fn page_total_line(route: &str, shown: Shown<'_>) -> Option<Line> {
     Some(line)
 }
 
-/// The measure of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none where
-/// it shows no chart by App.
+/// The measures of `MEASURES` whose Apps the page `route` ranks for the `shown` charts, none
+/// where it shows no chart by App.
 #[must_use]
-pub fn page_app_measure(route: &str, shown: Shown<'_>) -> Option<usize> {
-    let chart = AppChart::of(route)?;
-    shown.shows(chart.id).then(|| chart.measure_index())
+pub fn page_app_measures(route: &str, shown: Shown<'_>) -> Vec<usize> {
+    AppChart::of(route)
+        .filter(|chart| shown.shows(chart.id))
+        .map(AppChart::measure_index)
+        .into_iter()
+        .collect()
 }
 
 /// The measure of `MEASURES` whose Apps the readouts of page `route` read, none where they read
@@ -179,14 +182,12 @@ pub fn readout_app_measure(route: &str) -> Option<usize> {
     (route == "energy").then(|| measure_index("energy_nj"))
 }
 
-/// The measure a read ranks its Apps under where its charts ask for `charts` and its readouts
-/// for `readouts`, since a read ranks them under one.
-#[must_use]
-pub fn app_measures_join(charts: Option<usize>, readouts: Option<usize>) -> Option<usize> {
-    if let (Some(charts), Some(readouts)) = (charts, readouts) {
-        assert_eq!(charts, readouts);
+/// Adds to the measures `charts` a read ranks its Apps under for its charts the measure its
+/// readouts ask for, `readouts`, where they ask for one the charts do not.
+pub fn app_measures_join(charts: &mut Vec<usize>, readouts: Option<usize>) {
+    if let Some(measure) = readouts.filter(|measure| !charts.contains(measure)) {
+        charts.push(measure);
     }
-    charts.or(readouts)
 }
 
 /// The power every App spent at point `index` of `points`, in watts, which the readouts of page
@@ -199,9 +200,9 @@ pub fn readout_apps_watts(
     let Some(measure) = readout_app_measure(route) else {
         return Ok(None);
     };
-    assert_eq!(points.app_measure(), Some(measure));
+    assert!(points.app_measures().contains(&measure));
 
-    let apps = points.app_points(&[])?;
+    let apps = points.app_points(measure, &[])?;
     let second = points.wall_second(index);
     let place = (0..apps.count())
         .rev()
@@ -235,12 +236,12 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Option<AppsDrawn>, Read
         return Ok(None);
     };
     let mut lines = vec![chart.reading(AppLine::Other, Cow::Borrowed("Other"))];
-    let Some(measure) = points.app_measure() else {
+    let measure = chart.measure_index();
+    if !points.app_measures().contains(&measure) {
         return Ok(Some(AppsDrawn::of(chart, lines, None)));
-    };
-    assert_eq!(measure, chart.measure_index());
+    }
 
-    let ranked = points.ranked_apps()?;
+    let ranked = points.ranked_apps(measure)?;
     let drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()
@@ -250,7 +251,7 @@ pub fn page_apps(route: &str, points: &Points) -> Result<Option<AppsDrawn>, Read
     for (index, (kind, key)) in drawn.iter().enumerate() {
         lines.push(chart.reading(AppLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
     }
-    let app_points = points.app_points(&drawn)?;
+    let app_points = points.app_points(measure, &drawn)?;
     Ok(Some(AppsDrawn::of(chart, lines, Some(app_points))))
 }
 

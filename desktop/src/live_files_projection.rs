@@ -26,7 +26,7 @@ mod apps;
 pub(crate) mod tests;
 
 pub use apps::{
-    AppsDrawn, app_measures_join, page_app_measure, page_apps, page_total_line,
+    AppsDrawn, app_measures_join, page_app_measures, page_apps, page_total_line,
     readout_app_measure, readout_apps_watts,
 };
 

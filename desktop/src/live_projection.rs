@@ -21,7 +21,7 @@ pub use held_projection::{
 pub(crate) mod files_projection;
 #[cfg(debug_assertions)]
 pub use files_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measure,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measures,
     page_apps, page_lines, page_panels, readout_app_measure, readout_apps_watts, readout_lines,
     readout_summary, readout_summary_of,
 };

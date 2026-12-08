@@ -105,8 +105,8 @@ impl FileApps {
 }
 
 impl RankedApps {
-    /// The Apps of `files`, Apps under measure `measure`, ranked over the points that start
-    /// within wall seconds `seconds`. Refuses a sum past an `i64`, which only files a hand or a
+    /// The Apps under measure `measure` of `files`, which may hold other measures' Apps too,
+    /// ranked over the points that start within wall seconds `seconds`. Refuses a sum past an `i64`, which only files a hand or a
     /// fault made reach.
     pub(super) fn of(
         measure: usize,
@@ -117,8 +117,7 @@ impl RankedApps {
         let mut totals = SpanTotals::default();
         let mut apps: Vec<RankedApp> = Vec::new();
         let mut places = BTreeMap::new();
-        for file in files {
-            assert_eq!(file.measure, measure);
+        for file in files.iter().filter(|file| file.measure == measure) {
             // Each of the file's Apps' place in `apps`, once it had a member in a point taken.
             let mut file_places = vec![None; file.keys.len()];
             for (_, point) in file.taken(seconds) {

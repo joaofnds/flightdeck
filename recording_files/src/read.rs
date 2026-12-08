@@ -67,10 +67,11 @@ pub struct Points {
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
-    /// The measure of `crate::summary::MEASURES` the points rank the Apps under, none where they
+    /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
     /// rank none.
-    app_measure: Option<usize>,
-    /// The Apps under `app_measure` of each file the read took, over the file's own points.
+    app_measures: Vec<usize>,
+    /// The Apps under each of `app_measures` of each file the read took, over the file's own
+    /// points.
     apps: Vec<Arc<FileApps>>,
     /// The wall seconds the read took, of which the Apps' points count.
     seconds: Range<u64>,
@@ -154,60 +155,69 @@ impl Points {
             highs: Vec::new(),
             facts: None,
             gaps: Vec::new(),
-            app_measure: None,
+            app_measures: Vec::new(),
             apps: Vec::new(),
             seconds: 0..0,
         }
     }
 
-    /// The points of `lines` that rank the Apps under measure `app_measure` of
-    /// `crate::summary::MEASURES` too, for a page that draws a chart by App.
+    /// The points of `lines` that rank the Apps under each of `app_measures`, measures of
+    /// `crate::summary::MEASURES`, too, for a page that draws charts by App.
     ///
     /// # Panics
     ///
-    /// Where `app_measure` names no measure.
+    /// Where `app_measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
     #[must_use]
-    pub fn with_apps(lines: &[Line], app_measure: usize) -> Self {
-        assert!(app_measure < crate::summary::MEASURES.len());
+    pub fn with_apps(lines: &[Line], app_measures: &[usize]) -> Self {
+        assert!(!app_measures.is_empty());
+        for (index, measure) in app_measures.iter().enumerate() {
+            assert!(*measure < crate::summary::MEASURES.len());
+            assert!(!app_measures[..index].contains(measure));
+        }
         Self {
-            app_measure: Some(app_measure),
+            app_measures: app_measures.to_vec(),
             ..Self::new(lines)
         }
     }
 
-    /// The Apps of the seconds the read took, ranked under the measure the points were made with.
+    /// The Apps of the seconds the read took, ranked under `measure`.
     ///
     /// # Panics
     ///
-    /// Where the points were made to rank no Apps.
-    pub fn ranked_apps(&self) -> Result<RankedApps, ReadError> {
-        RankedApps::of(self.apps_measure(), &self.apps, &self.seconds)
+    /// Where the points were not made to rank the Apps under `measure`.
+    pub fn ranked_apps(&self, measure: usize) -> Result<RankedApps, ReadError> {
+        self.apps_measure_assert(measure);
+        RankedApps::of(measure, &self.apps, &self.seconds)
     }
 
-    /// The points of the Apps `drawn`, in the order of the chart's lines, and of the others
-    /// together, over the seconds the read took, at its level.
+    /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
+    /// the others together, over the seconds the read took, at its level.
     ///
     /// # Panics
     ///
-    /// Where the points were made to rank no Apps, or `drawn` names an App twice.
-    pub fn app_points(&self, drawn: &[(KeyKind, Vec<u8>)]) -> Result<AppPoints, ReadError> {
-        let measure = self.apps_measure();
+    /// Where the points were not made to rank the Apps under `measure`, or `drawn` names an App
+    /// twice.
+    pub fn app_points(
+        &self,
+        measure: usize,
+        drawn: &[(KeyKind, Vec<u8>)],
+    ) -> Result<AppPoints, ReadError> {
+        self.apps_measure_assert(measure);
         AppPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
     }
 
-    /// The measure of `crate::summary::MEASURES` the points rank the Apps under, none where they
+    /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
     /// rank none.
     #[must_use]
-    pub fn app_measure(&self) -> Option<usize> {
-        self.app_measure
+    pub fn app_measures(&self) -> &[usize] {
+        &self.app_measures
     }
 
-    /// The measure the points rank the Apps under.
-    fn apps_measure(&self) -> usize {
-        let Some(measure) = self.app_measure else {
-            panic!("the points rank no Apps");
-        };
-        measure
+    fn apps_measure_assert(&self, measure: usize) {
+        assert!(
+            self.app_measures.contains(&measure),
+            "the points rank no Apps under measure {measure}"
+        );
     }
 
     /// Whether a file's points `file` hold what these points ask of a file.
@@ -217,7 +227,7 @@ impl Points {
 
     /// What these points ask of each file.
     fn asked(&self) -> summaries::Asked<'_> {
-        (&self.lines, self.app_measure)
+        (&self.lines, &self.app_measures)
     }
 
     /// The level the last read read at.
@@ -407,10 +417,10 @@ impl Points {
         points
     }
 
-    /// Points of one file, of the lines these points read and the Apps under their measure.
+    /// Points of one file, of the lines these points read and the Apps under their measures.
     fn file(&self) -> Self {
         Self {
-            app_measure: self.app_measure,
+            app_measures: self.app_measures.clone(),
             ..Self::new(&self.lines)
         }
     }
@@ -755,7 +765,7 @@ impl Reader {
             return Ok(None);
         };
         let mut file = points.of_file(&self.decoded, &[])?;
-        if let Some(measure) = points.app_measure {
+        for &measure in &points.app_measures {
             file.apps.extend(apps_kept(self.read_apps_rows(measure))?);
         }
         Ok(Some((minute, file)))
@@ -960,7 +970,7 @@ impl Reader {
             }
         }
         let mut minute = points.of_file(&self.decoded, &refused)?;
-        if let Some(measure) = points.app_measure {
+        for &measure in &points.app_measures {
             minute
                 .apps
                 .extend(apps_kept(self.read_apps_minute(&file, measure))?);

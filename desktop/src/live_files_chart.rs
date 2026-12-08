@@ -23,7 +23,7 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_projection::{
-    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measure,
+    FILES_ROUTES, OVERVIEW_PLOT_PIXELS, Shown, app_measures_join, newest_end, page_app_measures,
     page_apps, page_lines, page_panels, readout_app_measure, readout_apps_watts, readout_lines,
     readout_summary, readout_summary_of,
 };
@@ -522,12 +522,12 @@ impl FilesChart {
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
-        let mut app_measure = page_app_measure(self.route, self.read_charts());
+        let mut app_measures = page_app_measures(self.route, self.read_charts());
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
-            app_measure = app_measures_join(app_measure, readout_app_measure(self.route));
+            app_measures_join(&mut app_measures, readout_app_measure(self.route));
         }
-        points_holding(&mut self.points, (&lines, app_measure));
+        points_holding(&mut self.points, (&lines, &app_measures));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -549,13 +549,13 @@ impl FilesChart {
     /// that minute, and the whole span only where the minute holds no reading.
     fn read_newest_seconds(&mut self, now_second: u64) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
-        let app_measure = readout_app_measure(self.route);
-        points_holding(&mut self.seconds, (&lines, app_measure));
+        let app_measures: Vec<usize> = readout_app_measure(self.route).into_iter().collect();
+        points_holding(&mut self.seconds, (&lines, &app_measures));
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = points_of((&lines, app_measure));
+            self.seconds = points_of((&lines, &app_measures));
             return Ok(());
         };
         let first = self.points.wall_second(newest);
@@ -714,21 +714,22 @@ fn lines_join(lines: &mut Vec<Line>, more: Vec<Line>) {
     }
 }
 
-/// Makes `points` hold `lines` and rank the Apps under measure `app_measure`, where it names
-/// one, keeping them where they already do, so a read reuses their room.
-fn points_holding(points: &mut Points, (lines, app_measure): (&[Line], Option<usize>)) {
-    if points.lines() == lines && points.app_measure() == app_measure {
+/// Makes `points` hold `lines` and rank the Apps under the measures `app_measures`, keeping them
+/// where they already do, so a read reuses their room.
+fn points_holding(points: &mut Points, (lines, app_measures): (&[Line], &[usize])) {
+    if points.lines() == lines && points.app_measures() == app_measures {
         return;
     }
 
-    *points = points_of((lines, app_measure));
+    *points = points_of((lines, app_measures));
 }
 
-/// Points that hold `lines` and rank the Apps under measure `app_measure`, where it names one.
-fn points_of((lines, app_measure): (&[Line], Option<usize>)) -> Points {
-    match app_measure {
-        Some(measure) => Points::with_apps(lines, measure),
-        None => Points::new(lines),
+/// Points that hold `lines` and rank the Apps under the measures `app_measures`.
+fn points_of((lines, app_measures): (&[Line], &[usize])) -> Points {
+    if app_measures.is_empty() {
+        Points::new(lines)
+    } else {
+        Points::with_apps(lines, app_measures)
     }
 }
 

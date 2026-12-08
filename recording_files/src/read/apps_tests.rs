@@ -83,7 +83,7 @@ fn a_page_s_read_ranks_its_apps_from_the_files_it_reads_for_its_lines() {
         [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = Points::with_apps(&[Line::CpuBusy], CPU);
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
     let mut reader = Reader::new();
 
     reader
@@ -93,10 +93,44 @@ fn a_page_s_read_ranks_its_apps_from_the_files_it_reads_for_its_lines() {
     assert_eq!(
         (
             points.count(),
-            keys(&points.ranked_apps().unwrap()),
+            keys(&points.ranked_apps(CPU).unwrap()),
             reader.files_read()
         ),
         (10, vec![SURGE, STEADY], 1)
+    );
+}
+
+#[test]
+fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
+    // Goal: the Overview, whose charts by App draw four measures, ranks the Apps of each from one
+    // read that opens each file once (decision 6).
+    // Method: record two Apps' CPU time for 130 seconds, Surge surging for five of them, seal the
+    // ended minutes, and read ten seconds of one minute file asking for memory first and CPU
+    // time second.
+    let scratch = Scratch::new("read-apps-measures");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if (75..80).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[MEMORY, CPU]);
+    let mut reader = Reader::new();
+
+    reader
+        .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        (keys(&points.ranked_apps(CPU).unwrap()), reader.files_read()),
+        (vec![SURGE, STEADY], 1)
     );
 }
 
@@ -634,9 +668,9 @@ fn ranked_apps(
     level: Level,
     measure: usize,
 ) -> RankedApps {
-    let mut points = Points::with_apps(&[], measure);
+    let mut points = Points::with_apps(&[], &[measure]);
     reader.read_at(path, seconds, level, &mut points).unwrap();
-    points.ranked_apps().unwrap()
+    points.ranked_apps(measure).unwrap()
 }
 
 /// The points of the Apps `drawn`, Apps under measure `measure`, and of the others together, of
@@ -648,9 +682,9 @@ fn app_points(
     level: Level,
     (measure, drawn): (usize, &[(KeyKind, Vec<u8>)]),
 ) -> AppPoints {
-    let mut points = Points::with_apps(&[], measure);
+    let mut points = Points::with_apps(&[], &[measure]);
     reader.read_at(path, seconds, level, &mut points).unwrap();
-    points.app_points(drawn).unwrap()
+    points.app_points(measure, drawn).unwrap()
 }
 
 /// The keys of the ranked Apps, highest first.

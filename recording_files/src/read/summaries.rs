@@ -34,10 +34,11 @@ pub(super) struct Spans {
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
     facts: Option<(Minute, FileFacts)>,
-    /// The measure of `crate::summary::MEASURES` the read ranks the Apps under, none where it
+    /// The measures of `crate::summary::MEASURES` the read ranks the Apps under, none where it
     /// ranks none.
-    app_measure: Option<usize>,
-    /// The Apps under `app_measure` of each file the read took, over the file's own points.
+    app_measures: Vec<usize>,
+    /// The Apps under each of `app_measures` of each file the read took, over the file's own
+    /// points.
     apps: Vec<Arc<FileApps>>,
 }
 
@@ -47,8 +48,8 @@ impl Spans {
     }
 
     /// The spans of `level` over wall seconds `seconds` of the lines, and the Apps under the
-    /// measure, that `(lines, app_measure)` asks, before a file gives any.
-    fn of(level: Level, seconds: Range<u64>, (lines, app_measure): Asked<'_>) -> Self {
+    /// measures, that `(lines, app_measures)` asks, before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, (lines, app_measures): Asked<'_>) -> Self {
         Self {
             level,
             seconds,
@@ -56,14 +57,14 @@ impl Spans {
             summaries: BTreeMap::new(),
             gaps: Vec::new(),
             facts: None,
-            app_measure,
+            app_measures: app_measures.to_vec(),
             apps: Vec::new(),
         }
     }
 
     /// What these spans ask of each file.
     fn asked(&self) -> Asked<'_> {
-        (&self.lines, self.app_measure)
+        (&self.lines, &self.app_measures)
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
@@ -165,7 +166,7 @@ impl Spans {
 type OpenedPeriod = (File, Vec<[u8; 16]>);
 
 /// What a read asks of each file: its lines, and its Apps under a measure where it ranks them.
-pub(super) type Asked<'a> = (&'a [Line], Option<usize>);
+pub(super) type Asked<'a> = (&'a [Line], &'a [usize]);
 
 /// The spans a sealed file gave a read of its lines at a level, which a later read takes rather
 /// than read the file again, since a sealed file never changes.
@@ -424,8 +425,8 @@ impl Reader {
             |_| run,
             |summarized, each| minute.summaries_each(&file, summarized, each),
         )?;
-        if let Some(measure) = spans.app_measure {
-            let apps = self.read_apps_spans_minute(&file, measure);
+        for index in 0..spans.app_measures.len() {
+            let apps = self.read_apps_spans_minute(&file, spans.app_measures[index]);
             spans.apps.extend(apps_kept(apps)?);
         }
         Ok(())
@@ -449,7 +450,8 @@ fn period_spans_take(
         |name_run| runs[usize_from_u32(name_run)],
         |summarized, each| reader.summaries_each(file, level, summarized, each),
     )?;
-    if let Some(measure) = spans.app_measure {
+    for index in 0..spans.app_measures.len() {
+        let measure = spans.app_measures[index];
         let apps = read_apps_spans_period(reader, file, level, measure);
         spans.apps.extend(apps_kept(apps)?);
     }
