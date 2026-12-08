@@ -146,12 +146,19 @@ fn the_groups_of_one_second_read_with_their_known_and_unknown_members() {
         .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
         .unwrap();
 
-    let groups = points.ranked_groups_in(CPU, first + 74..first + 75).unwrap();
+    let groups = points
+        .ranked_groups_in(CPU, first + 74..first + 75)
+        .unwrap();
 
     let readings: Vec<(&str, OwnerReading)> = groups
         .ranked()
         .iter()
-        .map(|group| (std::str::from_utf8(&group.key).unwrap(), groups.reading(group)))
+        .map(|group| {
+            (
+                std::str::from_utf8(&group.key).unwrap(),
+                groups.reading(group),
+            )
+        })
         .collect();
     let main = OwnerReading {
         value: Some(50_000_000.0),
