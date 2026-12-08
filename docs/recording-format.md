@@ -153,8 +153,10 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   the system readings. A source that failed sets no bit and leaves its readings absent.
 - **The battery** is read once a minute, and every tick holds that reading until it is a minute
   old, as the ring does, while only the tick that read it sets the battery's bit. A reader takes
-  each second as it is, so a hold of any second finds the battery in that second's own file, and
-  the repeated gauges cost little, since a file stores a gauge as its change within the file.
+  each second as it is, so a hold of any second finds the battery in that second's own file. The
+  repeats are stored as read, as every whole-Mac reading is, and compression keeps them cheap:
+  `recording_bench generate --days 1` on a Mac17,8 makes a minute file of 805,895 bytes with the
+  battery in every second and 804,902 with it once a minute, and an hour file 0.2% larger.
 - **The disks** are a snapshot the tick took, whose state (complete, failed, exhausted or
   partial, 0 to 3) is a gauge, and whose disks each hold their counters, a failed flag and read
   and write errors. A disk's counter that the snapshot left unread is absent.
