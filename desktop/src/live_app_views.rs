@@ -115,10 +115,7 @@ impl LiveDashboard {
     /// The prototype's line beside the App picker: how many process groups the selected
     /// second shows, and that second.
     fn app_selector_context(&self) -> String {
-        let Some(snapshot) = self.reading_snapshot() else {
-            return "Waiting for readings".into();
-        };
-        let Some(second) = snapshot.selection["second"].as_u64() else {
+        let Some(second) = self.shown_second() else {
             return "Waiting for readings".into();
         };
 

@@ -194,6 +194,30 @@ fn the_process_group_table_s_heading_names_the_app_the_files_drew(cx: &mut TestA
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn the_app_picker_counts_the_process_groups_the_files_list_at_their_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the line beside the App picker counts the process groups the files list and names
+    // their second, where the worker gave the page no reading (TASK-224.6 scenario 34).
+    // Method: append ticks 0 to 5 of Steady's main process, its helper and Surge's process, open
+    // the Apps page over the files with Steady chosen in a window whose worker reads nothing, and
+    // look for the line naming two groups at the newest second.
+    let recording = recording_of_steady_groups("the_app_picker_counts_the_files_groups");
+    let context_line = format!(
+        "app-context:2 process groups at {}",
+        crate::live_presentation::clock(MORNING + 5, true)
+    );
+
+    let (page, mut context) = window_from_files_after(cx, "apps", recording, MORNING + 6, |page| {
+        page.request.app = Some(bundle_key(STEADY));
+    });
+
+    let shown = context.debug_bounds(context_line.clone().leak()).is_some();
+    assert!(shown, "{context_line}");
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
 /// The name of the group of each row of the process group table `page` shows.
 fn table_names(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext) -> Vec<String> {
     page.read_with(context, |page, _| {

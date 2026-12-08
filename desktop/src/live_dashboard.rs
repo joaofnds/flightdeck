@@ -1672,7 +1672,7 @@ impl LiveDashboard {
     pub(crate) fn request_reading(&mut self) {
         // A hover still reads the second it shows through the reader.
         #[cfg(debug_assertions)]
-        if self.preview.is_none() && self.files_draw_request() {
+        if self.files_draw_shown_second() {
             self.files_rest_reader();
             return;
         }
@@ -1740,6 +1740,14 @@ impl LiveDashboard {
         // Computer shows the machine facts of the latest reading, with no time selection.
         if self.request.route == "computer" {
             return waiting("System snapshot");
+        }
+        // The reader of a page the files draw rests, so only the files name its newest second.
+        #[cfg(debug_assertions)]
+        if self.files_draw_shown_second() {
+            let Some(anchor) = self.files_anchor() else {
+                return waiting("No live readings");
+            };
+            return self.status_at_newest(anchor.context_last, now, refused);
         }
         let Some(snapshot) = &self.snapshot else {
             // At launch the store's View draws the page before the worker's first reading.

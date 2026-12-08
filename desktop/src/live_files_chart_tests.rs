@@ -118,6 +118,54 @@ fn a_shown_page_lays_its_time_axis_over_the_range_the_files_draw(cx: &mut TestAp
     );
 }
 
+#[gpui::test]
+fn a_page_the_files_draw_shows_their_newest_second(cx: &mut TestAppContext) {
+    // Goal: a page the files draw shows their newest second, which its time captions and the
+    // range menu name, though no reading of the worker's or the Store's gave the page a second
+    // (TASK-224.6 scenario 31).
+    // Method: append three seconds ending a second ago, open Overview over a reader of no
+    // recording drawing its charts from the files, tick it, and ask which second it shows.
+    let (recording, newest) = recording_ending_now_at("files-chart-shown-second");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let shown = page.read_with(cx, |page, _| page.shown_second());
+    assert_eq!(shown, Some(newest));
+}
+
+#[gpui::test]
+fn a_page_the_files_draw_reads_live_while_their_newest_second_keeps_up(cx: &mut TestAppContext) {
+    // Goal: the status of a page the files draw says it is live while the files' newest second
+    // keeps up with the clock, as the worker's readings said it (TASK-224.6 scenario 32).
+    // Method: append three seconds ending a second ago, open Overview over a reader of no
+    // recording drawing its charts from the files, tick it, and read its status a second after
+    // the newest.
+    let (recording, newest) = recording_ending_now_at("files-chart-status-live");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 1)));
+    assert_eq!(status, "Live");
+}
+
+#[gpui::test]
+fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut TestAppContext) {
+    // Goal: the status of a page the files draw says it waits once the files' newest second falls
+    // more than three seconds behind the clock (TASK-224.6 scenario 33).
+    // Method: append three seconds ending a second ago, open Overview over a reader of no
+    // recording drawing its charts from the files, tick it, and read its status ten seconds after
+    // the newest.
+    let (recording, newest) = recording_ending_now_at("files-chart-status-waiting");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let status = page.read_with(cx, |page, _| page.status_at(wall_second(newest + 10)));
+    assert_eq!(status, "Waiting");
+}
+
 macro_rules! shown_page_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[gpui::test]

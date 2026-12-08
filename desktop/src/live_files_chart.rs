@@ -119,6 +119,12 @@ impl LiveDashboard {
             && FILES_ROUTES.contains(&self.request.route.as_str())
     }
 
+    /// Whether the files bring the second the page shows: they draw the page the request names,
+    /// and no hover shows another second.
+    pub(crate) fn files_draw_shown_second(&self) -> bool {
+        self.preview.is_none() && self.files_draw_request()
+    }
+
     /// Rests the reader of a page the files draw in place of asking it for the page, and takes no
     /// reply to a request sent before, since the files bring each second the page shows.
     pub(super) fn files_rest_reader(&mut self) {
