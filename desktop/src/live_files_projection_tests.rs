@@ -21,7 +21,8 @@ use crate::chart_axes::TimeWindow;
 use crate::data::{MachinePlace, Panel, Thinning};
 use crate::live_projection::held_projection;
 use crate::live_projection::{
-    JoinedPoints, RecentPoints, Specification, empty_panels, process_specifications, specifications,
+    FANS_ID, JoinedPoints, RecentPoints, Specification, empty_panels, process_specifications,
+    specifications,
 };
 use crate::live_routes::ROUTES;
 use crate::live_store_fixtures::{
@@ -315,6 +316,48 @@ page_cases! {
     the_cpu_page_draws_each_of_its_charts_from_the_files, "cpu";
     the_memory_page_draws_each_of_its_charts_from_the_files, "memory";
     the_gpu_page_draws_each_of_its_charts_from_the_files, "gpu";
+    the_storage_page_draws_each_of_its_charts_from_the_files, "storage";
+    the_energy_page_draws_each_of_its_charts_from_the_files, "energy";
+    the_network_page_draws_each_of_its_charts_from_the_files, "network";
+    the_battery_page_draws_each_of_its_charts_from_the_files, "battery";
+}
+
+#[test]
+fn the_energy_page_draws_a_line_for_each_fan_the_files_read() {
+    // Goal: the Energy page's fan chart draws a line for each fan the files read in its range,
+    // as the worker's draws one for each fan its readings list, since the files keep no count of
+    // fans. Method: append a run whose ticks read two fans, read the page's lines and draw it.
+    let path = recording_path("files-energy-fans");
+    let recording = Recording::open(&path).unwrap();
+    append_fans(&recording, MORNING, &[1_000.5, 1_400.5]);
+    let minutes = MORNING + 3 - 960..MORNING + 3;
+    let mut points = Points::new(&page_lines("energy", Shown::Every));
+    Reader::new()
+        .read(&path, minutes.clone(), OVERVIEW_PLOT_PIXELS, &mut points)
+        .unwrap();
+
+    let panels = page_panels("energy", &points, minutes, Shown::Every).unwrap();
+
+    let fans = panels.iter().find(|panel| panel.id == FANS_ID).unwrap();
+    let names: Vec<_> = fans.lines.iter().map(|line| line.name.as_str()).collect();
+    assert_eq!(names, ["Fan 0", "Fan 1"]);
+}
+
+/// Appends ticks 0 to 2 of run 1 at each wall second from `first`, each reading the CPUs of
+/// `cpu_second_at` and a fan of each speed in `speeds`, fan 0 first.
+fn append_fans(recording: &Recording, first: u64, speeds: &[f64]) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for tick in 0..3 {
+        cpu_second_at(&mut second, first + tick, tick);
+        for (fan, &speed) in (0..).zip(speeds) {
+            second.machine.push(files_value("fan_rpm", fan, speed));
+        }
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
 }
 
 #[test]

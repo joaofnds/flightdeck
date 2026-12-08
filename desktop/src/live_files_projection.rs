@@ -10,6 +10,7 @@ use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::read::{NamedLevel, Place, Points};
 use serde_json::{Value, json};
+use viewer::store::FAN_CHANNELS_MAX;
 
 use super::{
     Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
@@ -35,7 +36,9 @@ pub fn newest_end(points: &Points) -> Option<u64> {
 }
 
 /// The pages whose charts draw from the files.
-pub const FILES_ROUTES: [&str; 4] = ["overview", "cpu", "memory", "gpu"];
+pub const FILES_ROUTES: [&str; 8] = [
+    "overview", "cpu", "memory", "gpu", "storage", "energy", "network", "battery",
+];
 
 /// Which charts of a page read the files.
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +64,9 @@ impl Shown<'_> {
 pub fn page_lines(route: &str, shown: Shown<'_>) -> Vec<Line> {
     assert!(FILES_ROUTES.contains(&route));
     let mut lines = Vec::new();
-    let specifications = super::route_specifications(route, None);
+    // The Energy page reads every fan the files can hold, since its fan chart draws those they
+    // read.
+    let specifications = page_specifications(route, None, FAN_CHANNELS_MAX);
     for specification in specifications.iter().filter(|chart| shown.shows(chart.id)) {
         for reading in &specification.lines {
             for key in [Some(reading.key), reading.reach].into_iter().flatten() {
@@ -239,9 +244,39 @@ pub fn page_panels(
 ) -> Result<Vec<Rc<Panel>>, String> {
     assert!(FILES_ROUTES.contains(&route));
     let levels = files_levels(points);
-    let specifications = super::route_specifications(route, levels.as_ref());
+    let specifications = page_specifications(route, levels.as_ref(), files_fan_count(points));
 
     files_panels(&specifications, points, &seconds, shown)
+}
+
+/// The charts of page `route`, the Energy page's fan chart drawing `fan_count` fans.
+fn page_specifications(
+    route: &str,
+    levels: Option<&[PerformanceLevel; 2]>,
+    fan_count: usize,
+) -> Vec<super::Specification> {
+    if route != "energy" {
+        return super::route_specifications(route, levels);
+    }
+
+    match super::energy_specifications(fan_count) {
+        Ok(specifications) => specifications,
+        Err(error) => unreachable!("the files hold at most {FAN_CHANNELS_MAX} fans: {error}"),
+    }
+}
+
+/// The fans `points` read: one past the last fan with a reading, as the worker counts the fans
+/// its readings list, since the files keep no count of fans.
+fn files_fan_count(points: &Points) -> usize {
+    (0..FAN_CHANNELS_MAX)
+        .rev()
+        .find(|&fan| {
+            line_of(None, "fan_rpm", Some(fan)).is_some_and(|line| {
+                points.lines().contains(&line)
+                    && (0..points.count()).any(|index| points.value(index, line).is_some())
+            })
+        })
+        .map_or(0, |fan| fan + 1)
 }
 
 /// The performance levels as the facts of the file that holds the newest of `points` name them.
