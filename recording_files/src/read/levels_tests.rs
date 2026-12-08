@@ -8,7 +8,7 @@ use crate::directory::tests::Scratch;
 use crate::level::{Level, PLOT_PIXELS_MAX};
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path};
 use crate::lifecycle::{Outcome, no_steps};
-use crate::lines::{Line, SecondReadings, line_value};
+use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::names::{FileName, name_parse};
 use crate::second::Second;
 
@@ -209,6 +209,44 @@ fn a_read_at_a_finer_level_takes_none_of_the_spans_kept_of_a_coarser_one() {
     reader
         .read_at(&path, before_midnight.clone(), Level::Hour, &mut points)
         .unwrap();
+
+    reader
+        .read_at(
+            &path,
+            before_midnight.clone(),
+            Level::TenMinutes,
+            &mut points,
+        )
+        .unwrap();
+
+    assert_eq!(
+        spans_drawn(&points, Line::CpuBusy),
+        spans_of(&written, Level::TenMinutes, before_midnight)
+    );
+}
+
+#[test]
+fn a_read_of_other_lines_takes_none_of_the_spans_kept_of_the_lines_before() {
+    // Goal: a chart that scrolls into view reads the lines of every chart in view on the reader
+    // that read the others, and the spans a reader keeps of a file serve only a read of the
+    // lines they hold, since they hold no span of another line.
+    // Method: record across midnight, read the day before midnight at the ten-minute level for
+    // the CPU busy line, then for that line and the fastest level's on the same reader, and
+    // compare the busy line with the spans of the seconds written.
+    let scratch = Scratch::new("read-summaries-lines");
+    let path = recording_path(&scratch.0);
+    let written = recorded_across_midnight(&path);
+    let before_midnight = MIDNIGHT - 2 * HOUR..MIDNIGHT;
+    let mut reader = Reader::new();
+    reader
+        .read_at(
+            &path,
+            before_midnight.clone(),
+            Level::TenMinutes,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+    let mut points = Points::new(&[Line::CpuBusy, Line::CpuLevelBusy(CpuLevel::Fastest)]);
 
     reader
         .read_at(
