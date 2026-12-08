@@ -1,5 +1,5 @@
-//! The points of a chart by App: of each App it draws, and of the others together as its Other
-//! line (docs/recording-format.md, Summaries).
+//! The points of a chart by owner: of each owner it draws, and of the others together as its
+//! Other line (docs/recording-format.md, Summaries).
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -13,26 +13,26 @@ use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::summary::{AppSummary, MEASURES};
 
-/// The points of a chart by App under one measure, oldest first, each a span of the read's level
+/// The points of a chart by owner under one measure, oldest first, each a span of the read's level
 /// that holds a second, or at the second level each wall second that holds a reading.
 pub struct OwnerPoints {
     measure: usize,
     /// Each point's first wall second and its sums, oldest first.
-    points: Vec<(u64, AppPoint)>,
+    points: Vec<(u64, OwnerPoint)>,
 }
 
-/// One of a chart's lines by App.
+/// One of a chart's lines by owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerLine {
-    /// The drawn App at this place in the order the chart named them.
+    /// The drawn owner at this place in the order the chart named them.
     Drawn(usize),
-    /// Every App the chart does not draw, together.
+    /// Every owner the chart does not draw, together.
     Other,
 }
 
-/// What one point holds: its seconds, each drawn App's summary over them, none where the App had
-/// no member in them, and the others' summary together, none where no other App had one.
-struct AppPoint {
+/// What one point holds: its seconds, each drawn owner's summary over them, none where the owner
+/// had no member in them, and the others' summary together, none where no other owner had one.
+struct OwnerPoint {
     totals: SpanTotals,
     drawn: Vec<Option<AppSummary>>,
     /// Only the sum is the Other line's, since the others' withheld seconds overlap.
@@ -54,27 +54,30 @@ impl OwnerPoints {
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
-        for (index, app) in drawn.iter().enumerate() {
-            assert!(!drawn[..index].contains(app), "a chart draws each App once");
+        for (index, owner) in drawn.iter().enumerate() {
+            assert!(
+                !drawn[..index].contains(owner),
+                "a chart draws each owner once"
+            );
         }
         let kind = MEASURES[measure].kind;
-        let mut points: BTreeMap<u64, AppPoint> = BTreeMap::new();
+        let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
             let lines: Vec<Option<usize>> = file
                 .keys
                 .iter()
-                .map(|key| drawn.iter().position(|app| app == key))
+                .map(|key| drawn.iter().position(|owner| owner == key))
                 .collect();
             for (second, taken) in file.taken(seconds) {
                 // Floors the point's second to its span's first.
                 let first = second.strict_sub(second.strict_rem(level.span_seconds()));
-                let point = points.entry(first).or_insert_with(|| AppPoint {
+                let point = points.entry(first).or_insert_with(|| OwnerPoint {
                     totals: SpanTotals::default(),
                     drawn: vec![None; drawn.len()],
                     other: None,
                 });
                 point.totals.add(taken.totals)?;
-                for (line, summary) in lines.iter().zip(&taken.apps) {
+                for (line, summary) in lines.iter().zip(&taken.owners) {
                     let Some(summary) = summary else {
                         continue;
                     };
@@ -119,11 +122,11 @@ impl OwnerPoints {
         let kind = MEASURES[self.measure].kind;
         let (_, point) = &self.points[index];
         match line {
-            OwnerLine::Drawn(app) => {
-                let summary = point.drawn[app].as_ref()?;
-                app_mean(kind, point.totals, (summary.sum, summary.withheld))
+            OwnerLine::Drawn(place) => {
+                let summary = point.drawn[place].as_ref()?;
+                owner_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
-            OwnerLine::Other => app_mean(kind, point.totals, (point.other.as_ref()?.sum, 0)),
+            OwnerLine::Other => owner_mean(kind, point.totals, (point.other.as_ref()?.sum, 0)),
         }
     }
 }
@@ -131,7 +134,7 @@ impl OwnerPoints {
 /// The mean of a sum `sum` over a point whose totals are `totals`, less `withheld`, a counter's
 /// elapsed nanoseconds or a gauge's seconds: a counter's change per second, or a gauge's mean;
 /// none where no time is left.
-fn app_mean(kind: Kind, totals: SpanTotals, (sum, withheld): (i64, u64)) -> Option<f64> {
+fn owner_mean(kind: Kind, totals: SpanTotals, (sum, withheld): (i64, u64)) -> Option<f64> {
     match kind {
         Kind::Counter => {
             let known_ns = totals.elapsed_ns.strict_sub(withheld);

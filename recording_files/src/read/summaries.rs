@@ -6,7 +6,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileOwners, apps_kept, read_apps_spans_period};
+use super::apps::{FileOwners, owners_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
     Asked, DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName,
@@ -436,7 +436,7 @@ impl Reader {
         )?;
         let mut read = Vec::new();
         for owners in owners_read(spans.asked()) {
-            read.extend(apps_kept(self.read_apps_spans_minute(&file, owners))?);
+            read.extend(owners_kept(self.read_apps_spans_minute(&file, owners))?);
         }
         spans.owners.extend(read);
         Ok(())
@@ -462,7 +462,7 @@ fn period_spans_take(
     )?;
     let mut read = Vec::new();
     for owners in owners_read(spans.asked()) {
-        read.extend(apps_kept(read_apps_spans_period(
+        read.extend(owners_kept(read_apps_spans_period(
             reader, file, level, owners,
         ))?);
     }

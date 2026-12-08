@@ -24,7 +24,7 @@ mod apps;
 mod plan;
 mod summaries;
 
-use apps::{FileOwners, OwnerMeasure, Owners, apps_kept};
+use apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use plan::Plan;
 
@@ -934,7 +934,8 @@ impl Reader {
         };
         let mut file = points.of_file(&self.decoded, &[])?;
         for owners in owners_read(points.asked()) {
-            file.owners.extend(apps_kept(self.read_apps_rows(owners))?);
+            file.owners
+                .extend(owners_kept(self.read_apps_rows(owners))?);
         }
         Ok(Some((minute, file)))
     }
@@ -1147,7 +1148,7 @@ impl Reader {
         for (measure, _) in columns {
             minute
                 .owners
-                .extend(apps_kept(self.read_apps_minute(&file, measure))?);
+                .extend(owners_kept(self.read_apps_minute(&file, measure))?);
         }
         if !rows.is_empty() {
             minute
@@ -1172,7 +1173,7 @@ impl Reader {
         }
         let mut owners = Vec::new();
         for &owner in asked {
-            owners.extend(apps_kept(self.read_apps_rows(owner))?);
+            owners.extend(owners_kept(self.read_apps_rows(owner))?);
         }
         Ok(owners)
     }

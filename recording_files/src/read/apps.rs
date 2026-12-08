@@ -1,7 +1,8 @@
-//! The Apps a chart by App draws, ranked by their readings over the chart's range
-//! (docs/recording-format.md, Apps are grouped in one place). The read of a page's lines
-//! decodes each file's Apps in the step that decodes its lines, so the page opens each file once
-//! (decision 6), and the ranking and the drawn Apps' points come from those Apps in memory.
+//! The owners a chart draws, the Apps or one App's process groups, ranked by their readings over
+//! the chart's range (docs/recording-format.md, Apps are grouped in one place). The read of a
+//! page's lines decodes each file's owners in the step that decodes its lines, so the page opens
+//! each file once (decision 6), and the ranking and the drawn owners' points come from those
+//! owners in memory.
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -25,31 +26,32 @@ mod points;
 
 pub use points::{OwnerLine, OwnerPoints};
 
-/// The Apps of a range ranked under one measure, each with its summary over the range.
+/// The owners of a range ranked under one measure, each with its summary over the range.
 pub struct RankedOwners {
     measure: usize,
     /// The totals of the range's points.
     totals: SpanTotals,
-    apps: Vec<RankedOwner>,
+    owners: Vec<RankedOwner>,
 }
 
-/// What an App read over a range under one measure.
+/// What an owner read over a range under one measure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OwnerReading {
     /// A counter's mean change per second, or a gauge's highest reading, in the measure's unit,
-    /// none where nothing ranks the App, as where every change of a counter was withheld.
+    /// none where nothing ranks the owner, as where every change of a counter was withheld.
     pub value: Option<f64>,
-    /// The App's readings added up over the range's seconds, in the measure's unit: a counter's
-    /// change over them, from which `value` is its mean, and a gauge's readings, one a second.
+    /// The owner's readings added up over the range's seconds, in the measure's unit: a
+    /// counter's change over them, from which `value` is its mean, and a gauge's readings, one a
+    /// second.
     pub sum: i64,
-    /// The App's processes whose value the readings knew, over the range's seconds, none where
+    /// The owner's processes whose value the readings knew, over the range's seconds, none where
     /// the files keep no count of them, as their summaries of spans do not.
     pub known: Option<u64>,
-    /// The App's processes whose value the readings did not know, over the range's seconds.
+    /// The owner's processes whose value the readings did not know, over the range's seconds.
     pub unknown: u64,
 }
 
-/// An App of a range, and its summary over the range, which ranks it.
+/// An owner of a range, and its summary over the range, which ranks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankedOwner {
     pub kind: KeyKind,
@@ -75,14 +77,14 @@ pub(super) struct FileOwners {
     points: BTreeMap<u64, FilePoint>,
 }
 
-/// One point of a file's Apps.
+/// One point of a file's owners.
 struct FilePoint {
     totals: SpanTotals,
-    /// Each App's summary over the point, in the order of the file's keys, none where the App had
-    /// no member in it.
-    apps: Vec<Option<AppSummary>>,
-    /// Each App's processes whose value was known, over the point's seconds, in the order of
-    /// `apps`: kept for a point of seconds, and none for a span the files summarized, since a
+    /// Each owner's summary over the point, in the order of the file's keys, none where the owner
+    /// had no member in it.
+    owners: Vec<Option<AppSummary>>,
+    /// Each owner's processes whose value was known, over the point's seconds, in the order of
+    /// `owners`: kept for a point of seconds, and none for a span the files summarized, since a
     /// summary keeps no count of them.
     known: Option<Vec<u64>>,
 }
@@ -131,10 +133,10 @@ impl FileOwners {
 
     /// The point that starts at wall second `second`.
     fn point(&mut self, second: u64) -> &mut FilePoint {
-        let apps = self.keys.len();
+        let count = self.keys.len();
         self.points.entry(second).or_insert_with(|| FilePoint {
             totals: SpanTotals::default(),
-            apps: vec![None; apps],
+            owners: vec![None; count],
             known: None,
         })
     }
@@ -151,7 +153,7 @@ impl FileOwners {
                 Kind::Gauge | Kind::Float => point.totals.seconds,
             };
             point
-                .apps
+                .owners
                 .iter()
                 .flatten()
                 .all(|summary| summary.withheld <= held)
@@ -168,23 +170,34 @@ impl FileOwners {
         self.point(second).totals.add(totals)
     }
 
-    /// Takes in App `app`'s summary over the span that starts at wall second `second`.
-    fn merge_span(&mut self, app: usize, second: u64, summary: &AppSummary) -> Result<(), Refusal> {
+    /// Takes in owner `owner`'s summary over the span that starts at wall second `second`.
+    fn merge_span(
+        &mut self,
+        owner: usize,
+        second: u64,
+        summary: &AppSummary,
+    ) -> Result<(), Refusal> {
         let kind = MEASURES[self.measure].kind;
-        self.point(second).apps[app]
+        self.point(second).owners[owner]
             .get_or_insert_default()
             .merge(kind, summary)
     }
 
-    /// Takes in second `one` of App `app`, of tick `tick`, its reading named `name`.
-    fn add(&mut self, app: usize, one: AppSecond, tick: &Tick, name: Name) -> Result<(), Refusal> {
+    /// Takes in second `one` of owner `owner`, of tick `tick`, its reading named `name`.
+    fn add(
+        &mut self,
+        owner: usize,
+        one: AppSecond,
+        tick: &Tick,
+        name: Name,
+    ) -> Result<(), Refusal> {
         let kind = MEASURES[self.measure].kind;
         let second = tick.wall_ns / SECOND_NS; // floors to the second it was taken in
-        let apps = self.keys.len();
+        let count = self.keys.len();
         let point = self.point(second);
-        let known = &mut point.known.get_or_insert_with(|| vec![0; apps])[app];
+        let known = &mut point.known.get_or_insert_with(|| vec![0; count])[owner];
         *known = known.strict_add(u64::from(one.known));
-        point.apps[app]
+        point.owners[owner]
             .get_or_insert_default()
             .add(kind, one, tick.elapsed_ns, name)
     }
@@ -202,49 +215,50 @@ impl RankedOwners {
     ) -> Result<Self, ReadError> {
         let kind = MEASURES[measure].kind;
         let mut totals = SpanTotals::default();
-        let mut apps: Vec<RankedOwner> = Vec::new();
+        let mut ranked: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
-            // Each of the file's Apps' place in `apps`, once it had a member in a point taken.
+            // Each of the file's owners' place in `ranked`, once it had a member in a point taken.
             let mut file_places = vec![None; file.keys.len()];
             for (_, point) in file.taken(seconds) {
                 totals.add(point.totals)?;
-                for (app, summary) in point.apps.iter().enumerate() {
+                for (index, summary) in point.owners.iter().enumerate() {
                     let Some(summary) = summary else {
                         continue;
                     };
-                    let place = *file_places[app]
-                        .get_or_insert_with(|| of_place(&mut apps, &mut places, &file.keys[app]));
-                    let ranked = &mut apps[place];
-                    ranked.summary.merge(kind, summary)?;
-                    ranked.known = ranked
+                    let place = *file_places[index].get_or_insert_with(|| {
+                        of_place(&mut ranked, &mut places, &file.keys[index])
+                    });
+                    let owner = &mut ranked[place];
+                    owner.summary.merge(kind, summary)?;
+                    owner.known = owner
                         .known
                         .zip(point.known.as_ref())
-                        .map(|(known, point)| known.strict_add(point[app]));
+                        .map(|(known, point)| known.strict_add(point[index]));
                 }
             }
         }
-        of_sort(kind, totals, &mut apps);
+        of_sort(kind, totals, &mut ranked);
         Ok(Self {
             measure,
             totals,
-            apps,
+            owners: ranked,
         })
     }
 
-    /// What `app`, one of these Apps, read over the range.
+    /// What `owner`, one of these owners, read over the range.
     #[must_use]
-    pub fn reading(&self, app: &RankedOwner) -> OwnerReading {
+    pub fn reading(&self, owner: &RankedOwner) -> OwnerReading {
         let kind = MEASURES[self.measure].kind;
-        let value = rank_reading(kind, self.totals, &app.summary).map(|reading| match kind {
+        let value = rank_reading(kind, self.totals, &owner.summary).map(|reading| match kind {
             Kind::Counter => f64_from_i64(reading.value) * 1e9 / f64_from_u64(reading.elapsed),
             Kind::Gauge | Kind::Float => f64_from_i64(reading.value),
         });
         OwnerReading {
             value,
-            sum: app.summary.sum,
-            known: app.known,
-            unknown: app.summary.partial,
+            sum: owner.summary.sum,
+            known: owner.known,
+            unknown: owner.summary.partial,
         }
     }
 
@@ -254,23 +268,24 @@ impl RankedOwners {
         self.totals.elapsed_ns
     }
 
-    /// The Apps, highest first.
+    /// The owners, highest first.
     #[must_use]
     pub fn ranked(&self) -> &[RankedOwner] {
-        &self.apps
+        &self.owners
     }
 }
 
-/// The place in `apps` of the App `key`, which `places` holds by key, added where it holds none.
+/// The place in `ranked` of the owner `key`, which `places` holds by key, added where it holds
+/// none.
 fn of_place<'a>(
-    apps: &mut Vec<RankedOwner>,
+    ranked: &mut Vec<RankedOwner>,
     places: &mut BTreeMap<&'a (KeyKind, Vec<u8>), usize>,
     key: &'a (KeyKind, Vec<u8>),
 ) -> usize {
-    let next = apps.len();
+    let next = ranked.len();
     let place = *places.entry(key).or_insert(next);
     if place == next {
-        apps.push(RankedOwner {
+        ranked.push(RankedOwner {
             kind: key.0,
             key: key.1.clone(),
             summary: AppSummary::default(),
@@ -280,10 +295,10 @@ fn of_place<'a>(
     place
 }
 
-/// Orders `apps`, Apps of a measure of kind `kind` over seconds whose totals are `totals`, by
-/// what ranks them, highest first, then by key, and an App with nothing to rank it last.
-fn of_sort(kind: Kind, totals: SpanTotals, apps: &mut [RankedOwner]) {
-    apps.sort_by(|left, right| {
+/// Orders `ranked`, owners of a measure of kind `kind` over seconds whose totals are `totals`, by
+/// what ranks them, highest first, then by key, and an owner with nothing to rank it last.
+fn of_sort(kind: Kind, totals: SpanTotals, ranked: &mut [RankedOwner]) {
+    ranked.sort_by(|left, right| {
         let left_rank = rank_reading(kind, totals, &left.summary);
         let right_rank = rank_reading(kind, totals, &right.summary);
         let order = match (left_rank, right_rank) {
@@ -296,7 +311,7 @@ fn of_sort(kind: Kind, totals: SpanTotals, apps: &mut [RankedOwner]) {
     });
 }
 
-/// What ranks an App whose summary over a range whose totals are `totals` is `summary`, under a
+/// What ranks an owner whose summary over a range whose totals are `totals` is `summary`, under a
 /// measure of kind `kind` (decision 9): a counter's mean, its sum over the range's elapsed time
 /// less the time the range withheld it in, none where that is all of it; and a gauge's highest
 /// reading.
@@ -313,14 +328,14 @@ fn rank_reading(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<
     }
 }
 
-/// `apps`, kept to be shared by the read and its cache, or none where the file's App columns
-/// failed their checks or withheld an owner for longer than a point holds, which adds no App to
-/// the read, as a chart draws a failed column's seconds as a gap.
-pub(super) fn apps_kept(
-    apps: Result<FileOwners, ReadError>,
+/// `owners`, kept to be shared by the read and its cache, or none where the file's columns of
+/// them failed their checks or withheld an owner for longer than a point holds, which adds none
+/// of them to the read, as a chart draws a failed column's seconds as a gap.
+pub(super) fn owners_kept(
+    owners: Result<FileOwners, ReadError>,
 ) -> Result<Option<Arc<FileOwners>>, ReadError> {
-    match apps.and_then(FileOwners::within_points) {
-        Ok(apps) => Ok(Some(Arc::new(apps))),
+    match owners.and_then(FileOwners::within_points) {
+        Ok(owners) => Ok(Some(Arc::new(owners))),
         Err(ReadError::Refused) => Ok(None),
         Err(error) => Err(error),
     }
