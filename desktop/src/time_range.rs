@@ -1,6 +1,8 @@
 //! The stretch of time the charts show: the whole loaded history, the last few minutes, or a
 //! stretch the reader selected on a chart.
 
+use num_traits::ToPrimitive;
+
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
 
@@ -171,17 +173,15 @@ pub fn zoom(panel: &mut Panel, view: TimeWindow) {
     let Some(positions) = panel.positions.as_mut() else {
         return;
     };
-    // A panel more than 18 hours from the view is a page left long ago, which a fresh reading
-    // replaces at once.
-    let (Some(shift), Ok(from_span), Ok(view_span)) = (
+    let (Some(shift), Some(from_span), Some(view_span)) = (
         seconds_between(from.first, view.first),
-        u16::try_from(from.span),
-        u16::try_from(view.span),
+        from.span.to_f32(),
+        view.span.to_f32(),
     ) else {
         return;
     };
     for position in positions.iter_mut() {
-        *position = (*position * f32::from(from_span) + shift) / f32::from(view_span);
+        *position = (*position * from_span + shift) / view_span;
     }
     panel.window = Some(view);
 }
@@ -228,24 +228,17 @@ impl Lens {
         }
     }
 
-    /// The lens from `full` to `view`, when both are non-empty and under 18 hours apart.
+    /// The lens from `full` to `view`, when both are non-empty.
     #[must_use]
     pub fn new(full: TimeWindow, view: TimeWindow) -> Option<Self> {
         if full.span == 0 || view.span == 0 {
             return None;
         }
-        let (Some(shift), Ok(full_span), Ok(view_span)) = (
-            seconds_between(full.first, view.first),
-            u16::try_from(full.span),
-            u16::try_from(view.span),
-        ) else {
-            return None;
-        };
 
         Some(Self {
-            shift,
-            full_span: f32::from(full_span),
-            view_span: f32::from(view_span),
+            shift: seconds_between(full.first, view.first)?,
+            full_span: full.span.to_f32()?,
+            view_span: view.span.to_f32()?,
         })
     }
 
@@ -263,15 +256,11 @@ impl Lens {
     }
 }
 
-/// Seconds from `to` to `from`, negative when `from` is earlier, if they are under 18 hours apart.
+/// Seconds from `to` to `from`, negative when `from` is earlier.
 fn seconds_between(from: u64, to: u64) -> Option<f32> {
-    let apart = u16::try_from(from.abs_diff(to)).ok()?;
+    let apart = from.abs_diff(to).to_f32()?;
 
-    Some(if from < to {
-        -f32::from(apart)
-    } else {
-        f32::from(apart)
-    })
+    Some(if from < to { -apart } else { apart })
 }
 
 #[cfg(test)]
@@ -640,6 +629,70 @@ mod tests {
         assert_eq!(window.fraction_of(1859), Some(59.5 / 60.0));
         assert_eq!(window.fraction_of(1799), None);
         assert_eq!(window.fraction_of(1860), None);
+    }
+
+    /// The seconds of 30 days, the longest range a chart of the recording shows.
+    const MONTH_SECONDS: u64 = 30 * 86_400;
+
+    #[test]
+    fn a_fraction_of_a_month_names_a_second() {
+        // Goal: pointing at a chart of a month names the second under the pointer, as it does on
+        // a chart of an hour. Method: read the middle of a 30-day window, then place a second near
+        // its end and read the second back from where it sits.
+        let month = TimeWindow {
+            first: 1_796_119_200,
+            span: MONTH_SECONDS,
+        };
+        let late = month.first + MONTH_SECONDS - 7;
+
+        let middle = month.second_at(0.5);
+        let placed = month
+            .fraction_of(late)
+            .and_then(|fraction| month.second_at(fraction));
+
+        assert_eq!(middle, Some(month.first + MONTH_SECONDS / 2));
+        assert_eq!(placed, Some(late));
+    }
+
+    #[test]
+    fn a_lens_maps_between_a_month_and_its_last_day() {
+        // Goal: a chart of a month zoomed to a day still answers the pointer.
+        // Method: view the last of 30 days and map the middle of that day both ways.
+        let month = TimeWindow {
+            first: 0,
+            span: MONTH_SECONDS,
+        };
+        let last_day = TimeWindow {
+            first: MONTH_SECONDS - 86_400,
+            span: 86_400,
+        };
+
+        let lens = Lens::new(month, last_day).unwrap();
+
+        assert!((lens.to_view(29.5 / 30.0) - 0.5).abs() < 1e-4);
+        assert!((lens.to_full(0.5) - 29.5 / 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zooming_a_month_to_its_last_day_spreads_the_day_across_the_width() {
+        // Goal: a chart of a month zoomed to its last day draws that day edge to edge.
+        // Method: zoom a panel whose readings stand at 0, 0.5 and 0.998 of a month to its last
+        // day, and read where the newest reading lands.
+        let mut panel = history_panel();
+        panel.window = Some(TimeWindow {
+            first: 0,
+            span: MONTH_SECONDS,
+        });
+        let last_day = TimeWindow {
+            first: MONTH_SECONDS - 86_400,
+            span: 86_400,
+        };
+
+        zoom(&mut panel, last_day);
+
+        assert_eq!(panel.window, Some(last_day));
+        let positions = panel.positions.unwrap();
+        assert!((positions[2] - 0.94).abs() < 1e-4);
     }
 
     fn history_panel() -> crate::data::Panel {

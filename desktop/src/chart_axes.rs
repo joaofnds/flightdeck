@@ -1,5 +1,6 @@
 use gpui::{App, Hsla, IntoElement, Pixels, TextRun, Window, canvas, div, font, point};
 use gpui::{prelude::*, px, rgb};
+use num_traits::ToPrimitive;
 
 use crate::charts::{PLOT_INSETS, Scale, TEXT};
 
@@ -36,10 +37,9 @@ impl TimeWindow {
         if !(0.0..=1.0).contains(&fraction) {
             return None;
         }
-        let Ok(span) = u16::try_from(self.span) else {
-            return None;
-        };
-        let offset = num_traits::ToPrimitive::to_u64(&(fraction * f32::from(span)).floor())?;
+        let offset = (f64::from(fraction) * self.span.to_f64()?)
+            .floor()
+            .to_u64()?;
 
         self.first
             .checked_add(offset.min(self.span.checked_sub(1)?))
@@ -52,11 +52,8 @@ impl TimeWindow {
         if offset >= self.span {
             return None;
         }
-        let (Ok(offset), Ok(span)) = (u16::try_from(offset), u16::try_from(self.span)) else {
-            return None;
-        };
 
-        Some((f32::from(offset) + 0.5) / f32::from(span))
+        ((offset.to_f64()? + 0.5) / self.span.to_f64()?).to_f32()
     }
 }
 

@@ -2,6 +2,8 @@ use gpui::{
     Bounds, Context, Div, MouseDownEvent, MouseUpEvent, Pixels, div, prelude::*, px, relative,
 };
 
+use num_traits::ToPrimitive;
+
 use crate::chart_axes::TimeWindow;
 use crate::charts::{self, BLUE};
 use crate::live_dashboard::{Drag, LiveDashboard};
@@ -190,14 +192,19 @@ fn click(pressed_at: gpui::Point<Pixels>, released_at: gpui::Point<Pixels>) -> b
 fn band_edges(window: TimeWindow, ends: (u64, u64)) -> Option<(f32, f32)> {
     let first = ends.0.min(ends.1);
     let end = ends.0.max(ends.1).checked_add(1)?;
-    let span = u16::try_from(window.span).ok()?;
-    let left = u16::try_from(first.checked_sub(window.first)?).ok()?;
-    let right = u16::try_from(end.checked_sub(window.first)?).ok()?;
+    let span = window.span;
+    let left = first.checked_sub(window.first)?;
+    let right = end.checked_sub(window.first)?.min(span);
 
     Some((
-        f32::from(left) / f32::from(span),
-        f32::from(right.min(span)) / f32::from(span),
+        band_edges_fraction(left, span)?,
+        band_edges_fraction(right, span)?,
     ))
+}
+
+/// `part` of `whole` seconds as a fraction, from a division of the exact counts.
+fn band_edges_fraction(part: u64, whole: u64) -> Option<f32> {
+    (part.to_f64()? / whole.to_f64()?).to_f32()
 }
 
 #[cfg(test)]
@@ -216,5 +223,19 @@ mod tests {
 
         assert_eq!(band_edges(window, (1010, 1029)), Some((0.1, 0.3)));
         assert_eq!(band_edges(window, (1029, 1010)), Some((0.1, 0.3)));
+    }
+
+    #[test]
+    fn the_band_of_a_drag_over_a_day_covers_the_hour_dragged() {
+        // Goal: a drag over a chart of a day marks the stretch dragged, as it does over an hour.
+        // Method: build the band of a drag over the sixth hour of a day-long window.
+        let day = TimeWindow {
+            first: 0,
+            span: 86_400,
+        };
+
+        let band = band_edges(day, (5 * 3_600, 6 * 3_600 - 1));
+
+        assert_eq!(band, Some((5.0 / 24.0, 6.0 / 24.0)));
     }
 }
