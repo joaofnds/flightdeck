@@ -36,7 +36,7 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
         } else {
             0
         };
-        [Some(300_000_000), Some(spike_ns)]
+        [Ran::Using(300_000_000), Ran::Using(spike_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -59,8 +59,12 @@ fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
     let first = mac.wall_ns / SECOND_NS;
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     record_apps(&mut process, &mut mac, 0..130, |tick| {
-        let spike_ns = (75..80).contains(&tick).then_some(SECOND_NS);
-        [Some(300_000_000), spike_ns]
+        let spike = if (75..80).contains(&tick) {
+            Ran::Using(SECOND_NS)
+        } else {
+            Ran::Not
+        };
+        [Ran::Using(300_000_000), spike]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut apps = RankedApps::new(CPU);
@@ -72,19 +76,65 @@ fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
     assert_eq!(keys(&apps), [STEADY]);
 }
 
-/// Records ticks `ticks`, each second of Steady's process and Spike's, whose CPU time changes
-/// by what `cpu_ns` gives for the tick, Steady's first, and leaves out a process it gives none.
+#[test]
+fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
+    // Goal: an App whose share of some seconds was withheld, as across an exec, ranks by its
+    // mean over the other seconds, so the withheld seconds do not pull it down
+    // (docs/recording-format.md, Readers group processes into Apps).
+    // Method: record Steady at 0.5 s of CPU each second and Spike at 0.6 s every other second,
+    // its share withheld in the seconds between, seal the ended minutes, and rank ten seconds.
+    // Spike's sum is the smaller and its mean the larger.
+    let scratch = Scratch::new("read-apps-withheld");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, 0..130, |tick| {
+        let spike = if tick % 2 == 0 {
+            Ran::Using(600_000_000)
+        } else {
+            Ran::Withheld
+        };
+        [Ran::Using(500_000_000), spike]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut apps = RankedApps::new(CPU);
+
+    Reader::new()
+        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
+        .unwrap();
+
+    assert_eq!(keys(&apps), [SPIKE, STEADY]);
+}
+
+/// What one of the Apps' processes did in a tick.
+#[derive(Clone, Copy)]
+enum Ran {
+    /// It ran and its CPU time grew by this many nanoseconds.
+    Using(u64),
+    /// It ran and its App does not take its change, as across an exec.
+    Withheld,
+    /// It did not run.
+    Not,
+}
+
+/// Records ticks `ticks`, each second of Steady's process and Spike's as `ran` gives them for
+/// the tick, Steady's first.
 fn record_apps(
     process: &mut Process,
     mac: &mut Mac,
     ticks: Range<u64>,
-    cpu_ns: impl Fn(u64) -> [Option<u64>; 2],
+    ran: impl Fn(u64) -> [Ran; 2],
 ) {
     let mut second = Second::new();
     for tick in ticks {
         second_at(&mut second, mac, tick, 0);
-        for (program, cpu_ns) in (0_u32..).zip(cpu_ns(tick)) {
-            let Some(cpu_ns) = cpu_ns else { continue };
+        for (program, ran) in (0_u32..).zip(ran(tick)) {
+            let (cpu_ns, attribution) = match ran {
+                Ran::Using(cpu_ns) => (cpu_ns, Attribution::App),
+                Ran::Withheld => (SECOND_NS, Attribution::WithheldAcrossExec),
+                Ran::Not => continue,
+            };
             let mut values = [0; PROCESS_READINGS];
             values[USER_NS] = i64::try_from(cpu_ns).unwrap();
             second.processes.push(SecondProcess {
@@ -96,7 +146,7 @@ fn record_apps(
                 },
                 program,
                 usage: Usage::read(values),
-                attribution: Attribution::App,
+                attribution,
             });
         }
         assert_eq!(process.appender.append(&second, two_apps), Outcome::Written);

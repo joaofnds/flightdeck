@@ -1,5 +1,6 @@
 //! The Apps a chart by App draws, ranked by their readings over the chart's range
 //! (docs/recording-format.md, Readers group processes into Apps).
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
@@ -11,13 +12,18 @@ use crate::apps::KeyKind;
 use crate::convert::u32_from_u64;
 use crate::directory::Directory;
 use crate::level::Level;
+use crate::machine::Kind;
+use crate::minute::SpanTotals;
 use crate::names::FileName;
+use crate::second::Tick;
 use crate::summary::{AppSummary, MEASURES, Name};
 
 /// The Apps of a range ranked under one measure, each with its summary over the range.
 pub struct RankedApps {
     measure: usize,
     apps: Vec<RankedApp>,
+    /// The seconds the read took and their elapsed time, each App's mean's denominator.
+    totals: SpanTotals,
     /// Each App's place in `apps` by its key, while a read takes in the files.
     places: BTreeMap<(KeyKind, Vec<u8>), usize>,
 }
@@ -52,6 +58,7 @@ impl RankedApps {
         Self {
             measure,
             apps: Vec::new(),
+            totals: SpanTotals::default(),
             places: BTreeMap::new(),
         }
     }
@@ -64,13 +71,16 @@ impl RankedApps {
 
     fn clear(&mut self) {
         self.apps.clear();
+        self.totals = SpanTotals::default();
         self.places.clear();
     }
 
-    /// Takes in the Apps of one file. Refuses a sum past an `i64`, which only files a hand or a
-    /// fault made reach.
-    fn merge(&mut self, file: Vec<FileApp>) -> Result<(), ReadError> {
+    /// Takes in the Apps of one file and the totals of its seconds the read took. Refuses a sum
+    /// past an `i64`, which only files a hand or a fault made reach.
+    fn merge(&mut self, (file, totals): (Vec<FileApp>, SpanTotals)) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
+        self.totals.seconds = self.totals.seconds.strict_add(totals.seconds);
+        self.totals.elapsed_ns = self.totals.elapsed_ns.strict_add(totals.elapsed_ns);
         for FileApp {
             key: (app_kind, key),
             summary,
@@ -94,16 +104,45 @@ impl RankedApps {
         Ok(())
     }
 
-    /// Orders the Apps highest first, by key where two tie.
+    /// Orders the Apps by their mean, highest first, then by key, and an App whose every
+    /// second the range withheld last.
     fn rank(&mut self) {
         self.places.clear();
+        let kind = MEASURES[self.measure].kind;
+        let totals = self.totals;
         self.apps.sort_by(|left, right| {
-            right
-                .summary
-                .sum
-                .cmp(&left.summary.sum)
+            let left_mean = rank_mean(kind, totals, &left.summary);
+            let right_mean = rank_mean(kind, totals, &right.summary);
+            rank_compare(right_mean, left_mean)
                 .then_with(|| (left.kind, &left.key).cmp(&(right.kind, &right.key)))
         });
+    }
+}
+
+/// The mean of an App's summary `summary` over a range whose totals are `totals`, as its sum and
+/// the time the sum is over: a counter's elapsed nanoseconds, or a gauge's seconds, less those
+/// the range withheld it in. None where it withheld every one.
+fn rank_mean(kind: Kind, totals: SpanTotals, summary: &AppSummary) -> Option<(i64, u64)> {
+    let over = match kind {
+        Kind::Counter => totals.elapsed_ns,
+        Kind::Gauge | Kind::Float => totals.seconds,
+    };
+    let known = over.strict_sub(summary.withheld);
+    (known > 0).then_some((summary.sum, known))
+}
+
+/// Compares two means exactly, as fractions, a mean before none.
+fn rank_compare(left: Option<(i64, u64)>, right: Option<(i64, u64)>) -> Ordering {
+    match (left, right) {
+        (Some((left_sum, left_over)), Some((right_sum, right_over))) => {
+            // Each product of an i64 and a u64 fits an i128.
+            let left = i128::from(left_sum).strict_mul(i128::from(right_over));
+            let right = i128::from(right_sum).strict_mul(i128::from(left_over));
+            left.cmp(&right)
+        }
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
     }
 }
 
@@ -170,7 +209,7 @@ impl Reader {
         name: &FileName,
         plan: &Plan,
         measure: usize,
-    ) -> Result<Vec<FileApp>, ReadError> {
+    ) -> Result<(Vec<FileApp>, SpanTotals), ReadError> {
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
@@ -213,8 +252,23 @@ impl Reader {
         if !held {
             // A file sealed before the seal wrote the App seconds holds none, which reads as a
             // gap (docs/recording-format.md, Versions).
-            return Ok(Vec::new());
+            return Ok((Vec::new(), SpanTotals::default()));
         }
-        Ok(apps)
+        Ok((apps, read_apps_minute_totals(ticks, seconds)))
     }
+}
+
+/// The count of the ticks `ticks` within wall seconds `seconds`, and the sum of their elapsed
+/// times, for those that have one.
+fn read_apps_minute_totals(ticks: &[Tick], seconds: &Range<u64>) -> SpanTotals {
+    let mut totals = SpanTotals::default();
+    for tick in ticks {
+        if seconds.contains(&(tick.wall_ns / SECOND_NS)) {
+            totals.seconds = totals.seconds.strict_add(1);
+            if let Some(elapsed_ns) = tick.elapsed_ns {
+                totals.elapsed_ns = totals.elapsed_ns.strict_add(elapsed_ns);
+            }
+        }
+    }
+    totals
 }
