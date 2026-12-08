@@ -721,7 +721,10 @@ earlier recordings need not be read (owner, 2026-11-02).
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that
-  draws a few Apps loads the rows of every measure it draws together.
+  draws a few Apps loads the rows of every measure it draws together. A page reads its Apps in the
+  read of its lines, from each file as that read takes it, so the page opens each file once
+  (`Points::with_apps`). A file whose App columns fail their checks adds no App to the page, and
+  its lines read as they would.
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
   period by the clock as the last seal saved it, so what a chart draws ends where retention does,
   though retention may not have deleted every such file yet (`Clock::kept_from`). A period that

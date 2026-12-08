@@ -4,9 +4,10 @@ use std::fs::File;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::ReadError;
-use crate::apps::AppGrouping;
+use crate::apps::{AppGrouping, KeyKind};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
@@ -24,6 +25,7 @@ mod plan;
 mod summaries;
 
 pub use apps::{AppLine, AppPoints, RankedApp, RankedApps};
+use apps::{FileApps, apps_kept};
 use plan::Plan;
 
 #[cfg(test)]
@@ -65,6 +67,13 @@ pub struct Points {
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
+    /// The measure of `crate::summary::MEASURES` the points rank the Apps under, none where they
+    /// rank none.
+    app_measure: Option<usize>,
+    /// The Apps under `app_measure` of each file the read took, over the file's own points.
+    apps: Vec<Arc<FileApps>>,
+    /// The wall seconds the read took, of which the Apps' points count.
+    seconds: Range<u64>,
 }
 
 /// Wall seconds `seconds` of `line`, which a file holds and whose bytes failed their checks, so
@@ -145,7 +154,63 @@ impl Points {
             highs: Vec::new(),
             facts: None,
             gaps: Vec::new(),
+            app_measure: None,
+            apps: Vec::new(),
+            seconds: 0..0,
         }
+    }
+
+    /// The points of `lines` that rank the Apps under measure `app_measure` of
+    /// `crate::summary::MEASURES` too, for a page that draws a chart by App.
+    ///
+    /// # Panics
+    ///
+    /// Where `app_measure` names no measure.
+    #[must_use]
+    pub fn with_apps(lines: &[Line], app_measure: usize) -> Self {
+        assert!(app_measure < crate::summary::MEASURES.len());
+        Self {
+            app_measure: Some(app_measure),
+            ..Self::new(lines)
+        }
+    }
+
+    /// The Apps of the seconds the read took, ranked under the measure the points were made with.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were made to rank no Apps.
+    pub fn ranked_apps(&self) -> Result<RankedApps, ReadError> {
+        RankedApps::of(self.apps_measure(), &self.apps, &self.seconds)
+    }
+
+    /// The points of the Apps `drawn`, in the order of the chart's lines, and of the others
+    /// together, over the seconds the read took, at its level.
+    ///
+    /// # Panics
+    ///
+    /// Where the points were made to rank no Apps, or `drawn` names an App twice.
+    pub fn app_points(&self, drawn: &[(KeyKind, Vec<u8>)]) -> Result<AppPoints, ReadError> {
+        let measure = self.apps_measure();
+        AppPoints::of((measure, self.level), drawn, &self.apps, &self.seconds)
+    }
+
+    /// The measure the points rank the Apps under.
+    fn apps_measure(&self) -> usize {
+        let Some(measure) = self.app_measure else {
+            panic!("the points rank no Apps");
+        };
+        measure
+    }
+
+    /// Whether a file's points `file` hold what these points ask of a file.
+    fn reads_as(&self, file: &Self) -> bool {
+        file.asked() == self.asked()
+    }
+
+    /// What these points ask of each file.
+    fn asked(&self) -> summaries::Asked<'_> {
+        (&self.lines, self.app_measure)
     }
 
     /// The level the last read read at.
@@ -253,8 +318,10 @@ impl Points {
         readings
     }
 
-    fn clear(&mut self, level: Level) {
+    fn clear(&mut self, level: Level, seconds: &Range<u64>) {
         self.level = level;
+        self.seconds = seconds.clone();
+        self.apps.clear();
         self.places.clear();
         self.spans.clear();
         self.values.clear();
@@ -268,7 +335,7 @@ impl Points {
     fn of_file(&self, file: &DecodedFile, refused: &[u16]) -> Result<Self, ReadError> {
         // Every decoded second has its tick, so the zip below leaves none out.
         assert_eq!(file.tables.ticks.len(), file.seconds.len());
-        let mut points = Self::new(&self.lines);
+        let mut points = self.file();
         let facts = of_file_facts(&file.tables.facts)?;
         let levels = facts
             .levels
@@ -323,7 +390,7 @@ impl Points {
     /// Points of the lines of these points that hold no reading and a gap of each line over wall
     /// seconds `seconds`, the seconds of a file whose bytes failed their checks.
     fn refused(&self, seconds: &Range<u64>) -> Self {
-        let mut points = Self::new(&self.lines);
+        let mut points = self.file();
         for &line in &self.lines {
             points.gaps.push(Gap {
                 line,
@@ -333,9 +400,18 @@ impl Points {
         points
     }
 
-    /// Adds the points of `other` within wall seconds `seconds`.
+    /// Points of one file, of the lines these points read and the Apps under their measure.
+    fn file(&self) -> Self {
+        Self {
+            app_measure: self.app_measure,
+            ..Self::new(&self.lines)
+        }
+    }
+
+    /// Adds the points of `other` within wall seconds `seconds`, and its Apps.
     fn extend(&mut self, other: &Self, seconds: &Range<u64>) {
-        assert_eq!(other.lines, self.lines);
+        assert!(self.reads_as(other));
+        self.apps.extend(other.apps.iter().cloned());
         let lines = self.lines.len();
         let count = self.places.len();
         for (index, place) in other.places.iter().enumerate() {
@@ -597,7 +673,7 @@ impl Reader {
                 "a read of seconds covers at most what any chart's widest plot reads"
             );
         }
-        points.clear(level);
+        points.clear(level, &seconds);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
         let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root));
         if level > Level::Second {
@@ -671,7 +747,11 @@ impl Reader {
         let Some(minute) = self.read_opens_file_decode(open, name)? else {
             return Ok(None);
         };
-        Ok(Some((minute, points.of_file(&self.decoded, &[])?)))
+        let mut file = points.of_file(&self.decoded, &[])?;
+        if let Some(measure) = points.app_measure {
+            file.apps.extend(apps_kept(self.read_apps_rows(measure))?);
+        }
+        Ok(Some((minute, file)))
     }
 
     /// Reads the open file `name` in `open` into `self.decoded`, its whole-Mac values sorted as
@@ -793,7 +873,7 @@ impl Reader {
             let kept = self
                 .sealed
                 .iter()
-                .position(|kept| kept.name == name && kept.points.lines == points.lines);
+                .position(|kept| kept.name == name && points.reads_as(&kept.points));
             let file = match kept {
                 Some(index) => self.sealed.swap_remove(index).points,
                 None => match self.read_sealed_minute(day, &name, points, readings) {
@@ -872,7 +952,13 @@ impl Reader {
                 Err(error) => return Err(error),
             }
         }
-        points.of_file(&self.decoded, &refused)
+        let mut minute = points.of_file(&self.decoded, &refused)?;
+        if let Some(measure) = points.app_measure {
+            minute
+                .apps
+                .extend(apps_kept(self.read_apps_minute(&file, measure))?);
+        }
+        Ok(minute)
     }
 
     /// The open files of `open` that may hold a second of `plan`, and whether the listing stopped

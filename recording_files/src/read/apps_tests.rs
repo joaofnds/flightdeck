@@ -3,12 +3,13 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::{AppLine, AppPoints, RankedApps, Reader};
+use super::{AppLine, AppPoints, Points, RankedApps, Reader};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
+use crate::lines::Line;
 use crate::names::{FileName, name_parse};
 use crate::second::{
     Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
@@ -50,13 +51,53 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
         [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(CPU);
 
-    Reader::new()
-        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        CPU,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+#[test]
+fn a_page_s_read_ranks_its_apps_from_the_files_it_reads_for_its_lines() {
+    // Goal: the read of a page's lines ranks the Apps of the page's chart by App too, opening
+    // each file once, since the charts of one page read their range together (decision 6).
+    // Method: record two Apps for 130 seconds, Surge surging for five of them, seal the ended
+    // minutes, and read the CPU line and the Apps' CPU time of ten seconds of one minute file.
+    let scratch = Scratch::new("read-apps-page");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
+        let surge_ns = if (75..80).contains(&tick) {
+            SECOND_NS
+        } else {
+            0
+        };
+        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::with_apps(&[Line::CpuBusy], CPU);
+    let mut reader = Reader::new();
+
+    reader
+        .read_at(&path, first + 70..first + 80, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(
+        (
+            points.count(),
+            keys(&points.ranked_apps().unwrap()),
+            reader.files_read()
+        ),
+        (10, vec![SURGE, STEADY], 1)
+    );
 }
 
 #[test]
@@ -78,11 +119,14 @@ fn an_app_that_ran_only_outside_the_range_is_not_ranked() {
         [Ran::Using(300_000_000), surge]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(CPU);
 
-    Reader::new()
-        .read_apps(&path, first + 100..first + 110, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 100..first + 110,
+        Level::Second,
+        CPU,
+    );
 
     assert_eq!(keys(&apps), [STEADY]);
 }
@@ -109,11 +153,14 @@ fn an_app_ranks_by_its_mean_over_the_seconds_its_share_was_known() {
         [Ran::Using(500_000_000), surge]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(CPU);
 
-    Reader::new()
-        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        CPU,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -139,11 +186,14 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
         [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(CPU);
 
-    Reader::new()
-        .read_apps(&path, first + 120..first + 130, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 120..first + 130,
+        Level::Second,
+        CPU,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -169,11 +219,14 @@ fn memory_ranks_by_the_highest_reading_in_the_range() {
         [Ran::Using(500 << 20), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(MEMORY);
 
-    Reader::new()
-        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        MEMORY,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -200,16 +253,14 @@ fn memory_of_an_ended_hour_ranks_by_the_highest_reading_its_hour_file_keeps() {
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
-    let mut apps = RankedApps::new(MEMORY);
 
-    Reader::new()
-        .read_apps(
-            &path,
-            MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
-            Level::Minute,
-            &mut apps,
-        )
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
+        Level::Minute,
+        MEMORY,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -236,11 +287,14 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
         [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(DISK_READ);
 
-    Reader::new()
-        .read_apps(&path, first + 70..first + 80, Level::Second, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        DISK_READ,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -267,11 +321,14 @@ fn a_range_read_at_ten_seconds_ranks_from_the_minute_summaries() {
         [Ran::Using(300_000), Ran::Using(surge_bytes)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut apps = RankedApps::new(DISK_READ);
 
-    Reader::new()
-        .read_apps(&path, first + 70..first + 80, Level::TenSeconds, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::TenSeconds,
+        DISK_READ,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -298,16 +355,14 @@ fn an_ended_hour_ranks_from_its_hour_file() {
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
-    let mut apps = RankedApps::new(DISK_READ);
 
-    Reader::new()
-        .read_apps(
-            &path,
-            MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
-            Level::Minute,
-            &mut apps,
-        )
-        .unwrap();
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        MORNING + 58 * MINUTE..MORNING + 59 * MINUTE,
+        Level::Minute,
+        DISK_READ,
+    );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
@@ -345,12 +400,15 @@ fn an_ended_day_ranks_from_its_day_file_alone() {
         second.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     }
     assert!(holds(&path, |name| matches!(name, FileName::Day { .. })));
-    let mut apps = RankedApps::new(DISK_READ);
     let mut reader = Reader::new();
 
-    reader
-        .read_apps(&path, MIDNIGHT - 2 * HOUR..MIDNIGHT, Level::Hour, &mut apps)
-        .unwrap();
+    let apps = ranked_apps(
+        &mut reader,
+        &path,
+        MIDNIGHT - 2 * HOUR..MIDNIGHT,
+        Level::Hour,
+        DISK_READ,
+    );
 
     assert_eq!((keys(&apps), reader.files_read()), (vec![SURGE, STEADY], 1));
 }
@@ -376,11 +434,15 @@ fn a_chart_by_app_draws_its_drawn_apps_and_the_others_together_second_by_second(
         [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = AppPoints::new(CPU, [(KeyKind::Bundle, SURGE.as_bytes().to_vec())]);
+    let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
 
-    Reader::new()
-        .read_app_points(&path, first + 70..first + 80, Level::Second, &mut points)
-        .unwrap();
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        (CPU, &drawn),
+    );
 
     let surge = |second: u64| if second >= 75 { 1e9 } else { 0.0 };
     let expected: Vec<_> = (70..80)
@@ -410,16 +472,15 @@ fn a_chart_by_app_at_ten_seconds_draws_each_span_s_mean() {
         [Ran::Using(300_000_000), Ran::Using(surge_ns)]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = AppPoints::new(CPU, [(KeyKind::Bundle, SURGE.as_bytes().to_vec())]);
+    let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
 
-    Reader::new()
-        .read_app_points(
-            &path,
-            first + 60..first + 90,
-            Level::TenSeconds,
-            &mut points,
-        )
-        .unwrap();
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first + 60..first + 90,
+        Level::TenSeconds,
+        (CPU, &drawn),
+    );
 
     assert_eq!(
         drawn_and_other(&points),
@@ -448,16 +509,15 @@ fn an_hour_file_s_minutes_draw_as_the_spans_of_the_chart_s_level() {
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
-    let mut points = AppPoints::new(DISK_READ, [(KeyKind::Bundle, STEADY.as_bytes().to_vec())]);
+    let drawn = [(KeyKind::Bundle, STEADY.as_bytes().to_vec())];
 
-    Reader::new()
-        .read_app_points(
-            &path,
-            MORNING + 50 * MINUTE..MORNING + HOUR,
-            Level::TenMinutes,
-            &mut points,
-        )
-        .unwrap();
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        MORNING + 50 * MINUTE..MORNING + HOUR,
+        Level::TenMinutes,
+        (DISK_READ, &drawn),
+    );
 
     assert_eq!(
         drawn_and_other(&points),
@@ -485,17 +545,18 @@ fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
         [Ran::Using(500 << 20), surge]
     });
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = AppPoints::new(
-        MEMORY,
-        [
-            (KeyKind::Bundle, SURGE.as_bytes().to_vec()),
-            (KeyKind::Bundle, STEADY.as_bytes().to_vec()),
-        ],
-    );
+    let drawn = [
+        (KeyKind::Bundle, SURGE.as_bytes().to_vec()),
+        (KeyKind::Bundle, STEADY.as_bytes().to_vec()),
+    ];
 
-    Reader::new()
-        .read_app_points(&path, first + 70..first + 80, Level::Second, &mut points)
-        .unwrap();
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        (MEMORY, &drawn),
+    );
 
     let surge = |second: u64| (second >= 75).then_some(f64::from(100 << 20));
     let expected: Vec<_> = (70..80)
@@ -562,6 +623,34 @@ fn two_apps(program: u32) -> Program<'static> {
         executable_name,
         app_path: Some(app_path),
     }
+}
+
+/// The Apps of wall seconds `seconds` of the recording at `path`, ranked under measure `measure`,
+/// from a read at `level` through `reader`.
+fn ranked_apps(
+    reader: &mut Reader,
+    path: &Path,
+    seconds: Range<u64>,
+    level: Level,
+    measure: usize,
+) -> RankedApps {
+    let mut points = Points::with_apps(&[], measure);
+    reader.read_at(path, seconds, level, &mut points).unwrap();
+    points.ranked_apps().unwrap()
+}
+
+/// The points of the Apps `drawn`, Apps under measure `measure`, and of the others together, of
+/// wall seconds `seconds` of the recording at `path`, from a read at `level` through `reader`.
+fn app_points(
+    reader: &mut Reader,
+    path: &Path,
+    seconds: Range<u64>,
+    level: Level,
+    (measure, drawn): (usize, &[(KeyKind, Vec<u8>)]),
+) -> AppPoints {
+    let mut points = Points::with_apps(&[], measure);
+    reader.read_at(path, seconds, level, &mut points).unwrap();
+    points.app_points(drawn).unwrap()
 }
 
 /// The keys of the ranked Apps, highest first.

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::ops::Range;
+use std::sync::Arc;
 
+use super::apps::{FileApps, apps_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
     DayListing, FileFacts, Gap, High, Minute, Points, Reader, ReadingName, Untaken, facts_newer,
@@ -32,15 +34,21 @@ pub(super) struct Spans {
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
     facts: Option<(Minute, FileFacts)>,
+    /// The measure of `crate::summary::MEASURES` the read ranks the Apps under, none where it
+    /// ranks none.
+    app_measure: Option<usize>,
+    /// The Apps under `app_measure` of each file the read took, over the file's own points.
+    apps: Vec<Arc<FileApps>>,
 }
 
 impl Spans {
-    pub(super) fn new(plan: &Plan, lines: &[Line]) -> Self {
-        Self::of(plan.level(), plan.seconds().clone(), lines)
+    pub(super) fn new(plan: &Plan, points: &Points) -> Self {
+        Self::of(plan.level(), plan.seconds().clone(), points.asked())
     }
 
-    /// The spans of `level` over wall seconds `seconds` of `lines`, before a file gives any.
-    fn of(level: Level, seconds: Range<u64>, lines: &[Line]) -> Self {
+    /// The spans of `level` over wall seconds `seconds` of the lines, and the Apps under the
+    /// measure, that `(lines, app_measure)` asks, before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, (lines, app_measure): Asked<'_>) -> Self {
         Self {
             level,
             seconds,
@@ -48,13 +56,21 @@ impl Spans {
             summaries: BTreeMap::new(),
             gaps: Vec::new(),
             facts: None,
+            app_measure,
+            apps: Vec::new(),
         }
+    }
+
+    /// What these spans ask of each file.
+    fn asked(&self) -> Asked<'_> {
+        (&self.lines, self.app_measure)
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
     /// sealed file gave.
     fn take(&mut self, file: &Self) {
-        assert_eq!(file.lines, self.lines);
+        assert_eq!(file.asked(), self.asked());
+        self.apps.extend(file.apps.iter().cloned());
         for (&start, summaries) in &file.summaries {
             for (position, summary) in summaries.iter().enumerate() {
                 self.merge(start, position, summary);
@@ -94,7 +110,8 @@ impl Spans {
 
     /// Takes in each reading and gap of `seconds`, the points of an open file's seconds.
     fn add_seconds(&mut self, seconds: &Points) {
-        assert_eq!(seconds.lines, self.lines);
+        assert_eq!(seconds.asked(), self.asked());
+        self.apps.extend(seconds.apps.iter().cloned());
         self.gaps.extend_from_slice(&seconds.gaps);
         if let Some(facts) = &seconds.facts {
             facts_newer(&mut self.facts, facts);
@@ -125,6 +142,7 @@ impl Spans {
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
         points.facts = self.facts;
+        points.apps = self.apps;
         for (start, summaries) in self.summaries {
             if summaries.iter().all(|summary| summary.first.is_none()) {
                 continue;
@@ -145,6 +163,9 @@ impl Spans {
 
 /// An hour or day file opened, with the runs every summary of it names.
 type OpenedPeriod = (File, Vec<[u8; 16]>);
+
+/// What a read asks of each file: its lines, and its Apps under a measure where it ranks them.
+pub(super) type Asked<'a> = (&'a [Line], Option<usize>);
 
 /// The spans a sealed file gave a read of its lines at a level, which a later read takes rather
 /// than read the file again, since a sealed file never changes.
@@ -170,7 +191,7 @@ impl Reader {
         points: &mut Points,
     ) -> Result<(), ReadError> {
         assert!(plan.level() > Level::Second);
-        let mut spans = Spans::new(plan, &points.lines);
+        let mut spans = Spans::new(plan, points);
         // A seal renames a minute file in before it deletes its open file, so reading the open
         // files before listing the days finds each minute in at least one of the two.
         let (opens, opens_past_bound) = self.read_opens(root, plan, points)?;
@@ -250,11 +271,14 @@ impl Reader {
                 continue;
             }
             let level = plan.spans_level(&name);
-            let file = match self.read_summaries_listed_kept(&name, &spans.lines, level) {
+            let file = match self.read_summaries_listed_kept(&name, spans.asked(), level) {
                 Some(file) => Ok(file),
-                None => {
-                    self.read_summaries_listed_read(day, &day_sources, &name, (&spans.lines, level))
-                }
+                None => self.read_summaries_listed_read(
+                    day,
+                    &day_sources,
+                    &name,
+                    (spans.asked(), level),
+                ),
             };
             match file {
                 Ok(file) => {
@@ -273,30 +297,30 @@ impl Reader {
         Ok(true)
     }
 
-    /// The spans of `lines` at `level` the last read kept of the sealed file `name`, which this
-    /// read takes from it, none where it kept none.
+    /// The spans at `level` of what `asked` names the last read kept of the sealed file `name`,
+    /// which this read takes from it, none where it kept none.
     fn read_summaries_listed_kept(
         &mut self,
         name: &FileName,
-        lines: &[Line],
+        asked: Asked<'_>,
         level: Level,
     ) -> Option<SummarizedFile> {
         let index = self.summarized.iter().position(|file| {
-            file.name == *name && file.level == level && file.spans.lines == lines
+            file.name == *name && file.level == level && file.spans.asked() == asked
         })?;
         Some(self.summarized.swap_remove(index))
     }
 
-    /// Reads the spans of `lines` at `level` of the sealed file `name` in `day`, a day file
-    /// opened as `day_sources` holds it where it holds it.
+    /// Reads the spans at `level` of what `asked` names of the sealed file `name` in `day`, a day
+    /// file opened as `day_sources` holds it where it holds it.
     fn read_summaries_listed_read(
         &mut self,
         day: &Directory,
         day_sources: &[(FileName, OpenedPeriod)],
         name: &FileName,
-        (lines, level): (&[Line], Level),
+        (asked, level): (Asked<'_>, Level),
     ) -> Result<SummarizedFile, ReadError> {
-        let mut spans = Spans::of(level, read_summaries_listed_seconds(name), lines);
+        let mut spans = Spans::of(level, read_summaries_listed_seconds(name), asked);
         let places = match name {
             FileName::Day { .. } => {
                 let opened = match day_sources.iter().find(|(day, _)| day == name) {
@@ -399,7 +423,12 @@ impl Reader {
             (seconds, level.span_seconds()),
             |_| run,
             |summarized, each| minute.summaries_each(&file, summarized, each),
-        )
+        )?;
+        if let Some(measure) = spans.app_measure {
+            let apps = self.read_apps_spans_minute(&file, measure);
+            spans.apps.extend(apps_kept(apps)?);
+        }
+        Ok(())
     }
 }
 
@@ -419,7 +448,12 @@ fn period_spans_take(
         (seconds, level.span_seconds()),
         |name_run| runs[usize_from_u32(name_run)],
         |summarized, each| reader.summaries_each(file, level, summarized, each),
-    )
+    )?;
+    if let Some(measure) = spans.app_measure {
+        let apps = read_apps_spans_period(reader, file, level, measure);
+        spans.apps.extend(apps_kept(apps)?);
+    }
+    Ok(())
 }
 
 /// Takes into `spans` the summaries of each of its line codes that `summaries_each` hands, a
