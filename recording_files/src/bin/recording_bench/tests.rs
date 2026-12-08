@@ -78,7 +78,9 @@ fn a_generated_minute_draws_each_line_every_second_and_the_battery_s_once() {
         [
             (Line::BatteryCharge, 1),
             (Line::BatteryPower, 1),
-            (Line::BatteryCharging, 1)
+            (Line::BatteryCharging, 1),
+            (Line::BatteryHealth, 1),
+            (Line::BatteryCycles, 1),
         ]
     );
 }

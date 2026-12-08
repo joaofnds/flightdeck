@@ -108,6 +108,10 @@ pub enum Line {
     BatteryPower,
     /// Whether the battery charges, one where it does.
     BatteryCharging,
+    /// What the battery holds when full as a share of what it was designed to hold, in percent.
+    BatteryHealth,
+    /// The charge cycles the battery has been through.
+    BatteryCycles,
 }
 
 /// One of the chip's two performance levels, as the machine's facts order them: the fastest
@@ -227,6 +231,8 @@ impl Line {
             Self::BatteryCharge => 80,
             Self::BatteryPower => 81,
             Self::BatteryCharging => 82,
+            Self::BatteryHealth => 83,
+            Self::BatteryCycles => 84,
         }
     }
 
@@ -285,7 +291,9 @@ impl Line {
             | Self::DiskWriteErrors
             | Self::BatteryCharge
             | Self::BatteryPower
-            | Self::BatteryCharging => 0,
+            | Self::BatteryCharging
+            | Self::BatteryHealth
+            | Self::BatteryCycles => 0,
         }
     }
 
@@ -310,7 +318,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 48] = [
+const ONE_SERIES: [Line; 50] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::OpenFiles,
@@ -359,6 +367,8 @@ const ONE_SERIES: [Line; 48] = [
     Line::BatteryCharge,
     Line::BatteryPower,
     Line::BatteryCharging,
+    Line::BatteryHealth,
+    Line::BatteryCycles,
 ];
 
 impl CpuLevel {
@@ -454,7 +464,8 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::Power
         | Line::SocCelsius
         | Line::ThermalPressure
-        | Line::BatteryCharging => line_value_as_read(line_reading(line), second),
+        | Line::BatteryCharging
+        | Line::BatteryCycles => line_value_as_read(line_reading(line), second),
         Line::NetworkReceived
         | Line::NetworkSent
         | Line::NetworkReceivedPackets
@@ -482,6 +493,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         }
         Line::BatteryCharge => line_value_battery_charge(machine),
         Line::BatteryPower => line_value_battery_power(machine),
+        Line::BatteryHealth => line_value_battery_health(machine),
     }?;
     value.is_finite().then_some(value)
 }
@@ -593,6 +605,13 @@ fn line_value_battery_charge(machine: &[MachineValue]) -> Option<f64> {
     share_percent(u64::try_from(charge).ok()?, u64::try_from(maximum).ok()?)
 }
 
+/// What the battery holds when full as a share of its design, in percent.
+fn line_value_battery_health(machine: &[MachineValue]) -> Option<f64> {
+    let full = reading_value(machine, code("battery_full_charge_capacity"))?;
+    let design = reading_value(machine, code("battery_design_capacity"))?;
+    share_percent(u64::try_from(full).ok()?, u64::try_from(design).ok()?)
+}
+
 /// The battery's current times its voltage: milliamps by millivolts, in watts.
 fn line_value_battery_power(machine: &[MachineValue]) -> Option<f64> {
     let current_ma = as_read(machine, code("battery_current_ma"))?;
@@ -642,6 +661,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::SocCelsius => const { &[code("soc_celsius")] },
         Line::ThermalPressure => const { &[code("thermal_pressure")] },
         Line::BatteryCharging => const { &[code("battery_charging")] },
+        Line::BatteryCycles => const { &[code("battery_cycle_count")] },
         Line::NetworkReceived => const { &[code("interface_received_bytes")] },
         Line::NetworkSent => const { &[code("interface_sent_bytes")] },
         Line::NetworkReceivedPackets => const { &[code("interface_received_packets")] },
@@ -665,6 +685,7 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::PowerRemainder => const { &[code("power_watts"), code("gpu_energy_nj")] },
         Line::BatteryCharge => &BATTERY_CHARGE,
         Line::BatteryPower => const { &[code("battery_current_ma"), code("battery_voltage_mv")] },
+        Line::BatteryHealth => &BATTERY_HEALTH,
     }
 }
 
@@ -681,6 +702,10 @@ static MEMORY_USED: [u16; 4] = [
 static BATTERY_CHARGE: [u16; 2] = [
     code("battery_charge_current"),
     code("battery_charge_maximum"),
+];
+static BATTERY_HEALTH: [u16; 2] = [
+    code("battery_full_charge_capacity"),
+    code("battery_design_capacity"),
 ];
 
 /// The change a counter's value holds, none where it went back, which no counter's change does.

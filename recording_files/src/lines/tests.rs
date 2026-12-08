@@ -694,27 +694,37 @@ fn a_disk_s_latency_is_its_time_over_its_operations() {
 }
 
 #[test]
-fn the_battery_lines_read_its_charge_power_and_charging() {
-    // Goal: the battery charts draw its charge over its full charge in percent, its power from
-    // its signed current and voltage in watts, and whether it charges, as the viewer's battery
-    // metrics read them.
-    // Method: 3,000 of 4,000 mAh, discharging 1,500 mA at 12,000 mV, not charging.
+fn the_battery_lines_read_its_charge_power_charging_health_and_cycles() {
+    // Goal: the battery charts and cards read its charge over its full charge in percent, its
+    // power from its signed current and voltage in watts, whether it charges, its full charge
+    // over its design in percent, and its charge cycles, as the viewer's battery metrics read
+    // them.
+    // Method: 3,000 of 4,000 mAh, discharging 1,500 mA at 12,000 mV, not charging, a full charge
+    // of 3,800 mAh of a 4,000 mAh design, after 11 cycles.
     let machine = vec![
         value("battery_charge_current", 0, 3_000),
         value("battery_charge_maximum", 0, 4_000),
-        value("battery_current_ma", 0, -1_500),
-        value("battery_voltage_mv", 0, 12_000),
+        value("battery_full_charge_capacity", 0, 3_800),
+        value("battery_design_capacity", 0, 4_000),
+        value("battery_cycle_count", 0, 11),
         value("battery_charging", 0, 0),
+        value("battery_voltage_mv", 0, 12_000),
+        value("battery_current_ma", 0, -1_500),
     ];
 
     let lines = [
         Line::BatteryCharge,
         Line::BatteryPower,
         Line::BatteryCharging,
+        Line::BatteryHealth,
+        Line::BatteryCycles,
     ]
     .map(|line| read(line, machine.clone()));
 
-    assert_eq!(lines, [Some(75.0), Some(-18.0), Some(0.0)]);
+    assert_eq!(
+        lines,
+        [Some(75.0), Some(-18.0), Some(0.0), Some(95.0), Some(11.0)]
+    );
 }
 
 /// A second of every reading a line reads: two CPUs of two levels, their core states and
@@ -798,7 +808,7 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
     codes.dedup();
 
     assert_eq!(codes.len(), lines.len());
-    assert_eq!(lines.len(), 59);
+    assert_eq!(lines.len(), 61);
     for line in [
         Line::LogicalCpuBusy(1),
         Line::FanSpeed(1),
@@ -881,9 +891,9 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
         }
     }
 
-    // The 53 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // The 55 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
-    assert_eq!(named, 53 + 5 + 3 + 2 + 2 + 1);
+    assert_eq!(named, 55 + 5 + 3 + 2 + 2 + 1);
 }
 
 #[test]
