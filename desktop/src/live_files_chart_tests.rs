@@ -1088,12 +1088,24 @@ pub(super) fn window_from_files_on(
     route: &str,
     recording: PathBuf,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
+    window_from_files_after(cx, route, recording, |_| {})
+}
+
+/// Page `route` drawn from `recording` in a window, as `window_from_files_on` draws it, with
+/// `prepare` done to the page before the files are first read.
+pub(super) fn window_from_files_after(
+    cx: &mut TestAppContext,
+    route: &str,
+    recording: PathBuf,
+    prepare: impl FnOnce(&mut LiveDashboard),
+) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     let opened = SystemTime::now();
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::start_recorded(recording.with_extension("no-ring")).unwrap();
             cx.new(|_| {
                 let mut page = LiveDashboard::new(worker, route.into(), None);
+                prepare(&mut page);
                 page.draw_charts_from_files(recording);
                 if let Some(chart) = &mut page.files_chart {
                     chart.clock = Box::new(move || opened);

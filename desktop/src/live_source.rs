@@ -460,7 +460,7 @@ const ALTERNATIVES_MAX: usize = 4096;
 /// The most Apps a page of Apps lists, every App one second of the Store holds.
 pub(crate) const PAGE_APPS_MAX: usize = viewer::store::APPS_PER_SECOND_MAX;
 // Match the recording format's maximum captured program path length.
-const APP_KEY_BYTES_MAX: usize = 4095;
+pub(crate) const APP_KEY_BYTES_MAX: usize = 4095;
 const _: () = {
     assert!(WORKER_STEPS_MAX > 0);
     assert!(WORKER_LEASES_MAX > 0);

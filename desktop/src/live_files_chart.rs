@@ -129,10 +129,27 @@ impl LiveDashboard {
         chart.error = error;
 
         if drawn_changed {
+            self.files_app_remember();
             self.rebuild();
         }
         if drawn_changed || error_changed {
             cx.notify();
+        }
+    }
+
+    /// Chooses the first App the files list where the user chose none, as the worker chooses it,
+    /// once, so the chosen App keeps its key as the Apps reorder or it exits.
+    fn files_app_remember(&mut self) {
+        if self.request.app.is_some() {
+            return;
+        }
+        let Some(first) = self.files_app_list().and_then(|list| list["apps"].get(0)) else {
+            return;
+        };
+
+        match crate::live_source::app_key_from_json(first) {
+            Ok(key) => self.request.app = Some(key),
+            Err(error) => unreachable!("the files list each App by the key they keep: {error}"),
         }
     }
 

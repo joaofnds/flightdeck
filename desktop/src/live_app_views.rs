@@ -391,6 +391,13 @@ impl LiveDashboard {
     }
 
     pub(crate) fn current_app(&self) -> Option<&Value> {
+        // The files list the shown second's Apps whether or not the worker gave the page a
+        // reading.
+        if let Some(list) = self.files_app_list() {
+            let requested = self.request.app.as_ref()?;
+            let apps = list["apps"].as_array()?;
+            return apps.iter().find(|app| app_is(app, requested));
+        }
         let snapshot = self.reading_snapshot()?;
         Some(&selected_detail(snapshot.detail.as_deref(), self.request.app.as_ref())?["app"])
     }
@@ -537,14 +544,17 @@ pub fn selected_detail<'a>(
         return None;
     }
     if let Some(key) = requested {
-        if app["key"]["kind"].as_str() != Some(key.kind.as_str()) {
-            return None;
-        }
-        if app["key"]["bytes_hex"].as_str() != Some(key.bytes_hex.as_str()) {
+        if !app_is(app, key) {
             return None;
         }
     }
     Some(detail)
+}
+
+/// Whether `app`, a row of an App list, is the App of key `key`.
+fn app_is(app: &Value, key: &AppKey) -> bool {
+    app["key"]["kind"].as_str() == Some(key.kind.as_str())
+        && app["key"]["bytes_hex"].as_str() == Some(key.bytes_hex.as_str())
 }
 
 /// The prototype's readings of the selected App at the selected second, without its Network

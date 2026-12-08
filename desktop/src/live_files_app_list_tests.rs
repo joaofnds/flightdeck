@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use gpui::TestAppContext;
+use gpui::{Entity, TestAppContext};
 use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
@@ -11,10 +11,12 @@ use serde_json::{Value, json};
 
 use super::FilesChart;
 use super::apps_tests::{STEADY, SURGE, recording_of_processes, two_apps};
-use super::tests::{MORNING, now_second, wall_second, window_from_files_on};
-use crate::live_dashboard::Picker;
+use super::tests::{
+    MORNING, now_second, wall_second, window_from_files_after, window_from_files_on,
+};
+use crate::live_dashboard::{LiveDashboard, Picker};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
-use crate::live_source::app_key_bytes_hex;
+use crate::live_source::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
 
 /// What an App's one process read each second.
@@ -199,6 +201,107 @@ fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext)
     });
     assert_eq!(listed, [true, true]);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_apps_page_s_cards_read_the_chosen_app_from_the_files(cx: &mut TestAppContext) {
+    // Goal: the Apps page's cards read the App the user chose at the newest second the files
+    // hold, whether or not the worker gave the page a reading (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files in a window whose worker reads nothing, choose Steady, the App of lower CPU, and
+    // read the cards' readings.
+    let recording = recording_of_two_apps_from("the_apps_page_s_cards_read", now_second() - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+
+    page.update(&mut context, |page, cx| {
+        page.request.app = Some(bundle_key(STEADY));
+        page.rebuild();
+        cx.notify();
+    });
+    context.run_until_parked();
+
+    let readings = card_readings(&page, &context);
+    assert_eq!(readings, ["50%", "512 MiB", "500 kB/s", "500 mW"]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_apps_page_s_cards_read_nothing_of_a_chosen_app_the_newest_second_lacks(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the App the user chose ran in no process of the newest second the files hold,
+    // the Apps page's cards read no reading, rather than another App's (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files in a window whose worker reads nothing, choose an App neither is, and read the cards'
+    // readings.
+    let recording =
+        recording_of_two_apps_from("the_apps_page_s_cards_read_nothing", now_second() - 6);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+
+    page.update(&mut context, |page, cx| {
+        page.request.app = Some(bundle_key("/Applications/Gone.app"));
+        page.rebuild();
+        cx.notify();
+    });
+    context.run_until_parked();
+
+    let readings = card_readings(&page, &context);
+    assert_eq!(readings, ["Unavailable"; 4]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_apps_page_chooses_the_first_app_the_files_list_where_none_was_chosen(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the user chose no App, the Apps page chooses the first the files list, the
+    // App of highest CPU, and keeps its key, so the chosen App stays as the Apps reorder, as the
+    // worker chooses it (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files in a window whose worker reads nothing, and read the App the page asks for.
+    let recording = recording_of_two_apps_from("the_apps_page_chooses_the_first", now_second() - 6);
+
+    let (page, mut context) = window_from_files_on(cx, "apps", recording);
+
+    let chosen = page.read_with(&context, |page, _| page.request.app.clone());
+    assert_eq!(chosen, Some(bundle_key(SURGE)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_apps_page_keeps_the_app_the_user_chose_over_the_first_the_files_list(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the App the user chose stays chosen when the files list another App first
+    // (TASK-224.6 scenario 9).
+    // Method: append six ticks of two Apps ending a second ago, open the Apps page over the
+    // files in a window whose worker reads nothing, having chosen Steady, the App of lower CPU,
+    // before the files are read, and read the App the page asks for.
+    let recording = recording_of_two_apps_from("the_apps_page_keeps_the_app", now_second() - 6);
+
+    let (page, mut context) = window_from_files_after(cx, "apps", recording, |page| {
+        page.request.app = Some(bundle_key(STEADY));
+    });
+
+    let chosen = page.read_with(&context, |page, _| page.request.app.clone());
+    assert_eq!(chosen, Some(bundle_key(STEADY)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+/// The readings of the cards of `page`, in their order.
+fn card_readings(page: &Entity<LiveDashboard>, context: &gpui::VisualTestContext) -> Vec<String> {
+    page.read_with(context, |page, _| {
+        let cards = page.summary_cards();
+        cards.into_iter().map(|card| card.reading).collect()
+    })
+}
+
+/// The key of the App of the bundle at `path`.
+fn bundle_key(path: &str) -> AppKey {
+    AppKey {
+        kind: "bundle".into(),
+        bytes_hex: app_key_bytes_hex(path.as_bytes()),
+    }
 }
 
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, as

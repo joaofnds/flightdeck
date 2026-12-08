@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::FilesError;
 use super::rankings::{app_kind, reading_known};
 use crate::live_projection::{APP_LIST_MEASURES, app_display_name, measure_index};
-use crate::live_source::app_key_bytes_hex;
+use crate::live_source::{APP_KEY_BYTES_MAX, app_key_bytes_hex};
 
 /// The Apps of the newest second `seconds` hold, a read at the second level, highest CPU first,
 /// each with its readings, and the processes of no App counted apart: none where they hold no
@@ -60,6 +60,9 @@ pub fn second_app_list(seconds: &Points) -> Result<Option<Value>, FilesError> {
 // CPU time comes first, so the list holds the Apps in its order, highest first, and an App with no
 // CPU time read after them.
 const _: () = assert!(matches!(APP_LIST_MEASURES[0].as_bytes(), b"cpu_ns"));
+// The page reads back the key of every App the list writes, so the files keep no key longer than
+// the page reads.
+const _: () = assert!(recording_files::bounds::NAME_BYTES_MAX <= APP_KEY_BYTES_MAX);
 
 /// An App of the list and what it read at the list's second under each of `APP_LIST_MEASURES`,
 /// in that order, none under a measure that holds no reading of it.
