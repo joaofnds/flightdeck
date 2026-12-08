@@ -41,19 +41,7 @@ fn a_range_ranks_its_apps_by_their_mean_over_its_seconds() {
     // a second of CPU for five seconds only, seal the ended minutes, and rank the ten seconds
     // around the surge.
     let scratch = Scratch::new("read-apps-rank");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (75..80).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let (path, first) = recording_of_a_surge(&scratch, 75..80);
 
     let apps = ranked_apps(
         &mut Reader::new(),
@@ -73,19 +61,7 @@ fn a_page_s_read_ranks_its_apps_from_the_files_it_reads_for_its_lines() {
     // Method: record two Apps for 130 seconds, Surge surging for five of them, seal the ended
     // minutes, and read the CPU line and the Apps' CPU time of ten seconds of one minute file.
     let scratch = Scratch::new("read-apps-page");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (75..80).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let (path, first) = recording_of_a_surge(&scratch, 75..80);
     let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
     let mut reader = Reader::new();
 
@@ -488,19 +464,7 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
     // Method: record 130 seconds, Surge at a second of CPU for five of the last ten only, seal
     // the ended minutes, which leaves the last ten seconds in an open file, and rank them.
     let scratch = Scratch::new("read-apps-open");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (122..127).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let (path, first) = recording_of_a_surge(&scratch, 122..127);
 
     let apps = ranked_apps(
         &mut Reader::new(),
@@ -812,19 +776,7 @@ fn a_chart_by_app_draws_its_drawn_apps_and_the_others_together_second_by_second(
     // seconds only, seal the ended minutes, and read ten seconds around the surge with Surge
     // drawn and Steady left to Other.
     let scratch = Scratch::new("read-app-points");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (75..80).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let (path, first) = recording_of_a_surge(&scratch, 75..80);
     let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
 
     let points = app_points(
@@ -850,19 +802,7 @@ fn a_chart_by_app_at_ten_seconds_draws_each_span_s_mean() {
     // seconds only, seal the ended minutes, and read three ten-second spans at the ten-second
     // level with Surge drawn.
     let scratch = Scratch::new("read-app-points-spans");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |tick| {
-        let surge_ns = if (75..80).contains(&tick) {
-            SECOND_NS
-        } else {
-            0
-        };
-        [Ran::Using(300_000_000), Ran::Using(surge_ns)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let (path, first) = recording_of_a_surge(&scratch, 75..80);
     let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
 
     let points = app_points(

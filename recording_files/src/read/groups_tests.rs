@@ -35,18 +35,7 @@ fn a_range_read_at_ten_seconds_ranks_an_app_s_groups_from_the_minute_summaries()
         &mut process,
         &mut mac,
         (&[USER_NS], 0..130, two_groups),
-        |tick| {
-            let helper_ns = if (75..80).contains(&tick) {
-                900_000_000
-            } else {
-                0
-            };
-            [
-                Ran::Using(50_000_000),
-                Ran::Using(helper_ns),
-                Ran::Using(10_000_000),
-            ]
-        },
+        helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
@@ -191,18 +180,7 @@ fn an_ended_hour_s_groups_rank_from_its_hour_file() {
         &mut process,
         &mut mac,
         (&[USER_NS], 0..200, two_groups),
-        |tick| {
-            let helper_ns = if (75..80).contains(&tick) {
-                900_000_000
-            } else {
-                0
-            };
-            [
-                Ran::Using(50_000_000),
-                Ran::Using(helper_ns),
-                Ran::Using(10_000_000),
-            ]
-        },
+        helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     assert!(holds(&path, |name| matches!(name, FileName::Hour { .. })));
@@ -234,18 +212,7 @@ fn a_chart_by_process_draws_its_drawn_groups_and_the_app_s_others_together() {
         &mut process,
         &mut mac,
         (&[USER_NS], 0..130, two_groups),
-        |tick| {
-            let helper_ns = if (75..80).contains(&tick) {
-                900_000_000
-            } else {
-                0
-            };
-            [
-                Ran::Using(50_000_000),
-                Ran::Using(helper_ns),
-                Ran::Using(10_000_000),
-            ]
-        },
+        helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut points = Points::new(&[]).with_groups((KeyKind::Bundle, STEADY.into()), &[CPU]);
@@ -388,18 +355,7 @@ fn points_that_rank_apps_and_groups_under_one_measure_rank_the_apps_apart() {
         &mut process,
         &mut mac,
         (&[USER_NS], 0..130, two_groups),
-        |tick| {
-            let helper_ns = if (75..80).contains(&tick) {
-                900_000_000
-            } else {
-                0
-            };
-            [
-                Ran::Using(50_000_000),
-                Ran::Using(helper_ns),
-                Ran::Using(10_000_000),
-            ]
-        },
+        helper_surge,
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut points =
