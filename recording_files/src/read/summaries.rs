@@ -20,8 +20,6 @@ use crate::names::FileName;
 use crate::period::Period;
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
 
-const TEN_SECONDS: u64 = 10;
-
 /// The spans of a read and, for each, the summary of each line of its points as far as the
 /// files read so far give it.
 pub(super) struct Spans {
@@ -215,10 +213,14 @@ impl Reader {
                     let Some((_, file)) = day_sources.iter().find(|(day, _)| *day == name) else {
                         unreachable!("the plan takes only the day files it was given");
                     };
-                    self.read_summaries_day(file, &name, plan.level(), spans)
+                    self.read_summaries_day(file, &name, plan.spans_level(&name), spans)
                 }
-                FileName::Hour { .. } => self.read_summaries_hour(day, &name, plan.level(), spans),
-                FileName::Minute { .. } => self.read_summaries_minute(day, &name, spans),
+                FileName::Hour { .. } => {
+                    self.read_summaries_hour(day, &name, plan.spans_level(&name), spans)
+                }
+                FileName::Minute { .. } => {
+                    self.read_summaries_minute(day, &name, plan.spans_level(&name), spans)
+                }
                 FileName::Open { .. } => {
                     unreachable!("the plan takes no open file from a day directory");
                 }
@@ -252,8 +254,7 @@ impl Reader {
         Ok(file)
     }
 
-    /// Takes the spans of `level`, or of the minute level where `level` is coarser, of the hour
-    /// file `name` in `day` into `spans`.
+    /// Takes the spans of `level` of the hour file `name` in `day` into `spans`.
     fn read_summaries_hour(
         &mut self,
         day: &Directory,
@@ -262,9 +263,7 @@ impl Reader {
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
         let file = self.read_summaries_period(day, name, Period::Hour)?;
-        // An hour file keeps ten-second and minute spans, and a coarser span is the merge of the
-        // minute spans within it.
-        read_summaries_period_spans(&mut self.hour, &file, level.min(Level::Minute), spans)
+        read_summaries_period_spans(&mut self.hour, &file, level, spans)
     }
 
     /// Takes the spans of `level` of the day file `name`, opened as `file`, into `spans`.
@@ -282,13 +281,16 @@ impl Reader {
         read_summaries_period_spans(&mut self.day, file, level, spans)
     }
 
-    /// Takes the ten-second spans of the minute file `name` in `day` into `spans`.
+    /// Takes the spans of `level`, the ten-second spans a minute file keeps, of the minute file
+    /// `name` in `day` into `spans`.
     fn read_summaries_minute(
         &mut self,
         day: &Directory,
         name: &FileName,
+        level: Level,
         spans: &mut Spans,
     ) -> Result<(), ReadError> {
+        assert_eq!(level, Level::TenSeconds);
         let file = self.file_opened(day, name)?;
         self.minute.reread(&file)?;
         name.minute_check(self.minute.header())?;
@@ -298,7 +300,7 @@ impl Reader {
         // A minute file holds one run, and its decoder refuses a name of any other.
         summaries_take(
             spans,
-            (seconds, TEN_SECONDS),
+            (seconds, level.span_seconds()),
             |_| run,
             |summarized, each| minute.summaries_each(&file, summarized, each),
         )

@@ -127,6 +127,50 @@ plan_cases! {
         sources(TODAY - 30..TODAY, TODAY_HOUR..TODAY_HOUR + 10, CURRENT_HOUR_MINUTE..NOW_MINUTE);
 }
 
+macro_rules! columns_cases {
+    ($($name:ident: $range:expr, $pixels:expr, $file:expr => $level:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a read at a level of summaries takes from each file the columns of the
+                // coarsest spans the file keeps that are no coarser than the chart's level
+                // (docs/recording-format.md, Which level a chart reads; doc-154 acceptance 3).
+                // Method: plan the newest range over a plot's width, and ask for the level of a
+                // file the plan takes.
+                let file: FileName = $file;
+                let level = level_for($range, $pixels);
+                let plan = Plan::new(&(NOW + 1 - $range..NOW + 1), level, EVERY_STAMP);
+                assert!(planned($range, $pixels).1.contains(&file));
+
+                let spans_level = plan.spans_level(&file);
+
+                assert_eq!(spans_level, $level);
+            }
+        )*
+    };
+}
+
+columns_cases! {
+    six_hours_read_ten_second_spans_of_an_hour_file:
+        6 * HOUR, OVERVIEW_PIXELS, hour_file(TODAY_HOUR + 9) => Level::TenSeconds;
+    six_hours_read_ten_second_spans_of_a_minute_file:
+        6 * HOUR, OVERVIEW_PIXELS, minute_file(NOW_MINUTE - 1) => Level::TenSeconds;
+    a_day_reads_minute_spans_of_an_hour_file:
+        DAY, OVERVIEW_PIXELS, hour_file(TODAY_HOUR + 9) => Level::Minute;
+    a_day_reads_ten_second_spans_of_a_minute_file:
+        DAY, OVERVIEW_PIXELS, minute_file(NOW_MINUTE - 1) => Level::TenSeconds;
+    a_week_reads_ten_minute_spans_of_a_day_file:
+        7 * DAY, OVERVIEW_PIXELS, day_file(TODAY - 1) => Level::TenMinutes;
+    a_week_reads_minute_spans_of_an_hour_file:
+        7 * DAY, OVERVIEW_PIXELS, hour_file(TODAY_HOUR + 9) => Level::Minute;
+    a_week_reads_ten_second_spans_of_a_minute_file:
+        7 * DAY, OVERVIEW_PIXELS, minute_file(NOW_MINUTE - 1) => Level::TenSeconds;
+    thirty_days_read_hour_spans_of_a_day_file:
+        30 * DAY, OVERVIEW_PIXELS, day_file(TODAY - 1) => Level::Hour;
+    thirty_days_read_minute_spans_of_an_hour_file:
+        30 * DAY, OVERVIEW_PIXELS, hour_file(TODAY_HOUR + 9) => Level::Minute;
+}
+
 #[test]
 fn a_minute_file_whose_stamp_the_retention_period_no_longer_keeps_is_not_read() {
     // Goal: a reader stops reading a file once the retention period no longer keeps its stamp,

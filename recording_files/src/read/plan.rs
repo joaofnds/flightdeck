@@ -43,6 +43,23 @@ impl Plan {
         self.level
     }
 
+    /// The level of the spans a read at a level of summaries takes from the file `name` the plan
+    /// takes: of a day file, the plan's level; of an hour file, which keeps ten-second and minute
+    /// spans, the plan's level, or the minute level where the plan's is coarser, since a coarser
+    /// span is the merge of the minute spans within it; and of a minute file, which keeps
+    /// ten-second spans, those.
+    pub(crate) fn spans_level(&self, name: &FileName) -> Level {
+        assert!(self.level > Level::Second);
+        match *name {
+            FileName::Day { .. } => self.level,
+            FileName::Hour { .. } => self.level.min(Level::Minute),
+            FileName::Minute { .. } => Level::TenSeconds,
+            FileName::Open { .. } => {
+                unreachable!("the plan takes no open file from a day directory")
+            }
+        }
+    }
+
     /// The wall seconds of the spans the plan reads.
     pub(crate) fn seconds(&self) -> &Range<u64> {
         &self.seconds
