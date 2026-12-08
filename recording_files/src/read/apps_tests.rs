@@ -180,6 +180,31 @@ fn a_minute_whose_app_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines(
 }
 
 #[test]
+fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_app_seconds_fail_their_checks() {
+    // Goal: the Apps' points name the point that starts at a wall second they hold, and none at a
+    // second whose minute's App columns failed their checks though the Mac's lines hold it, so a
+    // reader of one second, as the Energy page's readouts are, takes no older second's reading.
+    // Method: record Steady and Surge each second, seal the ended minutes, flip a byte of the
+    // second minute's column of the Apps' CPU seconds, read the ten seconds either side of that
+    // minute's start, and find the Apps' points at the last second before it and at its first.
+    let scratch = Scratch::new("read-apps-index-damaged");
+    let (path, first) = recording_of_a_surge(&scratch, 60..70);
+    let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    column_damaged(&damaged, MINUTE_MAGIC, ids::app_seconds(CPU));
+    let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
+    Reader::new()
+        .read_at(&path, first + 50..first + 70, Level::Second, &mut points)
+        .unwrap();
+
+    let apps = points.app_points(CPU, &[]).unwrap();
+
+    assert_eq!(
+        (apps.index_at(first + 59), apps.index_at(first + 60)),
+        (Some(9), None)
+    );
+}
+
+#[test]
 fn the_newest_sixteen_minutes_rank_their_apps_from_the_app_seconds() {
     // Goal: a chart by App over sixteen minutes or less ranks a sealed minute's Apps from the
     // minute file's columns of each App's seconds, without decoding the file's process rows

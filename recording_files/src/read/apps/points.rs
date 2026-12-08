@@ -112,6 +112,14 @@ impl OwnerPoints {
         self.points[index].0
     }
 
+    /// The index of the point that starts at wall second `second`, none where none does.
+    #[must_use]
+    pub fn index_at(&self, second: u64) -> Option<usize> {
+        self.points
+            .binary_search_by_key(&second, |(first, _)| *first)
+            .ok()
+    }
+
     /// What `line` reads at point `index`: a counter's change per second over the point's
     /// elapsed time and a gauge's mean over its seconds, less those in which the line's share was
     /// withheld; none where the line has no member in the point, or no time is left.

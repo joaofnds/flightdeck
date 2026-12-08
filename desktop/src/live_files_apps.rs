@@ -371,10 +371,7 @@ pub fn readout_apps_watts(
     assert!(points.app_measures().contains(&measure));
 
     let apps = points.app_points(measure, &[])?;
-    let second = points.wall_second(index);
-    let place = (0..apps.count())
-        .rev()
-        .find(|place| apps.wall_second(*place) == second);
+    let place = apps.index_at(points.wall_second(index));
     // Nanojoules per second.
     Ok(place
         .and_then(|place| apps.value(place, OwnerLine::Other))
