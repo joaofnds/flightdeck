@@ -73,7 +73,7 @@ pub fn readout_group_measures(route: &str) -> Vec<usize> {
 /// newest second they hold, in the worker's table's order: none where they rank no App's groups
 /// or hold no second.
 pub fn second_executables(seconds: &Points) -> Result<Vec<Executable>, FilesError> {
-    let (Some(_), Some(newest)) = (seconds.groups_of(), seconds.count().checked_sub(1)) else {
+    let (Some(_), Some(newest)) = (seconds.grouped_app(), seconds.count().checked_sub(1)) else {
         return Ok(Vec::new());
     };
     let second = seconds.wall_second(newest);

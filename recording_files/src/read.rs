@@ -24,7 +24,7 @@ mod apps;
 mod plan;
 mod summaries;
 
-use apps::{FileOwners, OwnerMeasure, apps_kept};
+use apps::{FileOwners, OwnerMeasure, Owners, apps_kept};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use plan::Plan;
 
@@ -89,6 +89,24 @@ pub(super) struct GroupsAsked {
     /// The App's key.
     app: (KeyKind, Vec<u8>),
     measures: Vec<usize>,
+}
+
+/// What a read asks of each file: its lines, its Apps under each measure where it ranks them, and
+/// one App's process groups where it ranks them.
+type Asked<'a> = (&'a [Line], &'a [usize], Option<&'a GroupsAsked>);
+
+/// Each measure `asked` ranks owners under, with whose owners it ranks under it: the Apps under
+/// each App measure, then the groups under each of theirs.
+fn owners_read((_, app_measures, groups): Asked<'_>) -> impl Iterator<Item = OwnerMeasure<'_>> {
+    let apps = app_measures.iter().map(|&measure| (measure, Owners::Apps));
+    let groups = groups.into_iter().flat_map(|groups| {
+        let app = &groups.app;
+        groups
+            .measures
+            .iter()
+            .map(move |&measure| (measure, Owners::GroupsOf(app)))
+    });
+    apps.chain(groups)
 }
 
 /// Wall seconds `seconds` of `line`, which a file holds and whose bytes failed their checks, so
@@ -217,7 +235,7 @@ impl Points {
     /// Where the points were not made to rank the Apps under `measure`.
     pub fn ranked_apps(&self, measure: usize) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        RankedOwners::of((measure, None), &self.owners, &self.seconds)
+        RankedOwners::of((measure, Owners::Apps), &self.owners, &self.seconds)
     }
 
     /// The process groups of the App the points were made to rank the groups of, of the seconds
@@ -228,7 +246,11 @@ impl Points {
     /// Where the points were not made to rank an App's groups under `measure`.
     pub fn ranked_groups(&self, measure: usize) -> Result<RankedOwners, ReadError> {
         let app = self.groups_app(measure);
-        RankedOwners::of((measure, Some(app)), &self.owners, &self.seconds)
+        RankedOwners::of(
+            (measure, Owners::GroupsOf(app)),
+            &self.owners,
+            &self.seconds,
+        )
     }
 
     /// The process groups of the App the points were made to rank the groups of, of wall seconds
@@ -244,7 +266,11 @@ impl Points {
         seconds: Range<u64>,
     ) -> Result<RankedOwners, ReadError> {
         let app = self.groups_app(measure);
-        RankedOwners::of((measure, Some(app)), &self.owners, &self.read_in(seconds))
+        RankedOwners::of(
+            (measure, Owners::GroupsOf(app)),
+            &self.owners,
+            &self.read_in(seconds),
+        )
     }
 
     /// The points under `measure` of the process groups `drawn`, of the App the points were made
@@ -262,7 +288,7 @@ impl Points {
     ) -> Result<OwnerPoints, ReadError> {
         let app = self.groups_app(measure);
         OwnerPoints::of(
-            ((measure, Some(app)), self.level),
+            ((measure, Owners::GroupsOf(app)), self.level),
             drawn,
             &self.owners,
             &self.seconds,
@@ -293,7 +319,11 @@ impl Points {
         seconds: Range<u64>,
     ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        RankedOwners::of((measure, None), &self.owners, &self.read_in(seconds))
+        RankedOwners::of(
+            (measure, Owners::Apps),
+            &self.owners,
+            &self.read_in(seconds),
+        )
     }
 
     /// The points under `measure` of the Apps `drawn`, in the order of the chart's lines, and of
@@ -310,7 +340,7 @@ impl Points {
     ) -> Result<OwnerPoints, ReadError> {
         self.apps_measure_assert(measure);
         OwnerPoints::of(
-            ((measure, None), self.level),
+            ((measure, Owners::Apps), self.level),
             drawn,
             &self.owners,
             &self.seconds,
@@ -326,7 +356,7 @@ impl Points {
 
     /// The key of the App whose process groups the points rank, none where they rank none.
     #[must_use]
-    pub fn groups_of(&self) -> Option<&(KeyKind, Vec<u8>)> {
+    pub fn grouped_app(&self) -> Option<&(KeyKind, Vec<u8>)> {
         self.groups.as_ref().map(|groups| &groups.app)
     }
 
@@ -354,13 +384,15 @@ impl Points {
         );
     }
 
-    /// Whether a file's points `file` hold what these points ask of a file.
-    fn reads_as(&self, file: &Self) -> bool {
-        file.asked() == self.asked()
+    /// Whether points `other` ask of each file what these points ask, so the one holds what the
+    /// other would read.
+    #[must_use]
+    pub fn reads_as(&self, other: &Self) -> bool {
+        other.asked() == self.asked()
     }
 
     /// What these points ask of each file.
-    fn asked(&self) -> summaries::Asked<'_> {
+    fn asked(&self) -> Asked<'_> {
         (&self.lines, &self.app_measures, self.groups.as_ref())
     }
 
@@ -901,7 +933,7 @@ impl Reader {
             return Ok(None);
         };
         let mut file = points.of_file(&self.decoded, &[])?;
-        for owners in summaries::owners_read(points.asked()) {
+        for owners in owners_read(points.asked()) {
             file.owners.extend(apps_kept(self.read_apps_rows(owners))?);
         }
         Ok(Some((minute, file)))
@@ -1109,8 +1141,8 @@ impl Reader {
         // A minute file keeps each App's seconds only of the Overview's measures, and no process
         // group's, so a read of the others groups the file's rows, decoded once for all of them.
         let (columns, rows): (Vec<_>, Vec<_>) =
-            summaries::owners_read(points.asked()).partition(|&(measure, groups_of)| {
-                groups_of.is_none() && SECOND_MEASURES.contains(&measure)
+            owners_read(points.asked()).partition(|&(measure, owners)| {
+                owners == Owners::Apps && SECOND_MEASURES.contains(&measure)
             });
         for (measure, _) in columns {
             minute

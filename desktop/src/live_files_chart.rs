@@ -913,7 +913,7 @@ impl FilesChart {
         };
 
         self.cores.cpus = cpus;
-        let groups_of = self.points.groups_of().cloned();
+        let groups_of = self.points.grouped_app().cloned();
         let group_measures = self.points.group_measures().to_vec();
         self.read_files(seconds, now_second, (groups_of.as_ref(), &group_measures))?;
         match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
@@ -1048,19 +1048,11 @@ fn groups_asked<'a>(
 /// Makes `points` hold `lines`, rank the Apps under the measures `app_measures` and rank the
 /// process groups `groups` asks for, keeping them where they already do, so a read reuses their
 /// room.
-fn points_holding(
-    points: &mut Points,
-    asked @ (lines, app_measures, groups): (&[Line], &[usize], Option<GroupsAsked<'_>>),
-) {
-    if points.lines() == lines
-        && points.app_measures() == app_measures
-        && points.groups_of() == groups.map(|(app, _)| app)
-        && points.group_measures() == groups.map_or(&[][..], |(_, measures)| measures)
-    {
-        return;
+fn points_holding(points: &mut Points, asked: (&[Line], &[usize], Option<GroupsAsked<'_>>)) {
+    let wanted = points_of(asked);
+    if !points.reads_as(&wanted) {
+        *points = wanted;
     }
-
-    *points = points_of(asked);
 }
 
 /// Points that hold `lines`, rank the Apps under the measures `app_measures` and rank the process

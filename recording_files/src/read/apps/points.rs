@@ -17,7 +17,6 @@ use crate::summary::{AppSummary, MEASURES};
 /// that holds a second, or at the second level each wall second that holds a reading.
 pub struct OwnerPoints {
     measure: usize,
-    level: Level,
     /// Each point's first wall second and its sums, oldest first.
     points: Vec<(u64, AppPoint)>,
 }
@@ -43,15 +42,14 @@ struct AppPoint {
 impl OwnerPoints {
     /// The points at `level` of the owners `drawn` and of the others together, from the points of
     /// the owners under measure `measure` of `files`, which may hold other measures' owners and
-    /// other kinds of owner too, that start within wall seconds `seconds`: the process groups of
-    /// the App whose key `groups_of` holds, or the Apps where it holds none. Refuses a sum past an
-    /// `i64`, which only files a hand or a fault made reach.
+    /// other kinds of owner too, that start within wall seconds `seconds`: the owners `owners`.
+    /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
     ///
     /// # Panics
     ///
     /// Where `drawn` names an owner twice.
     pub(in super::super) fn of(
-        ((measure, groups_of), level): (OwnerMeasure<'_>, Level),
+        ((measure, owners), level): (OwnerMeasure<'_>, Level),
         drawn: &[(KeyKind, Vec<u8>)],
         files: &[Arc<FileOwners>],
         seconds: &Range<u64>,
@@ -61,7 +59,7 @@ impl OwnerPoints {
         }
         let kind = MEASURES[measure].kind;
         let mut points: BTreeMap<u64, AppPoint> = BTreeMap::new();
-        for file in files.iter().filter(|file| file.holds(measure, groups_of)) {
+        for file in files.iter().filter(|file| file.holds((measure, owners))) {
             let lines: Vec<Option<usize>> = file
                 .keys
                 .iter()
@@ -90,15 +88,8 @@ impl OwnerPoints {
         }
         Ok(Self {
             measure,
-            level,
             points: points.into_iter().collect(),
         })
-    }
-
-    /// The level the read read at.
-    #[must_use]
-    pub fn level(&self) -> Level {
-        self.level
     }
 
     #[must_use]

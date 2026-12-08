@@ -6,11 +6,11 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileOwners, OwnerMeasure, apps_kept, read_apps_spans_period};
+use super::apps::{FileOwners, apps_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
-    DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName, Untaken,
-    facts_newer, minute_seconds, of_file_facts,
+    Asked, DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName,
+    Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
 };
 use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
@@ -184,27 +184,6 @@ impl Spans {
 
 /// An hour or day file opened, with the runs every summary of it names.
 type OpenedPeriod = (File, Vec<[u8; 16]>);
-
-/// What a read asks of each file: its lines, its Apps under each measure where it ranks them, and
-/// one App's process groups where it ranks them.
-pub(super) type Asked<'a> = (&'a [Line], &'a [usize], Option<&'a GroupsAsked>);
-
-/// Each measure `asked` ranks owners under, with the App whose process groups it ranks under it,
-/// none where it ranks the Apps: the Apps under each App measure, then the groups under each of
-/// theirs.
-pub(super) fn owners_read(
-    (_, app_measures, groups): Asked<'_>,
-) -> impl Iterator<Item = OwnerMeasure<'_>> {
-    let apps = app_measures.iter().map(|&measure| (measure, None));
-    let groups = groups.into_iter().flat_map(|groups| {
-        let app = &groups.app;
-        groups
-            .measures
-            .iter()
-            .map(move |&measure| (measure, Some(app)))
-    });
-    apps.chain(groups)
-}
 
 /// The spans a sealed file gave a read of its lines at a level, which a later read takes rather
 /// than read the file again, since a sealed file never changes.
