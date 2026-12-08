@@ -261,6 +261,34 @@ app_chart_reading_cases! {
         "live-memory-app-resident", RESIDENT_BYTES, [1 << 29, 1 << 31], ["2.5 GiB all Apps"];
 }
 
+macro_rules! ranking_help_cases {
+    ($($name:ident, $route:literal, $id:literal, $reading:expr, $ranked_by:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: the help of a page's chart by App says how the files ranked the Apps that
+            // draw lines of their own, a rate's by their mean and a gauge's by their highest
+            // reading (TASK-224 AC #8; TASK-224.6 review, testing finding 9).
+            // Method: append ticks 0 to 5 of Steady and Surge under the chart's measure, read the
+            // last four seconds, and read the chart's help.
+            let path = recording_of_apps((stringify!($name), 6), $reading, [1 << 20, 1 << 22]);
+            let mut chart = FilesChart::new(path);
+
+            chart.read($route, Range::Last(4), wall_second(MORNING + 6), app_chosen(None)).unwrap();
+
+            let panel = chart.panels.iter().find(|panel| panel.id == $id).unwrap();
+            let ranked = concat!("The eight Apps with the ", $ranked_by, " over the range shown");
+            assert!(panel.help.as_ref().unwrap().contains(ranked));
+        }
+    )*};
+}
+
+ranking_help_cases! {
+    the_cpu_chart_by_app_says_it_ranks_its_apps_by_their_mean, "cpu", "live-cpu-apps", USER_NS,
+        "highest mean";
+    the_memory_chart_by_app_says_it_ranks_its_apps_by_their_highest_reading, "memory",
+        "live-memory-app-resident", RESIDENT_BYTES, "highest reading";
+}
+
 macro_rules! process_power_cases {
     ($($name:ident, $ticks:literal, $range:expr, $plot_pixels:expr, $shown:expr;)*) => {$(
         #[test]
