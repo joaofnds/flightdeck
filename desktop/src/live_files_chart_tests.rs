@@ -39,7 +39,7 @@ use crate::time_range::{HISTORY_SECONDS, Range};
 
 /// 2026-12-01 at 10:00 UTC, the first second of a minute.
 pub(super) const MORNING: u64 = 1_796_119_200;
-const HOUR_SECONDS: u64 = 3600;
+pub(super) const HOUR_SECONDS: u64 = 3600;
 const DAY_SECONDS: u64 = 86_400;
 pub(super) const SECOND_NS: u64 = 1_000_000_000;
 

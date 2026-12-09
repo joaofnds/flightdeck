@@ -293,10 +293,10 @@ pub trait Build {
 }
 
 /// The build in this process, so a test runs a pass without the builder program.
-#[cfg(test)]
-pub(crate) struct InProcessBuild;
+#[cfg(any(test, feature = "fixtures"))]
+pub struct InProcessBuild;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "fixtures"))]
 impl Build for InProcessBuild {
     fn build(&mut self, recording: &Path, request: &BuildRequest<'_>) -> io::Result<LeftOut> {
         let directory = recording.join(request.date.as_str());

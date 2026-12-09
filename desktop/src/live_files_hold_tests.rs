@@ -1,8 +1,14 @@
+use std::path::Path;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
-use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::lifecycle::{
+    InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
+};
 use recording_files::machine::code;
+use recording_files::names::{FileName, name_parse};
 use recording_files::read::ReadingName;
+use recording_files::retention::ClockReading;
 use recording_files::second::{MachineValue, Second, Series, USER_NS};
 
 use super::app_list_tests::bundle_key;
@@ -10,9 +16,9 @@ use super::apps_tests::{STEADY, app_process, recording_of_apps};
 use super::groups_tests::{Readings, cpu, recording_of_programs_running, steady_groups};
 use super::hover_tests::{heatmap_cell_of, leave_chart, point_of, step_heatmap_left};
 use super::tests::{
-    MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
-    now_second, page_files_read, recording_each_minute_sealed, recording_of_every_reading,
-    wall_second, window_from_files_on,
+    HOUR_SECONDS, MORNING, SECOND_NS, append_at, append_machine, append_readouts,
+    append_run_readouts, now_second, page_files_read, recording_each_minute_sealed,
+    recording_of_every_reading, wall_second, window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use super::{Chosen, FilesChart, Laid};
@@ -1167,6 +1173,42 @@ fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_held_highest_whose_minute_expired_shows_the_value_its_hour_keeps(cx: &mut TestAppContext) {
+    // Goal: picking a line's highest in the Data table where retention deleted the minute file
+    // that held it, while the file of its hour still keeps the hour's summaries, shows the
+    // highest the summary keeps (docs/recording-format.md, An hour outlives its minutes).
+    // Method: append run 2's reading at 70 degrees at an hour's start and run 1's three seconds
+    // two minutes later at 50, 90 and 50, seal them and build their hour as the recording
+    // process does when it starts in the next hour, delete run 1's minute file as retention
+    // does, open the CPU page over a day, pick the CPU line's highest in the temperature chart's
+    // Data table, and read the temperature shown.
+    let recording = recording_path("files-hold-expired-minute");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = MORNING + HOUR_SECONDS + 10;
+    append_run_readouts(&opened, [2; 16], MORNING, [(70.0, 0)]);
+    append_readouts(&opened, MORNING + 120, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    hour_built(&opened, clock);
+    minute_deleted(&recording, MORNING + 120);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(1_440), cx);
+    });
+    context.run_until_parked();
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-cpu-temperature",
+        "chart-maximum:live-cpu-temperature:CPU",
+    );
+
+    let celsius = page.read_with(&context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    });
+    assert_eq!(celsius, Some(90.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_hold_reads_only_the_file_holding_its_second(cx: &mut TestAppContext) {
     // Goal: holding a second reads the one file that holds it, since the charts keep the range
     // they drew, so a hold costs one file however long the range (TASK-224.7 unknown 11;
@@ -1293,6 +1335,49 @@ fn append_late_readout(recording: &Recording, wall_second: u64, celsius: f64) {
 
     assert_eq!(outcome, Outcome::Written);
     appender.close();
+}
+
+/// Seals the minutes `recording` holds and builds the file of each ended hour, as the recording
+/// process does when it starts at wall second `now`.
+fn hour_built(recording: &Recording, now: u64) {
+    let run = Run {
+        identity: [3; 16],
+        boot: 1,
+        shared: Shared::new(),
+    };
+    let now = ClockReading {
+        boot: 1,
+        continuous_ns: (now - MORNING) * SECOND_NS,
+        wall_ns: now * SECOND_NS,
+    };
+
+    Sealer::start(recording, run, InProcessBuild, &now, &mut no_steps).unwrap();
+}
+
+/// Deletes the minute files of the minute of wall second `second` from the recording at `path`,
+/// as retention deletes an expired minute.
+fn minute_deleted(path: &Path, second: u64) {
+    let wall_minute = second / 60; // floors, to the minute that holds the second
+    let entries = std::fs::read_dir(path).unwrap().map(Result::unwrap);
+    let days = entries.filter(|entry| entry.file_type().unwrap().is_dir());
+    let files = days.flat_map(|day| {
+        let directory = day.file_name().into_string().unwrap();
+        let files = std::fs::read_dir(day.path()).unwrap();
+        files.map(move |file| (directory.clone(), file.unwrap()))
+    });
+    let mut deleted = 0;
+    for (directory, file) in files {
+        let name = file.file_name().into_string().unwrap();
+        let of_minute = matches!(
+            name_parse(&directory, &name),
+            Ok(FileName::Minute { wall_minute: minute, .. }) if minute == wall_minute
+        );
+        if of_minute {
+            std::fs::remove_file(file.path()).unwrap();
+            deleted += 1;
+        }
+    }
+    assert!(deleted > 0, "the recording holds a minute file of {second}");
 }
 
 /// Opens a chart's Data table through its control `data` and picks a line's highest reading

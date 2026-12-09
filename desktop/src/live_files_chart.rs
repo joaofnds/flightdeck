@@ -1200,8 +1200,9 @@ impl FilesChart {
     }
 
     /// What the readouts read of the newest second they read, the chosen second or else the newest
-    /// the charts drew, keyed as the worker's summary of a second keys them. Every reading is none
-    /// where they read no second, and the chip's levels are then those the charts name, since a
+    /// the charts drew, keyed as the worker's summary of a second keys them. Where they read no
+    /// second, each line reads the highest the charts' spans keep of the reading the page named,
+    /// and every other reading is none. The chip's levels are then those the charts name, since a
     /// second with no reading has no Mac of its own.
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
@@ -1210,12 +1211,29 @@ impl FilesChart {
                 levels: self.points.levels(),
                 apps_watts: None,
             };
-            return Ok(readout_summary_of(&beside, |_| None));
+            return Ok(readout_summary_of(&beside, |line| {
+                self.readouts_named_high(line)
+            }));
         };
 
         let apps_watts =
             readout_apps_watts(self.route, seconds, shown).map_err(FilesError::Read)?;
         Ok(readout_summary(seconds, shown, apps_watts))
+    }
+
+    /// The highest of `line` a span of the charts keeps where that highest is the reading the
+    /// page named, none where no span keeps it. A span keeps its highest after retention deletes
+    /// the minute file of the reading's second, since a span's hour outlives its minutes.
+    fn readouts_named_high(&self, line: Line) -> Option<f64> {
+        let name = self.read_name?;
+        if self.points.lines().contains(&line) {
+            (0..self.points.count())
+                .filter_map(|index| self.points.high(index, line))
+                .find(|high| high.name == name)
+                .map(|high| high.value)
+        } else {
+            None
+        }
     }
 
     /// The charts the last read read for.
