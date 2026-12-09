@@ -1,4 +1,6 @@
+use std::ffi::CString;
 use std::io;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
@@ -163,11 +165,18 @@ fn a_fifo_named_like_an_open_file_leaves_the_watch_beginning() {
     let path = recording_path("watch-fifo");
     let _recording = Recording::open(&path).unwrap();
     let fifo = open_name(MORNING / 60, [1; 16], 0);
-    let made = std::process::Command::new("mkfifo")
-        .arg(path.join("open").join(fifo.as_str()))
-        .status()
-        .unwrap();
-    assert!(made.success());
+    let fifo_path = CString::new(
+        path.join("open")
+            .join(fifo.as_str())
+            .into_os_string()
+            .into_vec(),
+    )
+    .unwrap();
+    // A child process made to run mkfifo(1) would hold another test's recording lock from its
+    // start until it execs, and that test would find its own recording locked.
+    // SAFETY: the path is NUL-ended and outlives the call.
+    let made = unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) };
+    assert_eq!(made, 0);
     let (began, beginning) = mpsc::channel();
 
     thread::spawn(move || {
