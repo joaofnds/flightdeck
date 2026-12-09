@@ -187,6 +187,31 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The page's readings before the worker's first reading, which hold none.
+    pub(crate) fn unread() -> Self {
+        Self {
+            generation: 0,
+            catalog: serde_json::Value::Null,
+            selection: Presentation::Legacy(viewer::Selection::default()),
+            apps: None,
+            detail: None,
+            history: None,
+            cpu_detail: None,
+            cpu_history: None,
+            resident_history: None,
+            app_attribution_history: None,
+            overview_app_histories: None,
+            process_history: None,
+            rankings: None,
+            app_ranks: None,
+            app_parts: None,
+            histories_pending: false,
+            points_keeping: PointsKeeping::Kept,
+            app_chart_source: AppChartSource::Reading,
+            read_ms: 0.0,
+        }
+    }
+
     /// Whether a later reading brings part of what the page draws, its App histories, the older
     /// tail of its charts or their points.
     pub fn awaits_reading(&self) -> bool {

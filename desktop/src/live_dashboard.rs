@@ -1684,9 +1684,9 @@ impl LiveDashboard {
 
     /// Asks the worker for the request as it stands, leaving the reading shown until the reply.
     pub(crate) fn request_reading(&mut self) {
-        // A hover still reads the second it shows through the reader.
+        // The files read every second the page shows, a hovered one too.
         #[cfg(debug_assertions)]
-        if self.files_draw_shown_second() {
+        if self.files_draw_request() {
             self.files_rest_reader();
             return;
         }
@@ -1757,7 +1757,7 @@ impl LiveDashboard {
         }
         // The reader of a page the files draw rests, so only the files name its newest second.
         #[cfg(debug_assertions)]
-        if self.files_draw_shown_second() {
+        if self.files_draw_request() {
             let Some(anchor) = self.files_anchor() else {
                 return waiting("No live readings");
             };

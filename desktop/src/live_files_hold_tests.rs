@@ -284,6 +284,6 @@ fn hold(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u
 }
 
 /// The newest second the files drew on `page`.
-fn newest_second(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
+pub(super) fn newest_second(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
     page.read_with(context, |page, _| page.files_anchor().unwrap().context_last)
 }

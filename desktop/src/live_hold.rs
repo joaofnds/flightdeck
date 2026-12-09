@@ -126,7 +126,7 @@ impl LiveDashboard {
         // Before the worker's first reading the page draws only the store's View, or what it kept
         // of one it let go of, so the held second's reading holds only the View's record of it
         // until that reading lands.
-        let unread = hold_resident_unread();
+        let unread = crate::live_source::Snapshot::unread();
         let snapshot = self.snapshot.as_deref().unwrap_or(&unread);
 
         let mut reading = self.resident_preview(snapshot, target, in_view);
@@ -372,29 +372,4 @@ fn hold_adopt(hovered: Preview, fresh: Preview, request: &Request) -> (Preview, 
         ..hovered
     };
     (reading, read)
-}
-
-/// The page's readings before the worker's first reading, which hold none.
-fn hold_resident_unread() -> crate::live_source::Snapshot {
-    crate::live_source::Snapshot {
-        generation: 0,
-        catalog: serde_json::Value::Null,
-        selection: crate::live_source::Presentation::Legacy(viewer::Selection::default()),
-        apps: None,
-        detail: None,
-        history: None,
-        cpu_detail: None,
-        cpu_history: None,
-        resident_history: None,
-        app_attribution_history: None,
-        overview_app_histories: None,
-        process_history: None,
-        rankings: None,
-        app_ranks: None,
-        app_parts: None,
-        histories_pending: false,
-        points_keeping: crate::live_source::PointsKeeping::Kept,
-        app_chart_source: crate::live_source::AppChartSource::Reading,
-        read_ms: 0.0,
-    }
 }

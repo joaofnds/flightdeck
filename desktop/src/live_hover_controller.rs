@@ -51,13 +51,21 @@ impl LiveDashboard {
         origin: Origin,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(snapshot) = &self.snapshot else {
-            return false;
-        };
-        // A page opened again names no reading of its charts' seconds until its next reading,
-        // so a hover of one is ignored until the pointer moves after that reading arrives.
-        if target.identity.is_none() && snapshot.points_keeping == PointsKeeping::Dropped {
-            return false;
+        match self.snapshot.as_deref() {
+            // A page opened again names no reading of its charts' seconds until its next reading,
+            // so a hover of one is ignored until the pointer moves after that reading arrives.
+            Some(snapshot) => {
+                if target.identity.is_none() && snapshot.points_keeping == PointsKeeping::Dropped {
+                    return false;
+                }
+            }
+            // The files bring the hovered second's readings where they draw the page, whose
+            // reader rests and gives it none.
+            None => {
+                if !self.files_draw_request() {
+                    return false;
+                }
+            }
         }
 
         let changed = !self.preview.as_ref().is_some_and(|preview| {
@@ -388,12 +396,11 @@ impl LiveDashboard {
         }
     }
 
-    /// Resolves the hover at `target` from the committed snapshot, holding the hovered plot
-    /// where the hover before it held it.
+    /// Resolves the hover at `target` from the committed snapshot, or from no readings where the
+    /// files draw the page, holding the hovered plot where the hover before it held it.
     fn preview_retarget(&mut self, source: &SharedString, target: Target) {
-        let Some(snapshot) = self.snapshot.as_deref() else {
-            return;
-        };
+        let unread = crate::live_source::Snapshot::unread();
+        let snapshot = self.snapshot.as_deref().unwrap_or(&unread);
 
         let layout = self
             .preview

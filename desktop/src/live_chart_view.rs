@@ -452,11 +452,18 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) {
         if let Some(second) = second {
-            let Some(snapshot) = self.snapshot.as_deref() else {
-                return;
+            let target = if self.files_draw_request() {
+                crate::live_hover::Target {
+                    second,
+                    identity: None,
+                    name: None,
+                }
+            } else {
+                let Some(snapshot) = self.snapshot.as_deref() else {
+                    return;
+                };
+                self.hover_target(snapshot, second)
             };
-
-            let target = self.hover_target(snapshot, second);
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
         } else {
             self.clear_reading_target(source, cx);

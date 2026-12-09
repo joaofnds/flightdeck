@@ -25,7 +25,7 @@ use crate::live_cpu::CPUActivity;
 use crate::live_cpu_history::CPUHistory;
 use crate::live_cpu_history::files::history_seconds;
 use crate::live_executables::Executable;
-use crate::live_hover::Target;
+use crate::live_hover::{Preview, Target};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn,
     Shown, app_measures_join, newest_end, page_app_groups, page_app_measures, page_app_totals,
@@ -68,6 +68,9 @@ mod groups_tests;
 #[cfg(test)]
 #[path = "live_files_hold_tests.rs"]
 mod hold_tests;
+#[cfg(test)]
+#[path = "live_files_hover_tests.rs"]
+mod hover_tests;
 #[path = "live_files_rankings.rs"]
 mod rankings;
 #[cfg(test)]
@@ -115,16 +118,10 @@ impl LiveDashboard {
     }
 
     /// Whether the files draw the page the request names, one of `FILES_ROUTES`, whether it
-    /// follows the newest second or holds one, and whether or not macOS shows the window. Its
-    /// reader then reads nothing, and neither does the Store.
+    /// follows the newest second, holds one or shows a hovered one, and whether or not macOS shows
+    /// the window. Its reader then reads nothing, and neither does the Store.
     pub(crate) fn files_draw_request(&self) -> bool {
         self.files_chart.is_some() && FILES_ROUTES.contains(&self.request.route.as_str())
-    }
-
-    /// Whether the files bring the second the page shows: they draw the page the request names,
-    /// and no hover shows another second.
-    pub(crate) fn files_draw_shown_second(&self) -> bool {
-        self.preview.is_none() && self.files_draw_request()
     }
 
     /// Rests the reader of a page the files draw in place of asking it for the page, and takes no
@@ -167,10 +164,10 @@ impl LiveDashboard {
             }
             return;
         }
-        let current = self.files_chart_shown().is_some_and(|chart| {
-            chart.watch_follows()
-                && chart.read_for_frame(&Chosen::of(&self.request, self.hold.as_ref()))
-        });
+        let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
+        let current = self
+            .files_chart_shown()
+            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame(&chosen));
         if current {
             return;
         }
@@ -198,18 +195,14 @@ impl LiveDashboard {
                 .map_or(Laid::Newest(self.range), Laid::Held),
             None => Laid::Newest(self.range),
         };
+        let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
             return;
         };
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(
-            route,
-            laid,
-            now,
-            &Chosen::of(&self.request, self.hold.as_ref()),
-        );
+        let read = chart.read(route, laid, now, &chosen);
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -255,7 +248,11 @@ impl LiveDashboard {
         {
             chart.plot_pixels = pixels.max(1);
         }
-        if !chart.read_for_frame(&Chosen::of(&self.request, self.hold.as_ref())) {
+        if !chart.read_for_frame(&Chosen::of(
+            &self.request,
+            self.preview.as_ref(),
+            self.hold.as_ref(),
+        )) {
             cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
@@ -409,24 +406,28 @@ enum Laid {
     Held(TimeWindow),
 }
 
-/// What the page chose, as its request and its hold name it: the App, of the App's processes the
-/// executable whose group it names, and the second it holds with the reading of it the hold names.
+/// What the page chose, as its request and the reading it shows name it: the App, of the App's
+/// processes the executable whose group it names, and the second a hover shows or else the one the
+/// page holds, with the reading of it a hold names.
 struct Chosen<'a> {
     app: Option<&'a AppKey>,
     executable: Option<&'a str>,
-    /// The second the page holds, none while it follows the newest second.
+    /// The second the page shows, none while it follows the newest second.
     second: Option<u64>,
     /// The reading of the held second the hold names, none where it names the second alone.
     name: Option<ReadingName>,
 }
 
 impl<'a> Chosen<'a> {
-    fn of(request: &'a Request, hold: Option<&Hold>) -> Self {
+    fn of(request: &'a Request, hover: Option<&Preview>, hold: Option<&Hold>) -> Self {
+        let shown = hover
+            .or(hold.map(|hold| &hold.reading))
+            .map(|shown| &shown.target);
         Self {
             app: request.app.as_ref(),
             executable: request.executable.as_deref(),
-            second: request.second,
-            name: hold.and_then(|hold| hold.reading.target.name),
+            second: shown.map_or(request.second, |target| Some(target.second)),
+            name: shown.and_then(|target| target.name),
         }
     }
 }
