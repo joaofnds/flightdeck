@@ -1208,22 +1208,34 @@ fn a_held_highest_whose_minute_expired_shows_the_value_its_hour_keeps(cx: &mut T
     close_dashboard_window(&mut context, &page);
 }
 
-#[gpui::test]
-fn a_hold_reads_only_the_file_holding_its_second(cx: &mut TestAppContext) {
-    // Goal: holding a second reads the one file that holds it, since the charts keep the range
-    // they drew, so a hold costs one file however long the range (TASK-224.7 unknown 11;
-    // TASK-224.7 scenario 10).
-    // Method: open the Overview over five sealed minute files, one reading each, as the newest
-    // of them ends, hold the reading of the middle minute, and count the files the page's readers
-    // opened for the hold.
-    let recording = recording_each_minute_sealed("files-hold-one-file", 5);
-    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 4 * 60);
-    let before = files_read(&page, &context);
+macro_rules! one_file_hold_cases {
+    ($($name:ident: $route:literal;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: holding a second reads the one file that holds it, since the charts keep the
+            // range they drew, so a hold costs one file however long the range, on a page of
+            // charts and on the Computer page, which shows the held second's facts (TASK-224 AC
+            // #7; TASK-224.7 unknown 11 and scenario 10; TASK-224.8 observation 1).
+            // Method: open page `$route` over five sealed minute files, one reading each, as the
+            // newest of them ends, hold the reading of the middle minute, and count the files the
+            // page's readers opened for the hold.
+            let label = concat!("files-hold-one-file-", $route);
+            let recording = recording_each_minute_sealed(label, 5);
+            let (page, mut context) =
+                window_from_files_on(cx, $route, recording, MORNING + 4 * 60);
+            let before = files_read(&page, &context);
 
-    hold(&page, &mut context, MORNING + 2 * 60);
+            hold(&page, &mut context, MORNING + 2 * 60);
 
-    assert_eq!(files_read(&page, &context) - before, 1);
-    close_dashboard_window(&mut context, &page);
+            assert_eq!(files_read(&page, &context) - before, 1);
+            close_dashboard_window(&mut context, &page);
+        }
+    )*};
+}
+
+one_file_hold_cases! {
+    a_hold_reads_only_the_file_holding_its_second: "overview";
+    a_hold_on_the_computer_page_reads_only_the_file_holding_its_second: "computer";
 }
 
 #[gpui::test]
