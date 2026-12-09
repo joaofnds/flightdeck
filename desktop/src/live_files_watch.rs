@@ -166,7 +166,8 @@ fn wall_ns_now() -> io::Result<u64> {
 
 /// Opens every open file of the directory at `open_path` for events alone, and adds each to
 /// `queue`. A file the recording removed between the listing and the opening is left out, since
-/// its removal changed the directory, which the queue reports.
+/// its removal changed the directory, which the queue reports, and so is a link, which a reader
+/// refuses, so its changes draw nothing.
 fn files_watch(queue: &OwnedFd, open_path: &Path) -> io::Result<Vec<OwnedFd>> {
     let mut files = Vec::with_capacity(WATCHED_FILES_MAX);
     for (index, entry) in fs::read_dir(open_path)?.enumerate() {
@@ -196,6 +197,7 @@ fn files_watch(queue: &OwnedFd, open_path: &Path) -> io::Result<Vec<OwnedFd>> {
                 files.push(file);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {}
             Err(error) => return Err(error),
         }
     }
@@ -204,14 +206,14 @@ fn files_watch(queue: &OwnedFd, open_path: &Path) -> io::Result<Vec<OwnedFd>> {
 
 /// The file or directory at `path`, opened only to watch its events, so the watch keeps no
 /// volume from unmounting, and without waiting, since opening a FIFO no writer holds open
-/// waits for one.
+/// waits for one. A link fails with `ELOOP`, so the watch opens nothing outside the recording.
 fn event_only_open(path: &Path) -> io::Result<OwnedFd> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: `path` is a NUL-terminated string that lives through the call.
     let descriptor = unsafe {
         libc::open(
             path.as_ptr(),
-            libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            libc::O_EVTONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
     };
     if descriptor < 0 {

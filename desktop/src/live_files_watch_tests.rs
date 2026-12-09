@@ -1,6 +1,7 @@
 use std::ffi::CString;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TrySendError};
@@ -186,6 +187,30 @@ fn a_fifo_named_like_an_open_file_leaves_the_watch_beginning() {
     });
 
     assert!(beginning.recv_timeout(WAIT).is_ok());
+}
+
+#[test]
+fn a_link_named_like_an_open_file_leaves_the_watch_beginning_whatever_it_points_at() {
+    // Goal: a link where an open file belongs draws no reading, since a reader refuses it, so the
+    // watch opens no file it points at, which a crafted recording may place anywhere on the Mac
+    // (TASK-224.8 security review finding 7).
+    // Method: link a name like an open file's to a file in a directory nobody may search, and
+    // begin the watch.
+    let path = recording_path("watch-link");
+    let _recording = Recording::open(&path).unwrap();
+    let locked = path.with_file_name("watch-link-locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("target"), b"").unwrap();
+    let link = open_name(MORNING / 60, [1; 16], 0);
+    std::os::unix::fs::symlink(locked.join("target"), path.join("open").join(link.as_str()))
+        .unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (signal, _signaled) = signal_channel();
+
+    let watch = FilesWatch::start(&path, signal);
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(watch.err().map(|error| error.kind()), None);
 }
 
 #[test]
