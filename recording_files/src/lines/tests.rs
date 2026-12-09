@@ -843,13 +843,16 @@ pub(crate) fn full_second_lines() -> Vec<Line> {
 fn the_recording_cpu_is_the_recording_process_s_cpu_time_over_the_elapsed_time() {
     // Goal: the recording's CPU line is the CPU time the recording process spent over the
     // second's elapsed time, in percent of one core, as the Self page states its cost.
-    // Method: 25 ms of CPU time over a second.
-    let share = read(
-        Line::RecordingCpu,
-        vec![value("recording_cpu_ns", 0, 25_000_000)],
-    );
+    // Method: 25 ms of CPU time over half a second.
+    let half = Tick {
+        elapsed_ns: Some(500_000_000),
+        ..FOLLOWING
+    };
+    let machine = [value("recording_cpu_ns", 0, 25_000_000)];
 
-    assert_eq!(share, Some(2.5));
+    let share = line_value(Line::RecordingCpu, &second(&half, &machine, None));
+
+    assert_eq!(share, Some(5.0));
 }
 
 #[test]
