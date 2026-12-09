@@ -122,7 +122,7 @@ pub struct Gap {
 
 /// What a file's facts tell a page of the Mac that recorded it, each fact none where the facts
 /// name none.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileFacts {
     pub model: Option<String>,
     pub chip: Option<String>,

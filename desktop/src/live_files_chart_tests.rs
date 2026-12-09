@@ -54,11 +54,17 @@ macro_rules! readout_cases {
             // spent a watt and the chip names both performance levels, and the cards of the page
             // that read no reading.
             let facts = FileFacts {
+                model: None,
+                chip: None,
+                architecture: None,
+                cpu_cores: None,
+                gpu_cores: None,
+                memory_bytes: None,
                 levels: Some(["Super", "Performance"].map(|name| NamedLevel {
                     name: name.into(),
                     logical_cpus: 1,
                 })),
-                ..FileFacts::default()
+                boot_wall_ns: None,
             };
             let beside = crate::live_projection::BesideLines {
                 facts: Some(&facts),
