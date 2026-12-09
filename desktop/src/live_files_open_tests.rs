@@ -47,11 +47,13 @@ fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext
 fn an_opened_recording_nothing_writes_to_is_left_as_it_was(cx: &mut TestAppContext) {
     // Goal: opening a recording reads it and writes nothing to it, so a recording copied from
     // another Mac stays as it came (TASK-224.8 observation 4).
-    // Method: append three seconds to a recording and list every file and directory in it with
-    // its length and when it last changed. Open the CPU page over another recording, open the
-    // first, tick the page, and list the first again.
+    // Method: append three seconds to a recording and remove its lock file, which a copy need not
+    // hold, so that opening it as its process does would make one. List the recording and every
+    // file and directory in it with its length and when it last changed. Open the CPU page over
+    // another recording, open the first, tick the page, and list the first again.
     let shown = recording_at("files-open-unchanged-shown", 50.0);
     let opened = recording_at("files-open-unchanged-opened", 70.0);
+    std::fs::remove_file(opened.join("lock")).unwrap();
     let before = listing(&opened);
     let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
 
@@ -485,10 +487,15 @@ pub(super) fn open(
     context.run_until_parked();
 }
 
-/// Each file and directory under `root`, with its length and when it last changed, in order of
-/// its path.
+/// `root` and each file and directory under it, with its length and when it last changed, in
+/// order of its path.
 fn listing(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
-    let mut listed = Vec::new();
+    let metadata = std::fs::symlink_metadata(root).unwrap();
+    let mut listed = vec![(
+        root.to_path_buf(),
+        metadata.len(),
+        metadata.modified().unwrap(),
+    )];
     let mut directories = vec![root.to_path_buf()];
     while let Some(directory) = directories.pop() {
         for entry in std::fs::read_dir(&directory).unwrap() {
