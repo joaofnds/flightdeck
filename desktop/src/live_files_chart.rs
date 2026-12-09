@@ -553,10 +553,11 @@ pub(super) struct FilesChart {
     /// The executable whose group of the App's processes the page named that the last read read
     /// for, none where it named none.
     read_executable: Option<String>,
-    /// The second the page held that the last read read for, none where it followed the newest.
+    /// The second the page chose that the last read read for, the hovered second or else the
+    /// held one, none where it followed the newest.
     read_second: Option<u64>,
-    /// The reading of the held second the hold named that the last read read for, none where it
-    /// named the second alone.
+    /// The reading of the chosen second the hover or hold named that the last read read for, none
+    /// where it named the second alone.
     read_name: Option<ReadingName>,
     /// Whether the last read succeeded. One that failed left the charts read in part, so the page
     /// shows nothing of them, and its next tick reads again whether or not the files changed,
@@ -565,19 +566,19 @@ pub(super) struct FilesChart {
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
-    /// second is held, and the heatmap reads where the charts read spans and no second is held,
+    /// second is chosen, and the heatmap reads where the charts read spans and none is chosen,
     /// apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
-    /// The held second, and on the CPU page the second before it, or where the charts read spans
-    /// the seconds of their newest point and the heatmap's 900 seconds that end at the newest of
-    /// those, of the lines the readouts, the heatmap and the bars read. Unused where the charts
-    /// read seconds and no second is held, since `points` then hold them.
+    /// The chosen second, and on the CPU page the second before it, or where the charts read
+    /// spans the seconds of their newest point and the heatmap's 900 seconds that end at the
+    /// newest of those, of the lines the readouts, the heatmap and the bars read. Unused where the
+    /// charts read seconds and no second is chosen, since `points` then hold them.
     seconds: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
     /// The wall seconds the charts of the last read show, empty before it.
     panels_seconds: std::ops::Range<u64>,
-    /// What the readouts read of the second the page held or else the newest second the last read
+    /// What the readouts read of the second the page chose or else the newest second the last read
     /// drew, keyed as the worker's summary of a second keys them, none before the first read of
     /// the page and on the Apps page, which shows no reading of the whole Mac.
     summary: Option<Value>,
@@ -985,16 +986,16 @@ impl FilesChart {
         } else {
             self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
         };
-        if let Some(held) = self.read_second {
-            self.read_held_second(held, groups.app)?;
+        if let Some(chosen) = self.read_second {
+            self.read_chosen_second(chosen, groups.app)?;
         }
         Ok(first)
     }
 
     /// The App whose process groups the Apps page's charts read: the App the page chose, `app`,
     /// or where it chose none the first App its list lists, which it lists before its charts
-    /// read, so that they read each file once with that App's groups. The list is of the held
-    /// second where a second is held, and otherwise of the newest second up to `now_second`.
+    /// read, so that they read each file once with that App's groups. The list is of the chosen
+    /// second where a second is chosen, and otherwise of the newest second up to `now_second`.
     fn read_groups_app(
         &mut self,
         app: Option<&AppKey>,
@@ -1004,7 +1005,7 @@ impl FilesChart {
             return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
         }
         let listed = match self.read_second {
-            Some(held) => held..held + 1,
+            Some(chosen) => chosen..chosen + 1,
             None => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
         };
         self.app_listed_first(listed)
@@ -1082,11 +1083,11 @@ impl FilesChart {
         Ok(newest_reading_wall_ns(&self.seconds))
     }
 
-    /// Reads the held second `held` as the readouts and the bars read it, with the process groups
-    /// of App `groups_of` the readouts read.
-    fn read_held_second(
+    /// Reads the chosen second `chosen` as the readouts and the bars read it, with the process
+    /// groups of App `groups_of` the readouts read.
+    fn read_chosen_second(
         &mut self,
-        held: u64,
+        chosen: u64,
         groups_of: Option<&(KeyKind, Vec<u8>)>,
     ) -> Result<(), FilesError> {
         let lines = self.seconds_lines_read();
@@ -1099,20 +1100,20 @@ impl FilesChart {
         };
         points_holding(&mut self.seconds, &asked);
 
-        let read = self.held_read(held);
+        let read = self.read_chosen_second_seconds(chosen);
         self.seconds_reader
             .read_seconds(&self.recording, read, &mut self.seconds)
             .map_err(FilesError::Read)
     }
 
-    /// The wall seconds a read of held second `held` takes, and on the CPU page the second before
-    /// it too, since the busy share the bars show of a reading runs from the reading of the tick
-    /// before it.
-    fn held_read(&self, held: u64) -> std::ops::Range<u64> {
+    /// The wall seconds a read of chosen second `chosen` takes, and on the CPU page the second
+    /// before it too, since the busy share the bars show of a reading runs from the reading of
+    /// the tick before it.
+    fn read_chosen_second_seconds(&self, chosen: u64) -> std::ops::Range<u64> {
         if self.route == "cpu" {
-            held.saturating_sub(1)..held + 1
+            chosen.saturating_sub(1)..chosen + 1
         } else {
-            held..held + 1
+            chosen..chosen + 1
         }
     }
 
@@ -1141,7 +1142,7 @@ impl FilesChart {
     }
 
     /// The seconds the readouts and the bars read: those read apart from the charts where a
-    /// second is held, and otherwise the charts' points where those are seconds and the
+    /// second is chosen, and otherwise the charts' points where those are seconds and the
     /// seconds read apart from them where they are spans.
     fn seconds_points(&self) -> &Points {
         seconds_of(&self.points, &self.seconds, self.read_second)
@@ -1192,7 +1193,7 @@ impl FilesChart {
         } else if self.read_second.is_none() {
             CPUHistory::from_files(&self.seconds).map_err(FilesError::Chart)?
         } else {
-            // The read of a held second holds that second alone.
+            // The read of a chosen second holds that second alone.
             self.cores.heatmap_read(&self.recording, last_second)?
         };
 
@@ -1201,7 +1202,7 @@ impl FilesChart {
         self.cores.draw(heatmap, bars, shown)
     }
 
-    /// What the readouts read of the newest second they read, the held second or else the newest
+    /// What the readouts read of the newest second they read, the chosen second or else the newest
     /// the charts drew, keyed as the worker's summary of a second keys them. Every reading is none
     /// where they read no second, and the chip's levels are then those the charts name, since a
     /// second with no reading has no Mac of its own.
@@ -1350,14 +1351,14 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
 }
 
 /// The seconds the readouts and the bars read: the charts' `points` where those are
-/// seconds and the page holds no second, and `seconds`, read apart from them, where it holds
-/// second `held` or the charts read spans.
+/// seconds and the page chose no second, and `seconds`, read apart from them, where it chose
+/// second `chosen` or the charts read spans.
 fn seconds_of<'points>(
     points: &'points Points,
     seconds: &'points Points,
-    held: Option<u64>,
+    chosen: Option<u64>,
 ) -> &'points Points {
-    if held.is_none() && points.level() == Level::Second {
+    if chosen.is_none() && points.level() == Level::Second {
         points
     } else {
         seconds
@@ -1374,28 +1375,28 @@ fn newest_reading_wall_ns(seconds: &Points) -> Option<u64> {
 /// The name of the reading among `seconds` the page shows, as `shown_of` finds it.
 fn shown_name(
     seconds: &Points,
-    held: Option<u64>,
+    chosen: Option<u64>,
     name: Option<ReadingName>,
 ) -> Option<ReadingName> {
-    let shown = shown_of(seconds, held, name)?;
+    let shown = shown_of(seconds, chosen, name)?;
     Some(seconds.place(shown).name())
 }
 
-/// The index among `seconds` of the reading the page shows: where it holds second `held`, the
+/// The index among `seconds` of the reading the page shows: where it chose second `chosen`, the
 /// reading of it `name` names, or the newest reading of it where `name` names none, and
 /// otherwise the newest reading. None where `seconds` hold no such reading.
-fn shown_of(seconds: &Points, held: Option<u64>, name: Option<ReadingName>) -> Option<usize> {
+fn shown_of(seconds: &Points, chosen: Option<u64>, name: Option<ReadingName>) -> Option<usize> {
     let newest = seconds.count().checked_sub(1)?;
-    let Some(held) = held else {
+    let Some(chosen) = chosen else {
         return Some(newest);
     };
 
-    let mut of_held = (0..=newest)
+    let mut of_chosen = (0..=newest)
         .rev()
-        .skip_while(|&index| seconds.wall_second(index) > held)
-        .take_while(|&index| seconds.wall_second(index) == held);
+        .skip_while(|&index| seconds.wall_second(index) > chosen)
+        .take_while(|&index| seconds.wall_second(index) == chosen);
     match name {
-        Some(name) => of_held.find(|&index| seconds.place(index).name() == name),
-        None => of_held.next(),
+        Some(name) => of_chosen.find(|&index| seconds.place(index).name() == name),
+        None => of_chosen.next(),
     }
 }
