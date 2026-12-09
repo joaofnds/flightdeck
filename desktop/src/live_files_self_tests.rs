@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use gpui::TestAppContext;
 use recording_files::lifecycle::Recording;
 
@@ -5,7 +7,7 @@ use super::super::{LiveDashboard, Row};
 use super::hold_tests::newest_second;
 use super::open_tests::open;
 use super::tests::{
-    MORNING, append_machine, hold_second, now_second, page_from_files, window_from_files_on,
+    MORNING, append_machine, hold_second, page_from_files_on, window_from_files_on,
 };
 use super::worker_tests::navigate;
 use crate::live_dashboard::input_tests::close_dashboard_window;
@@ -17,32 +19,16 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
 ) {
     // Goal: in a test build given `--files`, the Self page draws the recording process's CPU and
     // footprint from the files, as every other page draws its readings (TASK-224 AC #11).
-    // Method: append two seconds ending a second ago, the newest after 20 ms of the recording
-    // process's CPU time at a 64 MiB footprint, open Self over a reader of no recording, tick it,
+    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
+    // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
     // and read each chart's line.
     let recording = recording_path("files-chart-self");
-    let spent = |cpu_ns, footprint_mebibytes: i64| {
-        [
-            ("recording_cpu_ns", cpu_ns),
-            ("recording_footprint_bytes", footprint_mebibytes << 20),
-        ]
-    };
-    append_machine(
-        &Recording::open(&recording).unwrap(),
-        [1; 16],
-        now_second() - 2,
-        [spent(10_000_000, 48), spent(20_000_000, 64)],
-    );
-    let page = page_from_files(cx, "self", recording);
+    append_spent(&recording, [(10, 48), (20, 64)]);
+    let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
     page.update(cx, LiveDashboard::tick);
 
-    let charts = page.read_with(cx, |page, _| {
-        let panels = page.panels.iter();
-        panels
-            .map(|panel| (panel.id.clone(), panel.lines[0].values.clone()))
-            .collect::<Vec<_>>()
-    });
+    let charts = page.read_with(cx, |page, _| chart_lines(page));
     assert_eq!(
         charts,
         [
@@ -59,33 +45,16 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
 fn a_shown_self_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: in a test build given `--files`, the Self page's cards read what the recording
     // process spent in the newest second the files hold, as its charts do (TASK-224 AC #11).
-    // Method: append two seconds ending a second ago, the newest after 20 ms of the recording
-    // process's CPU time at a 64 MiB footprint, open Self over a reader of no recording, tick it,
+    // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
+    // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
     // and read its cards.
     let recording = recording_path("files-chart-self-cards");
-    let spent = |cpu_ns, footprint_mebibytes: i64| {
-        [
-            ("recording_cpu_ns", cpu_ns),
-            ("recording_footprint_bytes", footprint_mebibytes << 20),
-        ]
-    };
-    append_machine(
-        &Recording::open(&recording).unwrap(),
-        [1; 16],
-        now_second() - 2,
-        [spent(10_000_000, 48), spent(20_000_000, 64)],
-    );
-    let page = page_from_files(cx, "self", recording);
+    append_spent(&recording, [(10, 48), (20, 64)]);
+    let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
     page.update(cx, LiveDashboard::tick);
 
-    let cards = page.read_with(cx, |page, _| {
-        let cards = page.summary_cards();
-        cards
-            .into_iter()
-            .map(|card| (card.label, card.reading))
-            .collect::<Vec<_>>()
-    });
+    let cards = page.read_with(cx, |page, _| cards(page));
     assert_eq!(
         cards,
         [
@@ -103,17 +72,12 @@ fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
     // cards have no reading, rather than speaking of a collector the files do not report on
     // (TASK-224 AC #11).
     // Method: open Self over a recording holding no second, tick it, and read its cards.
-    let page = page_from_files(cx, "self", recording_path("files-chart-self-empty"));
+    let recording = recording_path("files-chart-self-empty");
+    let page = page_from_files_on(cx, "self", recording, MORNING);
 
     page.update(cx, LiveDashboard::tick);
 
-    let cards = page.read_with(cx, |page, _| {
-        let cards = page.summary_cards();
-        cards
-            .into_iter()
-            .map(|card| (card.label, card.reading))
-            .collect::<Vec<_>>()
-    });
+    let cards = page.read_with(cx, |page, _| cards(page));
     assert_eq!(
         cards,
         [
@@ -124,39 +88,48 @@ fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
 }
 
 #[gpui::test]
-fn a_self_page_over_files_recorded_before_the_recording_process_s_costs_draws_no_line(
-    cx: &mut TestAppContext,
-) {
+fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut TestAppContext) {
     // Goal: in a test build given `--files`, a recording made before the files held what the
-    // recording process spent draws no line on the Self page and says its cards have no reading,
-    // rather than drawing it as nothing spent (TASK-224 AC #11).
-    // Method: append two seconds ending a second ago that hold the CPU's temperature alone, open
-    // Self over them, tick it, and read each chart's line and each card.
-    let recording = recording_path("files-chart-self-before");
-    append_machine(
-        &Recording::open(&recording).unwrap(),
-        [1; 16],
-        now_second() - 2,
-        [[("cpu_celsius", 50)], [("cpu_celsius", 55)]],
-    );
-    let page = page_from_files(cx, "self", recording);
+    // recording process spent draws no line on the Self page, rather than drawing it as nothing
+    // spent (TASK-224 AC #11).
+    // Method: append two seconds that hold the open files alone, open Self over them a second
+    // after them, tick it, and read each chart's line.
+    let recording = recording_before_costs("files-chart-self-before");
+    let page = page_from_files_on(cx, "self", recording, MORNING + 2);
 
     page.update(cx, LiveDashboard::tick);
 
-    let shown = page.read_with(cx, |page, _| {
-        let lines = page
-            .panels
-            .iter()
-            .map(|panel| panel.lines[0].values.clone());
-        let cards = page.summary_cards().into_iter().map(|card| card.reading);
-        (lines.collect::<Vec<_>>(), cards.collect::<Vec<_>>())
-    });
+    let charts = page.read_with(cx, |page, _| chart_lines(page));
     assert_eq!(
-        shown,
-        (
-            vec![vec![None, None], vec![None, None]],
-            vec!["Unavailable".into(), "Unavailable".into()]
-        )
+        charts,
+        [
+            ("live-recording-cpu".into(), vec![None, None]),
+            ("live-recording-footprint".into(), vec![None, None]),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_self_page_over_files_from_before_the_recording_costs_says_its_cards_have_no_reading(
+    cx: &mut TestAppContext,
+) {
+    // Goal: in a test build given `--files`, a recording made before the files held what the
+    // recording process spent says the Self page's cards have no reading, rather than showing
+    // nothing spent (TASK-224 AC #11).
+    // Method: append two seconds that hold the open files alone, open Self over them a second
+    // after them, tick it, and read its cards.
+    let recording = recording_before_costs("files-chart-self-before-cards");
+    let page = page_from_files_on(cx, "self", recording, MORNING + 2);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let cards = page.read_with(cx, |page, _| cards(page));
+    assert_eq!(
+        cards,
+        [
+            ("Recording CPU".into(), "Unavailable".into()),
+            ("Recording memory footprint".into(), "Unavailable".into()),
+        ]
     );
 }
 
@@ -167,29 +140,12 @@ fn a_self_page_the_files_draw_lays_out_its_cards_over_its_charts(cx: &mut TestAp
     // reports, which the files do not hold (TASK-224 AC #11).
     // Method: open Self over a recording holding one second, tick it, and name its rows.
     let recording = recording_path("files-chart-self-rows");
-    let spent = [
-        ("recording_cpu_ns", 10_000_000),
-        ("recording_footprint_bytes", 48 << 20),
-    ];
-    append_machine(
-        &Recording::open(&recording).unwrap(),
-        [1; 16],
-        now_second() - 1,
-        [spent],
-    );
-    let page = page_from_files(cx, "self", recording);
+    append_spent(&recording, [(10, 48)]);
+    let page = page_from_files_on(cx, "self", recording, MORNING + 1);
 
     page.update(cx, LiveDashboard::tick);
 
-    let rows = page.read_with(cx, |page, _| {
-        let rows = page.reading_rows();
-        let named = rows.iter().map(|row| match row {
-            Row::Summary => vec!["Cards".to_owned()],
-            Row::Charts { panels, .. } => panels.iter().map(|panel| panel.id.clone()).collect(),
-            _ => vec!["Another row".to_owned()],
-        });
-        named.flatten().collect::<Vec<_>>()
-    });
+    let rows = page.read_with(cx, |page, _| row_names(&page.reading_rows()));
     assert_eq!(
         rows,
         ["Cards", "live-recording-cpu", "live-recording-footprint"]
@@ -237,24 +193,24 @@ fn a_self_page_the_files_draw_says_it_shows_what_the_recording_process_costs(
 fn a_second_held_on_the_self_page_is_the_second_its_cards_read(cx: &mut TestAppContext) {
     // Goal: in a test build given `--files`, a second held on the Self page shows what the
     // recording process spent in that second rather than in the newest (TASK-224 AC #11).
-    // Method: append three seconds ending a second ago, the middle one after 20 ms of the
-    // recording process's CPU time at a 56 MiB footprint, open Self over them in a window, hold
-    // the middle second, and read the cards.
+    // Method: append three seconds, the middle one after 20 ms of the recording process's CPU
+    // time at a 56 MiB footprint, open Self over them in a window a second after them, hold the
+    // middle second, and read the cards.
     let recording = recording_path("files-self-hold-cards");
     append_spent(&recording, [(10, 48), (20, 56), (40, 64)]);
-    let (page, mut context) = window_from_files_on(cx, "self", recording, now_second());
+    let (page, mut context) = window_from_files_on(cx, "self", recording, MORNING + 3);
     let middle = newest_second(&page, &context) - 1;
 
     hold_second(&page, &mut context, middle);
 
-    let cards = page.read_with(&context, |page, _| {
-        let cards = page.summary_cards();
-        cards
-            .into_iter()
-            .map(|card| card.reading)
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(cards, ["2%", "56 MiB"]);
+    let cards = page.read_with(&context, |page, _| cards(page));
+    assert_eq!(
+        cards,
+        [
+            ("Recording CPU".into(), "2%".into()),
+            ("Recording memory footprint".into(), "56 MiB".into()),
+        ]
+    );
     close_dashboard_window(&mut context, &page);
 }
 
@@ -262,12 +218,12 @@ fn a_second_held_on_the_self_page_is_the_second_its_cards_read(cx: &mut TestAppC
 fn a_second_held_on_the_self_page_holds_the_page_moved_to(cx: &mut TestAppContext) {
     // Goal: in a test build given `--files`, a hold made on the Self page holds every page, as a
     // hold made on any page does (TASK-224 AC #11, GLOSSARY Hold).
-    // Method: append three seconds ending a second ago, open Self over them in a window, hold
+    // Method: append three seconds, open Self over them in a window a second after them, hold
     // the middle second, move to the CPU page, let it read the files, and read the second it
     // shows.
     let recording = recording_path("files-self-hold-every-page");
     append_spent(&recording, [(10, 48), (20, 56), (40, 64)]);
-    let (page, mut context) = window_from_files_on(cx, "self", recording, now_second());
+    let (page, mut context) = window_from_files_on(cx, "self", recording, MORNING + 3);
     let middle = newest_second(&page, &context) - 1;
     hold_second(&page, &mut context, middle);
 
@@ -306,9 +262,37 @@ fn a_self_page_over_an_opened_recording_draws_what_its_recording_process_spent(
     close_dashboard_window(&mut context, &page);
 }
 
+/// Each chart of `page` and the values of its first line.
+fn chart_lines(page: &LiveDashboard) -> Vec<(String, Vec<Option<f32>>)> {
+    let panels = page.panels.iter();
+    panels
+        .map(|panel| (panel.id.clone(), panel.lines[0].values.clone()))
+        .collect()
+}
+
+/// Each summary card of `page`, its label and its reading.
+fn cards(page: &LiveDashboard) -> Vec<(String, String)> {
+    let cards = page.summary_cards().into_iter();
+    cards.map(|card| (card.label, card.reading)).collect()
+}
+
+/// What each of `rows` shows: "Cards" for the summary cards, the id of each chart for a row of
+/// charts, and "Another row" for any other row.
+fn row_names(rows: &[Row]) -> Vec<String> {
+    let mut names = Vec::with_capacity(rows.len());
+    for row in rows {
+        match row {
+            Row::Summary => names.push("Cards".to_owned()),
+            Row::Charts { panels, .. } => names.extend(panels.iter().map(|panel| panel.id.clone())),
+            _ => names.push("Another row".to_owned()),
+        }
+    }
+    names
+}
+
 /// A recording of three seconds from `MORNING` in which the recording process had a footprint of
 /// `mebibytes` MiB.
-fn recording_of_footprint(label: &str, mebibytes: i64) -> std::path::PathBuf {
+fn recording_of_footprint(label: &str, mebibytes: i64) -> PathBuf {
     let path = recording_path(label);
     let second = [("recording_footprint_bytes", mebibytes << 20)];
     append_machine(
@@ -320,21 +304,33 @@ fn recording_of_footprint(label: &str, mebibytes: i64) -> std::path::PathBuf {
     path
 }
 
-/// Appends to `recording` one second for each of `spent`, ending a second ago, in which the
-/// recording process spent the first number's milliseconds of CPU time and had a footprint of the
-/// second number's MiB.
-fn append_spent<const COUNT: usize>(recording: &std::path::Path, spent: [(i64, i64); COUNT]) {
+/// A recording of two seconds from `MORNING` made before the files held what the recording
+/// process spent: each second holds the open files alone.
+fn recording_before_costs(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    append_machine(
+        &Recording::open(&path).unwrap(),
+        [1; 16],
+        MORNING,
+        [[("open_files", 50)], [("open_files", 55)]],
+    );
+    path
+}
+
+/// Appends to `recording` one second from `MORNING` for each of `spent`, in which the recording
+/// process spent the first number's milliseconds of CPU time and had a footprint of the second
+/// number's MiB.
+fn append_spent<const COUNT: usize>(recording: &Path, spent: [(i64, i64); COUNT]) {
     let seconds = spent.map(|(cpu_ms, footprint_mebibytes)| {
         [
             ("recording_cpu_ns", cpu_ms * 1_000_000),
             ("recording_footprint_bytes", footprint_mebibytes << 20),
         ]
     });
-    let first = now_second() - u64::try_from(COUNT).unwrap();
     append_machine(
         &Recording::open(recording).unwrap(),
         [1; 16],
-        first,
+        MORNING,
         seconds,
     );
 }
