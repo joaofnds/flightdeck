@@ -428,7 +428,7 @@ impl LiveDashboard {
             return;
         }
 
-        self.recording_shown();
+        self.recording_show_newest();
         self.native.notice = Some("Recording opened".into());
     }
 
@@ -441,14 +441,14 @@ impl LiveDashboard {
             return;
         }
 
-        self.files_open_live();
-        self.recording_shown();
+        self.files_live_again_reopen();
+        self.recording_show_newest();
     }
 
     /// Shows the page of the recording the window now draws from its newest second, keeping
     /// nothing the page chose of the recording before.
     #[cfg(debug_assertions)]
-    fn recording_shown(&mut self) {
+    fn recording_show_newest(&mut self) {
         self.request = fresh_request(&self.request.route);
         self.accept_recording_reset();
     }

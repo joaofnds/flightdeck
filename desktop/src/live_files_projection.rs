@@ -60,7 +60,7 @@ pub const FILES_ROUTES: [&str; 10] = [
     "energy",
     "network",
     "battery",
-    "apps",
+    APP_LIST_ROUTE,
     COMPUTER_ROUTE,
 ];
 

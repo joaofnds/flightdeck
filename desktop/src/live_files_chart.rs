@@ -147,18 +147,18 @@ impl LiveDashboard {
     /// in place of those of the recording they drew, keeping nothing read of it. Where `recording`
     /// holds no recording the pages stay as they were, and the error says why.
     pub(crate) fn files_open(&mut self, recording: PathBuf) -> Result<(), String> {
-        recording_check(&recording).map_err(files_open_refusal)?;
         let Some(chart) = &mut self.files_chart else {
             unreachable!("only a window the files draw opens their recording");
         };
 
+        recording_check(&recording).map_err(files_open_refusal)?;
         chart.reopen(recording);
         Ok(())
     }
 
     /// Draws the pages the files draw from the files of the live recording the window opened
     /// over again, in place of those of a recording the user opened.
-    pub(crate) fn files_open_live(&mut self) {
+    pub(crate) fn files_live_again_reopen(&mut self) {
         let Some(chart) = &mut self.files_chart else {
             unreachable!("only a window the files draw opens their live recording again");
         };
@@ -813,6 +813,7 @@ impl FilesChart {
         std::mem::swap(&mut reopened.clock, &mut self.clock);
         std::mem::swap(&mut reopened.live, &mut self.live);
         reopened.signal = self.signal.take();
+
         *self = reopened;
     }
 
@@ -1375,6 +1376,7 @@ impl FilesChart {
             Some(_) => seconds.facts(),
             None => self.points.facts(),
         }?;
+
         let beside = BesideLines {
             facts: Some(facts),
             apps_watts: None,

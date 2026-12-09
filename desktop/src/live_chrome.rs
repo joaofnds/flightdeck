@@ -17,7 +17,7 @@ const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;
 
-/// The prototype's subtitle under each page title. The Computer page's names the Mac it
+/// The prototype's subtitle under each page title. The Computer page's subtitle names the Mac it
 /// describes by where its readings come from.
 #[must_use]
 pub fn route_subtitle(route: &str, source: SourceMode) -> &'static str {

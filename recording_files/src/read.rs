@@ -1,5 +1,6 @@
 //! Reads the lines a page shows from the recording's files (docs/recording-format.md, Which file
 //! a reader takes).
+use std::cmp::Reverse;
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -862,9 +863,9 @@ impl Reader {
             Err(error) => return Err(ReadError::of(&error)),
         };
         let minutes_end = until.div_ceil(60);
-        let open = self.newest_second_open(&root, minutes_end)?;
-        let sealed = self.newest_second_sealed(&root, minutes_end)?;
-        let Some(wall_minute) = open.max(sealed) else {
+        let open_wall_minute = self.newest_second_open(&root, minutes_end)?;
+        let sealed_wall_minute = self.newest_second_sealed(&root, minutes_end)?;
+        let Some(wall_minute) = open_wall_minute.max(sealed_wall_minute) else {
             return Ok(None);
         };
 
@@ -959,7 +960,7 @@ impl Reader {
                 }
             })
             .map_err(|error| ReadError::of(&error))?;
-        days.sort_unstable_by(|older, newer| newer.cmp(older));
+        days.sort_unstable_by_key(|&day| Reverse(day));
 
         for wall_day in days {
             let day = match day_opened(root, wall_day) {
@@ -969,6 +970,7 @@ impl Reader {
                 Ok(None) | Err(ReadError::Refused) => continue,
                 Err(error) => return Err(error),
             };
+
             let (names, _) = self.days_listed_names(&day, wall_day)?;
             let newest = names
                 .iter()
@@ -1493,7 +1495,7 @@ fn measures_assert(measures: &[usize]) {
     }
 }
 
-/// What the encoded facts `facts` tell a chart.
+/// What the encoded facts `facts` tell a page.
 fn of_file_facts(facts: &[u8]) -> Result<FileFacts, ReadError> {
     let facts = facts_decode(facts)?;
     let levels = match facts.levels {
