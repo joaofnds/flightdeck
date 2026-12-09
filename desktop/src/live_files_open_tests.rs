@@ -6,11 +6,14 @@ use recording_files::lifecycle::Recording;
 
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::hold_tests::chart_windows;
-use super::tests::{MORNING, append_readouts, append_run_readouts, window_from_files_on};
+use super::tests::{
+    MORNING, append_at, append_readouts, append_run_readouts, window_from_files_on,
+};
+use super::watch::tests::{WAIT, signal_channel};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
-use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
@@ -257,6 +260,37 @@ fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_new
         )
     });
     assert_eq!(read, (Some(70.0), Some(MORNING + 2)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut TestAppContext) {
+    // Goal: a recording opened while its process still writes it is followed as the live one is,
+    // its watch waking the page for each second appended, so the page draws the second as it
+    // lands (TASK-224.8 observation 4).
+    // Method: append three seconds from `MORNING` to a second recording and keep its run open.
+    // Open the CPU page over another recording, give it a wake, and tick it, which begins a watch
+    // on that recording. Open the second, which ticks the page again. Then append the next second,
+    // wait for the wake, run it as the app does, and read the newest second the page follows.
+    let shown = recording_at("files-open-written-shown", 50.0);
+    let opened = recording_path("files-open-written-opened");
+    let mut appender = appender_start(&Recording::open(&opened).unwrap(), [2; 16]);
+    for tick in 0..3 {
+        append_at(&mut appender, MORNING + tick, tick);
+    }
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 10);
+    let (signal, signaled) = signal_channel();
+    page.update(&mut context, |page, _| page.files_chart_wake_with(signal));
+    page.update(&mut context, LiveDashboard::tick);
+    open(&page, &mut context, opened);
+
+    append_at(&mut appender, MORNING + 3, 3);
+    assert_eq!(signaled.recv_timeout(WAIT), Ok(()));
+    page.update(&mut context, LiveDashboard::files_chart_wake);
+
+    let newest = page.read_with(&context, |page, _| page.files_newest_second());
+    assert_eq!(newest, Some(MORNING + 3));
+    appender.close();
     close_dashboard_window(&mut context, &page);
 }
 
