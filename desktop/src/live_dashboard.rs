@@ -1760,18 +1760,19 @@ impl LiveDashboard {
         if self.request.route == "computer" {
             return waiting("System snapshot");
         }
-        // The reader of a page the files draw rests, so only the files name its newest second.
+        // The reader of a page the files draw rests, so only the files name its newest second, and
+        // the charts go on following it under a hover, so it is judged against the clock.
         #[cfg(debug_assertions)]
         if self.files_draw_request() {
             let Some(anchor) = self.files_anchor() else {
                 return waiting("No live readings");
             };
-            return self.status_at_newest(anchor.context_last, now, refused);
+            return status_at_newest(anchor.context_last, now, refused);
         }
         let Some(snapshot) = &self.snapshot else {
             // At launch the store's View draws the page before the worker's first reading.
             if let Some(newest) = self.store_view_last_second() {
-                return self.status_at_newest(newest, now, refused);
+                return status_at_newest(newest, self.reader_judged_at(now), refused);
             }
             // A question the budget refused names the budget, and any other error its own notice.
             if let Some(error) = &self.error {
@@ -1812,32 +1813,16 @@ impl LiveDashboard {
             return waiting("No live readings");
         };
 
-        self.status_at_newest(newest, now, refused)
+        status_at_newest(newest, self.reader_judged_at(now), refused)
     }
 
-    /// Whether `newest`, the newest second the page shows, keeps up with the clock at `now`, and
-    /// where it fell behind while the Store's budget is `refused`, that the budget is why.
-    fn status_at_newest(&self, newest: u64, now: SystemTime, refused: bool) -> String {
-        let judged = if self.preview.is_some() {
+    /// When the reader's readings the page shows are judged against the clock: at `now`, and
+    /// while a hover shows readings it kept, when the page received them.
+    fn reader_judged_at(&self, now: SystemTime) -> SystemTime {
+        if self.preview.is_some() {
             self.received_at
         } else {
             now
-        };
-        match judged.duration_since(UNIX_EPOCH) {
-            Ok(now) => {
-                let observed = Duration::from_secs(newest);
-                if observed > now + Duration::from_secs(3) {
-                    return "Clock changed".into();
-                }
-                if now > observed + Duration::from_secs(3) {
-                    if refused {
-                        return BUDGET_REFUSED.into();
-                    }
-                    return "Waiting".into();
-                }
-                "Live".into()
-            }
-            Err(error) => format!("Clock unavailable: {error}"),
         }
     }
 
@@ -1879,6 +1864,27 @@ impl LiveDashboard {
             .min_h_0()
             .child(self.wheel_hold(cx))
             .child(body)
+    }
+}
+
+/// Whether `newest`, the newest second a page shows, keeps up with the clock at `now`, and where
+/// it fell behind while the Store's budget is `refused`, that the budget is why.
+fn status_at_newest(newest: u64, now: SystemTime, refused: bool) -> String {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(now) => {
+            let observed = Duration::from_secs(newest);
+            if observed > now + Duration::from_secs(3) {
+                return "Clock changed".into();
+            }
+            if now > observed + Duration::from_secs(3) {
+                if refused {
+                    return BUDGET_REFUSED.into();
+                }
+                return "Waiting".into();
+            }
+            "Live".into()
+        }
+        Err(error) => format!("Clock unavailable: {error}"),
     }
 }
 

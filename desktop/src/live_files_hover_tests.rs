@@ -5,7 +5,9 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::Recording;
 
 use super::hold_tests::newest_second;
-use super::tests::{append_readouts, now_second, window_from_files_on};
+use super::tests::{
+    append_readouts, now_second, wall_second, window_from_files_after, window_from_files_on,
+};
 use super::worker_tests::reads_a_page;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
@@ -139,6 +141,34 @@ fn a_hover_s_end_shows_the_newest_second_again(cx: &mut TestAppContext) {
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, Some(61.5));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hover_on_a_page_the_files_draw_reads_live_while_they_keep_up(cx: &mut TestAppContext) {
+    // Goal: while the pointer rests on a chart of a page the files draw, the page says it is live
+    // as long as the files' newest second keeps up with the clock, since the charts go on
+    // following the newest second under a hover (TASK-224.7 scenario 5).
+    // Method: append three seconds ending a second ago, open the CPU page over the files a
+    // minute after it last received readings from its reader, which a page the files draw never
+    // asks, rest the pointer on the oldest second of its CPU chart, and read its status a second
+    // after the newest.
+    let recording = recording_path("files-hover-status");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let received_at = wall_second(now_second() - 60);
+    let (page, mut context) = window_from_files_after(cx, "cpu", recording, now_second(), |page| {
+        page.received_at = received_at;
+    });
+    let newest = newest_second(&page, &context);
+    hover(&page, &mut context, newest - 2);
+
+    let status = page.read_with(&context, |page, _| page.status_at(wall_second(newest + 1)));
+
+    assert_eq!(status, "Live");
     close_dashboard_window(&mut context, &page);
 }
 
