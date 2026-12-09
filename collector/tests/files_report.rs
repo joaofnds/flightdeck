@@ -1,6 +1,7 @@
-//! What a run of the collector's files mode reports on its standard error when it ends: what it
-//! cost by each of its sources, and the processes it missed, on the terms the ring's run reports
-//! them, so the two can be measured against each other.
+//! What a run of the collector's files mode reports of itself. On its standard error when it
+//! ends, it reports what it cost by each of its sources and the processes it missed, on the terms
+//! the ring's run reports them, so the two can be measured against each other. In each second it
+//! records, it keeps what its own process spent.
 
 #[cfg(test)]
 #[path = "support/builds.rs"]
@@ -15,11 +16,14 @@ mod scratch;
 // Clippy lets a test unwrap only inside a module marked as a test's.
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use recording_files::machine::code;
     use recording_files::open_file::{DecodedFile, OpenFileReader};
+    use recording_files::second::{FOOTPRINT_BYTES, SYSTEM_NS, USER_NS};
 
     use super::builds::{collector_beside_builder, open_file_of_an_ended_hour};
     use super::process::OwnedChild;
@@ -198,6 +202,91 @@ mod tests {
             .skip_while(|line| !line.starts_with("whole run, ticks "))
             .collect();
         assert_eq!(report.len(), 6, "{errors}");
+    }
+
+    #[test]
+    fn a_run_records_in_each_second_what_its_own_process_spent() {
+        // Goal: a second of a files run holds the CPU time and the footprint of the process that
+        // recorded it, so the Self page of an opened recording draws what its recording process
+        // spent (docs/recording-format.md, What one second holds).
+        // Method: record until the open files hold three seconds, kill the run, and compare the
+        // newest second's recording readings with the row of the child's pid in that second.
+        let scratch = Scratch::new("files-report-own-cost");
+        let recording = scratch.path.join("recording");
+        let mut collector = OwnedChild::spawn(
+            Command::new(COLLECTOR)
+                .arg("--files")
+                .arg(&recording)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        assert!(seconds_recorded_within(
+            &recording,
+            3,
+            Duration::from_secs(30)
+        ));
+        let pid = i32::try_from(collector.child.id()).unwrap();
+        collector.child.kill().unwrap();
+        collector.wait(Duration::from_secs(10));
+
+        let file = newest_open_file(&recording);
+
+        let second = file.seconds.last().unwrap();
+        let usage = file.process_rows[indices(&second.processes)]
+            .iter()
+            .find(|row| file.tables.processes[index(row.process)].identity.pid == pid)
+            .unwrap()
+            .usage;
+        assert!(usage.has(USER_NS));
+        assert!(usage.has(SYSTEM_NS));
+        assert!(usage.has(FOOTPRINT_BYTES));
+        let machine = &file.machine[indices(&second.machine)];
+        let recorded = |name: &str| {
+            machine
+                .iter()
+                .find(|value| value.series.reading == code(name))
+                .map(|value| value.value)
+        };
+        assert_eq!(
+            (
+                recorded("recording_cpu_ns"),
+                recorded("recording_footprint_bytes")
+            ),
+            (
+                Some(usage.values[USER_NS] + usage.values[SYSTEM_NS]),
+                Some(usage.values[FOOTPRINT_BYTES])
+            )
+        );
+    }
+
+    /// The open file of `recording` whose last whole second is the newest.
+    fn newest_open_file(recording: &Path) -> DecodedFile {
+        let mut newest: Option<DecodedFile> = None;
+        for entry in std::fs::read_dir(recording.join("open")).unwrap() {
+            let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+            let mut decoded = DecodedFile::new();
+            OpenFileReader::new().read(&file, &mut decoded);
+            if newest
+                .as_ref()
+                .is_none_or(|newest| last_tick(newest) < last_tick(&decoded))
+            {
+                newest = Some(decoded);
+            }
+        }
+        newest.unwrap()
+    }
+
+    /// The tick of `file`'s last whole second, none where it holds none.
+    fn last_tick(file: &DecodedFile) -> Option<u64> {
+        file.tables.ticks.last().map(|tick| tick.tick)
+    }
+
+    fn index(value: u32) -> usize {
+        usize::try_from(value).unwrap()
+    }
+
+    fn indices(range: &Range<u32>) -> Range<usize> {
+        index(range.start)..index(range.end)
     }
 
     /// Reads `stream` to its end on a thread of its own, so a child writing to it never waits
