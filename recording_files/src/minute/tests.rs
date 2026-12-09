@@ -268,6 +268,8 @@ reads_back_cases! {
         open_minute_of_coalitions(60, 400, 700);
     a_sealed_minute_whose_apps_seconds_take_several_passes_reads_back_as_its_open_file_held_it:
         open_minute_of_many_apps();
+    a_sealed_minute_of_every_whole_mac_reading_reads_back_as_its_open_file_held_it:
+        open_minute_of_lines();
 }
 
 #[test]
