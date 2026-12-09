@@ -102,6 +102,34 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
 }
 
 #[gpui::test]
+fn settings_over_an_opened_recording_whose_period_does_not_read_says_so_and_shows_none(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Flightdeck changes nothing in a recording it opened, so where the period it holds
+    // does not read, Settings says so without asking for a choice it draws no control for, and
+    // shows no period in place of the one it could not read.
+    // Method: save a period that is not a number to a recording, open it in a window the files
+    // of a recording that holds a day draw, open Settings, and read its notice and look for each
+    // period.
+    let shown = recording_holding("files-retention-unread-shown", DAY_SECONDS);
+    let opened = recording_holding("files-retention-unread-opened", 2 * HOUR_SECONDS);
+    std::fs::write(opened.join("period"), b"abc").unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened);
+
+    open_settings(&page, &mut context);
+
+    let notice = page.read_with(&context, |page, _| page.settings_retention_notice());
+    let says_unread = notice.is_some_and(|notice| {
+        notice.starts_with("The retention period of the opened recording did not read: ")
+    });
+    let periods = ["retention:1:Days", "retention:2:Hours"]
+        .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!((says_unread, periods), (true, [false, false]));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn settings_open_while_a_recording_opens_shows_the_period_the_opened_recording_holds(
     cx: &mut TestAppContext,
 ) {

@@ -172,10 +172,13 @@ impl LiveDashboard {
     /// What the page says went wrong with the period, none where nothing did.
     pub(crate) fn settings_retention_notice(&self) -> Option<String> {
         let notice = match self.settings.retention.notice.as_ref()? {
-            RetentionNotice::Unread(error) => format!(
+            RetentionNotice::Unread(error) if self.settings_retention_changeable() => format!(
                 "The retention period did not read, so nothing is deleted until you choose one \
                 here: {error}"
             ),
+            RetentionNotice::Unread(error) => {
+                format!("The retention period of the opened recording did not read: {error}")
+            }
             RetentionNotice::Refused(error) => {
                 format!("The retention period was not saved: {error}")
             }
@@ -252,6 +255,8 @@ impl LiveDashboard {
             .map(|row| {
                 if changeable {
                     row.child(self.settings_view_retention_controls(cx))
+                } else if let Some(RetentionNotice::Unread(_)) = self.settings.retention.notice {
+                    row
                 } else {
                     row.child(settings_view_retention_amount(
                         self.settings.retention.shown,
