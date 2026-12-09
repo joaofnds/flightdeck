@@ -330,6 +330,44 @@ fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_range_picked_while_a_second_is_held_is_laid_against_that_second(cx: &mut TestAppContext) {
+    // Goal: a range picked while a second is held shows that second, read from the files, rather
+    // than the range ending at the newest second (TASK-224 AC #7; TASK-224.7 scenario 7).
+    // Method: append run 1's three seconds 800 seconds back, whose middle second reads 61.5
+    // degrees and the others 40, and run 2's three seconds ending a second ago at 45. Open the CPU
+    // page over the files, hold that middle second, pick the last minute, and read the seconds
+    // the temperature chart shows and its highest reading in view.
+    let recording = recording_path("files-hold-range-picked");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    let held = clock - 800;
+    append_readouts(&opened, held - 1, [(40.0, 0), (61.5, 0), (40.0, 0)]);
+    append_run_readouts(&opened, [2; 16], clock - 3, [(45.0, 0); 3]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    show_every_chart(&mut context);
+    hold(&page, &mut context, held);
+
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(1), cx);
+    });
+    context.run_until_parked();
+
+    let temperature = page.read_with(&context, |page, _| {
+        let panel = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu-temperature");
+        panel.map(|panel| (panel.window, highest_in_view(panel)))
+    });
+    let window = TimeWindow {
+        first: held - 29,
+        span: 60,
+    };
+    assert_eq!(temperature, Some((Some(window), Some(61.5))));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of ticks 0 to 5 of one run from `MORNING`, in which Steady's process takes half a
 /// core each tick and Surge's two cores in ticks 4 and 5 alone.
 fn recording_of_apps_surging_last(label: &str) -> std::path::PathBuf {
@@ -368,9 +406,7 @@ fn chart_windows(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> V
 /// Opens a chart's Data table through its control `data` and picks a line's highest reading
 /// through that row's control `maximum`, as a person holds it.
 fn pick_highest(context: &mut VisualTestContext, data: &'static str, maximum: &'static str) {
-    // Tall enough that the list draws every chart of the CPU page, the temperature chart last.
-    context.simulate_resize(gpui::size(gpui::px(1_000.0), gpui::px(3_600.0)));
-    context.run_until_parked();
+    show_every_chart(context);
     let data = context.debug_bounds(data).unwrap();
     context.simulate_click(data.center(), Modifiers::none());
     context.run_until_parked();
@@ -387,7 +423,27 @@ fn hold(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u
     context.run_until_parked();
 }
 
+/// Makes the window tall enough that the list draws every chart of the CPU page, the temperature
+/// chart last, so the files read for each of them.
+fn show_every_chart(context: &mut VisualTestContext) {
+    context.simulate_resize(gpui::size(gpui::px(1_000.0), gpui::px(3_600.0)));
+    context.run_until_parked();
+}
+
 /// The newest second the files drew on `page`.
 pub(super) fn newest_second(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
     page.read_with(context, |page, _| page.files_anchor().unwrap().context_last)
+}
+
+/// The highest reading any line of `panel` draws in view.
+fn highest_in_view(panel: &crate::data::Panel) -> Option<f32> {
+    let positions = panel.positions.as_ref()?;
+    let drawn = panel
+        .lines
+        .iter()
+        .flat_map(|line| line.values.iter().zip(positions));
+    drawn
+        .filter(|(_, at)| (0.0..=1.0).contains(*at))
+        .filter_map(|(value, _)| *value)
+        .reduce(f32::max)
 }
