@@ -126,6 +126,27 @@ fn a_page_the_files_draw_says_it_is_paused_while_a_second_is_held(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_page_the_files_draw_dims_its_source_dot_while_a_second_is_held(cx: &mut TestAppContext) {
+    // Goal: while a second is held on a page the files draw, the dot beside its source pill is
+    // muted, as it is on a page its reader draws, though the files' newest second keeps up with
+    // the clock (TASK-224.8 spec review note 9).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest of them as a click on a chart does, and read the dot's colour a second after the
+    // newest.
+    let recording = recording_of_every_reading("files-hold-dot-muted");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let newest = newest_second(&page, &context);
+
+    hold(&page, &mut context, newest - 2);
+
+    let dot = page.read_with(&context, |page, _| {
+        page.source_pill_dot(&page.status_at(wall_second(newest + 1)))
+    });
+    assert_eq!(dot, crate::charts::MUTED);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: the readouts of a page the files draw show the held second's readings rather than
     // the newest second's (TASK-224 AC #7; TASK-224.7 scenario 2).

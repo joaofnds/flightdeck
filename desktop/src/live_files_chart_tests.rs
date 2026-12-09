@@ -183,6 +183,44 @@ fn a_page_the_files_draw_waits_once_their_newest_second_falls_behind(cx: &mut Te
     assert_eq!(status, "Waiting");
 }
 
+#[gpui::test]
+fn a_page_the_files_draw_lights_its_source_dot_while_it_follows_their_newest_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the dot beside the source pill of a page the files draw is green while the page
+    // follows the files' newest second, as it is on a page its reader draws (TASK-224.8 spec
+    // review note 9).
+    // Method: append three seconds ending a second ago, open Overview over a reader of no
+    // recording drawing its charts from the files, tick it, and read the dot's colour a second
+    // after the newest.
+    let (recording, newest) = recording_ending_now_at("files-chart-dot-follows");
+    let page = page_from_files(cx, "overview", recording);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let dot = page.read_with(cx, |page, _| {
+        page.source_pill_dot(&page.status_at(wall_second(newest + 1)))
+    });
+    assert_eq!(dot, crate::charts::GREEN);
+}
+
+#[gpui::test]
+fn a_page_over_files_holding_no_second_dims_its_source_dot(cx: &mut TestAppContext) {
+    // Goal: the dot beside the source pill of a page the files draw stays muted while the files
+    // hold no second for it to follow (TASK-224.8 spec review note 9).
+    // Method: open Overview over a recording holding no second, tick it, and read the dot's
+    // colour.
+    let recording = recording_path("files-chart-dot-empty");
+    let page = page_from_files_on(cx, "overview", recording, MORNING);
+
+    page.update(cx, LiveDashboard::tick);
+
+    let dot = page.read_with(cx, |page, _| {
+        page.source_pill_dot(&page.status_at(wall_second(MORNING)))
+    });
+    assert_eq!(dot, crate::charts::MUTED);
+}
+
 macro_rules! shown_page_cases {
     ($($name:ident, $route:literal, $by_app:expr;)*) => {$(
         #[gpui::test]

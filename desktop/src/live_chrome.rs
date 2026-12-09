@@ -70,10 +70,20 @@ impl LiveDashboard {
         if status == BUDGET_REFUSED {
             return ORANGE;
         }
-        if self.request.second.is_none() && self.snapshot.is_some() {
+        if self.request.second.is_none() && self.newest_reading_in_hand() {
             return GREEN;
         }
         MUTED
+    }
+
+    /// Whether the page holds a reading of the newest second it follows: one the files read where
+    /// they draw the page, and the reader's otherwise.
+    fn newest_reading_in_hand(&self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.files_draw_request() {
+            return self.files_anchor().is_some();
+        }
+        self.snapshot.is_some()
     }
 
     /// The window bar, which holds the macOS window buttons and moves the window when dragged.
