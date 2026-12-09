@@ -44,6 +44,35 @@ fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn an_opened_recording_s_chart_and_hovered_second_show_readings_only_it_holds(
+    cx: &mut TestAppContext,
+) {
+    // Goal: after an open, a chart draws the opened recording's readings and a hover reads its
+    // seconds, so no line or hovered value shows the recording shown before (TASK-224.8
+    // observation 4, review S8).
+    // Method: append three seconds at 50, 51 and 52 degrees to one recording and three at 70, 71
+    // and 72 to another. Open the CPU page over the first in a window that draws every chart,
+    // open the second, and read the values the temperature chart's CPU line draws. Rest the
+    // pointer on the middle second, and read the temperature the readouts give.
+    let shown = recording_path("files-open-drawn-shown");
+    let readings = [(50.0, 0), (51.0, 0), (52.0, 0)];
+    append_readouts(&Recording::open(&shown).unwrap(), MORNING, readings);
+    let opened = recording_path("files-open-drawn-opened");
+    let readings = [(70.0, 0), (71.0, 0), (72.0, 0)];
+    append_readouts(&Recording::open(&opened).unwrap(), MORNING, readings);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    show_every_chart(&mut context);
+    open(&page, &mut context, opened);
+    let drawn = temperatures_drawn(&page, &context);
+
+    hover(&page, &mut context, MORNING + 1);
+
+    let read = (drawn, celsius_shown(&page, &context));
+    assert_eq!(read, (vec![70.0, 71.0, 72.0], Some(71.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn an_opened_recording_nothing_writes_to_is_left_as_it_was(cx: &mut TestAppContext) {
     // Goal: opening a recording reads it and writes nothing to it, so a recording copied from
     // another Mac stays as it came (TASK-224.8 observation 4).
@@ -482,6 +511,19 @@ fn charts_files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) 
 fn seconds_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
     page.read_with(context, |page, _| {
         page.files_chart_report()["count"].as_u64().unwrap()
+    })
+}
+
+/// The temperatures the CPU line of the temperature chart of `page` draws, oldest first.
+fn temperatures_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Vec<f32> {
+    page.read_with(context, |page, _| {
+        let chart = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu-temperature")
+            .unwrap();
+        let line = chart.lines.iter().find(|line| line.name == "CPU").unwrap();
+        line.values.iter().flatten().copied().collect()
     })
 }
 
