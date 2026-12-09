@@ -154,7 +154,7 @@ fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: 
 }
 
 /// Moves the pointer off the CPU chart, to the window's left edge beside it.
-fn leave_chart(context: &mut VisualTestContext) {
+pub(super) fn leave_chart(context: &mut VisualTestContext) {
     let bounds = context.debug_bounds("live-cpu-plot").unwrap();
 
     context.simulate_mouse_move(

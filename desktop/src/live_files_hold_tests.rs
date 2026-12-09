@@ -7,6 +7,7 @@ use recording_files::second::USER_NS;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, recording_of_apps};
 use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
+use super::hover_tests::leave_chart;
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, now_second,
     recording_of_every_reading, wall_second, window_from_files_on,
@@ -331,6 +332,60 @@ fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pausing_a_page_the_files_draw_holds_the_second_it_shows(cx: &mut TestAppContext) {
+    // Goal: Pause on a page the files draw holds the second the page shows, so the page stops
+    // following the files as they gain seconds (GLOSSARY Hold; TASK-224.7 scenario 7).
+    // Method: append three seconds ending a second ago, open the Overview over the files, pause
+    // it, then append the clock's own second and read the files again, as the watch's wake does,
+    // and read the second the page shows.
+    let path = recording_path("files-hold-paused");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let now = now_second();
+    for tick in 0..3 {
+        append_at(&mut appender, now - 3 + tick, tick);
+    }
+    let (page, mut context) = window_from_files_on(cx, "overview", path, now);
+    page.update(&mut context, LiveDashboard::pause);
+    context.run_until_parked();
+
+    append_at(&mut appender, now, 3);
+    page.update(&mut context, LiveDashboard::files_chart_read);
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(now - 1));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_range_dragged_over_a_page_the_files_draw_holds_the_second_it_shows(cx: &mut TestAppContext) {
+    // Goal: a range dragged over a page the files draw holds the second the page shows, as Pause
+    // does, so the page stops following the files as they gain seconds (GLOSSARY Hold;
+    // TASK-224.7 scenario 7).
+    // Method: append three seconds ending a second ago, open the CPU page over the files, drag
+    // across its CPU chart from the left edge to the oldest of them and move the pointer off it,
+    // then append the clock's own second, read the files again, and read the second the page
+    // shows.
+    let path = recording_path("files-hold-dragged");
+    let mut appender = appender_start(&Recording::open(&path).unwrap(), [1; 16]);
+    let now = now_second();
+    for tick in 0..3 {
+        append_at(&mut appender, now - 3 + tick, tick);
+    }
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, now);
+    drag_from_left_edge(&page, &mut context, now - 3);
+    leave_chart(&mut context);
+
+    append_at(&mut appender, now, 3);
+    page.update(&mut context, LiveDashboard::files_chart_read);
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(now - 1));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_range_picked_while_a_second_is_held_is_laid_against_that_second(cx: &mut TestAppContext) {
     // Goal: a range picked while a second is held shows that second, read from the files, rather
     // than the range ending at the newest second (TASK-224 AC #7; TASK-224.7 scenario 7).
@@ -365,6 +420,40 @@ fn a_range_picked_while_a_second_is_held_is_laid_against_that_second(cx: &mut Te
         span: 60,
     };
     assert_eq!(temperature, Some((Some(window), Some(61.5))));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_range_dragged_over_a_day_reaches_the_oldest_second_the_files_keep(cx: &mut TestAppContext) {
+    // Goal: a range dragged over a page the files draw reaches as far back as the files keep
+    // readings, rather than the hour the worker loads (TASK-224 AC #4; TASK-224.7 scenario 7).
+    // Method: append run 1's three seconds 20 hours back and run 2's three seconds ending a second
+    // ago, in a recording that keeps a day, the default. Open the CPU page over the files, pick a
+    // day, drag across the CPU chart from its left edge to two hours after run 1, and read the
+    // seconds the chart shows and whether it draws a reading in view.
+    let recording = recording_path("files-hold-range-dragged");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    let oldest = clock - 20 * 3_600;
+    append_readouts(&opened, oldest, [(50.0, 0); 3]);
+    append_run_readouts(&opened, [2; 16], clock - 3, [(45.0, 0); 3]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(1_440), cx);
+    });
+    context.run_until_parked();
+
+    drag_from_left_edge(&page, &mut context, oldest + 2 * 3_600);
+
+    let cpu = page.read_with(&context, |page, _| {
+        let panel = page.panels.iter().find(|panel| panel.id == "live-cpu");
+        panel.map(|panel| (panel.window, highest_in_view(panel)))
+    });
+    let Some((Some(window), highest)) = cpu else {
+        panic!("the CPU chart is drawn against the clock: {cpu:?}");
+    };
+    assert!(window.first <= oldest, "{window:?} starts after {oldest}");
+    assert!(highest.is_some(), "the chart draws no reading in view");
     close_dashboard_window(&mut context, &page);
 }
 
@@ -420,6 +509,21 @@ fn pick_highest(context: &mut VisualTestContext, data: &'static str, maximum: &'
 /// Holds `second` on `page`, as a click on a chart does.
 fn hold(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     page.update(context, |page, cx| page.pin_second(second, cx));
+    context.run_until_parked();
+}
+
+/// Drags across the CPU chart of `page` from its left edge to second `to`, as a person picks a
+/// range.
+fn drag_from_left_edge(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, to: u64) {
+    let window = page.read_with(context, |page, _| page.view_window().unwrap());
+    let plot = crate::charts::plot_bounds(context.debug_bounds("live-cpu-plot").unwrap());
+    let start = gpui::point(plot.left(), plot.center().y);
+    let fraction = window.fraction_of(to).unwrap();
+    let end = gpui::point(plot.left() + plot.size.width * fraction, plot.center().y);
+
+    context.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::none());
+    context.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
+    context.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     context.run_until_parked();
 }
 
