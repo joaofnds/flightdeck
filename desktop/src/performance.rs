@@ -165,11 +165,11 @@ impl Options {
         self.mode == RunMode::Smoke
     }
 
-    /// A launch with `--files` opens a window that follows a test build's recording process on
-    /// those files, and reads the recording `--recording` names, since it does not read the files
-    /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder,
-    /// so a test build never touches the user's recording or preferences. Each path is kept as
-    /// it resolves, every link followed, so the paths used are the paths checked.
+    /// A launch with `--files` opens a live window that follows a test build's recording process on
+    /// those files, and reads the recording `--recording` names for the pages the files do not draw
+    /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder, so
+    /// a test build never touches the user's recording or preferences. Each path is kept as it
+    /// resolves, every link followed, so the paths used are the paths checked.
     #[cfg(debug_assertions)]
     fn validate_files(&mut self) -> Result<(), String> {
         let Some(files) = &self.source.files else {
@@ -373,6 +373,11 @@ impl Source {
             return false;
         }
         if self.start_collector {
+            return false;
+        }
+        // A test build given files follows the recording process it starts on them.
+        #[cfg(debug_assertions)]
+        if self.files.is_some() {
             return false;
         }
         #[cfg(feature = "automation")]
@@ -685,6 +690,21 @@ mod tests {
             options.source.files,
             Some(std::path::PathBuf::from("/scratch/files"))
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_test_build_given_files_opens_a_live_window() {
+        // Goal: a test build given `--files` shows the live Mac its recording process records,
+        // never a saved recording, so a click on a chart holds a second over the charts as they
+        // were drawn rather than following the newest second (GLOSSARY Hold; TASK-224.7).
+        // Method: parse a launch with `--files` and the recording its window reads, and ask
+        // whether the window reads only saved readings.
+        let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
+
+        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+
+        assert!(!options.source.read_only());
     }
 
     #[cfg(debug_assertions)]
