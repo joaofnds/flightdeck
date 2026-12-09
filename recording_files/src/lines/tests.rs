@@ -840,6 +840,32 @@ pub(crate) fn full_second_lines() -> Vec<Line> {
 }
 
 #[test]
+fn the_recording_cpu_is_the_recording_process_s_cpu_time_over_the_elapsed_time() {
+    // Goal: the recording's CPU line is the CPU time the recording process spent over the
+    // second's elapsed time, in percent of one core, as the Self page states its cost.
+    // Method: 25 ms of CPU time over a second.
+    let share = read(
+        Line::RecordingCpu,
+        vec![value("recording_cpu_ns", 0, 25_000_000)],
+    );
+
+    assert_eq!(share, Some(2.5));
+}
+
+#[test]
+fn the_recording_footprint_is_the_recording_process_s_footprint_as_read() {
+    // Goal: the recording's memory line is the recording process's footprint as read, as the
+    // Self page states its cost.
+    // Method: a footprint of 64 MiB.
+    let bytes = read(
+        Line::RecordingFootprint,
+        vec![value("recording_footprint_bytes", 0, 64 << 20)],
+    );
+
+    assert_eq!(bytes, Some(67_108_864.0));
+}
+
+#[test]
 fn every_line_a_second_holds_reads_a_value_from_it() {
     // Goal: the full second holds every reading, so each line it visits reads a value from it,
     // which shows each line's function reads the readings the catalog names.
@@ -871,7 +897,7 @@ fn line_each_visits_each_cpu_fan_level_and_window_and_every_other_line_once() {
     codes.dedup();
 
     assert_eq!(codes.len(), lines.len());
-    assert_eq!(lines.len(), 64);
+    assert_eq!(lines.len(), 66);
     for line in [
         Line::LogicalCpuBusy(1),
         Line::FanSpeed(1),
@@ -954,9 +980,9 @@ fn each_line_s_code_and_instance_name_it_and_no_other() {
         }
     }
 
-    // The 58 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
+    // The 60 lines at instance 0; at 1 the slower level's two lines, a load window, a CPU and a
     // fan; at 2 a load window, a CPU and a fan; at 3 and 9 a CPU and a fan; and CPU 1,023.
-    assert_eq!(named, 58 + 5 + 3 + 2 + 2 + 1);
+    assert_eq!(named, 60 + 5 + 3 + 2 + 2 + 1);
 }
 
 #[test]

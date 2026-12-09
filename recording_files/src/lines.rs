@@ -118,6 +118,11 @@ pub enum Line {
     BatteryCycles,
     /// The rating of the power adapter the Mac is plugged into, in watts.
     BatteryAdapter,
+    /// The CPU time the recording process spent over the time since the tick before, in percent
+    /// of one core.
+    RecordingCpu,
+    /// The recording process's memory footprint.
+    RecordingFootprint,
 }
 
 /// One of the chip's two performance levels, as the machine's facts order them: the fastest
@@ -242,6 +247,8 @@ impl Line {
             Self::BatteryHealth => 83,
             Self::BatteryCycles => 84,
             Self::BatteryAdapter => 85,
+            Self::RecordingCpu => 90,
+            Self::RecordingFootprint => 91,
         }
     }
 
@@ -305,7 +312,9 @@ impl Line {
             | Self::BatteryCharging
             | Self::BatteryHealth
             | Self::BatteryCycles
-            | Self::BatteryAdapter => 0,
+            | Self::BatteryAdapter
+            | Self::RecordingCpu
+            | Self::RecordingFootprint => 0,
         }
     }
 
@@ -330,7 +339,7 @@ impl Line {
 }
 
 /// Every line of one series, in the order of its code.
-const ONE_SERIES: [Line; 53] = [
+const ONE_SERIES: [Line; 55] = [
     Line::CpuBusy,
     Line::LogicalCpus,
     Line::CpuBusySum,
@@ -384,6 +393,8 @@ const ONE_SERIES: [Line; 53] = [
     Line::BatteryHealth,
     Line::BatteryCycles,
     Line::BatteryAdapter,
+    Line::RecordingCpu,
+    Line::RecordingFootprint,
 ];
 
 impl CpuLevel {
@@ -482,7 +493,8 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         | Line::ThermalPressure
         | Line::BatteryCharging
         | Line::BatteryCycles
-        | Line::BatteryAdapter => line_value_as_read(line_reading(line), second),
+        | Line::BatteryAdapter
+        | Line::RecordingFootprint => line_value_as_read(line_reading(line), second),
         Line::NetworkReceived
         | Line::NetworkSent
         | Line::NetworkReceivedPackets
@@ -512,6 +524,7 @@ pub fn line_value(line: Line, second: &SecondReadings<'_>) -> Option<f64> {
         Line::BatteryCharge => line_value_battery_charge(machine),
         Line::BatteryPower => line_value_battery_power(machine),
         Line::BatteryHealth => line_value_battery_health(machine),
+        Line::RecordingCpu => line_value_recording_cpu(second),
     }?;
     value.is_finite().then_some(value)
 }
@@ -585,6 +598,14 @@ fn line_value_gpu_active(second: &SecondReadings<'_>) -> Option<f64> {
     } else {
         share_percent(active, elapsed)
     }
+}
+
+/// The CPU time the recording process spent over the elapsed time, in percent of one core.
+fn line_value_recording_cpu(second: &SecondReadings<'_>) -> Option<f64> {
+    let cpu = readings_of(second.machine, code("recording_cpu_ns"))
+        .iter()
+        .find(|value| value.series.instance == 0)?;
+    share_percent(change_of(cpu)?, second.tick.elapsed_ns?)
 }
 
 /// The GPU's energy change over the elapsed time: nanojoules over nanoseconds, in watts.
@@ -710,6 +731,8 @@ pub fn line_readings(line: Line) -> &'static [u16] {
         Line::BatteryCharge => &BATTERY_CHARGE,
         Line::BatteryPower => const { &[code("battery_current_ma"), code("battery_voltage_mv")] },
         Line::BatteryHealth => &BATTERY_HEALTH,
+        Line::RecordingCpu => const { &[code("recording_cpu_ns")] },
+        Line::RecordingFootprint => const { &[code("recording_footprint_bytes")] },
     }
 }
 
