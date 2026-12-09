@@ -17,21 +17,25 @@ const SELECTED: u32 = 0x0057_94f2;
 const RAISED: u32 = 0x002c_2f35;
 const ICON_SIZE: f32 = 16.0;
 
-/// The prototype's subtitle under each page title.
+/// The prototype's subtitle under each page title. The Computer page's names the Mac it
+/// describes by where its readings come from.
 #[must_use]
-pub fn route_subtitle(route: &str) -> &'static str {
-    match route {
-        "overview" => "System behavior, resource pressure and the apps behind it.",
-        "cpu" => "Activity by cluster and core, frequency and scheduling demand.",
-        "apps" => "Follow an app across CPU, memory, disk I/O and energy.",
-        "gpu" => "Busy time, memory and measured component power.",
-        "memory" => "Separate memory quantity, pressure, compression and paging.",
-        "energy" => "Whole-machine power, process energy, cooling and thermal state.",
-        "storage" => "Throughput, operations and reported mean I/O time.",
-        "network" => "Machine traffic, packets and errors.",
-        "battery" => "Charge, power flow, health and cycle count.",
-        "computer" => "Hardware and system information for this Mac.",
-        "self" => "Recording integrity, collection cost and Flightdeck pipeline diagnostics.",
+pub fn route_subtitle(route: &str, source: SourceMode) -> &'static str {
+    match (route, source) {
+        ("overview", _) => "System behavior, resource pressure and the apps behind it.",
+        ("cpu", _) => "Activity by cluster and core, frequency and scheduling demand.",
+        ("apps", _) => "Follow an app across CPU, memory, disk I/O and energy.",
+        ("gpu", _) => "Busy time, memory and measured component power.",
+        ("memory", _) => "Separate memory quantity, pressure, compression and paging.",
+        ("energy", _) => "Whole-machine power, process energy, cooling and thermal state.",
+        ("storage", _) => "Throughput, operations and reported mean I/O time.",
+        ("network", _) => "Machine traffic, packets and errors.",
+        ("battery", _) => "Charge, power flow, health and cycle count.",
+        ("computer", SourceMode::Live) => "Hardware and system information for this Mac.",
+        ("computer", SourceMode::Recorded) => {
+            "Hardware and system information for the Mac that recorded the readings."
+        }
+        ("self", _) => "Recording integrity, collection cost and Flightdeck pipeline diagnostics.",
         _ => "",
     }
 }
@@ -40,7 +44,8 @@ pub fn route_subtitle(route: &str) -> &'static str {
 /// prototype's wording describes a captured file, so it is not used for a live collector.
 fn chrome_note(route: &str, source: SourceMode) -> &'static str {
     match (route, source) {
-        ("computer", _) => "Live system information",
+        ("computer", SourceMode::Live) => "Live system information",
+        ("computer", SourceMode::Recorded) => "Saved system information",
         ("self", SourceMode::Live) => "Live Flightdeck diagnostics",
         ("self", SourceMode::Recorded) => "Saved Flightdeck diagnostics",
         (_, SourceMode::Live) => "Live data from the collector",
@@ -202,6 +207,7 @@ impl LiveDashboard {
 
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.request.route.as_str();
+        let subtitle = route_subtitle(route, self.native.source);
         let header = div().px(px(24.0)).pt(px(24.0)).pb(px(8.0)).child(
             div()
                 .flex()
@@ -223,9 +229,10 @@ impl LiveDashboard {
                         )
                         .child(
                             div()
+                                .debug_selector(|| format!("page-subtitle:{subtitle}"))
                                 .mt(px(3.0))
                                 .text_color(rgb(MUTED))
-                                .child(route_subtitle(route)),
+                                .child(subtitle),
                         ),
                 )
                 .child(self.header_controls(cx)),

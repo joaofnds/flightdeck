@@ -124,6 +124,40 @@ fn the_computer_page_of_an_opened_recording_shows_the_mac_that_recorded_it(
 }
 
 #[gpui::test]
+fn the_computer_page_of_an_opened_recording_says_its_facts_are_saved(cx: &mut TestAppContext) {
+    // Goal: the Computer page of an opened recording shows the facts of the Mac that recorded it,
+    // read from its files rather than from this Mac, so its description and the window bar stop
+    // naming this Mac and live information (TASK-224.8 observation 4).
+    // Method: open the Computer page over one recording and read its labels, then open a second
+    // recording and read them again.
+    let shown = recording_path("files-open-computer-labels-shown");
+    append_ticks(
+        &Recording::open(&shown).unwrap(),
+        [1; 16],
+        &THIS_MAC,
+        MORNING,
+    );
+    let opened = recording_path("files-open-computer-labels-opened");
+    append_ticks(
+        &Recording::open(&opened).unwrap(),
+        [2; 16],
+        &OTHER_MAC,
+        MORNING,
+    );
+    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
+    let before = computer_labels_shown(&mut context);
+
+    open(&page, &mut context, opened);
+
+    let after = computer_labels_shown(&mut context);
+    assert_eq!(
+        (before, after),
+        ([true, true, false, false], [false, false, true, true])
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mut TestAppContext) {
     // Goal: picking a second on a chart of an opened recording holds it, as on the live one, so
     // every page shows that second's readings and the charts keep the range they showed while
@@ -242,6 +276,18 @@ fn celsius_shown(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> O
     page.read_with(context, |page, _| {
         page.shown_summary()["cpu_celsius"].as_f64()
     })
+}
+
+/// Whether the Computer page in `context` gives the window bar note and the description of the
+/// live Mac, then those of a saved recording.
+fn computer_labels_shown(context: &mut VisualTestContext) -> [bool; 4] {
+    [
+        "source-sidebar:Live system information",
+        "page-subtitle:Hardware and system information for this Mac.",
+        "source-sidebar:Saved system information",
+        "page-subtitle:Hardware and system information for the Mac that recorded the readings.",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some())
 }
 
 /// Opens the recording at `recording` in `page`, as File > Open Recording does once the user
