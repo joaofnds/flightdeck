@@ -365,12 +365,7 @@ async fn settle(
             .update(|window, cx| {
                 let dashboard = dashboard.read(cx);
                 match settled {
-                    Settled::Page => {
-                        if dashboard.snapshot.is_some() {
-                            return true;
-                        }
-                        dashboard.error.is_some()
-                    }
+                    Settled::Page => page_settled(dashboard),
                     Settled::Hidden => {
                         if window.is_visible() {
                             return false;
@@ -390,6 +385,15 @@ async fn settle(
         cx.background_executor().timer(READING_POLL).await;
     }
     Some(false)
+}
+
+/// Whether the page `dashboard` shows has what it draws: the reader's readings, the files' read
+/// of a page they draw, or an error that says why it has none.
+pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
+    if dashboard.snapshot.is_some() || dashboard.files_read_ended() {
+        return true;
+    }
+    dashboard.error.is_some()
 }
 
 /// Draws a frame now. A hidden window gets no display refresh, so without this its hit

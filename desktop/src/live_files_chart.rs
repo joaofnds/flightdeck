@@ -526,6 +526,13 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.route == route && chart.last_read == LastRead::Failed)
     }
 
+    /// Whether the files' last read for the page shown has ended, drawn or failed, so a screenshot
+    /// of the page shows what the files hold or why it shows none of it.
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_read_ended(&self) -> bool {
+        self.files_chart_shown().is_some() || self.files_read_failed()
+    }
+
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
     /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
     /// The files are the live Mac of a test build given `--files`, whatever its reader of the
