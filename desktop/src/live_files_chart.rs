@@ -905,26 +905,31 @@ impl FilesChart {
     }
 
     /// The App whose process groups the Apps page's charts read: the App the page chose, `app`,
-    /// or where it chose none the first App of the newest second up to `now_second`, which it
-    /// lists before its charts read, so that they read each file once with that App's groups.
+    /// or where it chose none the first App its list lists, which it lists before its charts
+    /// read, so that they read each file once with that App's groups. The list is of the held
+    /// second where a second is held, and otherwise of the newest second up to `now_second`.
     fn read_groups_app(
         &mut self,
         app: Option<&AppKey>,
         now_second: u64,
     ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
-        match app {
-            Some(app) => Ok(Some(files_app_key(app).map_err(FilesError::Request)?)),
-            None => self.newest_app_listed_first(now_second),
+        if let Some(app) = app {
+            return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
         }
+        let listed = match self.read_second {
+            Some(held) => held..held + 1,
+            None => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
+        };
+        self.app_listed_first(listed)
     }
 
-    /// The first App the files list at their newest second up to `now_second`, the App of highest
-    /// CPU, read apart from the charts so that the Apps page knows whose process groups they draw
-    /// before they read. None where the seconds by which the newest reading trails the clock hold
-    /// no App, as once the collector stopped.
-    fn newest_app_listed_first(
+    /// The first App the files list in wall seconds `listed`, the App of highest CPU at the newest
+    /// of them the files hold, read apart from the charts so that the Apps page knows whose
+    /// process groups they draw before they read. None where those seconds hold no App, as once
+    /// the collector stopped.
+    fn app_listed_first(
         &mut self,
-        now_second: u64,
+        listed: std::ops::Range<u64>,
     ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
         let app_measures = readout_app_measures(APP_LIST_ROUTE);
         let asked = PointsAsked {
@@ -933,9 +938,8 @@ impl FilesChart {
             groups: None,
         };
         points_holding(&mut self.seconds, &asked);
-        let read = now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1;
         self.seconds_reader
-            .read_seconds(&self.recording, read, &mut self.seconds)
+            .read_seconds(&self.recording, listed, &mut self.seconds)
             .map_err(FilesError::Read)?;
 
         let app_list = second_app_list(&self.seconds)?;

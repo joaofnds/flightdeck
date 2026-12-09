@@ -303,6 +303,29 @@ fn a_held_second_s_process_groups_are_those_of_that_second() {
     assert_eq!(groups, ["steady"]);
 }
 
+#[test]
+fn a_held_second_draws_the_app_its_list_lists_first() {
+    // Goal: while a second is held on the Apps page with no App chosen, the page draws the totals
+    // and process groups of the App the held second lists first, the App its list shows on top,
+    // rather than the newest second's (TASK-224.7 scenario 8).
+    // Method: append ticks 0 to 5, Steady's process at half a core each tick and Surge's at two
+    // cores in ticks 4 and 5 alone, read the Apps page holding tick 3 over the four seconds that
+    // end at tick 5 with no App chosen, and read the App the page draws.
+    let path = recording_of_apps_surging_last("files-hold-app-drawn");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            last_four_held(),
+            wall_second(MORNING + 6),
+            &held(None, MORNING + 3),
+        )
+        .unwrap();
+
+    assert_eq!(chart.app, Some(bundle_key(STEADY)));
+}
+
 #[gpui::test]
 fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
     // Goal: while a second is held, the CPU page's bars show the logical CPUs of the held second
