@@ -805,16 +805,26 @@ fn processes_changes_check(ticks: &[RingTick; 2], first: &Second, second: &Secon
     let [before, after] = ticks;
     let first_rows = live_rows(first);
     for (process, row) in after.tick.processes.iter().zip(live_rows(second)) {
+        // The App rule takes a change since the read of the same unique id at the tick before,
+        // where its start agrees, so an exec, which keeps both, keeps the change
+        // (model/src/apps.rs, derive_deltas). A unique id of zero is one the collector could not
+        // read.
         let then = before
             .tick
             .processes
             .iter()
             .zip(first_rows)
-            .find(|(then, _)| then.pid == process.pid);
+            .find(|(then, then_row)| {
+                then.pid == process.pid
+                    && row.identity.unique_id != 0
+                    && then_row.identity.unique_id == row.identity.unique_id
+            });
         for (reading, now) in process_counters(process).into_iter().enumerate() {
             match then {
                 None => assert_eq!(row.usage.absences[reading], Some(Absence::NoBaseline)),
-                Some((_, then_row)) if then_row.identity != row.identity => {
+                Some((_, then_row))
+                    if then_row.identity.start_awake_ns != row.identity.start_awake_ns =>
+                {
                     assert_eq!(row.usage.absences[reading], Some(Absence::OtherCreation));
                 }
                 Some((then, _)) => match change(process_counters(then)[reading], now) {
