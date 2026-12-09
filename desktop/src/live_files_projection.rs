@@ -17,7 +17,6 @@ use super::{
     Coordinates, Domain, LineReach, NANOSECONDS_PER_SECOND, Observations, Panel, Peak,
     PerformanceLevel, Reading,
 };
-use crate::data::MachinePlace;
 
 #[path = "live_files_apps.rs"]
 mod apps;
@@ -504,7 +503,7 @@ fn files_panels_coordinates(
 /// The segment of each of `points`, readings of the second level, numbered from zero and one more
 /// at each change of run, since a chart breaks its line where neighbouring points' segments
 /// differ, and the reading each is.
-fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec<MachinePlace>) {
+fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec<Peak>) {
     let count = points.count();
     let mut segments = Vec::with_capacity(count);
     let mut places = Vec::with_capacity(count);
@@ -512,7 +511,7 @@ fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec
     let mut previous: Option<&Place> = None;
     for index in 0..count {
         let place = points.place(index);
-        places.push(files_panels_coordinates_readings_place(place));
+        places.push(Peak::Name(place.name()));
         if previous.is_none_or(|previous| previous.run != place.run) {
             segment_count += 1;
         }
@@ -520,28 +519,6 @@ fn files_panels_coordinates_readings(points: &FilesPoints<'_>) -> (Vec<u64>, Vec
         previous = Some(place);
     }
     (segments, places)
-}
-
-/// The reading at `place`, named as the charts name a reading: its boot and run as two words
-/// each, the more significant first, and its tick as the run's publication.
-fn files_panels_coordinates_readings_place(place: &Place) -> MachinePlace {
-    MachinePlace {
-        boot: files_panels_coordinates_readings_place_words(place.boot.to_be_bytes()),
-        run: files_panels_coordinates_readings_place_words(place.run),
-        publication: place.tick,
-        wall_ns: place.wall_ns,
-    }
-}
-
-/// The sixteen bytes `bytes` as two big-endian words, the first eight bytes first.
-fn files_panels_coordinates_readings_place_words(bytes: [u8; 16]) -> [u64; 2] {
-    let (high, low) = bytes.split_at(8);
-    [high, low].map(|half| {
-        let Ok(half) = <[u8; 8]>::try_from(half) else {
-            unreachable!("sixteen bytes split into two halves of eight");
-        };
-        u64::from_be_bytes(half)
-    })
 }
 
 /// The line of the files that a chart's reading of `key` on `channel` draws, where `resource`

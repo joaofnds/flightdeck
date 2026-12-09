@@ -759,8 +759,7 @@ fn chart_data_highest(
     let place = panel
         .places
         .as_ref()
-        .and_then(|places| places.get(index).copied())
-        .map(Peak::Place);
+        .and_then(|places| places.get(index).copied());
     let own = value
         .filter(|_| place.is_none_or(|place| in_view(&place)))
         .map(|value| SampleMaximum { value, place });
@@ -945,7 +944,11 @@ mod tests {
         // Method: a sample reading what its reach reached, each naming its own second.
         let mut panel = reaching_panel(false);
         panel.lines[0].values[1] = Some(95.0);
-        panel.places = Some(vec![place_at(8_950), place_at(8_960)].into());
+        panel.places = Some(
+            [8_950, 8_960]
+                .map(|second| Peak::Place(place_at(second)))
+                .into(),
+        );
 
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
@@ -982,7 +985,11 @@ mod tests {
         // Method: a sample that reads past what its reach names, and read the summary.
         let mut panel = reaching_panel(false);
         panel.lines[0].values[1] = Some(99.0);
-        panel.places = Some(vec![place_at(8_950), place_at(8_960)].into());
+        panel.places = Some(
+            [8_950, 8_960]
+                .map(|second| Peak::Place(place_at(second)))
+                .into(),
+        );
 
         let summaries = chart_summaries(&panel, REACHING_VIEW);
 
@@ -1049,7 +1056,7 @@ mod tests {
                 })
                 .collect(),
         );
-        panel.places = Some(seconds.map(place_at).collect());
+        panel.places = Some(seconds.map(place_at).map(Peak::Place).collect());
         panel
     }
 

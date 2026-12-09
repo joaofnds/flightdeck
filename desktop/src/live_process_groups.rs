@@ -234,7 +234,7 @@ fn panels_panel_positions(
     span: u16,
     positions: &mut Vec<f32>,
     segments: &mut Vec<u64>,
-    places: &mut Vec<crate::data::MachinePlace>,
+    places: &mut Vec<crate::data::Peak>,
 ) -> Result<(), String> {
     let mut segment = 0_u64;
 
@@ -253,12 +253,12 @@ fn panels_panel_positions(
             .ok_or("Fraction exceeds f32")?;
 
         positions.push((f32::from(seconds) + fraction / 1_000_000_000.0) / f32::from(span));
-        places.push(crate::data::MachinePlace {
+        places.push(crate::data::Peak::Place(crate::data::MachinePlace {
             boot: point.observation.stamp.boot,
             run: point.observation.stamp.run,
             publication: point.observation.stamp.publication,
             wall_ns: wall,
-        });
+        }));
 
         if let Some(previous) = index
             .checked_sub(1)

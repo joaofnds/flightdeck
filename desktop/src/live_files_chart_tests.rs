@@ -1896,7 +1896,7 @@ pub(super) fn append_run_readouts<const COUNT: usize>(
 
 /// Appends a tick of run `run` at each wall second from `first`, each reading the CPUs of
 /// `cpu_second_at` and its own whole-Mac readings of `seconds`, each of instance zero.
-fn append_machine<const COUNT: usize, const READINGS: usize>(
+pub(super) fn append_machine<const COUNT: usize, const READINGS: usize>(
     recording: &Recording,
     run: [u8; 16],
     first: u64,

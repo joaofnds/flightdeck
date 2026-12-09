@@ -264,7 +264,5 @@ pub(super) fn leave_chart(context: &mut VisualTestContext) {
 /// The point of `panel` whose reading is of wall second `second`.
 pub(super) fn point_of(panel: &crate::data::Panel, second: u64) -> Option<usize> {
     let places = panel.places.as_ref()?;
-    places
-        .iter()
-        .position(|place| place.wall_ns / 1_000_000_000 == second)
+    places.iter().position(|place| place.second() == second)
 }

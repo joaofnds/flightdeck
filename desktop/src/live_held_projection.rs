@@ -386,12 +386,12 @@ fn view_panels_coordinates(
     let mut previous = None;
     for second in points {
         positions.push(domain.position(second.wall_ns)?);
-        places.push(MachinePlace {
+        places.push(Peak::Place(MachinePlace {
             boot: second.boot,
             run: second.run,
             publication: second.publication,
             wall_ns: second.wall_ns,
-        });
+        }));
         if previous != Some(second.segment) {
             segment_count += 1;
             previous = Some(second.segment);

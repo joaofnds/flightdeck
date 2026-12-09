@@ -14,7 +14,7 @@ use recording_files::facts::{Facts, Level as PerformanceLevel, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
 use recording_files::lines::{SecondReadings, line_value};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, Kind, code, machine_reading};
-use recording_files::read::{Points, Reader};
+use recording_files::read::{Points, Reader, ReadingName};
 use recording_files::second::{
     Attribution, Label, MachineValue, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess,
     Series, Tick, Usage,
@@ -23,7 +23,7 @@ use viewer::store::{MachineSecond, MachineStretch, MemorySecond, Traffic};
 
 use super::{OVERVIEW_PLOT_PIXELS, Shown, line_of, newest_end, page_lines, page_panels};
 use crate::chart_axes::TimeWindow;
-use crate::data::{MachinePlace, Panel, Thinning};
+use crate::data::{Panel, Peak, Thinning};
 use crate::live_projection::held_projection;
 use crate::live_projection::{
     FANS_ID, JoinedPoints, RecentPoints, Specification, empty_panels, process_specifications,
@@ -444,16 +444,15 @@ fn chart(points: &Points, seconds: Range<u64>, id: &str) -> Rc<Panel> {
     chart.unwrap()
 }
 
-/// The place of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
-/// seconds past `MORNING` in the Mac's first boot.
-fn place(run: u8, tick: u64, second: u64) -> MachinePlace {
-    let word = u64::from_be_bytes([run; 8]);
-    MachinePlace {
-        boot: [0, 1],
-        run: [word, word],
-        publication: tick,
-        wall_ns: (MORNING + second) * SECOND_NS,
-    }
+/// The name of tick `tick` of the run whose identity's bytes are all `run`, read at `second`
+/// seconds past `MORNING`.
+fn place(run: u8, tick: u64, second: u64) -> Peak {
+    Peak::Name(ReadingName {
+        wall_second: MORNING + second,
+        run: [run; 16],
+        part: 0,
+        tick,
+    })
 }
 
 /// A new recording in the test process's directory. Two tests given one `label` would append to

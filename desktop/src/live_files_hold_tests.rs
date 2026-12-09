@@ -9,9 +9,9 @@ use super::apps_tests::{STEADY, recording_of_apps};
 use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
 use super::hover_tests::{leave_chart, point_of};
 use super::tests::{
-    MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, now_second,
-    page_files_read, recording_each_minute_sealed, recording_of_every_reading, wall_second,
-    window_from_files_on,
+    MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
+    now_second, page_files_read, recording_each_minute_sealed, recording_of_every_reading,
+    wall_second, window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use super::{Chosen, FilesChart, Laid};
@@ -379,6 +379,46 @@ fn a_second_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named
         (page.shown_second(), celsius)
     });
     assert_eq!(shown, (Some(clock - 2), Some(90.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_stacked_line_s_highest_picked_in_the_data_table_holds_the_reading_that_read_it(
+    cx: &mut TestAppContext,
+) {
+    // Goal: picking the highest of a stacked line, whose points stand for their own readings
+    // alone, holds the reading that read it, by its run, and shows its value, even where another
+    // run read the same second (GLOSSARY Peak; TASK-224.7 scenario 6).
+    // Method: append run 1's three seconds ending a second ago with 1, 3 and 1 GiB of anonymous
+    // memory, none of it purgeable, which is App memory, and run 2's reading of the middle second
+    // with 2 GiB, which sorts after run 1's. Open the Memory page over the files at its 15
+    // minutes, which read seconds, pick the App memory line's highest in the memory chart's Data
+    // table, and read the second shown and its App memory.
+    const GIBIBYTE: i64 = 1 << 30;
+    let recording = recording_path("files-hold-stacked-highest");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    let app_memory = |gibibytes| {
+        [
+            ("memory_anonymous_bytes", gibibytes * GIBIBYTE),
+            ("memory_purgeable_bytes", 0),
+        ]
+    };
+    append_machine(&opened, [1; 16], clock - 3, [1, 3, 1].map(app_memory));
+    append_machine(&opened, [2; 16], clock - 2, [app_memory(2)]);
+    let (page, mut context) = window_from_files_on(cx, "memory", recording, clock);
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-memory",
+        "chart-maximum:live-memory:App memory",
+    );
+
+    let shown = page.read_with(&context, |page, _| {
+        let bytes = page.shown_summary()["memory_app_bytes"].as_i64();
+        (page.shown_second(), bytes)
+    });
+    assert_eq!(shown, (Some(clock - 2), Some(3 * GIBIBYTE)));
     close_dashboard_window(&mut context, &page);
 }
 

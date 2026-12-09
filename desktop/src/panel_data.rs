@@ -39,7 +39,7 @@ pub struct Panel {
     /// The reading at each position, which holding a maximum of a reading on its own holds. A panel
     /// with none holds a maximum by its second alone.
     #[serde(skip)]
-    pub places: Option<Arc<[MachinePlace]>>,
+    pub places: Option<Arc<[Peak]>>,
     /// Where the panel's readings are thinned, before which they stand further apart.
     #[serde(skip)]
     pub thinning: Option<Thinning>,
@@ -85,11 +85,10 @@ pub struct LineReach {
 /// The reading that read a line's highest value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Peak {
-    /// A reading named with the boot it was read in, which the store names and the recording's
-    /// files name for each second they hold.
+    /// A reading named with the boot it was read in, as the store names it.
     Place(MachinePlace),
-    /// A reading the recording's files name for a span's highest, by its run, part and tick,
-    /// which leave out the boot.
+    /// A reading named as the recording's files name it, by its run, part and tick, which leave
+    /// out the boot.
     #[cfg(debug_assertions)]
     Name(recording_files::read::ReadingName),
 }

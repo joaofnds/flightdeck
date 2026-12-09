@@ -411,7 +411,7 @@ impl History {
             places: Some(
                 self.points
                     .iter()
-                    .map(|point| point.observation.place())
+                    .map(|point| crate::data::Peak::Place(point.observation.place()))
                     .collect(),
             ),
             thinning: self.detail_first.map(crate::data::Thinning::earlier_stride),

@@ -505,7 +505,7 @@ struct Coordinates {
     positions: Vec<f32>,
     segments: Vec<u64>,
     /// The reading at each position, none where a position stands for a span of readings.
-    places: Option<Arc<[MachinePlace]>>,
+    places: Option<Arc<[Peak]>>,
     selected_index: Option<usize>,
 }
 
@@ -656,12 +656,12 @@ fn coordinates(
         let next = u64::try_from(identities.len()).map_err(|error| error.to_string())?;
         segments.push(*identities.entry(key).or_insert(next));
         let publication = integer(&stamp["publication"])?;
-        places.push(MachinePlace {
+        places.push(Peak::Place(MachinePlace {
             run: key.0,
             boot: key.1,
             publication,
             wall_ns,
-        });
+        }));
         if let Some(target) = &target {
             let observed = (key.0, key.1, publication);
             if observed == *target {
@@ -1636,7 +1636,7 @@ fn timeline_cells<O: Observations + ?Sized>(
     let mut places = coordinates
         .places
         .as_ref()
-        .map(|_| vec![MachinePlace::default(); count]);
+        .map(|_| vec![Peak::Place(MachinePlace::default()); count]);
     let mut selected = None;
 
     for index in 0..points.count() {

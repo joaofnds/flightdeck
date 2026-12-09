@@ -521,8 +521,7 @@ fn without_own_reaches(panels: Vec<std::rc::Rc<Panel>>) -> Vec<std::rc::Rc<Panel
                 for (index, reach) in extremes.iter_mut().enumerate() {
                     let place = places.as_ref().and_then(|places| places.get(index));
                     let own = reach.is_some_and(|reach| {
-                        Some(reach.high) == line.values[index]
-                            && Some(reach.peak) == place.copied().map(Peak::Place)
+                        Some(reach.high) == line.values[index] && Some(reach.peak) == place.copied()
                     });
                     if own {
                         *reach = None;
