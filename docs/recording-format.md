@@ -6,7 +6,8 @@ Store. The recording process is the `collector` binary. It appends each second t
 turns each minute into a minute file, builds an hour file for each ended hour and a day file for
 each ended day. The app and
 File > Open Recording read the same files. Until the switch, the app records as
-[collector.md](collector.md) describes, and nothing reads these files.
+[collector.md](collector.md) describes, and only a test build given `--files` reads these files
+(How the app runs the recording process).
 
 Each choice gives its reason. A figure marked *measured* says where and when it was measured. A
 figure marked *computed* is arithmetic from the fields the collector reads today, and one marked
@@ -732,7 +733,11 @@ earlier recordings need not be read (owner, 2026-11-02).
   file, or whose header does not recover or names another minute, run or part than its name, names
   no minute, and neither does a day directory that fails its checks. A newest minute that holds no
   reading before the clock that passes its checks, as an open file whose facts do not decode, ends
-  the range at its last second before the clock, drawn as a gap.
+  the range at its last second before the clock, drawn as a gap. A listing that stops at its bound
+  leaves the search the files it listed, so the range may end before the newest minute. The read
+  of the range draws a gap over every second the files left out of `open/` or a day directory may
+  hold (Listing directories), and a recording past the bound on its day directories holds more
+  days than any retention period keeps.
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that
@@ -1091,18 +1096,21 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 - **An hour outlives its minutes** by up to 59 minutes, since its stamp is its newest minute's, and
   a day outlives its hours by up to 23 hours. A hold of a summary's highest whose minute has
   expired shows the summary's value and a gap for the second's other readings.
-- **An opened recording**, through File > Open Recording, uses its own period and its own clock as
-  saved, and is read-only: the app never deletes from it. A reader never advances the clock, since
-  the process that holds the lock saves it at each seal, so a recording copied last week still
-  shows what it kept when it was copied.
+- **An opened recording**, through File > Open Recording, is a directory that holds `open/`, which
+  the recording process makes when it first starts, and the app refuses any other
+  (`recording_check`). It uses its own period and its own clock as saved, and is read-only: the
+  app never deletes from it. A reader never advances the clock, since the process that holds the
+  lock saves it at each seal, so a recording copied last week still shows what it kept when it was
+  copied.
 
 ## How the app runs the recording process
 
 In a test build, `flightdeck --files PATH --recording PATH` starts
-`collector --files PATH --until-input-ends` in place of the ring's collector. The window still
-reads the recording `--recording` names, since it reads no files until their reader is built. The
-app refuses either path where it lies in the user's own Flightdeck folder once every link in it is
-followed, which looks up names and opens nothing there, and gives the process the path it checked.
+`collector --files PATH --until-input-ends` in place of the ring's collector. The window draws
+every page but Self-monitoring from the files, and that page from the recording `--recording`
+names. The app refuses either path where it lies in the user's own Flightdeck folder once every
+link in it is followed, which looks up names and opens nothing there, and gives the process the
+path it checked.
 Such a window keeps out of the user's preferences, so a test build never touches the user's
 recording. It refuses `--files` beside a reference, a probe, a check or a smoke run, which would
 ignore it. The app finds the collector as every program of
