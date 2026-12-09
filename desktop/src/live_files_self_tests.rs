@@ -3,6 +3,7 @@ use recording_files::lifecycle::Recording;
 
 use super::super::{LiveDashboard, Row};
 use super::hold_tests::newest_second;
+use super::open_tests::open;
 use super::tests::{
     MORNING, append_machine, hold_second, now_second, page_from_files, window_from_files_on,
 };
@@ -276,6 +277,47 @@ fn a_second_held_on_the_self_page_holds_the_page_moved_to(cx: &mut TestAppContex
     let shown = page.read_with(&context, |page, _| page.shown_second());
     assert_eq!(shown, Some(middle));
     close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_self_page_over_an_opened_recording_draws_what_its_recording_process_spent(
+    cx: &mut TestAppContext,
+) {
+    // Goal: in a test build given `--files`, the Self page of a window showing a recording the
+    // user opened draws what that recording's process spent, not the shown recording's (TASK-224
+    // AC #10 and #11).
+    // Method: append three seconds at a 48 MiB footprint to one recording and three at 64 MiB to
+    // another, open Self over the first in a window, open the second, and read the footprint
+    // chart's line.
+    let shown = recording_of_footprint("files-self-open-shown", 48);
+    let opened = recording_of_footprint("files-self-open-opened", 64);
+    let (page, mut context) = window_from_files_on(cx, "self", shown, MORNING + 3);
+
+    open(&page, &mut context, opened);
+
+    let footprint = page.read_with(&context, |page, _| {
+        let panel = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-recording-footprint");
+        panel.map(|panel| panel.lines[0].values.clone())
+    });
+    assert_eq!(footprint, Some(vec![Some(64.0); 3]));
+    close_dashboard_window(&mut context, &page);
+}
+
+/// A recording of three seconds from `MORNING` in which the recording process had a footprint of
+/// `mebibytes` MiB.
+fn recording_of_footprint(label: &str, mebibytes: i64) -> std::path::PathBuf {
+    let path = recording_path(label);
+    let second = [("recording_footprint_bytes", mebibytes << 20)];
+    append_machine(
+        &Recording::open(&path).unwrap(),
+        [1; 16],
+        MORNING,
+        [second; 3],
+    );
+    path
 }
 
 /// Appends to `recording` one second for each of `spent`, ending a second ago, in which the
