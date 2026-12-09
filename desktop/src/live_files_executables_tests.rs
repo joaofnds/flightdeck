@@ -97,7 +97,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_where_its_charts_read_spa
     // which draws ten-second spans, a second after the newest, and read the table's cells.
     let path = recording_of_steady_groups("the_apps_page_lists_the_chosen_app_s_groups_spans");
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
 
     chart
         .read(

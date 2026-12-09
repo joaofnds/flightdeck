@@ -92,7 +92,7 @@ fn the_apps_page_ranks_only_the_spans_its_process_group_charts_draw() {
         &[(0, cpu(500_000_000), 0..30), (1, cpu(2_000_000_000), 5..8)],
     );
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
     let window = TimeWindow {
         first: MORNING + 5,
         span: 900,
@@ -514,7 +514,7 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
     let steady = bundle_key(STEADY);
     let cpu = "live-process-groups-cpu".to_owned();
     let resident = "live-process-groups-resident".to_owned();
-    chart.shown = Some([cpu.clone()].into());
+    chart.window.shown = Some([cpu.clone()].into());
     chart
         .read(
             "apps",
@@ -523,7 +523,7 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
             &app_chosen(Some(&steady)),
         )
         .unwrap();
-    chart.shown = Some([cpu, resident.clone()].into());
+    chart.window.shown = Some([cpu, resident.clone()].into());
 
     chart
         .read(
@@ -553,7 +553,7 @@ fn a_named_process_group_s_chart_in_view_draws_the_group() {
     let app = bundle_key(STEADY);
     let helper = executable_filter(b"steady helper");
     let cpu = "live-process-group-cpu";
-    chart.shown = Some([cpu.to_owned()].into());
+    chart.window.shown = Some([cpu.to_owned()].into());
 
     chart
         .read(

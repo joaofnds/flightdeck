@@ -654,7 +654,7 @@ fn a_page_whose_watch_follows_the_files_reads_them_at_its_tick_for_a_new_plot_wi
     page.update(cx, LiveDashboard::tick);
     let read = files_read(cx, &page);
     page.update(cx, |page, _| {
-        page.files_chart.as_mut().unwrap().plot_pixels = 100;
+        page.files_chart.as_mut().unwrap().window.plot_pixels = 100;
     });
 
     page.update(cx, LiveDashboard::tick);
@@ -1120,7 +1120,7 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
     // measured at 100 pixels.
     let path = recording_each_minute("files-chart-narrow-plot", 30);
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 100;
+    chart.window.plot_pixels = 100;
 
     let read = chart.read(
         "overview",
@@ -1141,7 +1141,7 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
     // the range's first second cuts a span in half.
     let path = recording_each_minute("files-chart-cut-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 100;
+    chart.window.plot_pixels = 100;
 
     let read = chart.read(
         "overview",
@@ -1254,7 +1254,7 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     let path = recording_path("files-chart-failed-read");
     std::fs::write(&path, b"").unwrap();
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 100;
+    chart.window.plot_pixels = 100;
 
     let read = chart.read(
         "overview",
@@ -1358,7 +1358,7 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
     // span of a recording of 30 minutes, over a plot 100 pixels wide.
     let path = recording_each_minute("files-chart-cut-last-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 100;
+    chart.window.plot_pixels = 100;
     let last = MORNING + 25 * 60;
 
     let read = chart.read(
@@ -1388,7 +1388,7 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
         let page = page.read(cx);
         let chart = page.files_chart.as_ref().unwrap();
         (
-            chart.plot_pixels,
+            chart.window.plot_pixels,
             page.plots.widest(cx),
             window.scale_factor(),
         )
@@ -1514,7 +1514,7 @@ pub(super) fn window_from_files_after(
                 let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
                 prepare(&mut page);
                 if let Some(chart) = &mut page.files_chart {
-                    chart.clock = Box::new(move || opened);
+                    chart.window.clock = Box::new(move || opened);
                 }
                 page
             })
@@ -2051,7 +2051,7 @@ pub(super) fn page_from_files_on(
         let Some(chart) = &mut page.files_chart else {
             unreachable!("a page opened from the files draws its charts from them");
         };
-        chart.clock = Box::new(move || opened);
+        chart.window.clock = Box::new(move || opened);
         page
     })
 }

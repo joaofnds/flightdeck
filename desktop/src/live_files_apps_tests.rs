@@ -129,7 +129,7 @@ fn the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans() {
         [SECOND_NS / 2, 2 * SECOND_NS],
     );
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
 
     chart
         .read(
@@ -169,7 +169,7 @@ fn the_cpu_page_s_chart_by_app_ranks_only_the_spans_it_draws() {
         5..8,
     );
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
     let window = TimeWindow {
         first: MORNING + 5,
         span: 900,
@@ -349,9 +349,9 @@ macro_rules! process_power_cases {
                 [500_000_000, 2_000_000_000],
             );
             let mut chart = FilesChart::new(path);
-            chart.plot_pixels = $plot_pixels;
+            chart.window.plot_pixels = $plot_pixels;
             let shown: Option<&[&str]> = $shown;
-            chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+            chart.window.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
             let now = wall_second(MORNING + $ticks);
             chart.read("energy", Laid::Newest($range), now, &app_chosen(None)).unwrap();
@@ -466,9 +466,9 @@ macro_rules! top_apps_read_cases {
             let values = [SECOND_NS / 2, 2 * SECOND_NS];
             let path = recording_of_apps((stringify!($name), $ticks), USER_NS, values);
             let mut chart = FilesChart::new(path);
-            chart.plot_pixels = $plot_pixels;
+            chart.window.plot_pixels = $plot_pixels;
             let shown: Option<&[&str]> = $shown;
-            chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+            chart.window.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
             let now = wall_second(MORNING + $ticks);
             chart.read("cpu", Laid::Newest($range), now, &app_chosen(None)).unwrap();

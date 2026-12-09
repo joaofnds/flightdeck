@@ -371,6 +371,30 @@ fn a_hover_over_an_opened_recording_older_than_the_range_opens_none_of_its_chart
 }
 
 #[gpui::test]
+fn an_open_keeps_the_count_of_seconds_drawn_since_the_app_started(cx: &mut TestAppContext) {
+    // Goal: the seconds drawn, the plots' width and the charts in view belong to the window
+    // rather than to the recording it shows, so an open keeps them, and a timed run that counts
+    // the seconds the charts drew misses none across it.
+    // Method: open the CPU page over one recording and draw it, and read the count of seconds
+    // drawn the page reports. Open another recording, and read the count again.
+    let shown = recording_at("files-open-count-shown", 50.0);
+    let opened = recording_at("files-open-count-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    let drawn_before = seconds_drawn(&page, &context);
+
+    open(&page, &mut context, opened);
+
+    assert_eq!(
+        (
+            drawn_before > 0,
+            seconds_drawn(&page, &context) > drawn_before
+        ),
+        (true, true)
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut TestAppContext) {
     // Goal: a recording opened while its process still writes it is followed as the live one is,
     // its watch waking the page for each second appended, so the page draws the second as it
@@ -451,6 +475,13 @@ fn charts_files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) 
             unreachable!("the page draws its charts from the files");
         };
         chart.reader.files_read()
+    })
+}
+
+/// The count of seconds the charts of `page` drew since the app started, as its report gives it.
+fn seconds_drawn(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
+    page.read_with(context, |page, _| {
+        page.files_chart_report()["count"].as_u64().unwrap()
     })
 }
 

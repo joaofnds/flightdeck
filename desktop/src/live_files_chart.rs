@@ -163,7 +163,7 @@ impl LiveDashboard {
             unreachable!("only a window the files draw opens their live recording again");
         };
 
-        chart.reopen(chart.live.clone());
+        chart.reopen(chart.window.live.clone());
     }
 
     /// Draws the pages the files draw from the files of `recording`, the recording the closed
@@ -254,7 +254,7 @@ impl LiveDashboard {
         };
 
         let watched = chart.watch_keep();
-        let now = (chart.clock)();
+        let now = (chart.window.clock)();
         let read = chart.read(route, laid, now, &chosen);
         let drawn_changed = read == Ok(true);
         let failure = read.as_ref().err().map(ToString::to_string);
@@ -320,13 +320,13 @@ impl LiveDashboard {
         };
         let drawn = self.plots.drawn_ids();
         if !drawn.is_empty() {
-            chart.shown = Some(drawn);
+            chart.window.shown = Some(drawn);
         }
         let width = self.plots.widest(cx).map(f32::from);
         if let Some(pixels) =
             width.and_then(|width| (width * window.scale_factor()).round().to_u32())
         {
-            chart.plot_pixels = pixels.max(1);
+            chart.window.plot_pixels = pixels.max(1);
         }
         if !chart.read_for_frame(&Chosen::of(
             &self.request,
@@ -601,11 +601,8 @@ enum LastRead {
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
-    /// The recording the window opened over, the live Mac's, which it draws again once it shows
-    /// no recording the user opened.
-    live: PathBuf,
-    /// The clock whose second the range of each read ends at while the page follows the Mac.
-    clock: Box<dyn Fn() -> SystemTime>,
+    /// What the window keeps whichever recording it shows.
+    window: FilesWindow,
     reader: Reader,
     /// The page whose lines `points` holds and whose charts `panels` are.
     route: &'static str,
@@ -615,16 +612,9 @@ pub(super) struct FilesChart {
     /// What the charts read of the files at the level their range and plot give, and where that
     /// is the second level, the seconds `seconds` would hold too.
     points: Points,
-    /// The width of the widest plot the page drew, in the display's pixels, which the charts read
-    /// the widest span no wider than one pixel's time of. The Overview's at the default window
-    /// before a frame measured one.
-    plot_pixels: u32,
     /// The plot width the last read read for.
     read_pixels: u32,
-    /// The ids of the charts the last frame that drew one drew, those in view, whose lines alone
-    /// the charts read. None before a frame drew one, and then every chart of the page reads.
-    shown: Option<BTreeSet<String>>,
-    /// The charts the last read read for, as `shown` named them.
+    /// The charts the last read read for, as the window's `shown` named them.
     read_shown: Option<BTreeSet<String>>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
@@ -677,15 +667,32 @@ pub(super) struct FilesChart {
     app: Option<AppKey>,
     /// The CPU page's heatmap and bars, which read nothing on another page.
     cores: FilesCores,
-    /// What wakes the page when the files change, none before the app gives it.
-    signal: Option<Signal>,
     /// The watch on the files while the page draws the charts from them, none otherwise, and none
     /// before the recording process has made them.
     watch: Option<FilesWatch>,
     /// The second the last read made the charts' newest, until a frame draws it.
     drawn: Option<Drawn>,
-    timings: FilesTimings,
     error: Option<FilesError>,
+}
+
+/// What the window the files draw keeps whichever recording it shows, which an open of another
+/// recording keeps too.
+struct FilesWindow {
+    /// The recording the window opened over, the live Mac's, which it draws again once it shows
+    /// no recording the user opened.
+    live: PathBuf,
+    /// The clock whose second the range of each read ends at while the page follows the Mac.
+    clock: Box<dyn Fn() -> SystemTime>,
+    /// What wakes the page when the files change, none before the app gives it.
+    signal: Option<Signal>,
+    /// The width of the widest plot the page drew, in the display's pixels, which the charts read
+    /// the widest span no wider than one pixel's time of. The Overview's at the default window
+    /// before a frame measured one.
+    plot_pixels: u32,
+    /// The ids of the charts the last frame that drew one drew, those in view, whose lines alone
+    /// the charts read. None before a frame drew one, and then every chart of the page reads.
+    shown: Option<BTreeSet<String>>,
+    timings: FilesTimings,
 }
 
 /// Why the charts the files drew may not be current.
@@ -761,16 +768,20 @@ impl Drawn {
 impl FilesChart {
     fn new(recording: PathBuf) -> Self {
         Self {
-            live: recording.clone(),
+            window: FilesWindow {
+                live: recording.clone(),
+                clock: Box::new(SystemTime::now),
+                signal: None,
+                plot_pixels: OVERVIEW_PLOT_PIXELS,
+                shown: None,
+                timings: FilesTimings::new(),
+            },
             recording,
-            clock: Box::new(SystemTime::now),
             reader: Reader::new(),
             route: "overview",
             retention_seconds: None,
             points: Points::new(&page_lines("overview", Shown::Every)),
-            plot_pixels: OVERVIEW_PLOT_PIXELS,
             read_pixels: OVERVIEW_PLOT_PIXELS,
-            shown: None,
             read_shown: None,
             read_app: None,
             read_executable: None,
@@ -788,10 +799,8 @@ impl FilesChart {
             executables: Vec::new(),
             app: None,
             cores: FilesCores::new(),
-            signal: None,
             watch: None,
             drawn: None,
-            timings: FilesTimings::new(),
             error: None,
         }
     }
@@ -799,27 +808,25 @@ impl FilesChart {
     /// Where the readings of the files come from: the live Mac's recording the window opened over,
     /// or a recording the user opened in its place.
     fn source(&self) -> SourceMode {
-        if self.recording == self.live {
+        if self.recording == self.window.live {
             SourceMode::Live
         } else {
             SourceMode::Recorded
         }
     }
 
-    /// Reads the files of `recording` in place of those it read, keeping nothing read of them but
-    /// the clock it reads by, the live recording and what wakes the page when the files change.
+    /// Reads the files of `recording` in place of those it read, keeping nothing read of them and
+    /// all the window keeps.
     fn reopen(&mut self, recording: PathBuf) {
         let mut reopened = Self::new(recording);
-        std::mem::swap(&mut reopened.clock, &mut self.clock);
-        std::mem::swap(&mut reopened.live, &mut self.live);
-        reopened.signal = self.signal.take();
+        std::mem::swap(&mut reopened.window, &mut self.window);
 
         *self = reopened;
     }
 
     /// Takes what wakes the page when the files change.
     fn wake_with(&mut self, signal: Signal) {
-        self.signal = Some(signal);
+        self.window.signal = Some(signal);
     }
 
     /// Lets go of the watch on the files, so their appends wake nothing, since a page that draws
@@ -838,7 +845,7 @@ impl FilesChart {
     /// Keeps a watch on the files where the app gave the page a wake: begins one where none
     /// runs, and lets go of one that stopped, saying why, so the next tick begins another.
     fn watch_keep(&mut self) -> Result<(), FilesError> {
-        let Some(signal) = &self.signal else {
+        let Some(signal) = &self.window.signal else {
             // A page the app gives no wake reads the files at its ticks alone.
             return Ok(());
         };
@@ -964,8 +971,8 @@ impl FilesChart {
     /// frame drew and its plot width, and reads how far back the files keep readings.
     fn read_for(&mut self, route: &'static str, chosen: &Chosen<'_>) -> Result<(), FilesError> {
         self.read_route(route);
-        self.read_shown.clone_from(&self.shown);
-        self.read_pixels = self.plot_pixels;
+        self.read_shown.clone_from(&self.window.shown);
+        self.read_pixels = self.window.plot_pixels;
         self.read_app = chosen.app.cloned();
         self.read_executable = chosen.executable.map(str::to_owned);
         self.read_second = chosen.second;
@@ -1407,8 +1414,8 @@ impl FilesChart {
     /// Whether the last read read for the charts and the plot width the last frame drew, and for
     /// what the page `chosen`.
     fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
-        self.read_shown == self.shown
-            && self.read_pixels == self.plot_pixels
+        self.read_shown == self.window.shown
+            && self.read_pixels == self.window.plot_pixels
             && self.read_app.as_ref() == chosen.app
             && self.read_executable.as_deref() == chosen.executable
             && self.read_second == chosen.second
@@ -1439,7 +1446,7 @@ impl FilesChart {
         };
 
         match rendered_ns(rendered) {
-            Ok(rendered_ns) => self.timings.push(drawn.timing(rendered_ns)),
+            Ok(rendered_ns) => self.window.timings.push(drawn.timing(rendered_ns)),
             Err(error) => self.error = Some(error),
         }
     }
@@ -1447,7 +1454,7 @@ impl FilesChart {
     /// How long each second the charts drew took to reach them, and why the charts may not be
     /// current.
     fn report(&self) -> Value {
-        let mut report = self.timings.report();
+        let mut report = self.window.timings.report();
         report["error"] = self.error.as_ref().map(ToString::to_string).into();
         report
     }

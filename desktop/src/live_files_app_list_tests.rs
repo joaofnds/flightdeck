@@ -101,7 +101,7 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
         [SECOND_NS / 2, 2 * SECOND_NS],
     );
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
 
     chart
         .read(
@@ -332,7 +332,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
         [SECOND_NS / 2, 2 * SECOND_NS],
     );
     let mut chart = FilesChart::new(path);
-    chart.plot_pixels = 90;
+    chart.window.plot_pixels = 90;
 
     chart
         .read(
