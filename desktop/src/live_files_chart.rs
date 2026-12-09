@@ -190,14 +190,19 @@ impl LiveDashboard {
     /// charts may not be current, and lets go of it once the read and the watch succeed.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) {
         let route = self.files_chart_route();
-        let range = self.range;
+        let laid = match self.hold {
+            Some(_) => self
+                .view_window()
+                .map_or(Laid::Newest(self.range), Laid::Held),
+            None => Laid::Newest(self.range),
+        };
         let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
             return;
         };
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(route, range, now, &Chosen::of(&self.request));
+        let read = chart.read(route, laid, now, &Chosen::of(&self.request));
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -268,17 +273,17 @@ impl LiveDashboard {
             .map_or(Value::Null, FilesChart::report)
     }
 
-    /// Makes the charts the files drew the page's charts, over the range the page shows laid
-    /// against the files' newest second. A page the files draw asks its reader nothing, so a
-    /// chart the files no longer draw, such as every group's once a group is named, leaves it.
+    /// Makes the charts the files drew the page's charts, over the seconds the page shows: the
+    /// range laid against the files' newest second, or those the charts showed when the page
+    /// held a second. A page the files draw asks its reader nothing, so a chart the files no
+    /// longer draw, such as every group's once a group is named, leaves it.
     pub(crate) fn files_chart_splice(&mut self) {
         let Some(chart) = self.files_chart_shown() else {
             return;
         };
 
         let mut panels = chart.panels.clone();
-        if let Some(anchor) = self.files_anchor() {
-            let window = self.range.window(&anchor);
+        if let Some(window) = self.view_window() {
             for panel in panels.iter_mut().filter(|panel| panel.window.is_some()) {
                 zoom_panel(panel, window);
             }
@@ -384,6 +389,16 @@ impl LiveDashboard {
             .into_iter()
             .find(|route| *route == self.request.route)
     }
+}
+
+/// What the seconds the charts show are laid against.
+#[derive(Clone, Copy)]
+enum Laid {
+    /// The files' newest second, the range the page picked ending there.
+    Newest(Range),
+    /// The seconds the charts showed when the page held a second, which they keep while the hold
+    /// lasts.
+    Held(TimeWindow),
 }
 
 /// What the page chose, as its request names it: the App, of the App's processes the
@@ -625,14 +640,14 @@ impl FilesChart {
         }
     }
 
-    /// Reads the seconds of the files the charts of page `route` show over `range` up to `now`,
-    /// and draws the page's charts of them over the range up to the newest second they hold,
-    /// reading only the lines that page draws, with its readouts, heatmap and bars, of what the
-    /// page `chosen`. Whether the charts changed.
+    /// Reads the seconds of the files the charts of page `route` show, `laid` as the page lays
+    /// them, up to `now`, and draws the page's charts of them, reading only the lines that page
+    /// draws, with its readouts, heatmap and bars, of what the page `chosen`. Whether the charts
+    /// changed.
     fn read(
         &mut self,
         route: &'static str,
-        range: Range,
+        laid: Laid,
         now: SystemTime,
         chosen: &Chosen<'_>,
     ) -> Result<bool, FilesError> {
@@ -647,7 +662,7 @@ impl FilesChart {
             None
         };
         let mut seconds = self.read_range(
-            range,
+            laid,
             now_second,
             &GroupsRead {
                 app: groups_of.as_ref(),
@@ -672,7 +687,7 @@ impl FilesChart {
                 app: app.as_ref(),
                 measures: &group_measures,
             };
-            seconds = self.read_range(range, now_second, &groups)?;
+            seconds = self.read_range(laid, now_second, &groups)?;
         }
         let executables = second_executables(self.seconds_points())?;
         let apps = self
@@ -726,14 +741,23 @@ impl FilesChart {
         }
     }
 
-    /// Reads the files of the charts' `range` up to `now_second`, and the process groups `groups`
-    /// reads, and gives the range's wall seconds, which end at the newest second the files hold.
+    /// Reads the files of the charts' seconds, `laid` as the page lays them, up to `now_second`,
+    /// and the process groups `groups` reads, and gives the charts' wall seconds: those the hold
+    /// keeps, or the range's, which end at the newest second the files hold.
     fn read_range(
         &mut self,
-        range: Range,
+        laid: Laid,
         now_second: u64,
         groups: &GroupsRead<'_>,
     ) -> Result<std::ops::Range<u64>, FilesError> {
+        let range = match laid {
+            Laid::Held(TimeWindow { first, span }) => {
+                let seconds = first..first + span;
+                self.read_files(&seconds, now_second, groups)?;
+                return Ok(seconds);
+            }
+            Laid::Newest(range) => range,
+        };
         let seconds = self.range_seconds(range, now_second);
         let first_read = self.read_files(&seconds, now_second, groups)?;
         let Some(end) = newest_end(&self.points) else {

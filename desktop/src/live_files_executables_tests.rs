@@ -6,11 +6,11 @@ use recording_files::second::{
     PROCESS_READINGS, RESIDENT_BYTES, THREADS, USER_NS,
 };
 
-use super::FilesChart;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, recording_of_processes};
 use super::groups_tests::{Readings, executable_filter, recording_of_programs, steady_groups};
 use super::tests::{MORNING, app_chosen, wall_second, window_from_files_after};
+use super::{FilesChart, Laid};
 use crate::live_dashboard::{LiveDashboard, Row};
 use crate::live_executables::COLUMNS;
 use crate::time_range::Range;
@@ -78,7 +78,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_at_the_newest_second_from
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(Some(&bundle_key(STEADY))),
         )
@@ -102,7 +102,7 @@ fn the_apps_page_lists_the_chosen_app_s_process_groups_where_its_charts_read_spa
     chart
         .read(
             "apps",
-            Range::History,
+            Laid::Newest(Range::History),
             wall_second(MORNING + 6),
             &app_chosen(Some(&bundle_key(STEADY))),
         )
@@ -130,7 +130,7 @@ fn a_process_group_counts_its_processes_and_marks_a_reading_some_of_them_lack() 
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(Some(&bundle_key(SURGE))),
         )

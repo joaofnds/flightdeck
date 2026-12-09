@@ -20,7 +20,7 @@ use super::apps_tests::STEADY;
 use super::groups_tests::{Readings, recording_of_programs, steady_groups};
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
-use super::{Chosen, Drawn, FilesChart, FilesError, NEWEST_TRAIL_SECONDS};
+use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LOADING;
 use crate::live_inventory::logical_cpu_name;
@@ -633,7 +633,7 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     let mut chart = FilesChart::new(path);
     let first_read = chart.read(
         "overview",
-        Range::History,
+        Laid::Newest(Range::History),
         wall_second(MORNING + 3),
         &app_chosen(None),
     );
@@ -642,7 +642,7 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
 
     let changed = chart.read(
         "overview",
-        Range::Last(2),
+        Laid::Newest(Range::Last(2)),
         wall_second(MORNING + 3),
         &app_chosen(None),
     );
@@ -800,7 +800,7 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
 
     let read = chart.read(
         "overview",
-        Range::minutes(43_200),
+        Laid::Newest(Range::minutes(43_200)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -824,7 +824,7 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
 
     let read = chart.read(
         "overview",
-        Range::minutes(43_200),
+        Laid::Newest(Range::minutes(43_200)),
         wall_second(MORNING + 49 * 60),
         &app_chosen(None),
     );
@@ -855,7 +855,7 @@ fn every_page_the_files_draw_opens_each_file_once() {
             let mut chart = FilesChart::new(path.clone());
             let read = chart.read(
                 route,
-                Range::History,
+                Laid::Newest(Range::History),
                 wall_second(MORNING + 4 * 60),
                 &app_chosen(Some(&steady)),
             );
@@ -877,7 +877,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     let path = recording_each_minute("files-chart-cpu-emptied", 5);
     let mut chart = FilesChart::new(path.clone());
     let now = wall_second(MORNING + 4 * 60);
-    let first = chart.read("cpu", Range::History, now, &app_chosen(None));
+    let first = chart.read("cpu", Laid::Newest(Range::History), now, &app_chosen(None));
     let drawn = |chart: &FilesChart| {
         (
             chart.cores.heatmap.is_some(),
@@ -888,7 +888,7 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
     std::fs::remove_dir_all(&path).unwrap();
     Recording::open(&path).unwrap();
 
-    let read = chart.read("cpu", Range::History, now, &app_chosen(None));
+    let read = chart.read("cpu", Laid::Newest(Range::History), now, &app_chosen(None));
 
     assert_eq!((first, before), (Ok(true), (true, true)));
     assert_eq!((read, drawn(&chart)), (Ok(true), (false, false)));
@@ -906,7 +906,7 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
 
     let read = chart.read(
         "overview",
-        Range::minutes(1440),
+        Laid::Newest(Range::minutes(1440)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -927,7 +927,7 @@ fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
 
     let read = chart.read(
         "overview",
-        Range::minutes(1435),
+        Laid::Newest(Range::minutes(1435)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -948,7 +948,7 @@ fn a_range_whose_newest_reading_trails_the_clock_draws_its_oldest_second() {
 
     let read = chart.read(
         "overview",
-        Range::Last(4),
+        Laid::Newest(Range::Last(4)),
         wall_second(MORNING + 6),
         &app_chosen(None),
     );
@@ -971,7 +971,7 @@ fn a_page_following_the_mac_opens_its_file_once_though_the_newest_reading_trails
 
     let read = chart.read(
         "overview",
-        Range::Last(4),
+        Laid::Newest(Range::Last(4)),
         wall_second(MORNING + 6),
         &app_chosen(None),
     );
@@ -991,7 +991,7 @@ fn a_range_whose_newest_reading_stopped_seconds_ago_draws_every_second_up_to_it(
 
     let read = chart.read(
         "overview",
-        Range::Last(4),
+        Laid::Newest(Range::Last(4)),
         wall_second(MORNING + 9),
         &app_chosen(None),
     );
@@ -1040,7 +1040,7 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
 
     let read = chart.read(
         "overview",
-        Range::History,
+        Laid::Newest(Range::History),
         wall_second(MORNING),
         &app_chosen(None),
     );
@@ -1068,7 +1068,8 @@ macro_rules! refused_request_cases {
                 second: None,
             };
 
-            let read = chart.read("apps", Range::History, wall_second(now_second()), &chosen);
+            let now = wall_second(now_second());
+            let read = chart.read("apps", Laid::Newest(Range::History), now, &chosen);
 
             assert!(matches!(read, Err(FilesError::Request(_))), "{read:?}");
         }
@@ -1100,7 +1101,7 @@ macro_rules! refused_reading_cases {
             let mut chart = FilesChart::new(path);
             let now = wall_second(MORNING + 6);
 
-            let read = chart.read($route, Range::Last(4), now, &app_chosen(None));
+            let read = chart.read($route, Laid::Newest(Range::Last(4)), now, &app_chosen(None));
 
             assert!(matches!(read, Err(FilesError::Read(ReadError::Refused))), "{read:?}");
         }
@@ -1143,10 +1144,10 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
 
     let read = chart.read(
         "overview",
-        Range::Between {
+        Laid::Newest(Range::Between {
             first: last - 70_000,
             last,
-        },
+        }),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -1387,7 +1388,7 @@ pub(super) fn now_second() -> u64 {
 }
 
 /// Appends tick `tick` of the run at wall second `wall_second`.
-fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
+pub(super) fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
     let mut second = Second::new();
     cpu_second_at(&mut second, wall_second, tick);
     let outcome = appender.append(&second, |_| unreachable!("no process is appended"));

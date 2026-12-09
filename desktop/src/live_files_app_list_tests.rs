@@ -9,7 +9,6 @@ use recording_files::second::{
 };
 use serde_json::{Value, json};
 
-use super::FilesChart;
 use super::apps_tests::{
     STEADY, SURGE, app_process, recording_of_apps, recording_of_processes, two_apps,
 };
@@ -17,6 +16,7 @@ use super::tests::{
     MORNING, SECOND_NS, app_chosen, wall_second, window_from_files_after, window_from_files_on,
 };
 use super::watch::tests::signal_channel;
+use super::{FilesChart, Laid};
 use crate::live_dashboard::{LiveDashboard, Picker};
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_source::{AppKey, app_key_bytes_hex};
@@ -66,7 +66,7 @@ fn the_apps_page_lists_the_apps_of_the_newest_second_from_the_files() {
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -106,7 +106,7 @@ fn the_apps_page_lists_its_apps_where_its_charts_read_spans() {
     chart
         .read(
             "apps",
-            Range::History,
+            Laid::Newest(Range::History),
             wall_second(MORNING + 30),
             &app_chosen(None),
         )
@@ -137,7 +137,7 @@ fn the_apps_page_s_charts_open_each_file_once_where_it_chose_no_app() {
 
     let read = chart.read(
         "apps",
-        Range::History,
+        Laid::Newest(Range::History),
         wall_second(MORNING + 4 * 60 + 1),
         &app_chosen(None),
     );
@@ -162,7 +162,7 @@ fn the_apps_page_counts_the_processes_of_no_app_apart_from_its_apps() {
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -198,7 +198,7 @@ fn the_apps_page_counts_the_processes_whose_cpu_time_the_files_did_not_know() {
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -251,7 +251,7 @@ fn the_apps_page_reads_no_line_of_the_whole_mac() {
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -273,7 +273,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
 
     let read = chart.read(
         "apps",
-        Range::Last(4),
+        Laid::Newest(Range::Last(4)),
         wall_second(MORNING + 6),
         &app_chosen(Some(&steady)),
     );
@@ -304,7 +304,7 @@ fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was
     chart
         .read(
             "apps",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -337,7 +337,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
     chart
         .read(
             "apps",
-            Range::History,
+            Laid::Newest(Range::History),
             wall_second(MORNING + 30),
             &app_chosen(Some(&bundle_key(SURGE))),
         )
@@ -364,7 +364,7 @@ fn the_apps_page_draws_the_first_app_the_files_list_where_the_collector_stopped(
     chart
         .read(
             "apps",
-            Range::History,
+            Laid::Newest(Range::History),
             wall_second(MORNING + 66),
             &app_chosen(None),
         )

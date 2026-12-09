@@ -11,8 +11,8 @@ use recording_files::second::{
 use serde_json::json;
 
 use super::super::LiveDashboard;
-use super::FilesChart;
 use super::tests::{MORNING, SECOND_NS, app_chosen, now_second, page_from_files, wall_second};
+use super::{FilesChart, Laid};
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
@@ -41,7 +41,7 @@ macro_rules! chart_by_app_cases {
             let mut chart = FilesChart::new(path);
             let now = wall_second(MORNING + 6);
 
-            let read = chart.read($route, Range::Last(4), now, &app_chosen(None));
+            let read = chart.read($route, Laid::Newest(Range::Last(4)), now, &app_chosen(None));
 
             assert_eq!(read, Ok(true));
             assert_eq!(
@@ -94,7 +94,7 @@ fn the_cpu_page_ranks_its_chart_by_app_over_the_range_it_shows() {
     chart
         .read(
             "cpu",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 12),
             &app_chosen(None),
         )
@@ -132,7 +132,7 @@ fn the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans() {
     chart
         .read(
             "cpu",
-            Range::History,
+            Laid::Newest(Range::History),
             wall_second(MORNING + 30),
             &app_chosen(None),
         )
@@ -165,7 +165,7 @@ fn the_cpu_page_s_chart_by_app_draws_the_processes_of_no_app_as_other() {
     chart
         .read(
             "cpu",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -194,7 +194,7 @@ macro_rules! whole_mac_total_cases {
             let mut chart = FilesChart::new(path);
             let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
+            chart.read($route, Laid::Newest(Range::Last(4)), now, &app_chosen(None)).unwrap();
 
             let expected: Vec<(&str, f32)> = $expected;
             assert_eq!(
@@ -275,7 +275,7 @@ macro_rules! ranking_help_cases {
             let mut chart = FilesChart::new(path);
             let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
+            chart.read($route, Laid::Newest(Range::Last(4)), now, &app_chosen(None)).unwrap();
 
             let panel = chart.panels.iter().find(|panel| panel.id == $id).unwrap();
             let ranked = concat!("The eight Apps with the ", $ranked_by, " over the range shown");
@@ -312,7 +312,8 @@ macro_rules! process_power_cases {
             let shown: Option<&[&str]> = $shown;
             chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
-            chart.read("energy", $range, wall_second(MORNING + $ticks), &app_chosen(None)).unwrap();
+            let now = wall_second(MORNING + $ticks);
+            chart.read("energy", Laid::Newest($range), now, &app_chosen(None)).unwrap();
 
             assert_eq!(
                 chart.summary.as_ref().map(|summary| &summary[APPS_POWER_KEY]),
@@ -345,7 +346,7 @@ fn the_energy_page_reads_no_power_of_the_apps_at_a_newest_second_after_a_missed_
     chart
         .read(
             "energy",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -375,7 +376,7 @@ macro_rules! top_apps_cases {
             let mut chart = FilesChart::new(path);
             let now = wall_second(MORNING + 6);
 
-            chart.read($route, Range::Last(4), now, &app_chosen(None)).unwrap();
+            chart.read($route, Laid::Newest(Range::Last(4)), now, &app_chosen(None)).unwrap();
 
             let (surge_amount, surge_rate) = $surge_ranked;
             let (steady_amount, steady_rate) = $steady_ranked;
@@ -428,7 +429,8 @@ macro_rules! top_apps_read_cases {
             let shown: Option<&[&str]> = $shown;
             chart.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
 
-            chart.read("cpu", $range, wall_second(MORNING + $ticks), &app_chosen(None)).unwrap();
+            let now = wall_second(MORNING + $ticks);
+            chart.read("cpu", Laid::Newest($range), now, &app_chosen(None)).unwrap();
 
             assert_eq!(
                 ranking_entries(&chart, Metric::Cpu),
@@ -465,7 +467,7 @@ fn the_top_apps_count_the_processes_of_no_app_apart_from_the_apps() {
     chart
         .read(
             "cpu",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -503,7 +505,7 @@ fn the_top_apps_rank_no_app_by_gpu_time() {
     chart
         .read(
             "overview",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )
@@ -545,7 +547,7 @@ fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure()
     chart
         .read(
             "cpu",
-            Range::Last(4),
+            Laid::Newest(Range::Last(4)),
             wall_second(MORNING + 6),
             &app_chosen(None),
         )

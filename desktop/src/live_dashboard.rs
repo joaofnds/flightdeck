@@ -1613,12 +1613,12 @@ impl LiveDashboard {
     pub(crate) fn set_range(&mut self, range: crate::time_range::Range, cx: &mut Context<Self>) {
         self.range = range;
         self.drag = None;
-        #[cfg(debug_assertions)]
-        self.files_chart_read(cx);
         if let Some(hold) = &mut self.hold {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
         }
+        #[cfg(debug_assertions)]
+        self.files_chart_read(cx);
         self.store_view_range_picked();
         self.zoom_panels();
         self.rebuild();
