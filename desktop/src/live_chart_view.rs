@@ -302,15 +302,25 @@ impl LiveDashboard {
             return reading;
         }
 
-        let Some((measured, unavailable)) = self.chart_disk_counts(panel, line, index) else {
+        let Some(coverage) = self.chart_disk_coverage(panel, line, index) else {
             return format!("{reading} · coverage unavailable");
         };
 
-        if unavailable == 0 {
+        if !coverage.partial() {
             return reading;
         }
-
-        format!("{reading} · known subtotal · {measured} measured · {unavailable} unavailable")
+        match coverage {
+            DiskCoverage::Counted {
+                measured,
+                unavailable,
+            } => {
+                format!(
+                    "{reading} · known subtotal · {measured} measured · {unavailable} unavailable"
+                )
+            }
+            #[cfg(debug_assertions)]
+            DiskCoverage::Uncounted { .. } => format!("{reading} · known subtotal"),
+        }
     }
 
     fn chart_disk_headline(&self, panel: &Panel, index: Option<usize>) -> String {
@@ -331,26 +341,35 @@ impl LiveDashboard {
             return reading;
         }
 
-        let Some((_, unavailable)) = self.chart_disk_counts(panel, line, index) else {
+        let Some(coverage) = self.chart_disk_coverage(panel, line, index) else {
             return format!("{reading} · coverage unavailable");
         };
 
-        if unavailable > 0 {
+        if coverage.partial() {
             return format!("{reading} *");
         }
 
         reading
     }
 
-    fn chart_disk_counts(
+    /// Which processes behind `line` of the disk chart `panel` the readings of its point `index`
+    /// knew the bytes of: from the files where they drew the chart, and otherwise from the
+    /// worker's history. None where neither says.
+    fn chart_disk_coverage(
         &self,
         panel: &Panel,
         line: usize,
         index: Option<usize>,
-    ) -> Option<(u64, u64)> {
+    ) -> Option<DiskCoverage> {
         assert!(line < 2);
-        let field = if panel.id == APP_DISK_PANEL {
+        if panel.id == APP_DISK_PANEL {
             assert_eq!(line, 0);
+        }
+        #[cfg(debug_assertions)]
+        if self.files_drew(panel) {
+            return self.files_disk_coverage(&panel.id, line, index?);
+        }
+        let field = if panel.id == APP_DISK_PANEL {
             "disk_io_bytes"
         } else {
             ["disk_read_bytes", "disk_written_bytes"][line]
@@ -359,10 +378,10 @@ impl LiveDashboard {
         let snapshot = self.snapshot.as_ref()?;
         let measure = &process_history_payload(panel, snapshot)?["points"].get(index?)?[field];
 
-        Some((
-            measure["measured_members"].as_u64()?,
-            measure["unavailable_members"].as_u64()?,
-        ))
+        Some(DiskCoverage::Counted {
+            measured: measure["measured_members"].as_u64()?,
+            unavailable: measure["unavailable_members"].as_u64()?,
+        })
     }
 
     fn chart_events(
@@ -1151,7 +1170,29 @@ fn chart_hover_fraction(
 
 /// The selected App's disk chart, one line of the bytes read and written together as the
 /// prototype draws it. A process group's disk chart keeps read and written apart.
-const APP_DISK_PANEL: &str = "live-app-disk";
+pub(crate) const APP_DISK_PANEL: &str = "live-app-disk";
+
+/// Which processes behind a point of a disk chart the readings knew the bytes of.
+pub(crate) enum DiskCoverage {
+    /// How many processes the readings knew the bytes of, and how many they did not.
+    Counted { measured: u64, unavailable: u64 },
+    /// Whether the readings missed the bytes of some process, where they keep no count of the
+    /// processes, as over a span of seconds, whose sums count each process once a second. Only
+    /// the files keep no such count, and they draw charts in test builds alone.
+    #[cfg(debug_assertions)]
+    Uncounted { partial: bool },
+}
+
+impl DiskCoverage {
+    /// Whether the point's bytes are a subtotal, the readings having missed some process's.
+    fn partial(&self) -> bool {
+        match self {
+            Self::Counted { unavailable, .. } => *unavailable > 0,
+            #[cfg(debug_assertions)]
+            Self::Uncounted { partial } => *partial,
+        }
+    }
+}
 
 fn is_process_disk(panel: &Panel) -> bool {
     matches!(

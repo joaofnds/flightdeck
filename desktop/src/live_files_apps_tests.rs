@@ -772,15 +772,31 @@ pub(super) fn recording_of_processes(
     label: &str,
     processes: &[(i32, u32, u64, Attribution)],
 ) -> PathBuf {
+    let usages: Vec<_> = processes
+        .iter()
+        .map(|&(pid, program, user_ns, attribution)| {
+            let mut values = [0; PROCESS_READINGS];
+            values[USER_NS] = i64::try_from(user_ns).unwrap();
+            (pid, program, Usage::read(values), attribution)
+        })
+        .collect();
+    recording_of_usages(label, &usages)
+}
+
+/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, each with `processes`,
+/// each its pid, its program, as `three_apps` names them, its readings, and how the collector
+/// attributed it.
+pub(super) fn recording_of_usages(
+    label: &str,
+    processes: &[(i32, u32, Usage<PROCESS_READINGS>, Attribution)],
+) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
     for tick in 0..6 {
         tick_at(&mut second, MORNING + tick, tick);
-        for &(pid, program, user_ns, attribution) in processes {
-            let mut values = [0; PROCESS_READINGS];
-            values[USER_NS] = i64::try_from(user_ns).unwrap();
+        for &(pid, program, usage, attribution) in processes {
             second.processes.push(SecondProcess {
                 identity: ProcessIdentity {
                     pid,
@@ -789,7 +805,7 @@ pub(super) fn recording_of_processes(
                     start_awake_ns: 0,
                 },
                 program,
-                usage: Usage::read(values),
+                usage,
                 attribution,
             });
         }

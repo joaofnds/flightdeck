@@ -73,6 +73,11 @@ mod hold_tests;
 mod hover_tests;
 #[path = "live_files_rankings.rs"]
 mod rankings;
+#[path = "live_files_readings.rs"]
+mod readings;
+#[cfg(test)]
+#[path = "live_files_readings_tests.rs"]
+mod readings_tests;
 #[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;

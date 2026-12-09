@@ -394,6 +394,21 @@ pub fn files_point_index(points: &Points, seconds: &Range<u64>, second: u64) -> 
     })
 }
 
+/// The wall seconds point `index` of the charts drawn of `points` over wall seconds `seconds`
+/// stands for, its reading's second or its span. None where the charts draw no such point.
+#[must_use]
+pub fn files_point_seconds(
+    points: &Points,
+    seconds: &Range<u64>,
+    index: usize,
+) -> Option<Range<u64>> {
+    let (drawn, domain) = files_drawn(points, seconds)?;
+    (index < drawn.count()).then(|| {
+        let first = drawn.wall_second(index);
+        first..first + domain.stride
+    })
+}
+
 /// The points of `points` the charts over wall seconds `seconds` draw, those of the whole spans of
 /// `points`' level inside them, and the seconds those spans cover: none where no span lies whole
 /// inside them or `points` hold none.
