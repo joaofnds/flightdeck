@@ -292,9 +292,8 @@ impl LiveDashboard {
             .child(self.source_pill());
 
         // Computer and the collector's diagnostics show no recorded second, so the prototype
-        // gives them no time selection. The Self page the files draw charts recorded seconds.
-        let route = self.request.route.as_str();
-        if route == "computer" || (route == "self" && !self.files_draw_request()) {
+        // gives them no time selection.
+        if self.request.route == "computer" || self.collector_diagnostics_shown() {
             return controls;
         }
         let latest = self.latest_button(cx).into_any_element();

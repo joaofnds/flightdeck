@@ -263,13 +263,18 @@ impl LiveDashboard {
         if self.request.route == "apps" {
             return crate::live_app_views::app_cards(self.current_app());
         }
-        // The files report what the recording process spent, not the reports of a collector.
-        if self.request.route == "self" && !self.files_draw_request() {
+        if self.collector_diagnostics_shown() {
             return crate::self_monitoring::cards(&self.self_reports);
         }
 
         let cards = summary::cards_of_summary(&self.request.route, &self.shown_summary());
         self.summary_cards_with_process_power(cards)
+    }
+
+    /// Whether the page shows the reports of a collector, which the Self page shows where the
+    /// files do not draw it. The files hold what the recording process spent instead.
+    pub(crate) fn collector_diagnostics_shown(&self) -> bool {
+        self.request.route == "self" && !self.files_draw_request()
     }
 
     /// `cards` of a summary of the worker's with each card the Apps' power fills reading the power

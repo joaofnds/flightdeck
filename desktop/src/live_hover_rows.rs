@@ -39,8 +39,7 @@ impl LiveDashboard {
 
     /// The rows of the current route's page.
     fn reading_rows_page(&self) -> Vec<Row> {
-        // The files hold what the recording process spent, not the reports these parts tell of.
-        if self.request.route == "self" && !self.files_draw_request() {
+        if self.collector_diagnostics_shown() {
             return crate::live_diagnostics::SelfPart::ALL
                 .into_iter()
                 .map(Row::SelfPart)
