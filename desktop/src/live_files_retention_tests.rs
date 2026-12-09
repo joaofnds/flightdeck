@@ -1,0 +1,128 @@
+//! Settings > Retention in a window the files draw, which reads the period of the recording they
+//! come from.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use recording_files::directory::Directory;
+use recording_files::lifecycle::Recording;
+use recording_files::retention::RetentionPeriod;
+
+use super::open_tests::open;
+use super::tests::{MORNING, window_from_files_on};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_projection::files_projection::tests::recording_path;
+
+const HOUR_SECONDS: u64 = 3_600;
+const DAY_SECONDS: u64 = 86_400;
+
+#[gpui::test]
+fn settings_in_a_window_the_files_draw_shows_the_period_their_recording_holds(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the files recording's period is the one its process applies, so Settings shows it
+    // rather than the period of the recording the worker reads.
+    // Method: save a period of two hours to a recording, open a window the recording's files
+    // draw, open Settings and read the period it shows.
+    let recording = recording_holding("files-retention-shown", 2 * HOUR_SECONDS);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 3);
+
+    open_settings(&page, &mut context);
+
+    assert!(context.debug_bounds("retention:2:Hours").is_some());
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn settings_in_a_window_the_files_draw_before_their_recording_exists_shows_a_day(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a recording that does not exist yet keeps the default period once its process starts
+    // it, so Settings shows a day rather than a period that did not read.
+    // Method: open a window the files of a recording that does not exist draw, open Settings, and
+    // look for a day and for the notice of a period that did not read.
+    let recording = recording_path("files-retention-absent");
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 3);
+
+    open_settings(&page, &mut context);
+
+    let shown = ["retention:1:Days", "retention-notice"]
+        .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(shown, [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_period_chosen_in_a_window_the_files_draw_is_saved_to_their_recording(cx: &mut TestAppContext) {
+    // Goal: the period the user chooses reaches the files recording, whose process deletes the
+    // readings older than it.
+    // Method: open Settings in a window the files of a recording that holds no period draw, raise
+    // the amount through a click, and read the recording's period.
+    let recording = recording_path("files-retention-saved");
+    Recording::open(&recording).unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording.clone(), MORNING + 3);
+    open_settings(&page, &mut context);
+
+    click(&mut context, "retention-increase");
+
+    assert_eq!(period_seconds(&recording), 2 * DAY_SECONDS);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings shows the period
+    // the opened recording holds and offers no control that would change it.
+    // Method: open a recording that holds a period of two hours in a window the files of another
+    // recording draw, open Settings, and look for the period and for each control.
+    let shown = recording_holding("files-retention-opened-shown", DAY_SECONDS);
+    let opened = recording_holding("files-retention-opened", 2 * HOUR_SECONDS);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened);
+
+    open_settings(&page, &mut context);
+
+    let shown = [
+        "retention:2:Hours",
+        "retention-decrease",
+        "retention-increase",
+        "retention-unit:Minutes",
+        "retention-unit:Hours",
+        "retention-unit:Days",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(shown, [true, false, false, false, false, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+/// A recording that holds a period of `seconds`.
+fn recording_holding(label: &str, seconds: u64) -> PathBuf {
+    let path = recording_path(label);
+    Recording::open(&path).unwrap();
+    RetentionPeriod::from_seconds(seconds)
+        .unwrap()
+        .write(&Directory::open(&path).unwrap())
+        .unwrap();
+    path
+}
+
+/// The period, in seconds, that the recording at `path` holds.
+fn period_seconds(path: &Path) -> u64 {
+    RetentionPeriod::read(&Directory::open(path).unwrap())
+        .unwrap()
+        .seconds()
+}
+
+fn open_settings(page: &Entity<LiveDashboard>, context: &mut VisualTestContext) {
+    page.update(context, LiveDashboard::open_settings);
+    context.run_until_parked();
+}
+
+fn click(context: &mut VisualTestContext, selector: &'static str) {
+    let bounds = context.debug_bounds(selector).unwrap();
+    context.simulate_click(bounds.center(), Modifiers::none());
+    context.run_until_parked();
+}

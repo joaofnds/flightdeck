@@ -184,7 +184,7 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn visible(&mut self, selector: &'static str) -> bool {
+    pub(super) fn visible(&mut self, selector: &'static str) -> bool {
         self.context.debug_bounds(selector).is_some()
     }
 
@@ -195,7 +195,7 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    fn choose_recording(&mut self, root: &Path) {
+    pub(super) fn choose_recording(&mut self, root: &Path) {
         self.open_from_menu();
         self.context
             .simulate_path_prompt_response(|_| Some(vec![root.to_owned()]));
@@ -203,7 +203,7 @@ impl InputDriver {
             .update(&mut self.context, LiveDashboard::native_tick);
     }
 
-    fn await_source(&mut self, mode: SourceMode) {
+    pub(super) fn await_source(&mut self, mode: SourceMode) {
         self.await_source_state(LiveDashboard::native_tick, |dashboard| {
             dashboard.native.source == mode
         });
@@ -300,12 +300,12 @@ impl InputDriver {
     }
 }
 
-struct SavedRecording {
-    root: PathBuf,
+pub(super) struct SavedRecording {
+    pub(super) root: PathBuf,
 }
 
 impl SavedRecording {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = unique_root("saved");
         let store = persistence::Store::open(&root).unwrap();
         drop(store);

@@ -8,7 +8,9 @@ use gpui::{TestAppContext, px, size};
 use persistence::retention::Period;
 
 use super::InputHarness;
+use super::source_mode::SavedRecording;
 use crate::live_source::Worker;
+use crate::live_source_mode::SourceMode;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -303,6 +305,27 @@ fn the_amount_can_be_raised_from_the_keyboard(cx: &mut TestAppContext) {
 
     assert!(harness.driver.reading_is_visible("retention:2:Days"));
     assert_eq!(root.period_seconds(), 2 * DAY_SECONDS);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut TestAppContext) {
+    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings shows the period
+    // the opened recording holds and offers no control that would change it.
+    // Method: open a saved recording through File > Open Recording, open Settings, and look for
+    // the period and for the control that raises it.
+    let saved = SavedRecording::new();
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.choose_recording(&saved.root);
+    harness.driver.await_source(SourceMode::Recorded);
+
+    harness.driver.click_control("navigation:settings");
+
+    let shown = [
+        harness.driver.reading_is_visible("retention:1:Days"),
+        harness.driver.visible("retention-increase"),
+    ];
+    assert_eq!(shown, [true, false]);
     harness.teardown();
 }
 

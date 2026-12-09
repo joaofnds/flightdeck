@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -85,6 +85,9 @@ mod readings;
 #[path = "live_files_readings_tests.rs"]
 mod readings_tests;
 #[cfg(test)]
+#[path = "live_files_retention_tests.rs"]
+mod retention_tests;
+#[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
 #[path = "live_files_timings.rs"]
@@ -116,9 +119,15 @@ impl LiveDashboard {
     /// The recording whose files draw the pages they draw, which the window opened again draws
     /// them from: none where the page draws none from the files.
     pub(super) fn files_recording(&self) -> Option<PathBuf> {
+        self.files_shown_recording().map(Path::to_path_buf)
+    }
+
+    /// The recording whose files draw the pages they draw, the live one or one the user opened:
+    /// none where the page draws none from the files.
+    pub(crate) fn files_shown_recording(&self) -> Option<&Path> {
         self.files_chart
             .as_ref()
-            .map(|chart| chart.recording.clone())
+            .map(|chart| chart.recording.as_path())
     }
 
     /// Whether the files draw the window's pages, as in a test build given `--files`, whichever

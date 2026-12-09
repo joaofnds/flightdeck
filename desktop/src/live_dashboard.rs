@@ -1910,6 +1910,12 @@ impl LiveDashboard {
         None
     }
 
+    /// A release build draws no page from the files, so Settings reads the worker's period.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_shown_recording(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// A release build draws no chart from the files, so their retention period bounds no range.
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {

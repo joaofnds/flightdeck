@@ -1,5 +1,7 @@
 //! The Recording section of Settings, where the user sets the retention period. The recording holds
 //! the period, so this page reads it from there and writes it back, and keeps no copy elsewhere.
+//! Where the files draw the window's pages, their recording holds the period its process applies.
+//! A recording the user opened is left as it was, so the page shows its period and changes none.
 
 use std::io;
 use std::path::Path;
@@ -7,9 +9,12 @@ use std::path::Path;
 use collector::recording::private::PrivateDirectory;
 use gpui::{Context, IntoElement, Stateful, div, prelude::*, px, rgb};
 use persistence::retention::Period;
+use recording_files::directory::Directory;
+use recording_files::retention::RetentionPeriod;
 
 use crate::charts::{self, BLUE, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
+use crate::live_source_mode::SourceMode;
 
 /// What the page shows of the period, and what a save refused.
 pub(crate) struct RetentionChoice {
@@ -20,7 +25,7 @@ pub(crate) struct RetentionChoice {
 impl Default for RetentionChoice {
     fn default() -> Self {
         Self {
-            shown: Retention::from_period(Period::DEFAULT),
+            shown: Retention::from_seconds(Period::DEFAULT.seconds()),
             notice: None,
         }
     }
@@ -34,10 +39,9 @@ struct Retention {
 }
 
 impl Retention {
-    /// States `period` in the largest unit that fits it exactly. Only a file edited by hand holds
-    /// a period no unit fits, which rounds up to whole minutes.
-    fn from_period(period: Period) -> Self {
-        let seconds = period.seconds();
+    /// States a period of `seconds` in the largest unit that fits it exactly. Only a file edited
+    /// by hand holds a period no unit fits, which rounds up to whole minutes.
+    fn from_seconds(seconds: u64) -> Self {
         let unit = if seconds.is_multiple_of(RetentionUnit::Days.seconds()) {
             RetentionUnit::Days
         } else if seconds.is_multiple_of(RetentionUnit::Hours.seconds()) {
@@ -108,11 +112,15 @@ impl LiveDashboard {
     /// Reads the period the recording holds, keeping the unit the user chose while it states the
     /// same period.
     pub(crate) fn open_settings_retention(&mut self) {
-        match open_settings_retention_period(self.worker.root()) {
-            Ok(period) => {
+        let period_seconds = match self.files_shown_recording() {
+            Some(recording) => open_settings_retention_files_period(recording),
+            None => open_settings_retention_period(self.worker.root()).map(Period::seconds),
+        };
+        match period_seconds {
+            Ok(seconds) => {
                 let choice = &mut self.settings.retention;
-                if choice.shown.seconds() != period.seconds() {
-                    choice.shown = Retention::from_period(period);
+                if choice.shown.seconds() != seconds {
+                    choice.shown = Retention::from_seconds(seconds);
                 }
                 choice.notice = None;
             }
@@ -125,14 +133,22 @@ impl LiveDashboard {
         }
     }
 
-    /// Saves `retention` unless it lies outside what a period may be. The page goes on showing the
-    /// period the recording keeps when the save fails, and says so.
+    /// Saves `retention` unless it lies outside what a period may be or the page shows a recording
+    /// the user opened. The page goes on showing the period the recording keeps when the save
+    /// fails, and says so.
     fn set_retention(&mut self, retention: Retention, cx: &mut Context<Self>) {
+        // A click the window took before a recording opened lands on controls it no longer shows.
+        if !self.settings_retention_changeable() {
+            return;
+        }
         let Some(period) = Period::from_seconds(retention.seconds()) else {
             return;
         };
 
-        let saved = set_retention_save(self.worker.root(), period);
+        let saved = match self.files_shown_recording() {
+            Some(recording) => set_retention_save_files(recording, period.seconds()),
+            None => set_retention_save(self.worker.root(), period),
+        };
         let choice = &mut self.settings.retention;
         match saved {
             Ok(()) => {
@@ -144,6 +160,12 @@ impl LiveDashboard {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the page may change the period, which it leaves as it is in a recording the user
+    /// opened.
+    fn settings_retention_changeable(&self) -> bool {
+        self.native.source == SourceMode::Live
     }
 
     pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -173,6 +195,15 @@ impl LiveDashboard {
     }
 
     fn settings_view_retention_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let changeable = self.settings_retention_changeable();
+        let description = if changeable {
+            "Readings older than this stop showing, then are deleted oldest first and cannot be \
+            brought back."
+        } else {
+            "How long the opened recording keeps its readings. Flightdeck changes nothing in a \
+            recording it opened."
+        };
+
         div()
             .p(px(12.0))
             .flex()
@@ -198,18 +229,22 @@ impl LiveDashboard {
                             .text_size(px(13.0))
                             .line_height(px(20.0))
                             .text_color(rgb(MUTED))
-                            .child(
-                                "Readings older than this stop showing, then are deleted \
-                                oldest first and cannot be brought back.",
-                            ),
+                            .child(description),
                     ),
             )
-            .child(self.settings_view_retention_controls(cx))
+            .map(|row| {
+                if changeable {
+                    row.child(self.settings_view_retention_controls(cx))
+                } else {
+                    row.child(settings_view_retention_amount(
+                        self.settings.retention.shown,
+                    ))
+                }
+            })
     }
 
     fn settings_view_retention_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.settings.retention.shown;
-        let amount_label = format!("{} {}", shown.amount, shown.unit.label());
 
         div()
             .flex()
@@ -223,19 +258,7 @@ impl LiveDashboard {
                         this.set_retention(shown.with_amount(shown.amount - 1), cx);
                     })),
             )
-            .child(
-                div()
-                    .id("retention-amount")
-                    .debug_selector(move || {
-                        format!("retention:{}:{}", shown.amount, shown.unit.label())
-                    })
-                    .role(gpui::Role::Status)
-                    .aria_label(amount_label)
-                    .min_w(px(32.0))
-                    .flex()
-                    .justify_center()
-                    .child(shown.amount.to_string()),
-            )
+            .child(settings_view_retention_amount(shown))
             .child(
                 settings_retention_control("retention-increase", "Keep readings for longer")
                     .child("+")
@@ -270,6 +293,31 @@ impl LiveDashboard {
     }
 }
 
+/// The amount of the period `shown`, labelled with its unit for a screen reader.
+fn settings_view_retention_amount(shown: Retention) -> impl IntoElement {
+    div()
+        .id("retention-amount")
+        .debug_selector(move || format!("retention:{}:{}", shown.amount, shown.unit.label()))
+        .role(gpui::Role::Status)
+        .aria_label(format!("{} {}", shown.amount, shown.unit.label()))
+        .min_w(px(32.0))
+        .flex()
+        .justify_center()
+        .child(shown.amount.to_string())
+}
+
+/// The period, in seconds, that the files recording at `recording` holds. A recording that does
+/// not exist yet keeps the default.
+fn open_settings_retention_files_period(recording: &Path) -> io::Result<u64> {
+    match Directory::open(recording) {
+        Ok(directory) => RetentionPeriod::read(&directory).map(RetentionPeriod::seconds),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(RetentionPeriod::DEFAULT.seconds())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The period `root` holds. A recording that does not exist yet keeps the default.
 fn open_settings_retention_period(root: &Path) -> io::Result<Period> {
     match PrivateDirectory::open(root) {
@@ -281,6 +329,13 @@ fn open_settings_retention_period(root: &Path) -> io::Result<Period> {
 
 fn set_retention_save(root: &Path, period: Period) -> io::Result<()> {
     period.write(&PrivateDirectory::open(root)?)
+}
+
+/// Saves a period of `seconds` to the files recording at `recording`, which its process applies at
+/// its next seal.
+fn set_retention_save_files(recording: &Path, seconds: u64) -> io::Result<()> {
+    let period = RetentionPeriod::from_seconds(seconds).ok_or(io::ErrorKind::InvalidInput)?;
+    period.write(&Directory::open(recording)?)
 }
 
 fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful<gpui::Div> {

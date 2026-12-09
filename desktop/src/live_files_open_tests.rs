@@ -292,7 +292,11 @@ fn computer_labels_shown(context: &mut VisualTestContext) -> [bool; 4] {
 
 /// Opens the recording at `recording` in `page`, as File > Open Recording does once the user
 /// picked it, and ticks the page so that it reads and draws.
-fn open(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, recording: PathBuf) {
+pub(super) fn open(
+    page: &Entity<LiveDashboard>,
+    context: &mut VisualTestContext,
+    recording: PathBuf,
+) {
     page.update(context, |page, _| page.begin_recording(recording));
     page.update(context, LiveDashboard::tick);
     context.run_until_parked();
