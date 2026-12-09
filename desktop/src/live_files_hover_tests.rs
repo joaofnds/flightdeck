@@ -354,7 +354,7 @@ pub(super) fn heatmap_cell_of(
 }
 
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.
-fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
+pub(super) fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     let window = page.read_with(context, |page, _| page.view_window().unwrap());
     let plot = crate::charts::plot_bounds(context.debug_bounds("live-cpu-plot").unwrap());
     let fraction = window.fraction_of(second).unwrap();

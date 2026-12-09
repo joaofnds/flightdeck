@@ -414,20 +414,12 @@ impl LiveDashboard {
         }
     }
 
-    /// The newest second a page the files draw follows, which Pause holds: the newest second its
-    /// readouts read, and while they read a hovered or held second instead, the newest second
-    /// the charts' read names. None where the files draw none of the page's charts or neither
-    /// read a second.
+    /// The newest second a page the files draw follows, which Pause holds: the second of the
+    /// newest reading the last read found, whether or not the readouts read a hovered or held
+    /// second instead. None where the files draw none of the page's charts or hold no reading.
     pub(crate) fn files_newest_second(&self) -> Option<u64> {
-        let chart = self.files_chart_shown()?;
-        if chart.read_second.is_some() {
-            return chart.points.newest_second();
-        }
-        // A span a sealed file gave names no second within it, where a run stopped before its
-        // end, so the readouts' read of the span's seconds names the newest exactly.
-        let seconds = seconds_of(&chart.points, &chart.seconds, None);
-        let newest = seconds.count().checked_sub(1)?;
-        Some(seconds.wall_second(newest))
+        let newest_wall_ns = self.files_chart_shown()?.newest_wall_ns?;
+        Some(newest_wall_ns / NANOSECONDS_PER_SECOND) // floors to the second it was taken in
     }
 
     /// How many seconds up to the newest they hold the files the page draws from reach back,
@@ -570,6 +562,8 @@ pub(super) struct FilesChart {
     /// shows nothing of them, and its next tick reads again whether or not the files changed,
     /// while a frame waits for that tick rather than read again at every frame the error lasts.
     read_succeeded: bool,
+    /// When the tick took the newest reading the last read found, none where it found none.
+    newest_wall_ns: Option<u64>,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
     /// second is held, and the heatmap reads where the charts read spans and no second is held,
     /// apart from the charts' reader, since a read at another level reads other columns.
@@ -689,6 +683,7 @@ impl FilesChart {
             read_second: None,
             read_name: None,
             read_succeeded: false,
+            newest_wall_ns: None,
             panels: Vec::new(),
             panels_seconds: 0..0,
             seconds_reader: Reader::new(),
@@ -767,7 +762,7 @@ impl FilesChart {
         self.read_succeeded = false;
         self.read_for(route, chosen)?;
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
-        let newest_wall_ns_before = self.newest_wall_ns();
+        let newest_wall_ns_before = self.newest_wall_ns;
         let now_second = since_epoch(now)?.as_secs();
         let group_measures = page_group_measures(self.read_charts(), &groups);
         let groups_of = if route == APP_LIST_ROUTE {
@@ -868,7 +863,7 @@ impl FilesChart {
     fn drawn_time(&mut self, newest_wall_ns_before: Option<u64>) {
         // A second is timed once, when it first becomes the charts' newest, since a later
         // change to the files was another second's.
-        if let Some(wall_ns) = self.newest_wall_ns()
+        if let Some(wall_ns) = self.newest_wall_ns
             && newest_wall_ns_before
                 .is_none_or(|newest_wall_ns_before| newest_wall_ns_before < wall_ns)
         {
@@ -981,10 +976,17 @@ impl FilesChart {
         self.reader
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
-        match self.read_second {
-            Some(held) => self.read_held_second(held, groups.app)?,
-            None if level > Level::Second => self.read_newest_seconds(now_second, groups.app)?,
-            None => {}
+        // A point of a span names no reading within it, so where the charts read spans, the newest
+        // reading is read from the seconds of their newest point, under a hover or a hold too.
+        self.newest_wall_ns = if level == Level::Second {
+            newest_reading_wall_ns(&self.points)
+        } else if self.read_second.is_none() {
+            self.read_newest_seconds(now_second, groups.app, Self::seconds_read)?
+        } else {
+            self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
+        };
+        if let Some(held) = self.read_second {
+            self.read_held_second(held, groups.app)?;
         }
         Ok(first)
     }
@@ -1033,15 +1035,18 @@ impl FilesChart {
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read
-    /// spans, as the readouts, the heatmap and the bars read them. A point that spans ten minutes
-    /// or an hour has its newest second in its newest minute unless the run stopped, so they read
+    /// spans, as the readouts, the heatmap and the bars read them, and gives when the tick took
+    /// the newest of their readings, none where they hold none. A point that spans ten minutes or
+    /// an hour has its newest second in its newest minute unless the run stopped, so they read
     /// that minute, and the whole span only where the minute holds no reading. They read the
-    /// process groups of App `groups_of` the readouts read.
+    /// process groups of App `groups_of` the readouts read, over the wall seconds `read_of` gives
+    /// for the seconds from a first up to an end.
     fn read_newest_seconds(
         &mut self,
         now_second: u64,
         groups_of: Option<&(KeyKind, Vec<u8>)>,
-    ) -> Result<(), FilesError> {
+        read_of: fn(&Self, u64, u64) -> std::ops::Range<u64>,
+    ) -> Result<Option<u64>, FilesError> {
         let lines = self.seconds_lines_read();
         let app_measures = readout_app_measures(self.route);
         let group_measures = readout_group_measures(self.route);
@@ -1056,25 +1061,25 @@ impl FilesChart {
         else {
             // The charts drew no point, so the readouts read none.
             self.seconds = points_of(&asked);
-            return Ok(());
+            return Ok(None);
         };
         let first = self.points.wall_second(newest);
         let last = end.min(now_second + 1);
         let newest_minute = ((last - 1) / 60 * 60).max(first);
 
-        let read = self.seconds_read(newest_minute, last);
+        let read = read_of(self, newest_minute, last);
         self.seconds_reader
             .read_seconds(&self.recording, read, &mut self.seconds)
             .map_err(FilesError::Read)?;
         let minute_read = (self.seconds.count().checked_sub(1))
             .is_some_and(|newest| self.seconds.wall_second(newest) >= newest_minute);
         if !minute_read && newest_minute > first {
-            let read = self.seconds_read(first, last);
+            let read = read_of(self, first, last);
             self.seconds_reader
                 .read_seconds(&self.recording, read, &mut self.seconds)
                 .map_err(FilesError::Read)?;
         }
-        Ok(())
+        Ok(newest_reading_wall_ns(&self.seconds))
     }
 
     /// Reads the held second `held` as the readouts and the bars read it, with the process groups
@@ -1248,15 +1253,6 @@ impl FilesChart {
         self.retention_seconds.unwrap_or(LOADED_SECONDS)
     }
 
-    /// When the tick took the newest readings the last read gave, none where it gave none. The
-    /// readouts read the seconds of the charts' newest point one by one, so their newest reading
-    /// is the charts' newest, which a point of a span does not name.
-    fn newest_wall_ns(&self) -> Option<u64> {
-        let seconds = self.seconds_points();
-        let newest = seconds.count().checked_sub(1)?;
-        Some(seconds.place(newest).wall_ns)
-    }
-
     /// Times the second the last changed read drew to the frame that draws it at `rendered`.
     fn rendered(&mut self, rendered: SystemTime) {
         let Some(drawn) = self.drawn.take() else {
@@ -1366,6 +1362,13 @@ fn seconds_of<'points>(
     } else {
         seconds
     }
+}
+
+/// When the tick took the newest of `seconds`, readings of the second level, none where they
+/// hold none.
+fn newest_reading_wall_ns(seconds: &Points) -> Option<u64> {
+    let newest = seconds.count().checked_sub(1)?;
+    Some(seconds.place(newest).wall_ns)
 }
 
 /// The name of the reading among `seconds` the page shows, as `shown_of` finds it.

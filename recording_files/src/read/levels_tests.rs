@@ -332,69 +332,6 @@ fn the_newest_span_grows_with_the_seconds_of_the_open_file() {
 }
 
 #[test]
-fn a_read_of_summaries_names_the_newest_second_the_open_file_gave_its_newest_span() {
-    // Goal: a chart that follows the newest second at a level of summaries knows the newest
-    // second the files hold, not only where the newest span ends, which lies ahead of the clock
-    // until the span ends, so the page shows and holds a second that was read.
-    // Method: record 10:00 to 10:01:15 and seal 10:00, read 10:00 to 10:02 at the minute level,
-    // and read 10:00 alone, which the sealed minute file holds whole.
-    let scratch = Scratch::new("read-open-newest");
-    let path = recording_path(&scratch.0);
-    let mut mac = mac_at(MORNING);
-    let mut written = Vec::new();
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut process, &mut mac, 0..75, &mut written);
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let mut points = Points::new(&[Line::CpuBusy]);
-    let mut reader = Reader::new();
-    let mut newest = Vec::new();
-
-    for range in [MORNING..MORNING + 2 * MINUTE, MORNING..MORNING + MINUTE] {
-        reader
-            .read_at(&path, range, Level::Minute, &mut points)
-            .unwrap();
-        newest.push(points.newest_second());
-    }
-
-    assert_eq!(newest, [Some(MORNING + 74), Some(MORNING + 59)]);
-}
-
-#[test]
-fn a_read_of_summaries_names_no_newer_second_than_its_newest_span_holds() {
-    // Goal: the newest second a read of summaries names lies within its newest span, so a chart
-    // never follows a second past the span its line ends at.
-    // Method: record 10:00:00 to 10:00:58, crash, and start a second run at 10:01:02 whose first
-    // tick reads no CPU busy share, so 10:01 holds a second but no reading of the line; read
-    // 10:00 to 10:02 at the minute level.
-    let scratch = Scratch::new("read-newest-span");
-    let path = recording_path(&scratch.0);
-    let mut mac = mac_at(MORNING);
-    let mut written = Vec::new();
-    let mut first = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut first, &mut mac, 0..59, &mut written);
-    drop(first);
-    mac.wait(3);
-    let mut second = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
-    record(&mut second, &mut mac, 0..1, &mut written);
-    let mut points = Points::new(&[Line::CpuBusy]);
-    let mut reader = Reader::new();
-
-    reader
-        .read_at(
-            &path,
-            MORNING..MORNING + 2 * MINUTE,
-            Level::Minute,
-            &mut points,
-        )
-        .unwrap();
-
-    assert_eq!(
-        (points.count(), points.newest_second()),
-        (1, Some(MORNING + 59))
-    );
-}
-
-#[test]
 fn a_read_takes_the_level_its_range_and_plot_width_give() {
     // Goal: a chart names its plot's width rather than a level, so no read at the second level
     // covers ten times its plot's pixels or more, which bounds the minute files a read decodes

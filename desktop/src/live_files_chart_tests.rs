@@ -22,6 +22,7 @@ use super::super::{LiveDashboard, Presence, Row};
 use super::app_list_tests::bundle_key;
 use super::apps_tests::STEADY;
 use super::groups_tests::{Readings, recording_of_programs, steady_groups};
+use super::hover_tests::hover;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
 use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
@@ -466,6 +467,33 @@ fn pausing_a_range_of_spans_the_files_sealed_on_a_page_of_charts_by_app_holds_th
 }
 
 #[gpui::test]
+fn pausing_a_hovered_range_of_spans_the_files_sealed_holds_their_newest_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: while the pointer rests on a chart whose newest span is sealed, which a stopped run
+    // leaves, Pause holds the newest second the files hold, as it does without the hover, not the
+    // end of the span, which may hold no reading (GLOSSARY Hold).
+    // Method: record a second at the start of each of three minutes and seal them, open the CPU
+    // page over the files, pick six hours, rest the pointer on the CPU chart at the oldest
+    // second, pause, and read the second the page holds.
+    let recording = recording_each_minute_sealed("files-chart-span-sealed-hover-pause", 3);
+    let newest = MORNING + 2 * 60;
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, newest + 60);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+    hover(&page, &mut context, MORNING);
+
+    page.update(&mut context, LiveDashboard::pause);
+    context.run_until_parked();
+
+    let held = page.read_with(&context, |page, _| page.request.second);
+    assert_eq!(held, Some(newest));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_drawn_from_files_that_keep_a_week_shows_a_week(cx: &mut TestAppContext) {
     // Goal: a page drawn from the files reaches back as far as their retention period keeps,
     // so a week's range shows a week where the files keep a week (TASK-224 AC #4).
@@ -762,6 +790,36 @@ fn a_read_whose_newest_second_a_frame_drew_times_no_second() {
     assert!(chart.drawn.is_none());
 }
 
+#[test]
+fn a_read_that_follows_the_newest_again_after_a_hover_times_no_second() {
+    // Goal: each second is timed once, when it first becomes the charts' newest, so a read of a
+    // hovered second, whose readouts read an older second, leaves the newest second timed, and
+    // the read that follows the newest again after it times no second.
+    // Method: read a run of three seconds, let a frame take the second it drew, read it with its
+    // oldest second hovered, and read it following the newest again.
+    let path = recording_path("files-chart-hover-drawn");
+    let recording = Recording::open(&path).unwrap();
+    append_run(&recording, [1; 16], MORNING);
+    let mut chart = FilesChart::new(path);
+    let now = wall_second(MORNING + 3);
+    let laid = || Laid::Newest(Range::History);
+    assert_eq!(
+        chart.read("overview", laid(), now, &app_chosen(None)),
+        Ok(true)
+    );
+    assert!(chart.drawn.take().is_some());
+    let hovered = Chosen {
+        second: Some(MORNING),
+        ..app_chosen(None)
+    };
+    assert_eq!(chart.read("overview", laid(), now, &hovered), Ok(true));
+
+    let followed = chart.read("overview", laid(), now, &app_chosen(None));
+
+    assert_eq!(followed, Ok(true));
+    assert!(chart.drawn.is_none());
+}
+
 #[gpui::test]
 fn a_window_macos_hides_lets_go_of_its_watch(cx: &mut TestAppContext) {
     // Goal: a hidden window keeps no watch on the files, so their appends do not wake it.
@@ -948,10 +1006,7 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
 
     assert_eq!(read, Ok(true));
     assert_eq!(chart.seconds_reader.files_read(), 1);
-    assert_eq!(
-        chart.newest_wall_ns(),
-        Some((MORNING + 29 * 60) * SECOND_NS)
-    );
+    assert_eq!(chart.newest_wall_ns, Some((MORNING + 29 * 60) * SECOND_NS));
 }
 
 #[test]
@@ -971,10 +1026,34 @@ fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
     );
 
     assert_eq!(read, Ok(true));
-    assert_eq!(
-        chart.newest_wall_ns(),
-        Some((MORNING + 29 * 60) * SECOND_NS)
+    assert_eq!(chart.newest_wall_ns, Some((MORNING + 29 * 60) * SECOND_NS));
+}
+
+#[test]
+fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newest_minute() {
+    // Goal: under a hover, the CPU page finds the newest reading of a range of spans in the
+    // newest minute alone, without the 900 seconds its heatmap draws while it follows the
+    // newest, since the readouts, the heatmap and the bars then read the hovered second.
+    // Method: read a recording of a reading at the start of each of 20 minutes on the CPU page
+    // over six hours with its oldest second hovered, and count the files the readouts opened,
+    // one for the newest minute and one for the hovered second.
+    let path = recording_each_minute("files-chart-hover-newest-minute", 20);
+    let mut chart = FilesChart::new(path);
+    let hovered = Chosen {
+        second: Some(MORNING),
+        ..app_chosen(None)
+    };
+
+    let read = chart.read(
+        "cpu",
+        Laid::Newest(Range::minutes(360)),
+        wall_second(MORNING + 19 * 60),
+        &hovered,
     );
+
+    assert_eq!(read, Ok(true));
+    assert_eq!(chart.seconds_reader.files_read(), 2);
+    assert_eq!(chart.newest_wall_ns, Some((MORNING + 19 * 60) * SECOND_NS));
 }
 
 #[test]
