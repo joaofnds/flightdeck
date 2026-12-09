@@ -389,7 +389,7 @@ fn a_hovered_range_of_spans_follows_the_newest_second_the_files_hold(cx: &mut Te
     // not read "Clock changed" while the readouts read the hovered second.
     // Method: append three seconds at the start of a minute, open the CPU page over the files
     // with the clock a second past them, pick six hours, rest the pointer on the CPU chart at
-    // the newest second, and read the page's status.
+    // the oldest of the three, and read the second the page shows and its status.
     let (recording, newest) = recording_of_a_morning_run("files-chart-span-hover");
     let clock = newest + NEWEST_TRAIL_SECONDS;
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
@@ -397,24 +397,13 @@ fn a_hovered_range_of_spans_follows_the_newest_second_the_files_hold(cx: &mut Te
         page.set_range(Range::minutes(360), cx);
     });
     context.run_until_parked();
-    let window = page.read_with(&context, |page, _| page.view_window().unwrap());
-    let plot = crate::charts::plot_bounds(context.debug_bounds("live-cpu-plot").unwrap());
-    let x = plot.left() + plot.size.width * window.fraction_of(newest).unwrap();
 
-    context.simulate_mouse_move(
-        gpui::point(x, plot.center().y),
-        None,
-        gpui::Modifiers::none(),
-    );
-    context.run_until_parked();
+    hover(&page, &mut context, newest - 2);
 
     let status = page.read_with(&context, |page, _| {
-        (
-            page.files_chart.as_ref().unwrap().read_second.is_some(),
-            page.status_at(wall_second(clock)),
-        )
+        (page.shown_second(), page.status_at(wall_second(clock)))
     });
-    assert_eq!(status, (true, "Live".to_owned()));
+    assert_eq!(status, (Some(newest - 2), "Live".to_owned()));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 

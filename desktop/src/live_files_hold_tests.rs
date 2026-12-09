@@ -181,6 +181,10 @@ fn a_held_page_s_charts_keep_their_range_as_the_files_gain_a_second(cx: &mut Tes
     let (page, mut context) = window_from_files_on(cx, "overview", path, now);
     hold(&page, &mut context, now - 3);
     let held = chart_windows(&page, &context);
+    assert!(
+        !held.is_empty(),
+        "the held page draws its charts against the clock"
+    );
 
     append_at(&mut appender, now, 3);
     page.update(&mut context, LiveDashboard::files_chart_read);
@@ -281,9 +285,9 @@ fn a_held_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
             .iter()
             .find(|panel| panel.id == "live-cpu")
             .unwrap();
-        (page.chart_look(cpu).index, point_of(cpu, oldest))
+        (page.chart_look(cpu).index, point_of(cpu, oldest).unwrap())
     });
-    assert_eq!(shown, oldest_point);
+    assert_eq!(shown, Some(oldest_point));
     close_dashboard_window(&mut context, &page);
 }
 

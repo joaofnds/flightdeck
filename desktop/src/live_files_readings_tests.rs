@@ -92,6 +92,33 @@ fn the_app_s_disk_chart_of_spans_notes_a_subtotal_without_counting_processes(
 }
 
 #[gpui::test]
+fn the_app_s_disk_chart_of_spans_notes_no_subtotal_where_the_files_knew_every_process(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the Apps page's disk chart reads spans, it reads a point whose processes the
+    // files knew the bytes of as the App's whole bytes, with no note of a subtotal.
+    // Method: append ticks 0 to 5 of Surge's one process, open the Apps page over the files,
+    // pick six hours, which draws a point for each span of several seconds, and look for the
+    // disk chart's legend readings.
+    let processes = [(101, 1, SECOND_NS, Attribution::App)];
+    let recording = recording_of_processes("the_app_s_disk_chart_of_spans_known", &processes);
+    let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+
+    page_shown_whole(&page, &mut context);
+
+    let legends = [
+        "chart-legend:live-app-disk:Disk I/O:0 B/s",
+        "chart-legend:live-app-disk:Disk I/O:0 B/s · known subtotal",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(legends, [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_named_group_s_disk_chart_counts_the_processes_the_files_did_not_know(cx: &mut TestAppContext) {
     // Goal: the Apps page's disk chart of the process group the page names, which the files
     // drew, reads its bytes read and its bytes written each as the subtotal of the group's

@@ -95,6 +95,32 @@ fn a_hovered_second_whose_read_failed_shows_no_reading_of_the_files(cx: &mut Tes
 }
 
 #[gpui::test]
+fn a_hover_whose_files_read_failed_is_timed_as_unfinished(cx: &mut TestAppContext) {
+    // Goal: the hover timings the control socket reports count a hover whose files read failed
+    // as unfinished, not as a hover whose readings arrived, so a failing read does not pass for
+    // a fast one (TASK-224.7 review).
+    // Method: append three seconds ending a second ago, open the CPU page over the files, let the
+    // page enter the recording's directory but not list it, rest the pointer on the oldest second
+    // of its CPU chart, whose read fails, and read the page's hover timings.
+    let recording = recording_path("files-hover-failed-timed");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording.clone(), now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    set_mode(&recording, 0o300);
+
+    hover(&page, &mut context, oldest);
+
+    set_mode(&recording, 0o700);
+    let timed = page.read_with(&context, |page, _| TimedHover::latest(&page.hover_timings));
+    assert_eq!(timed, [TimedHover::unfinished("cpu", oldest)]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_hover_s_timing_ends_once_the_files_read_its_second(cx: &mut TestAppContext) {
     // Goal: the hover timings the control socket reports time a hover on a page the files draw
     // up to the files' read of the hovered second, which brings its readings, so a measurement
@@ -228,9 +254,9 @@ fn a_hovered_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
             .iter()
             .find(|panel| panel.id == "live-cpu")
             .unwrap();
-        (page.chart_look(cpu).index, point_of(cpu, oldest))
+        (page.chart_look(cpu).index, point_of(cpu, oldest).unwrap())
     });
-    assert_eq!(shown, oldest_point);
+    assert_eq!(shown, Some(oldest_point));
     close_dashboard_window(&mut context, &page);
 }
 
