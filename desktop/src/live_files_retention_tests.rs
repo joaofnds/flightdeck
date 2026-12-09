@@ -102,6 +102,27 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
 }
 
 #[gpui::test]
+fn settings_open_while_a_recording_opens_shows_the_period_the_opened_recording_holds(
+    cx: &mut TestAppContext,
+) {
+    // Goal: Settings shows the period of the recording the window shows, so a recording opened
+    // while Settings is open replaces the period of the recording shown before.
+    // Method: open Settings in a window the files of a recording that holds a day draw, open a
+    // recording that holds two hours, and look for each period.
+    let shown = recording_holding("files-retention-reread-shown", DAY_SECONDS);
+    let opened = recording_holding("files-retention-reread-opened", 2 * HOUR_SECONDS);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open_settings(&page, &mut context);
+
+    open(&page, &mut context, opened);
+
+    let shown = ["retention:2:Hours", "retention:1:Days"]
+        .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(shown, [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_click_on_controls_drawn_before_an_open_changes_nothing_in_the_opened_recording(
     cx: &mut TestAppContext,
 ) {

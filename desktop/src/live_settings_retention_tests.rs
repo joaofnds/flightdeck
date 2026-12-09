@@ -14,6 +14,7 @@ use crate::live_source_mode::SourceMode;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+const HOUR_SECONDS: u64 = 3_600;
 const DAY_SECONDS: u64 = 86_400;
 const TEN_YEARS_SECONDS: u64 = 10 * 366 * DAY_SECONDS;
 
@@ -312,9 +313,9 @@ fn the_amount_can_be_raised_from_the_keyboard(cx: &mut TestAppContext) {
 fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut TestAppContext) {
     // Goal: Flightdeck leaves a recording the user opened as it was, so Settings shows the period
     // the opened recording holds and offers no control that would change it.
-    // Method: open a saved recording through File > Open Recording, open Settings, and look for
-    // the period and for the control that raises it.
-    let saved = SavedRecording::new();
+    // Method: open a saved recording that holds a period of two hours through File > Open
+    // Recording, open Settings, and look for the period and for the control that raises it.
+    let saved = saved_holding(2 * HOUR_SECONDS);
     let mut harness = InputHarness::setup(cx);
     harness.driver.choose_recording(&saved.root);
     harness.driver.await_source(SourceMode::Recorded);
@@ -322,11 +323,41 @@ fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut Tes
     harness.driver.click_control("navigation:settings");
 
     let shown = [
-        harness.driver.reading_is_visible("retention:1:Days"),
+        harness.driver.reading_is_visible("retention:2:Hours"),
         harness.driver.visible("retention-increase"),
     ];
     assert_eq!(shown, [true, false]);
     harness.teardown();
+}
+
+#[gpui::test]
+fn settings_open_while_a_saved_recording_opens_shows_the_period_it_holds(cx: &mut TestAppContext) {
+    // Goal: Settings shows the period of the recording the window shows, so a saved recording
+    // opened while Settings is open replaces the period of the live recording.
+    // Method: open Settings over the live recording, open a saved recording that holds two hours
+    // through File > Open Recording, and look for each period.
+    let saved = saved_holding(2 * HOUR_SECONDS);
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.click_control("navigation:settings");
+
+    harness.driver.choose_recording(&saved.root);
+    harness.driver.await_source(SourceMode::Recorded);
+
+    let shown = ["retention:2:Hours", "retention:1:Days"]
+        .map(|selector| harness.driver.reading_is_visible(selector));
+    assert_eq!(shown, [true, false]);
+    harness.teardown();
+}
+
+/// A saved recording that holds a period of `seconds`.
+fn saved_holding(seconds: u64) -> SavedRecording {
+    let saved = SavedRecording::new();
+    Period::from_seconds(seconds)
+        .unwrap()
+        .write(&PrivateDirectory::open(&saved.root).unwrap())
+        .unwrap();
+
+    saved
 }
 
 #[gpui::test]

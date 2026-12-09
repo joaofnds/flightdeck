@@ -1310,7 +1310,12 @@ impl LiveDashboard {
 
     /// Lets go of what the page holds of the recording the app leaves: the user's choices on
     /// it, a hold, and every page kept, since each names readings the opened recording lacks.
+    /// Settings, where open, reads the period the opened recording holds.
     pub(crate) fn accept_recording_reset(&mut self) {
+        if self.settings.open {
+            self.open_settings_retention();
+        }
+
         self.expanded = None;
         self.request.executable = None;
         self.executables.clear();
