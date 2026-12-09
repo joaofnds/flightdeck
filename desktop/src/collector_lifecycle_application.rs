@@ -92,13 +92,20 @@ impl Session {
         }
     }
 
-    /// What the collector reported of itself, none for a recording process, whose files hold
-    /// what it spent.
-    fn reports(&self) -> Option<&crate::self_reports::SelfReports> {
+    /// Puts what the collector reported of itself in `shown` where it changed, and says whether
+    /// it did. A recording process reports nothing, since its files hold what it spent.
+    fn reports_update(&self, shown: &mut std::rc::Rc<crate::self_reports::SelfReports>) -> bool {
         match self {
-            Self::Ring(session) => Some(session.reports()),
+            Self::Ring(session) => {
+                let reports = session.reports();
+                let changed = reports.revision != shown.revision;
+                if changed {
+                    *shown = std::rc::Rc::new(reports.clone());
+                }
+                changed
+            }
             #[cfg(debug_assertions)]
-            Self::Files(_) => None,
+            Self::Files(_) => false,
         }
     }
 }
@@ -298,13 +305,11 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
     let previous = collection.session.status();
     collection.session.tick();
     let mut changed = previous != collection.session.status();
-    if let Some(reports) = collection.session.reports()
-        && reports.revision != dashboard.self_reports.revision
-    {
-        dashboard.self_reports = std::rc::Rc::new(reports.clone());
-        if dashboard.request.route == "self" {
-            changed = true;
-        }
+    let reports_changed = collection
+        .session
+        .reports_update(&mut dashboard.self_reports);
+    if reports_changed && dashboard.request.route == "self" {
+        changed = true;
     }
     if changed {
         cx.notify();
