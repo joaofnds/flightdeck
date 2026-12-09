@@ -14,7 +14,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader, ReadingName, kept_seconds};
+use recording_files::read::{Points, Reader, ReadingName, kept_seconds, recording_check};
 use serde_json::Value;
 
 use super::hold::Hold;
@@ -74,6 +74,9 @@ mod hold_tests;
 #[cfg(test)]
 #[path = "live_files_hover_tests.rs"]
 mod hover_tests;
+#[cfg(test)]
+#[path = "live_files_open_tests.rs"]
+mod open_tests;
 #[path = "live_files_rankings.rs"]
 mod rankings;
 #[path = "live_files_readings.rs"]
@@ -116,6 +119,25 @@ impl LiveDashboard {
         self.files_chart
             .as_ref()
             .map(|chart| chart.recording.clone())
+    }
+
+    /// Whether the files draw the window's pages, as in a test build given `--files`, whichever
+    /// page it shows.
+    pub(crate) fn files_window(&self) -> bool {
+        self.files_chart.is_some()
+    }
+
+    /// Draws the pages the files draw from the files of `recording`, a recording the user opened,
+    /// in place of those of the recording they drew, keeping nothing read of it. Where `recording`
+    /// holds no recording the pages stay as they were, and the error says why.
+    pub(crate) fn files_open(&mut self, recording: PathBuf) -> Result<(), String> {
+        recording_check(&recording).map_err(files_open_refusal)?;
+        let Some(chart) = &mut self.files_chart else {
+            unreachable!("only a window the files draw opens their recording");
+        };
+
+        chart.reopen(recording);
+        Ok(())
     }
 
     /// Draws the pages the files draw from the files of `recording`, the recording the closed
@@ -620,6 +642,18 @@ pub(crate) enum FilesError {
     Request(String),
 }
 
+/// The notice of a folder the user opened that holds no recording the files can draw.
+fn files_open_refusal(error: ReadError) -> String {
+    match error {
+        ReadError::Unreadable(io::ErrorKind::NotFound) => {
+            "Recording unchanged: the folder holds no recording".to_owned()
+        }
+        ReadError::Refused | ReadError::Unreadable(_) => {
+            format!("Recording unchanged: {}", FilesError::Read(error))
+        }
+    }
+}
+
 impl fmt::Display for FilesError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -701,6 +735,15 @@ impl FilesChart {
             timings: FilesTimings::new(),
             error: None,
         }
+    }
+
+    /// Reads the files of `recording` in place of those it read, keeping nothing read of them but
+    /// the clock it reads by and what wakes the page when the files change.
+    fn reopen(&mut self, recording: PathBuf) {
+        let mut reopened = Self::new(recording);
+        std::mem::swap(&mut reopened.clock, &mut self.clock);
+        reopened.signal = self.signal.take();
+        *self = reopened;
     }
 
     /// Takes what wakes the page when the files change.

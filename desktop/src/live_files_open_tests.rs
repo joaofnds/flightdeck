@@ -1,0 +1,166 @@
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use recording_files::lifecycle::Recording;
+
+use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
+use super::tests::{MORNING, append_readouts, window_from_files_on};
+use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_source_mode::SourceMode;
+
+#[gpui::test]
+fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext) {
+    // Goal: in a test build given `--files`, File > Open Recording draws the page from the files
+    // of the recording opened, and no worker's reading of it reaches the page (TASK-224.8
+    // observation 4).
+    // Method: append three seconds at 50 degrees to one recording and three at 70 to another.
+    // Open the CPU page over the first, open the second, tick the page, and read the temperature
+    // its readouts give and whether it holds a worker's reading.
+    let shown = recording_at("files-open-shown", 50.0);
+    let opened = recording_at("files-open-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    open(&page, &mut context, opened);
+
+    let read = page.read_with(&context, |page, _| {
+        (
+            page.shown_summary()["cpu_celsius"].as_f64(),
+            page.snapshot.is_none(),
+        )
+    });
+    assert_eq!(read, (Some(70.0), true));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_opened_recording_nothing_writes_to_is_left_as_it_was(cx: &mut TestAppContext) {
+    // Goal: opening a recording reads it and writes nothing to it, so a recording copied from
+    // another Mac stays as it came (TASK-224.8 observation 4).
+    // Method: append three seconds to a recording and list every file and directory in it with
+    // its length and when it last changed. Open the CPU page over another recording, open the
+    // first, tick the page, and list the first again.
+    let shown = recording_at("files-open-unchanged-shown", 50.0);
+    let opened = recording_at("files-open-unchanged-opened", 70.0);
+    let before = listing(&opened);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    open(&page, &mut context, opened.clone());
+
+    assert_eq!(listing(&opened), before);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppContext) {
+    // Goal: opening a folder that holds no recording, as the Downloads folder, leaves the page
+    // drawing the recording it drew and says why (TASK-224.8 observation 4).
+    // Method: open the CPU page over a recording of three seconds at 50 degrees, open a folder
+    // holding a file, tick the page, and read the temperature its readouts give, where its
+    // readings come from and its notice.
+    let shown = recording_at("files-open-refused-shown", 50.0);
+    let folder = recording_path("files-open-refused-folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    open(&page, &mut context, folder);
+
+    let read = page.read_with(&context, |page, _| {
+        (
+            page.shown_summary()["cpu_celsius"].as_f64(),
+            page.native.source,
+            page.native.notice.clone(),
+        )
+    });
+    assert_eq!(
+        read,
+        (
+            Some(50.0),
+            SourceMode::Live,
+            Some("Recording unchanged: the folder holds no recording".to_owned()),
+        )
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_computer_page_of_an_opened_recording_shows_the_mac_that_recorded_it(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the Computer page stays open when a recording opens, and shows the facts of the Mac
+    // that recorded it rather than those of the recording it drew (TASK-224.8 observation 4).
+    // Method: append three seconds through a run of this Mac to one recording, and three through
+    // a run of another Mac to a second. Open the Computer page over the first, open the second,
+    // tick the page, and read its page and the model its card shows.
+    let shown = recording_path("files-open-computer-shown");
+    append_ticks(
+        &Recording::open(&shown).unwrap(),
+        [1; 16],
+        &THIS_MAC,
+        MORNING,
+    );
+    let opened = recording_path("files-open-computer-opened");
+    append_ticks(
+        &Recording::open(&opened).unwrap(),
+        [2; 16],
+        &OTHER_MAC,
+        MORNING,
+    );
+    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
+
+    open(&page, &mut context, opened);
+
+    let route = page.read_with(&context, |page, _| page.request.route.clone());
+    let other_model = context
+        .debug_bounds("computer-spec:Model identifier:Mac16,6")
+        .is_some();
+    assert_eq!((route.as_str(), other_model), ("computer", true));
+    close_dashboard_window(&mut context, &page);
+}
+
+/// A recording of ticks 0 to 2 of run 1 from `MORNING`, each at `celsius` degrees.
+fn recording_at(label: &str, celsius: f64) -> PathBuf {
+    let path = recording_path(label);
+    append_readouts(
+        &Recording::open(&path).unwrap(),
+        MORNING,
+        [(celsius, 0), (celsius, 0), (celsius, 0)],
+    );
+    path
+}
+
+/// Opens the recording at `recording` in `page`, as File > Open Recording does once the user
+/// picked it, and ticks the page so that it reads and draws.
+fn open(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, recording: PathBuf) {
+    page.update(context, |page, _| page.begin_recording(recording));
+    page.update(context, LiveDashboard::tick);
+    context.run_until_parked();
+    page.update(context, |_, cx| cx.notify());
+    context.run_until_parked();
+}
+
+/// Each file and directory under `root`, with its length and when it last changed, in order of
+/// its path.
+fn listing(root: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut listed = Vec::new();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            if metadata.is_dir() {
+                directories.push(path.clone());
+            }
+            listed.push((path, metadata.len(), metadata.modified().unwrap()));
+            assert!(
+                listed.len() < 10_000,
+                "a test's recording holds a few files"
+            );
+        }
+    }
+    listed.sort();
+    listed
+}

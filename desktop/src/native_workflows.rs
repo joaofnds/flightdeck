@@ -394,6 +394,12 @@ impl LiveDashboard {
 
     pub fn begin_recording(&mut self, path: PathBuf) {
         assert!(!self.native.busy());
+        // The files of the recording opened draw a window the files draw, which no worker reads.
+        #[cfg(debug_assertions)]
+        if self.files_window() {
+            self.begin_recording_files(path);
+            return;
+        }
         match Worker::start_recorded(path) {
             Ok(mut worker) => {
                 let route = if self.request.route == "computer" {
@@ -421,6 +427,22 @@ impl LiveDashboard {
             }
             Err(error) => self.native.notice = Some(format!("Recording could not open: {error}")),
         }
+    }
+
+    /// Opens the recording at `path` in a window the files draw: its pages show the recording's
+    /// files from its newest second, as a saved recording, or stay as they were where `path`
+    /// holds no recording.
+    #[cfg(debug_assertions)]
+    fn begin_recording_files(&mut self, path: PathBuf) {
+        if let Err(refusal) = self.files_open(path) {
+            self.native.notice = Some(refusal);
+            return;
+        }
+
+        self.native.source = SourceMode::Recorded;
+        self.request = fresh_request(&self.request.route);
+        self.accept_recording_reset();
+        self.native.notice = Some("Recording opened".into());
     }
 
     fn native_candidate_tick(&mut self, cx: &mut Context<Self>) {

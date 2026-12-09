@@ -9,7 +9,7 @@ use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::recording_path;
 
 /// The facts of the Mac the tests' runs record, an M5 Pro Mac of 64 GiB.
-const THIS_MAC: Facts<'static> = Facts {
+pub(super) const THIS_MAC: Facts<'static> = Facts {
     model: Some(b"Mac17,8"),
     chip: Some(b"Apple M5 Pro"),
     architecture: Some(b"arm64"),
@@ -22,7 +22,7 @@ const THIS_MAC: Facts<'static> = Facts {
 
 /// The facts of another Mac, an M4 Max Mac of 36 GiB, as an opened recording of another
 /// Mac names it.
-const OTHER_MAC: Facts<'static> = Facts {
+pub(super) const OTHER_MAC: Facts<'static> = Facts {
     model: Some(b"Mac16,6"),
     chip: Some(b"Apple M4 Max"),
     architecture: Some(b"arm64"),
@@ -174,7 +174,12 @@ fn models_shown(context: &mut gpui::VisualTestContext) -> [bool; 2] {
 
 /// Appends ticks 0 to 2 of run `identity`, the first at wall second `first`, through a run whose
 /// facts are `facts`.
-fn append_ticks(recording: &Recording, identity: [u8; 16], facts: &Facts<'_>, first: u64) {
+pub(super) fn append_ticks(
+    recording: &Recording,
+    identity: [u8; 16],
+    facts: &Facts<'_>,
+    first: u64,
+) {
     let mut encoded = [0; FACTS_BYTES_MAX];
     let length = facts_encode(facts, &mut encoded).unwrap();
     let start = AppenderStart {
