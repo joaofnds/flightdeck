@@ -154,9 +154,9 @@ impl LiveDashboard {
 
     /// At the window's tick, lets go of the watch on the files where the page draws no charts
     /// from them, and reads them where no watch follows them, since a watch's wake reads them
-    /// as they change. A page the charts were not drawn for, or charts or a plot width the last
-    /// frame drew that they were not read for, reads them at once, since the files may not
-    /// change for a while.
+    /// as they change. A page the charts were not drawn for, a read that failed, or charts or a
+    /// plot width the last frame drew that they were not read for, reads them at once, since the
+    /// files may not change for a while.
     pub(crate) fn files_chart_tick(&mut self, cx: &mut Context<Self>) {
         if self.files_chart_route().is_none() {
             if let Some(chart) = &mut self.files_chart {
@@ -165,9 +165,9 @@ impl LiveDashboard {
             return;
         }
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let current = self
-            .files_chart_shown()
-            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame(&chosen));
+        let current = self.files_chart_shown().is_some_and(|chart| {
+            chart.watch_follows() && chart.read_succeeded && chart.read_for_frame(&chosen)
+        });
         if current {
             return;
         }
@@ -507,6 +507,10 @@ pub(super) struct FilesChart {
     /// The reading of the held second the hold named that the last read read for, none where it
     /// named the second alone.
     read_name: Option<ReadingName>,
+    /// Whether the last read succeeded. One that failed drew nothing of what it read for, so the
+    /// page's next tick reads again whether or not the files changed, while a frame waits for that
+    /// tick rather than read again at every frame the error lasts.
+    read_succeeded: bool,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
@@ -622,6 +626,7 @@ impl FilesChart {
             read_executable: None,
             read_second: None,
             read_name: None,
+            read_succeeded: false,
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
@@ -696,6 +701,7 @@ impl FilesChart {
         now: SystemTime,
         chosen: &Chosen<'_>,
     ) -> Result<bool, FilesError> {
+        self.read_succeeded = false;
         self.read_for(route, chosen)?;
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns();
@@ -753,6 +759,7 @@ impl FilesChart {
         self.executables = executables;
         self.app = app.map(|(kind, key)| page_app_key(kind, &key));
         self.drawn_time(newest_wall_ns_before);
+        self.read_succeeded = true;
         Ok(changed)
     }
 

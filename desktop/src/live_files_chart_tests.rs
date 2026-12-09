@@ -1,4 +1,5 @@
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -735,6 +736,36 @@ fn a_page_watches_files_the_recording_makes_after_it_opened(cx: &mut TestAppCont
     page.update(cx, LiveDashboard::tick);
 
     assert!(watching(cx, &page));
+}
+
+#[gpui::test]
+fn a_read_that_failed_reads_again_at_the_next_tick(cx: &mut TestAppContext) {
+    // Goal: a read of the files that fails is tried again at the page's next tick, though a watch
+    // follows the files and they did not change, rather than leave its error up until the next
+    // append, which never comes once the recording stopped (TASK-224.7 scenario 11).
+    // Method: open Overview over a stopped recording, give it a wake, and tick it, which watches
+    // and reads the files. Then let the page enter the recording's directory but not list it, and
+    // run a wake, whose read fails. Then let the page list it again, and tick it with the files
+    // unchanged.
+    let recording = recording_ending_now("files-chart-read-again");
+    let page = page_from_files(cx, "overview", recording.clone());
+    let (signal, _signaled) = signal_channel();
+    page.update(cx, |page, _| page.files_chart_wake_with(signal));
+    page.update(cx, LiveDashboard::tick);
+    set_mode(&recording, 0o300);
+    page.update(cx, LiveDashboard::files_chart_wake);
+    set_mode(&recording, 0o700);
+    assert!(watching(cx, &page));
+    assert_eq!(
+        files_error(cx, &page),
+        Some(FilesError::Read(ReadError::Unreadable(
+            io::ErrorKind::PermissionDenied
+        )))
+    );
+
+    page.update(cx, LiveDashboard::tick);
+
+    assert_eq!(files_error(cx, &page), None);
 }
 
 #[gpui::test]
@@ -1866,6 +1897,11 @@ pub(super) fn page_files_read(chart: &FilesChart) -> u64 {
 /// Why the chart `page` drew from the files may not be current.
 fn files_error(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Option<FilesError> {
     page.read_with(cx, |page, _| page.files_chart_error().cloned())
+}
+
+/// Sets the permissions of `path` to `mode`.
+fn set_mode(path: &std::path::Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 /// Whether `page` watches the files it draws its charts from.
