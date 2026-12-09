@@ -1126,7 +1126,7 @@ impl LiveDashboard {
         // The reader of a page the files draw rests, so a reading it gave names an older second.
         #[cfg(debug_assertions)]
         if self.files_draw_request() {
-            return Some(self.files_anchor()?.selected);
+            return self.files_shown_second();
         }
         if let Some(second) = self.store_view_last_second() {
             if let Some(preview) = self.shown_preview() {

@@ -35,6 +35,28 @@ fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppCon
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_hovered_second_is_the_second_the_page_shows(cx: &mut TestAppContext) {
+    // Goal: the second a page the files draw names beside its readouts is the hovered one while
+    // the pointer rests on it, so the readouts and their second agree (TASK-224.7 scenario 5).
+    // Method: open the CPU page over the files of three seconds, rest the pointer on the oldest
+    // second of its CPU chart, and read the second the page shows.
+    let recording = recording_path("files-hover-second");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hover(&page, &mut context, oldest);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(oldest));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.
 fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     let window = page.read_with(context, |page, _| page.view_window().unwrap());

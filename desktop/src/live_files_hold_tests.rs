@@ -64,6 +64,23 @@ fn a_held_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_held_second_is_the_second_the_page_shows(cx: &mut TestAppContext) {
+    // Goal: the second a page the files draw names beside its readouts is the held one, so the
+    // readouts and their second agree (TASK-224.7 scenario 2).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest, and read the second the page shows.
+    let recording = recording_of_every_reading("files-hold-second");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hold(&page, &mut context, oldest);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(oldest));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_page_s_charts_keep_their_range_as_the_files_gain_a_second(cx: &mut TestAppContext) {
     // Goal: while a second is held, the charts keep the range they showed when the hold began,
     // though the recording goes on collecting (GLOSSARY Hold; TASK-224.7 scenario 3).

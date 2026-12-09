@@ -343,6 +343,17 @@ impl LiveDashboard {
         })
     }
 
+    /// The second the readouts of a page the files draw read: the hovered or held second the
+    /// files last read for, and otherwise the newest second their charts drew. None where they
+    /// draw none of the page's charts or the charts drew no reading.
+    pub(crate) fn files_shown_second(&self) -> Option<u64> {
+        let chart = self.files_chart_shown()?;
+        match chart.read_second {
+            Some(second) => Some(second),
+            None => Some(newest_end(&chart.points)? - 1),
+        }
+    }
+
     /// How many seconds up to the newest they hold the files the page draws from reach back,
     /// none where they draw none of its charts.
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
