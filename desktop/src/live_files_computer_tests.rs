@@ -6,10 +6,11 @@ use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 use recording_files::names::open_name;
 
-use super::tests::{MORNING, append_at, set_mode, window_from_files_after, window_from_files_on};
+use super::tests::{
+    MORNING, append_at, hold_second, set_mode, window_from_files_after, window_from_files_on,
+};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::recording_path;
 
 /// The facts of the Mac the tests' runs record, an M5 Pro Mac of 64 GiB.
@@ -162,10 +163,7 @@ fn a_second_held_of_an_earlier_run_shows_the_facts_of_the_mac_that_run_recorded(
     append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 3);
     let (page, mut context) = window_from_files_on(cx, "computer", recording, MORNING + 6);
 
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(MORNING), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING);
 
     assert_eq!(models_shown(&mut context), [true, false]);
     close_dashboard_window(&mut context, &page);
@@ -187,10 +185,7 @@ fn a_held_second_with_no_reading_shows_the_facts_of_the_newest_mac_the_files_nam
     append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 5);
     let (page, mut context) = window_from_files_on(cx, "computer", recording, MORNING + 8);
 
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(MORNING + 3), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING + 3);
 
     assert_eq!(models_shown(&mut context), [false, true]);
     close_dashboard_window(&mut context, &page);
@@ -260,10 +255,7 @@ fn a_run_begun_after_a_hold_leaves_the_facts_shown_for_a_held_second_with_no_rea
     append_ticks(&opened, [1; 16], &OTHER_MAC, MORNING);
     append_ticks(&opened, [2; 16], &THIS_MAC, MORNING + 5);
     let (page, mut context) = window_from_files_on(cx, "computer", recording, MORNING + 9);
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(MORNING + 3), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING + 3);
 
     append_run(&opened, [3; 16], &OTHER_MAC, [MORNING + 8]);
     page.update(&mut context, LiveDashboard::files_chart_read);
@@ -302,10 +294,7 @@ fn models_held(
     held: u64,
 ) -> [bool; 2] {
     let (page, mut context) = window_from_files_on(cx, "computer", recording, clock_second);
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(held), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, held);
 
     let models = models_shown(&mut context);
     close_dashboard_window(&mut context, &page);

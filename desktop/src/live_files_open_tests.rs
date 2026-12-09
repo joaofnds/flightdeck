@@ -8,14 +8,13 @@ use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::hold_tests::{chart_windows, show_every_chart};
 use super::hover_tests::hover;
 use super::tests::{
-    MORNING, append_at, append_readouts, append_run_readouts, recording_each_minute_sealed,
-    window_from_files_on,
+    MORNING, append_at, append_readouts, append_run_readouts, hold_second,
+    recording_each_minute_sealed, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
 use super::worker_tests::navigate;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_source_mode::SourceMode;
 
@@ -294,10 +293,7 @@ fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mu
     open(&page, &mut context, opened);
     let windows = chart_windows(&page, &context);
 
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(MORNING + 1), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING + 1);
     append_run_readouts(
         &Recording::open(&collecting).unwrap(),
         [2; 16],
@@ -336,10 +332,7 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
     let opened = recording_at("files-open-again-opened", 70.0);
     let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
     open(&page, &mut context, opened);
-    page.update(&mut context, |page, cx| {
-        page.pin_target(Target::of_second(MORNING + 1), cx);
-    });
-    context.run_until_parked();
+    hold_second(&page, &mut context, MORNING + 1);
 
     let kept = page.update(&mut context, |page, _| {
         let state = page.window_state();

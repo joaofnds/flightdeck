@@ -28,6 +28,7 @@ use super::watch::tests::{WAIT, signal_channel};
 use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LOADING;
+use crate::live_hover::Target;
 use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
@@ -1495,6 +1496,19 @@ pub(super) fn window_from_files_on(
     clock_second: u64,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     window_from_files_after(cx, route, recording, clock_second, |_| {})
+}
+
+/// Holds every page of `page` to wall second `second` itself, as a pick of that second on a
+/// chart does, and lets the page read it.
+pub(super) fn hold_second(
+    page: &Entity<LiveDashboard>,
+    context: &mut gpui::VisualTestContext,
+    second: u64,
+) {
+    page.update(context, |page, cx| {
+        page.pin_target(Target::of_second(second), cx);
+    });
+    context.run_until_parked();
 }
 
 /// Page `route` drawn from `recording` in a window, as `window_from_files_on` draws it, with
