@@ -229,8 +229,7 @@ struct Start {
     named_range: Option<Range>,
     seconds: Option<u32>,
     hardware: bool,
-    /// In a test build, the recording whose files draw the charts of Overview, CPU, Memory and
-    /// GPU.
+    /// In a test build, the recording whose files draw every page.
     #[cfg(debug_assertions)]
     files: Option<PathBuf>,
 }
