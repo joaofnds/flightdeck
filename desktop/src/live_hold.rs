@@ -59,11 +59,13 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// The last second of the window the charts are drawn in, which a hold keeps, where the page
-    /// shows readings of the live Mac, its own or, before the worker's first reading, the store's
-    /// View's.
+    /// The last second of the window the charts are drawn in, which a hold keeps, where the files
+    /// draw the page, whichever recording they read, or where the page shows readings of the live
+    /// Mac, its own or, before the worker's first reading, the store's View's.
     pub(crate) fn live_window_last(&self) -> Option<u64> {
-        if self.worker.mode() != crate::live_source_mode::SourceMode::Live {
+        if !self.files_draw_request()
+            && self.worker.mode() != crate::live_source_mode::SourceMode::Live
+        {
             return None;
         }
 
