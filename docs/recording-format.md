@@ -722,6 +722,13 @@ earlier recordings need not be read (owner, 2026-11-02).
   own is a gap of its lines over the day, as a failed column is in any file, since the reader has
   already taken the day file in place of its hours.
 - The seconds a range at the second level reads come from minute files and open files.
+- **The newest reading.** A chart whose range the clock has passed, as in a recording opened long
+  after it stopped, ends its range at the recording's newest reading. A reader finds its minute as
+  the newest of the minutes the open files' headers name and of the minute files the period keeps
+  in the newest day directory that holds one, and reads that minute's seconds
+  (`Reader::newest_second`). An open file or a day directory that fails its checks names no
+  minute, and a newest minute that holds no reading passing its checks ends the range at its last
+  second, drawn as a gap.
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that

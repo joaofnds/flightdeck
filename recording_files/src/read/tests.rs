@@ -318,7 +318,7 @@ day_not_a_directory_cases! {
 }
 
 /// Puts at `day` a link to a directory of `scratch` outside the recording.
-fn day_link_put(scratch: &Path, day: &Path) {
+pub(super) fn day_link_put(scratch: &Path, day: &Path) {
     let elsewhere = scratch.join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, day).unwrap();
@@ -379,7 +379,7 @@ fn an_open_file_whose_facts_fail_their_checks_reads_as_a_gap_at_a_level_of_summa
 
 /// Writes the one open file of the recording at `path` again with the facts `facts` in its
 /// header and its records after the header as they were.
-fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
+pub(super) fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
     let mut entries = std::fs::read_dir(path.join("open")).unwrap();
     let file = entries.next().unwrap().unwrap().path();
     assert!(entries.next().is_none());

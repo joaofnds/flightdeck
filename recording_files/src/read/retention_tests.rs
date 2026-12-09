@@ -181,7 +181,7 @@ fn a_recording_keeps_the_seconds_of_its_period_and_every_second_where_it_does_no
 }
 
 /// Saves `period` as the period of the recording at `path`, and a clock at `clock_seconds`.
-fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
+pub(super) fn retention_saved(path: &Path, period: &[u8], clock_seconds: u64) {
     std::fs::write(path.join("period"), period).unwrap();
     let now = ClockReading {
         boot: 1,

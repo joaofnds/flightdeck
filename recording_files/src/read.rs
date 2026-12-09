@@ -12,10 +12,10 @@ use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
-use crate::lifecycle::{DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
+use crate::lifecycle::{DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
 use crate::minute::{MinuteFile, SECOND_MEASURES};
-use crate::names::{FileName, Name, WALL_DAY_END, date_name, name_parse};
+use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
 use crate::open_file::{DecodedFile, OpenFileReader};
 use crate::period::{Period, PeriodFile};
 use crate::retention::{Clock, RetentionPeriod};
@@ -36,6 +36,8 @@ mod gaps_tests;
 mod groups_tests;
 #[cfg(test)]
 mod levels_tests;
+#[cfg(test)]
+mod newest_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]
@@ -834,6 +836,106 @@ impl Reader {
             steps: Box::new(steps),
             ..Self::new()
         }
+    }
+
+    /// The wall second of the newest reading the recording at `recording` holds, where a chart
+    /// whose range the clock has passed ends: the newest second of the newest minute its open
+    /// files and the minute files the period keeps name, or that minute's last second where it
+    /// holds no reading that passes its checks, so the chart draws it as a gap. None where the
+    /// recording names no minute or has no directory yet.
+    ///
+    /// # Errors
+    ///
+    /// Where the recording's directory, `open/`, a day directory or a file fails to open or read
+    /// for a reason a read does not draw as a gap.
+    pub fn newest_second(&mut self, recording: &Path) -> Result<Option<u64>, ReadError> {
+        let root = match Directory::open(recording) {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ReadError::of(&error)),
+        };
+        let open = self.newest_second_open(&root)?;
+        let sealed = self.newest_second_sealed(&root)?;
+        let Some(wall_minute) = open.max(sealed) else {
+            return Ok(None);
+        };
+
+        let seconds = minute_seconds(wall_minute);
+        let last = seconds.end.strict_sub(1);
+        let mut points = Points::new(&[]);
+        self.read_seconds(recording, seconds, &mut points)?;
+        Ok(Some(
+            points
+                .count()
+                .checked_sub(1)
+                .map_or(last, |newest| points.wall_second(newest)),
+        ))
+    }
+
+    /// The newest wall minute the header of an open file of `root` names, none where no open
+    /// file names one, as where each fails its checks, which names no day.
+    fn newest_second_open(&mut self, root: &Directory) -> Result<Option<u64>, ReadError> {
+        let open = root
+            .open_directory(&Name::text("open"))
+            .map_err(|error| ReadError::of(&error))?;
+        let mut names = Vec::new();
+        self.listing
+            .list(&open, self.bounds.open_entries, |name| {
+                if let Ok(parsed @ FileName::Open { .. }) = name_parse("open", name) {
+                    names.push(parsed);
+                }
+            })
+            .map_err(|error| ReadError::of(&error))?;
+
+        let mut newest = None;
+        for name in names {
+            match self.read_opens_file_decode(&open, &name) {
+                Ok(Some((wall_minute, ..))) => newest = newest.max(Some(wall_minute)),
+                Ok(None) | Err(ReadError::Refused) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(newest)
+    }
+
+    /// The newest wall minute of a minute file the period keeps, from the newest day directory
+    /// of `root` that holds one, since a day directory holds only the minutes of its wall day.
+    /// None where no day directory holds one.
+    fn newest_second_sealed(&mut self, root: &Directory) -> Result<Option<u64>, ReadError> {
+        let stamp_kept_min = read_stamp_kept_min(root);
+        let mut days = Vec::new();
+        self.listing
+            .list(root, DAY_DIRECTORIES_MAX, |name| {
+                if let Ok(day) = day_of_date(name) {
+                    days.push(day);
+                }
+            })
+            .map_err(|error| ReadError::of(&error))?;
+        days.sort_unstable_by(|older, newer| newer.cmp(older));
+
+        for wall_day in days {
+            let day = match day_opened(root, wall_day) {
+                Ok(Some(day)) => day,
+                // Retention deleted the day since the listing, or a link stands under its name,
+                // which a read draws as a gap.
+                Ok(None) | Err(ReadError::Refused) => continue,
+                Err(error) => return Err(error),
+            };
+            let (names, _) = self.days_listed_names(&day, wall_day)?;
+            let newest = names
+                .iter()
+                .filter_map(|name| match *name {
+                    FileName::Minute {
+                        wall_minute, stamp, ..
+                    } if stamp >= stamp_kept_min => Some(wall_minute),
+                    _ => None,
+                })
+                .max();
+            if newest.is_some() {
+                return Ok(newest);
+            }
+        }
+        Ok(None)
     }
 
     /// The files the reader has opened since it was made.
