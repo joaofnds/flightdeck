@@ -184,12 +184,18 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   for an exit. Where macOS gives an exited process's pid to a new one within a tick, the exit's
   change is taken from the old process's read, which the new one's live read does not replace.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
-- **What the recording process spent** is copied from its own row in the second, the row of the
-  pid it runs as: `recording_cpu_ns`, the user and system time it spent since the tick before,
-  and `recording_footprint_bytes`, its footprint as read. A tick that pushed no row for it, or a
-  row that withholds one of those readings, leaves the reading absent. The builders it starts
-  run as their own processes and are not part of it.
 - **Per-process GPU time** stays out, as above.
+
+**What the recording process spent** has no reading in the ring, so the differential test leaves
+it out. The collector copies it from the recording process's own row in the second, the row of
+the pid it runs as: `recording_cpu_ns`, the user and system time it spent since the tick before,
+and `recording_footprint_bytes`, its footprint as read. No file names that pid, so a reader
+could not find the row, and as whole-Mac readings the two get the hour and day summaries every
+drawn line has. A copy that is absent carries no reason, which stays on the row: a tick that
+pushed no row for the process, or a row that withholds its user or system time or its footprint,
+leaves the reading absent. User and system time that add up past an `i64` are left out and
+counted with the whole-Mac values left out. The builders it starts run as their own processes
+and are not part of it.
 
 **Counters are stored as their change since the previous tick of the same run**, so a reading
 needs no tick before it in another file. The collector derives each change with the App rule of
@@ -1114,10 +1120,11 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 In a test build, `flightdeck --files PATH --recording PATH` starts
 `collector --files PATH --until-input-ends` in place of the ring's collector. The window draws
 every page from the files, Self-monitoring included, which shows what the recording process
-spent. It still opens its reader and its Store on the recording `--recording` names, though no
-page asks them for a reading, so that neither opens the user's own. The app refuses either path
-where it lies in the user's own Flightdeck folder once every link in it is followed, which looks
-up names and opens nothing there, and gives the process the path it checked.
+spent over time in place of the collector's reports. It still opens its reader and its Store on
+the recording `--recording` names, though no page asks them for a reading, so that neither opens
+the user's own. The app refuses either path where it lies in the user's own Flightdeck folder
+once every link in it is followed, which looks up names and opens nothing there, and gives the
+process the path it checked.
 Such a window keeps out of the user's preferences, so a test build never touches the user's
 recording. It refuses `--files` beside a reference, a probe, a check or a smoke run, which would
 ignore it. The app finds the collector as every program of
