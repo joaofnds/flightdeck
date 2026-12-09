@@ -55,18 +55,7 @@ impl LiveDashboard {
         }
 
         let mut rows = Vec::with_capacity(4096);
-        if matches!(
-            self.request.route.as_str(),
-            "overview"
-                | "cpu"
-                | "gpu"
-                | "memory"
-                | "energy"
-                | "network"
-                | "storage"
-                | "battery"
-                | "self"
-        ) {
+        if crate::live_views::summary::route_has_cards(&self.request.route) {
             rows.push(Row::Summary);
         }
         if self.request.route == "cpu" {

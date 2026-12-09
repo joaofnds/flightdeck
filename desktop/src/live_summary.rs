@@ -262,6 +262,11 @@ pub fn loading_cards(route: &str) -> Vec<Card> {
         .collect()
 }
 
+/// Whether page `route` shows summary cards.
+pub(crate) fn route_has_cards(route: &str) -> bool {
+    !cards_definitions(route).is_empty()
+}
+
 /// Makes `card` say its reading is still being read.
 pub fn loading(card: &mut Card) {
     crate::live_dashboard::LOADING.clone_into(&mut card.reading);
