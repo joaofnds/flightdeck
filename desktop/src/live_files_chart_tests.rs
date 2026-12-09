@@ -7,11 +7,14 @@ use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
 use recording_files::level::Level;
-use recording_files::lifecycle::{Appender, Outcome, Recording};
+use recording_files::lifecycle::{
+    Appender, Build, BuildRequest, Outcome, Recording, Run, Sealer, Shared, no_steps,
+};
 use recording_files::machine::code;
 use recording_files::names::open_name;
+use recording_files::period::LeftOut;
 use recording_files::read::NamedLevel;
-use recording_files::retention::RetentionPeriod;
+use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::{MachineValue, PROCESS_READINGS, RESIDENT_BYTES, Second, Series};
 
 use super::super::{LiveDashboard, Presence, Row};
@@ -1314,7 +1317,7 @@ pub(super) fn window_from_files_after(
 
 /// A recording that keeps 30 days, of one run with a reading at the start of each of the first
 /// `minutes` minutes from `MORNING`.
-fn recording_each_minute(label: &str, minutes: u64) -> PathBuf {
+pub(super) fn recording_each_minute(label: &str, minutes: u64) -> PathBuf {
     let path = recording_path(label);
     let recording = Recording::open(&path).unwrap();
     let month = RetentionPeriod::from_seconds(30 * DAY_SECONDS).unwrap();
@@ -1333,6 +1336,36 @@ fn recording_each_minute(label: &str, minutes: u64) -> PathBuf {
     }
     appender.close();
     path
+}
+
+/// The recording of `recording_each_minute`, whose minutes the next start of the recording
+/// process sealed, as it seals the minutes a run left open, in the minute after the newest.
+pub(super) fn recording_each_minute_sealed(label: &str, minutes: u64) -> PathBuf {
+    let path = recording_each_minute(label, minutes);
+    let recording = Recording::open(&path).unwrap();
+    let run = Run {
+        identity: [2; 16],
+        boot: 1,
+        shared: Shared::new(),
+    };
+    let now = ClockReading {
+        boot: 1,
+        continuous_ns: (minutes * 60 + 1) * SECOND_NS,
+        wall_ns: (MORNING + minutes * 60) * SECOND_NS,
+    };
+
+    Sealer::start(&recording, run, NoHourEnded, &now, &mut no_steps).unwrap();
+
+    path
+}
+
+/// The builder of a recording none of whose hours has ended, so it is never asked to build.
+struct NoHourEnded;
+
+impl Build for NoHourEnded {
+    fn build(&mut self, _: &std::path::Path, _: &BuildRequest<'_>) -> io::Result<LeftOut> {
+        unreachable!("no hour of the recording has ended")
+    }
 }
 
 /// A recording of one run of three seconds, the newest a second before now.

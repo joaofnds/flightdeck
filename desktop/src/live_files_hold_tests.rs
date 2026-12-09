@@ -10,7 +10,8 @@ use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
 use super::hover_tests::leave_chart;
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, now_second,
-    recording_of_every_reading, wall_second, window_from_files_on,
+    page_files_read, recording_each_minute_sealed, recording_of_every_reading, wall_second,
+    window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use super::{Chosen, FilesChart, Laid};
@@ -516,6 +517,24 @@ fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppCont
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_hold_reads_only_the_file_holding_its_second(cx: &mut TestAppContext) {
+    // Goal: holding a second reads the one file that holds it, since the charts keep the range
+    // they drew, so a hold costs one file however long the range (TASK-224.7 unknown 11;
+    // TASK-224.7 scenario 10).
+    // Method: open the Overview over five sealed minute files, one reading each, as the newest
+    // of them ends, hold the reading of the middle minute, and count the files the page's readers
+    // opened for the hold.
+    let recording = recording_each_minute_sealed("files-hold-one-file", 5);
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 4 * 60);
+    let before = files_read(&page, &context);
+
+    hold(&page, &mut context, MORNING + 2 * 60);
+
+    assert_eq!(files_read(&page, &context) - before, 1);
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of ticks 0 to 5 of one run from `MORNING`, in which Steady's process takes half a
 /// core each tick and Surge's two cores in ticks 4 and 5 alone.
 fn recording_of_apps_surging_last(label: &str) -> std::path::PathBuf {
@@ -584,6 +603,13 @@ fn drag_from_left_edge(page: &Entity<LiveDashboard>, context: &mut VisualTestCon
     context.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::none());
     context.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     context.run_until_parked();
+}
+
+/// The files the readers of `page` opened since it opened.
+fn files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
+    page.read_with(context, |page, _| {
+        page_files_read(page.files_chart.as_ref().unwrap())
+    })
 }
 
 /// Makes the window tall enough that the list draws every chart of the CPU page, the temperature
