@@ -696,6 +696,33 @@ fn a_held_second_the_files_hold_no_reading_of_shows_no_reading(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_held_second_the_files_hold_no_reading_of_names_the_core_levels_the_charts_name(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a hold of a second in a gap names the chip's core levels as the charts' legend does,
+    // since the gap has no Mac of its own, rather than the names the page shows before its first
+    // reading (TASK-224.7 scenario 9).
+    // Method: append run 1's two seconds and, after a second with no reading, run 2's two, both
+    // of a chip whose facts name Super and Performance cores. Open the CPU page over the files,
+    // hold the second between the runs, and read the names of the levels the page shows.
+    let recording = recording_path("files-hold-gap-levels");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_readouts(&opened, clock - 5, [(50.0, 0), (55.0, 0)]);
+    append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0), (65.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+
+    hold(&page, &mut context, clock - 3);
+
+    let names = page.read_with(&context, |page, _| {
+        let levels = page.performance_levels();
+        levels.map(|levels| levels.map(|level| level.name))
+    });
+    assert_eq!(names, Some(["Super".to_owned(), "Performance".to_owned()]));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppContext) {
     // Goal: a hold that names a reading the files no longer hold shows no reading, rather than
     // another run's reading of the same second (GLOSSARY Hold; TASK-224.7 scenario 9).

@@ -1158,12 +1158,13 @@ impl FilesChart {
 
     /// What the readouts read of the newest second they read, the held second or else the newest
     /// the charts drew, keyed as the worker's summary of a second keys them. Every reading is none
-    /// where they read no second.
+    /// where they read no second, and the chip's levels are then those the charts name, since a
+    /// second with no reading has no Mac of its own.
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
             let beside = BesideLines {
-                levels: None,
+                levels: self.points.levels(),
                 apps_watts: None,
             };
             return Ok(readout_summary_of(&beside, |_| None));
