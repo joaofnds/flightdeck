@@ -135,7 +135,11 @@ impl LiveDashboard {
         // the reader's readings hold.
         #[cfg(debug_assertions)]
         if self.files_drew(panel) {
-            if let Some(index) = self.chart_files_index(panel, second) {
+            let name = self
+                .reading_target()
+                .filter(|target| target.second == second)
+                .and_then(|target| target.name);
+            if let Some(index) = self.chart_files_index(panel, second, name) {
                 return panel.positions.as_ref()?.get(index).copied();
             }
             return self.view_window()?.fraction_of(second);
@@ -172,7 +176,7 @@ impl LiveDashboard {
             let Some(target) = self.reading_target() else {
                 return panel.selected_index;
             };
-            return self.chart_files_index(panel, target.second);
+            return self.chart_files_index(panel, target.second, target.name);
         }
         // Before the worker's first reading only the store's View draws a chart, at its newest
         // second.
@@ -188,13 +192,18 @@ impl LiveDashboard {
 
     /// The point of `panel`, a chart the files drew, that shows wall second `second`: a state
     /// chart's cell that holds it, since such a chart lays its readings out as cells, and another
-    /// chart's point whose reading or span holds it.
+    /// chart's point of the reading `name` names, or else whose reading or span holds it.
     #[cfg(debug_assertions)]
-    fn chart_files_index(&self, panel: &Panel, second: u64) -> Option<usize> {
+    fn chart_files_index(
+        &self,
+        panel: &Panel,
+        second: u64,
+        name: Option<recording_files::read::ReadingName>,
+    ) -> Option<usize> {
         if panel.kind == "timeline" {
             return state_cell(panel, panel.window?.fraction_of(second)?);
         }
-        self.files_point_index(second)
+        self.files_point_index(second, name)
     }
 
     fn chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {

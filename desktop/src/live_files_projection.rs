@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::machine::FANS_MAX;
-use recording_files::read::{NamedLevel, Place, Points};
+use recording_files::read::{NamedLevel, Place, Points, ReadingName};
 use serde_json::{Value, json};
 use viewer::store::FAN_CHANNELS_MAX;
 
@@ -383,14 +383,27 @@ fn files_panels(
 }
 
 /// The point of the charts drawn of `points` over wall seconds `seconds` that shows wall second
-/// `second`: the newest whose reading or span holds it. None where no point drawn holds it.
+/// `second`: where they draw readings and `name` names one, the point of that reading, and
+/// otherwise the newest whose reading or span holds the second, since a span has no one reading.
+/// None where no point drawn shows it.
 #[must_use]
-pub fn files_point_index(points: &Points, seconds: &Range<u64>, second: u64) -> Option<usize> {
+pub fn files_point_index(
+    points: &Points,
+    seconds: &Range<u64>,
+    second: u64,
+    name: Option<ReadingName>,
+) -> Option<usize> {
     let (drawn, domain) = files_drawn(points, seconds)?;
-    (0..drawn.count()).rev().find(|&index| {
-        let first = drawn.wall_second(index);
-        (first..first + domain.stride).contains(&second)
-    })
+    match name {
+        Some(name) if points.level() == Level::Second => {
+            assert_eq!(name.wall_second, second);
+            (0..drawn.count()).find(|&index| drawn.place(index).name() == name)
+        }
+        _ => (0..drawn.count()).rev().find(|&index| {
+            let first = drawn.wall_second(index);
+            (first..first + domain.stride).contains(&second)
+        }),
+    }
 }
 
 /// The wall seconds point `index` of the charts drawn of `points` over wall seconds `seconds`

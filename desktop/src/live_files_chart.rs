@@ -378,11 +378,16 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.panels.iter().any(|drawn| drawn.id == panel.id))
     }
 
-    /// The point of the charts the files drew that shows wall second `second`, the newest whose
-    /// reading or span holds it: none where none does, and none where the files drew no chart.
-    pub(crate) fn files_point_index(&self, second: u64) -> Option<usize> {
+    /// The point of the charts the files drew that shows wall second `second`, the reading
+    /// `name` names where they drew readings, and otherwise the newest whose reading or span
+    /// holds it: none where none does, and none where the files drew no chart.
+    pub(crate) fn files_point_index(
+        &self,
+        second: u64,
+        name: Option<ReadingName>,
+    ) -> Option<usize> {
         let chart = self.files_chart_shown()?;
-        files_point_index(&chart.points, &chart.panels_seconds, second)
+        files_point_index(&chart.points, &chart.panels_seconds, second, name)
     }
 
     /// What the range of a page the files draw is laid against: the newest second it follows,

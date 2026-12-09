@@ -1,8 +1,9 @@
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::machine::code;
 use recording_files::read::ReadingName;
-use recording_files::second::{Second, USER_NS};
+use recording_files::second::{MachineValue, Second, Series, USER_NS};
 
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, app_process, recording_of_apps};
@@ -379,6 +380,77 @@ fn a_second_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named
         (page.shown_second(), celsius)
     });
     assert_eq!(shown, (Some(clock - 2), Some(90.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_second_s_highest_picked_in_the_data_table_shows_in_the_chart_s_legend(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the charts read seconds, the legend of the chart whose highest the user picked
+    // in the Data table shows the reading that read it, by its run, rather than another run's
+    // reading of the same second (GLOSSARY Peak; TASK-224.7 scenario 6).
+    // Method: append run 1's three seconds ending a second ago at 50, 90 and 50 degrees, and run
+    // 2's reading of the middle second at 60 degrees, which sorts after run 1's. Open the CPU
+    // page over the files at its 15 minutes, which read seconds, pick the CPU line's highest in
+    // the temperature chart's Data table, and look for the legend's two readings of that second.
+    let recording = recording_path("files-hold-second-highest-legend");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-cpu-temperature",
+        "chart-maximum:live-cpu-temperature:CPU",
+    );
+
+    let legends = [
+        "chart-legend:live-cpu-temperature:CPU:90 °C",
+        "chart-legend:live-cpu-temperature:CPU:60 °C",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(legends, [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_second_s_highest_picked_in_the_data_table_stands_the_cursor_on_its_point(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the charts read seconds, the cursor of the chart whose highest the user picked
+    // in the Data table stands on the point of the reading that read it, by its run, rather than
+    // on another run's reading of the same second (GLOSSARY Peak; TASK-224.7 scenario 6).
+    // Method: append run 1's three seconds ending a second ago at 50, 90 and 50 degrees, and run
+    // 2's reading half a second into the middle second at 60 degrees, so the two readings stand
+    // apart. Open the CPU page over the files at its 15 minutes, which read seconds, pick the CPU
+    // line's highest in the temperature chart's Data table, and read where the cursor stands.
+    let recording = recording_path("files-hold-second-highest-cursor");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    append_late_readout(&opened, clock - 2, 60.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+
+    pick_highest(
+        &mut context,
+        "chart-data:live-cpu-temperature",
+        "chart-maximum:live-cpu-temperature:CPU",
+    );
+
+    let (cursor, positions) = page.read_with(&context, |page, _| {
+        let temperature = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu-temperature")
+            .unwrap();
+        let positions = temperature.positions.clone().unwrap();
+        (page.chart_look(temperature).cursor, positions)
+    });
+    let run_1_reading = 1; // after the oldest second's, before run 2's of the same second
+    assert_eq!(cursor, positions.get(run_1_reading).copied());
     close_dashboard_window(&mut context, &page);
 }
 
@@ -1200,6 +1272,27 @@ fn chart_windows(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> V
             .filter_map(|panel| panel.window)
             .collect()
     })
+}
+
+/// Appends run 2's one tick half a second into wall second `wall_second`, reading the CPU at
+/// `celsius`.
+fn append_late_readout(recording: &Recording, wall_second: u64, celsius: f64) {
+    let mut appender = appender_start(recording, [2; 16]);
+    let mut second = Second::new();
+    tick_at(&mut second, wall_second, 0);
+    second.tick.wall_ns += SECOND_NS / 2;
+    second.machine.push(MachineValue {
+        series: Series {
+            reading: code("cpu_celsius"),
+            instance: 0,
+        },
+        value: celsius.to_bits().cast_signed(),
+    });
+
+    let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+
+    assert_eq!(outcome, Outcome::Written);
+    appender.close();
 }
 
 /// Opens a chart's Data table through its control `data` and picks a line's highest reading
