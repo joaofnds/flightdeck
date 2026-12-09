@@ -408,9 +408,12 @@ impl LiveDashboard {
 
     /// The status of a page the files draw at `now`, while the Store's budget is `refused`. Its
     /// reader rests, so only the files name its newest second, and the charts go on following it
-    /// under a hover, so it is judged against the clock. A held page says it is paused, as the
-    /// reader's page does.
+    /// under a hover, so it is judged against the clock. A held page says it is paused, and a page
+    /// of a recording the user opened says it is recorded, as the reader's page does.
     pub(crate) fn files_status_at(&self, now: SystemTime, refused: bool) -> String {
+        if self.source() == SourceMode::Recorded {
+            return "Recorded".into();
+        }
         if self.request.second.is_some() {
             return super::waiting_status("Paused", refused);
         }

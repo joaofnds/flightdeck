@@ -162,6 +162,23 @@ fn the_computer_page_of_an_opened_recording_says_its_facts_are_saved(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestAppContext) {
+    // Goal: the readings of an opened recording are saved ones, so the page names them recorded,
+    // as a window that opened a saved recording through its worker does, rather than judging
+    // them against the clock as the live Mac's.
+    // Method: open the CPU page over one recording, open a second, and read the page's status.
+    let shown = recording_at("files-open-status-shown", 50.0);
+    let opened = recording_at("files-open-status-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+
+    open(&page, &mut context, opened);
+
+    let status = page.read_with(&context, |page, _| page.status());
+    assert_eq!(status, "Recorded");
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_are_live(
     cx: &mut TestAppContext,
 ) {
