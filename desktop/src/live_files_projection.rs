@@ -688,8 +688,8 @@ impl Observations for FilesPoints<'_> {
         Ok(value.and_then(|value| value.to_f32()))
     }
 
-    /// The highest reading of the span a point stands for, named as the files name it, and none
-    /// for a reading of the second level, which stands for its own second alone.
+    /// The highest reading of the span a point stands for, named as the files name it. A point of
+    /// the second level stands for its own reading alone, which is then its highest.
     fn reach(&self, reading: &Reading, index: usize) -> Result<Option<LineReach>, String> {
         let key = reading.reach.unwrap_or(reading.key);
         let Some(line) = line_of(reading.resource, key, reading.channel) else {

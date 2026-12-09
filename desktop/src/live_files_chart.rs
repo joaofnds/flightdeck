@@ -464,7 +464,7 @@ impl LiveDashboard {
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
     /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
     /// The files are the live Mac of a test build given `--files`, whatever its reader of the
-    /// recording `--recording` names, which that build opens read-only, reads.
+    /// recording `--recording` names reads.
     fn files_chart_route(&self) -> Option<&'static str> {
         if !self.presence.visible() {
             return None;
