@@ -8,7 +8,7 @@ use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerLine, Points};
 
 use super::super::super::{GIBIBYTE, Reading, Specification, reading};
-use super::super::Shown;
+use super::super::{Shown, files_whole_spans};
 use super::{OwnersDrawn, app_display_name, measure_index};
 
 /// The process groups of the chosen App whose charts the Apps page draws, as its executable filter
@@ -270,14 +270,14 @@ impl GroupsDrawn {
     }
 }
 
-/// The groups the charts draw of those `points` rank under measure `rank` over wall seconds
-/// `shown`: the highest on lines of their own, and the rest as Other.
+/// The groups the charts draw of those `points` rank under measure `rank` over the whole spans of
+/// wall seconds `shown` the charts draw: the highest on lines of their own, and the rest as Other.
 fn page_app_groups_drawn(
     points: &Points,
     rank: usize,
     shown: &Range<u64>,
 ) -> Result<GroupsDrawn, ReadError> {
-    let ranked = points.ranked_groups_in(rank, shown.clone())?;
+    let ranked = points.ranked_groups_in(rank, files_whole_spans(points, shown))?;
     let mut drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()

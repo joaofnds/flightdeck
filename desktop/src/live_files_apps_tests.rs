@@ -13,6 +13,7 @@ use serde_json::json;
 use super::super::LiveDashboard;
 use super::tests::{MORNING, SECOND_NS, app_chosen, now_second, page_from_files, wall_second};
 use super::{FilesChart, Laid};
+use crate::chart_axes::TimeWindow;
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
     appender_start, files_value, recording_path, tick_at,
@@ -146,6 +147,45 @@ fn the_cpu_page_draws_its_chart_by_app_where_its_charts_read_spans() {
             ("Surge".into(), vec![None, None, Some(40.0)]),
         ])
     );
+}
+
+#[test]
+fn the_cpu_page_s_chart_by_app_ranks_only_the_spans_it_draws() {
+    // Goal: where the charts read spans, the CPU page's chart by App ranks its Apps over the
+    // whole spans it draws, so an App whose CPU lies only in the span the range's start cuts,
+    // which the chart draws nothing of, draws no line of its own (TASK-224.7, spec F6).
+    // Method: append 30 ticks, Steady's process at half a core each second and Surge's at two
+    // cores in ticks 5 to 7 alone, and read the CPU page over the 15 minutes from tick 5 on a plot
+    // 90 pixels wide, which draws ten-second spans from tick 10, and read the chart's line names.
+    let path = recording_of_apps_surging(
+        (
+            "the_cpu_page_s_chart_by_app_ranks_only_the_spans_it_draws",
+            30,
+        ),
+        MORNING,
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+        5..8,
+    );
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 90;
+    let window = TimeWindow {
+        first: MORNING + 5,
+        span: 900,
+    };
+
+    chart
+        .read(
+            "cpu",
+            Laid::Held(window),
+            wall_second(MORNING + 30),
+            &app_chosen(None),
+        )
+        .unwrap();
+
+    let names = app_lines(&chart, "live-cpu-apps")
+        .map(|lines| lines.into_iter().map(|(name, _)| name).collect::<Vec<_>>());
+    assert_eq!(names, Some(vec!["Other".to_owned(), "Steady".to_owned()]));
 }
 
 #[test]

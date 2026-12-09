@@ -11,6 +11,7 @@ use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, app_lines, app_process};
 use super::tests::{MORNING, app_chosen, page_files_read, wall_second};
 use super::{Chosen, FilesChart, Laid};
+use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_source::{AppKey, app_key_bytes_hex};
 use crate::time_range::Range;
@@ -74,6 +75,41 @@ fn the_apps_page_ranks_the_process_groups_over_the_range_it_shows() {
         app_lines(&chart, "live-process-groups-cpu"),
         Some(vec![("steady".to_owned(), vec![Some(50.0); 4])])
     );
+}
+
+#[test]
+fn the_apps_page_ranks_only_the_spans_its_process_group_charts_draw() {
+    // Goal: where the charts read spans, the Apps page's charts by process group rank the groups
+    // over the whole spans they draw, so a group whose CPU lies only in the span the range's start
+    // cuts, which the charts draw nothing of, draws no line of its own (TASK-224.7, spec F6).
+    // Method: append 30 ticks of Steady's main process at half a core each second and its helper
+    // at two cores in ticks 5 to 7 alone, choose Steady, read the Apps page over the 15 minutes
+    // from tick 5 on a plot 90 pixels wide, which draws ten-second spans from tick 10, and read
+    // the CPU chart's line names.
+    let path = recording_of_programs_running(
+        "the_apps_page_ranks_only_the_spans_its_process_group_charts_draw",
+        steady_groups,
+        &[(0, cpu(500_000_000), 0..30), (1, cpu(2_000_000_000), 5..8)],
+    );
+    let mut chart = FilesChart::new(path);
+    chart.plot_pixels = 90;
+    let window = TimeWindow {
+        first: MORNING + 5,
+        span: 900,
+    };
+
+    chart
+        .read(
+            "apps",
+            Laid::Held(window),
+            wall_second(MORNING + 30),
+            &app_chosen(Some(&bundle_key(STEADY))),
+        )
+        .unwrap();
+
+    let names = app_lines(&chart, "live-process-groups-cpu")
+        .map(|lines| lines.into_iter().map(|(name, _)| name).collect::<Vec<_>>());
+    assert_eq!(names, Some(vec!["steady".to_owned()]));
 }
 
 #[test]
@@ -598,9 +634,9 @@ pub(super) fn recording_of_programs(
     recording_of_programs_running(label, programs, &processes)
 }
 
-/// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, with a process of each
-/// of `processes`, its program, as `programs` names them, what it read each second and the ticks
-/// it ran in.
+/// A recording of ticks of one run, a second apart from `MORNING`, up to the last tick any of
+/// `processes` runs in, with a process of each of them, its program, as `programs` names them,
+/// what it read each second and the ticks it ran in.
 pub(super) fn recording_of_programs_running(
     label: &str,
     programs: fn(u32) -> Program<'static>,
@@ -610,7 +646,13 @@ pub(super) fn recording_of_programs_running(
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
-    for tick in 0..6 {
+    let tick_count = processes
+        .iter()
+        .map(|(_, _, ticks)| ticks.end)
+        .max()
+        .unwrap();
+    assert!(tick_count <= 3_600);
+    for tick in 0..tick_count {
         tick_at(&mut second, MORNING + tick, tick);
         let running = processes
             .iter()

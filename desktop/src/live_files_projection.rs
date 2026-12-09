@@ -416,14 +416,12 @@ fn files_drawn<'points>(
     points: &'points Points,
     seconds: &Range<u64>,
 ) -> Option<(FilesPoints<'points>, Domain)> {
-    let stride = points.level().span_seconds();
-    // Floors the end, so the last span lies whole inside the range.
-    let whole = seconds.start.div_ceil(stride).strict_mul(stride)..seconds.end / stride * stride;
+    let whole = files_whole_spans(points, seconds);
     if points.count() == 0 || whole.is_empty() {
         return None;
     }
 
-    let domain = Domain::spanning(&whole, stride);
+    let domain = Domain::spanning(&whole, points.level().span_seconds());
     // The points run oldest first, so those before the charts' first second come first and
     // those from their end on come last.
     let first = (0..points.count())
@@ -434,6 +432,16 @@ fn files_drawn<'points>(
             .take_while(|&index| points.wall_second(index) < domain.end)
             .count();
     Some((FilesPoints { points, first, end }, domain))
+}
+
+/// The wall seconds of the whole spans of `points`' level inside wall seconds `seconds`, which the
+/// charts draw and rank their owners over: empty where no span lies whole inside them.
+fn files_whole_spans(points: &Points, seconds: &Range<u64>) -> Range<u64> {
+    let stride = points.level().span_seconds();
+    let start = seconds.start.div_ceil(stride).strict_mul(stride);
+    // Floors the end, so the last span lies whole inside the range.
+    let end = seconds.end / stride * stride;
+    start..end.max(start)
 }
 
 /// The longest range a chart draws, the longest a read of the recording covers.

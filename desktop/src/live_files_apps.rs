@@ -15,7 +15,7 @@ use super::super::{
     APP_COLORS, APP_STATISTICS_HELP, Coordinates, Domain, GIBIBYTE, LineReach, Observations, Panel,
     Reading, Specification, empty_panel, panels_panel, reading,
 };
-use super::{FilesPoints, Shown, line_of};
+use super::{FilesPoints, Shown, files_whole_spans, line_of};
 
 #[path = "live_files_groups.rs"]
 mod groups;
@@ -410,9 +410,9 @@ pub fn page_apps(
         .collect()
 }
 
-/// The chart by App `chart` of the Apps `points` rank over wall seconds `shown`. The Apps that led
-/// the range shown draw on lines of their own, highest first, after Other, though the read may
-/// take in more, such as the heatmap's 15 minutes.
+/// The chart by App `chart` of the Apps `points` rank over the whole spans of wall seconds `shown`
+/// the chart draws. The Apps that led them draw on lines of their own, highest first, after
+/// Other, though the read may take in more, such as the heatmap's 15 minutes.
 fn page_apps_chart(
     chart: &'static AppChart,
     points: &Points,
@@ -424,7 +424,7 @@ fn page_apps_chart(
         return Ok(OwnersDrawn::of(chart, lines, Vec::new()));
     }
 
-    let ranked = points.ranked_apps_in(measure, shown.clone())?;
+    let ranked = points.ranked_apps_in(measure, files_whole_spans(points, shown))?;
     let drawn: Vec<(KeyKind, Vec<u8>)> = ranked
         .ranked()
         .iter()
