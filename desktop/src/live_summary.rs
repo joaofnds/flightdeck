@@ -155,6 +155,18 @@ const SWAP: Specification = (
     "On the startup disk",
     TEXT,
 );
+const RECORDING_CPU: Specification = (
+    "Recording CPU",
+    Reading::Quantity("recording_cpu_percent", "%", 1.0),
+    "100% is one CPU core",
+    BLUE,
+);
+const RECORDING_FOOTPRINT: Specification = (
+    "Recording memory footprint",
+    Reading::Quantity("recording_footprint_bytes", "MiB", 1_048_576.0),
+    "What macOS charges the recording process",
+    ORANGE,
+);
 const PROCESS_POWER: Specification = (
     "Process power",
     Reading::AppsPower,
@@ -273,6 +285,7 @@ fn cards_definitions(route: &str) -> &'static [Specification] {
         "battery" => &[CHARGE, CHARGING, FLOW, HEALTH][..],
         "energy" => &[POWER, GPU_POWER, PROCESS_POWER, THERMAL][..],
         "network" => &[RECEIVE, SEND, RECEIVED_PACKETS, SENT_PACKETS][..],
+        "self" => &[RECORDING_CPU, RECORDING_FOOTPRINT][..],
         _ => &[],
     };
     assert!(definitions.len() <= 6);

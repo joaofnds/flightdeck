@@ -263,7 +263,8 @@ impl LiveDashboard {
         if self.request.route == "apps" {
             return crate::live_app_views::app_cards(self.current_app());
         }
-        if self.request.route == "self" {
+        // The files report what the recording process spent, not the reports of a collector.
+        if self.request.route == "self" && !self.files_draw_request() {
             return crate::self_monitoring::cards(&self.self_reports);
         }
 

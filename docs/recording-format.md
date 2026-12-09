@@ -1113,10 +1113,11 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 
 In a test build, `flightdeck --files PATH --recording PATH` starts
 `collector --files PATH --until-input-ends` in place of the ring's collector. The window draws
-every page but Self-monitoring from the files, and that page from the recording `--recording`
-names. The app refuses either path where it lies in the user's own Flightdeck folder once every
-link in it is followed, which looks up names and opens nothing there, and gives the process the
-path it checked.
+every page from the files, Self-monitoring included, which shows what the recording process
+spent. It still opens its reader and its Store on the recording `--recording` names, though no
+page asks them for a reading, so that neither opens the user's own. The app refuses either path
+where it lies in the user's own Flightdeck folder once every link in it is followed, which looks
+up names and opens nothing there, and gives the process the path it checked.
 Such a window keeps out of the user's preferences, so a test build never touches the user's
 recording. It refuses `--files` beside a reference, a probe, a check or a smoke run, which would
 ignore it. The app finds the collector as every program of

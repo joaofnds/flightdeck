@@ -922,8 +922,8 @@ const FILES_CORE_STATES: [(u32, f64, u64); 3] = [
 
 /// The readings of `files_second` past the CPUs, each named, with its instance and value. Two
 /// interfaces received, two GPU states were active and two fans turned, each line the sum or the
-/// mean of its instances.
-const FILES_READINGS: [(&str, u32, f64); 51] = [
+/// mean of its instances. The recording process spent 12.5 ms of CPU time at a 96 MiB footprint.
+const FILES_READINGS: [(&str, u32, f64); 53] = [
     ("load_average_1", 0, 2.25),
     ("load_average_5", 0, 3.5),
     ("load_average_15", 0, 4.75),
@@ -975,6 +975,8 @@ const FILES_READINGS: [(&str, u32, f64); 51] = [
     ("battery_charging", 0, 1.0),
     ("battery_voltage_mv", 0, 12_300.0),
     ("battery_current_ma", 0, 1_500.0),
+    ("recording_cpu_ns", 0, 12_500_000.0),
+    ("recording_footprint_bytes", 0, 100_663_296.0),
 ];
 
 /// The value of reading `name`'s instance `instance` as a file holds `value`: a float's bits, or

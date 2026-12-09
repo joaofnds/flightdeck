@@ -207,7 +207,12 @@ impl LiveDashboard {
 
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.request.route.as_str();
-        let subtitle = route_subtitle(route, self.source());
+        // The files hold what the recording process spent, not the collector's diagnostics.
+        let subtitle = if route == "self" && self.files_draw_request() {
+            "What the recording process costs."
+        } else {
+            route_subtitle(route, self.source())
+        };
         let header = div().px(px(24.0)).pt(px(24.0)).pb(px(8.0)).child(
             div()
                 .flex()
@@ -286,9 +291,10 @@ impl LiveDashboard {
             .max_w_full()
             .child(self.source_pill());
 
-        // Computer and Self-monitoring show no recorded second, so the prototype gives them
-        // no time selection.
-        if matches!(self.request.route.as_str(), "computer" | "self") {
+        // Computer and the collector's diagnostics show no recorded second, so the prototype
+        // gives them no time selection. The Self page the files draw charts recorded seconds.
+        let route = self.request.route.as_str();
+        if route == "computer" || (route == "self" && !self.files_draw_request()) {
             return controls;
         }
         let latest = self.latest_button(cx).into_any_element();

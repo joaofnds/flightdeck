@@ -588,19 +588,6 @@ fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: a page outside `FILES_ROUTES` reads none of the files.
-    // Method: append three seconds ending a second ago, open the Self page over the files, and
-    // tick it.
-    let recording = recording_ending_now("files-chart-self-page");
-    let page = page_from_files(cx, "self", recording);
-
-    page.update(cx, LiveDashboard::tick);
-
-    assert_eq!(files_read(cx, &page), 0);
-}
-
-#[gpui::test]
 fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     // Goal: a second appended to the files wakes the page that draws its chart from them, so
     // the chart draws the second as it lands (TASK-224 AC #3).

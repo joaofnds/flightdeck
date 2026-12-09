@@ -51,7 +51,7 @@ pub fn newest_end(points: &Points) -> Option<u64> {
 }
 
 /// The pages the files draw.
-pub const FILES_ROUTES: [&str; 10] = [
+pub const FILES_ROUTES: [&str; 11] = [
     "overview",
     "cpu",
     "memory",
@@ -62,11 +62,15 @@ pub const FILES_ROUTES: [&str; 10] = [
     "battery",
     APP_LIST_ROUTE,
     COMPUTER_ROUTE,
+    SELF_ROUTE,
 ];
 
 /// The page of the facts of the Mac that recorded the readings, which draws no chart and reads no
 /// line.
 pub const COMPUTER_ROUTE: &str = "computer";
+
+/// The page of what the recording process spent, the cost of recording.
+pub const SELF_ROUTE: &str = "self";
 
 /// Which charts of a page read the files.
 #[derive(Clone, Copy, Debug)]
@@ -174,9 +178,9 @@ impl Readout {
 
 /// What the readouts of the pages the files draw read of a second: the summary cards, the
 /// Overview's cooling card, hardware figure and utilization panel, the CPU temperature, the
-/// Memory page's quantities, the Energy page's fan readings and the Battery page's details. A
-/// key's channels come in order.
-const READOUTS: [Readout; 38] = [
+/// Memory page's quantities, the Energy page's fan readings, the Battery page's details and what
+/// the Self page's cards say the recording process spent. A key's channels come in order.
+const READOUTS: [Readout; 40] = [
     Readout::machine("cpu_celsius"),
     Readout::machine("cpu_percent"),
     Readout::channel("cpu_level_percent", 0),
@@ -215,6 +219,8 @@ const READOUTS: [Readout; 38] = [
     Readout::within("battery", "health_percent"),
     Readout::within("battery", "cycle_count").kept_as(Form::Whole),
     Readout::within("battery", "adapter_watts").kept_as(Form::Whole),
+    Readout::machine("recording_cpu_percent"),
+    Readout::machine("recording_footprint_bytes").kept_as(Form::Whole),
 ];
 
 /// The lines the readouts of a second read of the files.
@@ -329,6 +335,7 @@ fn page_specifications(
     match route {
         // The Apps page draws no chart of the whole Mac.
         APP_LIST_ROUTE => Vec::new(),
+        SELF_ROUTE => self_specifications(),
         "energy" => match super::energy_specifications(fan_count) {
             Ok(specifications) => specifications,
             Err(error) => {
@@ -338,6 +345,41 @@ fn page_specifications(
         _ => super::route_specifications(route, levels),
     }
 }
+
+/// The Self page's charts: what the recording process spent of the CPU and of memory, read from
+/// its own row in each second. Only the files hold these readings.
+fn self_specifications() -> Vec<super::Specification> {
+    let mut cpu = super::specification(
+        "live-recording-cpu",
+        "Recording CPU",
+        "%",
+        vec![super::reading(
+            "recording_cpu_percent",
+            "Recording process",
+            "#5794f2",
+            1.0,
+        )],
+    );
+    cpu.help = "The CPU time the recording process spent each second, user and system together. \
+        100% is one CPU core. The builders it starts are processes of their own and are not \
+        counted. A second without its reading leaves a gap.";
+    let mut footprint = super::specification(
+        "live-recording-footprint",
+        "Recording memory footprint",
+        "MiB",
+        vec![super::reading(
+            "recording_footprint_bytes",
+            "Recording process",
+            "#ff9830",
+            MEBIBYTE,
+        )],
+    );
+    footprint.help = "The memory macOS charges the recording process for, as Activity Monitor \
+        shows it. A second without its reading leaves a gap.";
+    vec![cpu, footprint]
+}
+
+const MEBIBYTE: f32 = 1_048_576.0;
 
 /// The fans `points` read: one past the last fan with a reading, as the worker counts the fans
 /// its readings list, since the files keep no count of fans.
@@ -608,6 +650,8 @@ fn line_of_machine(key: &str) -> Option<Line> {
         "network_tx_packets_per_second" => Line::NetworkSentPackets,
         "network_rx_errors_per_second" => Line::NetworkReceiveErrors,
         "network_tx_errors_per_second" => Line::NetworkSendErrors,
+        "recording_cpu_percent" => Line::RecordingCpu,
+        "recording_footprint_bytes" => Line::RecordingFootprint,
         _ => return None,
     };
     Some(line)

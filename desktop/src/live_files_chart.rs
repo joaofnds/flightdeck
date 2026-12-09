@@ -89,6 +89,9 @@ mod readings_tests;
 #[path = "live_files_retention_tests.rs"]
 mod retention_tests;
 #[cfg(test)]
+#[path = "live_files_self_tests.rs"]
+mod self_tests;
+#[cfg(test)]
 #[path = "live_files_chart_tests.rs"]
 mod tests;
 #[path = "live_files_timings.rs"]

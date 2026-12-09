@@ -245,15 +245,15 @@ fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_are_live(
+fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_are_saved(
     cx: &mut TestAppContext,
 ) {
-    // Goal: the files draw no Self page, so its diagnostics stay those of the live Mac while the
-    // window shows a recording the user opened, and its window bar says so.
+    // Goal: the files draw the Self page, so while the window shows a recording the user opened
+    // it shows what that recording's process spent, and its window bar says so (TASK-224 AC #11).
     // Method: open the CPU page over one recording, open a second, then open the Self page and
     // read the note its window bar gives.
-    let shown = recording_at("files-open-self-live-shown", 50.0);
-    let opened = recording_at("files-open-self-live-opened", 70.0);
+    let shown = recording_at("files-open-self-saved-shown", 50.0);
+    let opened = recording_at("files-open-self-saved-opened", 70.0);
     let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
     open(&page, &mut context, opened);
 
@@ -264,7 +264,7 @@ fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_ar
         "source-sidebar:Saved Flightdeck diagnostics",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
-    assert_eq!(notes, [true, false]);
+    assert_eq!(notes, [false, true]);
     close_dashboard_window(&mut context, &page);
 }
 
