@@ -77,8 +77,9 @@ fn a_period_chosen_in_a_window_the_files_draw_is_saved_to_their_recording(cx: &m
 fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
     cx: &mut TestAppContext,
 ) {
-    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings shows the period
-    // the opened recording holds and offers no control that would change it.
+    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings states the period
+    // the opened recording holds with its unit, which no control names, and offers no control that
+    // would change it.
     // Method: open a recording that holds a period of two hours in a window the files of another
     // recording draw, open Settings, and look for the period and for each control.
     let shown = recording_holding("files-retention-opened-shown", DAY_SECONDS);
@@ -89,7 +90,7 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
     open_settings(&page, &mut context);
 
     let shown = [
-        "retention:2:Hours",
+        "retention-period:2 hours",
         "retention-decrease",
         "retention-increase",
         "retention-unit:Minutes",
@@ -123,7 +124,7 @@ fn settings_over_an_opened_recording_whose_period_does_not_read_says_so_and_show
     let says_unread = notice.is_some_and(|notice| {
         notice.starts_with("The retention period of the opened recording did not read: ")
     });
-    let periods = ["retention:1:Days", "retention:2:Hours"]
+    let periods = ["retention-period:1 day", "retention-period:2 hours"]
         .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!((says_unread, periods), (true, [false, false]));
     close_dashboard_window(&mut context, &page);
@@ -144,7 +145,7 @@ fn settings_open_while_a_recording_opens_shows_the_period_the_opened_recording_h
 
     open(&page, &mut context, opened);
 
-    let shown = ["retention:2:Hours", "retention:1:Days"]
+    let shown = ["retention-period:2 hours", "retention:1:Days"]
         .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(shown, [true, false]);
     close_dashboard_window(&mut context, &page);

@@ -311,11 +311,12 @@ fn the_amount_can_be_raised_from_the_keyboard(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut TestAppContext) {
-    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings shows the period
-    // the opened recording holds and offers no control that would change it.
-    // Method: open a saved recording that holds a period of two hours through File > Open
-    // Recording, open Settings, and look for the period and for the control that raises it.
-    let saved = saved_holding(2 * HOUR_SECONDS);
+    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings states the period
+    // the opened recording holds with its unit, which no control names, and offers no control that
+    // would change it.
+    // Method: open a saved recording that holds a period of an hour through File > Open Recording,
+    // open Settings, and look for the period and for the control that raises it.
+    let saved = saved_holding(HOUR_SECONDS);
     let mut harness = InputHarness::setup(cx);
     harness.driver.choose_recording(&saved.root);
     harness.driver.await_source(SourceMode::Recorded);
@@ -323,7 +324,7 @@ fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut Tes
     harness.driver.click_control("navigation:settings");
 
     let shown = [
-        harness.driver.reading_is_visible("retention:2:Hours"),
+        harness.driver.reading_is_visible("retention-period:1 hour"),
         harness.driver.visible("retention-increase"),
     ];
     assert_eq!(shown, [true, false]);
@@ -343,7 +344,7 @@ fn settings_open_while_a_saved_recording_opens_shows_the_period_it_holds(cx: &mu
     harness.driver.choose_recording(&saved.root);
     harness.driver.await_source(SourceMode::Recorded);
 
-    let shown = ["retention:2:Hours", "retention:1:Days"]
+    let shown = ["retention-period:2 hours", "retention:1:Days"]
         .map(|selector| harness.driver.reading_is_visible(selector));
     assert_eq!(shown, [true, false]);
     harness.teardown();

@@ -79,6 +79,20 @@ impl Retention {
     fn with_amount(self, amount: u64) -> Self {
         Self { amount, ..self }
     }
+
+    /// The period as a sentence states it, such as "1 day" or "2 hours".
+    fn stated(self) -> String {
+        let unit = match (self.unit, self.amount) {
+            (RetentionUnit::Minutes, 1) => "minute",
+            (RetentionUnit::Minutes, _) => "minutes",
+            (RetentionUnit::Hours, 1) => "hour",
+            (RetentionUnit::Hours, _) => "hours",
+            (RetentionUnit::Days, 1) => "day",
+            (RetentionUnit::Days, _) => "days",
+        };
+
+        format!("{} {unit}", self.amount)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -258,9 +272,7 @@ impl LiveDashboard {
                 } else if let Some(RetentionNotice::Unread(_)) = self.settings.retention.notice {
                     row
                 } else {
-                    row.child(settings_view_retention_amount(
-                        self.settings.retention.shown,
-                    ))
+                    row.child(settings_view_retention_period(self.settings.retention.shown))
                 }
             })
     }
@@ -326,6 +338,18 @@ fn settings_view_retention_amount(shown: Retention) -> impl IntoElement {
         .flex()
         .justify_center()
         .child(shown.amount.to_string())
+}
+
+/// The period `shown` with its unit, where no control names the unit.
+fn settings_view_retention_period(shown: Retention) -> impl IntoElement {
+    let stated = shown.stated();
+    let selector = format!("retention-period:{stated}");
+
+    div()
+        .id("retention-period")
+        .debug_selector(move || selector)
+        .role(gpui::Role::Status)
+        .child(stated)
 }
 
 /// The period, in seconds, that the files recording at `recording` holds. A recording that does
