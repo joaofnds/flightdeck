@@ -2037,6 +2037,27 @@ pub(super) fn page_from_files(
     cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording))
 }
 
+/// Page `route` drawn from `recording`, as `page_from_files` opens it, with its clock at wall
+/// second `clock_second`, so the test places its readings at fixed seconds and no second passing
+/// while it runs moves the range.
+pub(super) fn page_from_files_on(
+    cx: &mut TestAppContext,
+    route: &str,
+    recording: PathBuf,
+    clock_second: u64,
+) -> Entity<LiveDashboard> {
+    let opened = wall_second(clock_second);
+    let worker = Worker::live_unstarted();
+    cx.new(|_| {
+        let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
+        let Some(chart) = &mut page.files_chart else {
+            unreachable!("a page opened from the files draws its charts from them");
+        };
+        chart.clock = Box::new(move || opened);
+        page
+    })
+}
+
 /// Each chart `page` shows, and whether it holds a reading.
 fn drawn_charts(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Vec<(String, bool)> {
     page.read_with(cx, |page, _| {

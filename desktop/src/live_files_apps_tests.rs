@@ -12,7 +12,7 @@ use recording_files::second::{
 use serde_json::json;
 
 use super::super::LiveDashboard;
-use super::tests::{MORNING, SECOND_NS, app_chosen, now_second, page_from_files, wall_second};
+use super::tests::{MORNING, SECOND_NS, app_chosen, page_from_files_on, wall_second};
 use super::{FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_hover::Target;
@@ -270,13 +270,13 @@ macro_rules! app_chart_reading_cases {
             // Goal: the reading of a chart by App the files draw names every App added up at the
             // newest second, from the files' own lines, and the whole Mac's total beside it where
             // the chart draws one (TASK-224.6 scenario 7).
-            // Method: append six ticks ending a second ago, Steady's process at one reading each
-            // tick and Surge's at four times it in the last two, open the page over the files, tick
-            // it, and read the end of the chart's accessibility reading, after the second it names.
-            let first = now_second() - 6;
+            // Method: append six ticks ending a second before the page's clock, Steady's process
+            // at one reading each tick and Surge's at four times it in the last two, open the page
+            // over the files, tick it, and read the end of the chart's accessibility reading,
+            // after the second it names.
             let recording =
-                recording_of_apps_from((stringify!($name), 6), first, $reading, $values);
-            let page = page_from_files(cx, $route, recording);
+                recording_of_apps_from((stringify!($name), 6), MORNING, $reading, $values);
+            let page = page_from_files_on(cx, $route, recording, MORNING + 6);
 
             page.update(cx, LiveDashboard::tick);
 
@@ -616,16 +616,16 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
     // Goal: an App picked on a Top apps card of a page the files draw opens at the reading the
     // files ranked it at, named as the files name it, so a second another run read too opens at
     // that reading (TASK-224.6 scenario 8; GLOSSARY Hold).
-    // Method: append six ticks ending a second ago, open the CPU page over the files, tick it,
-    // and read what its cards rank and the reading they name.
-    let first = now_second() - 6;
+    // Method: append six ticks of one minute file ending a second before the page's clock, open
+    // the CPU page over the files, tick it, and read what its cards rank and the reading they
+    // name.
     let recording = recording_of_apps_from(
         ("a_files_page_s_top_apps_open_an_app", 6),
-        first,
+        MORNING,
         USER_NS,
         [SECOND_NS / 2, 2 * SECOND_NS],
     );
-    let page = page_from_files(cx, "cpu", recording);
+    let page = page_from_files_on(cx, "cpu", recording, MORNING + 6);
 
     page.update(cx, LiveDashboard::tick);
 
@@ -638,7 +638,7 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
         Ok((
             2,
             Target::of_name(ReadingName {
-                wall_second: first + 5,
+                wall_second: MORNING + 5,
                 run: [1; 16],
                 part: 0,
                 tick: 5,
