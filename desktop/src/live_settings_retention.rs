@@ -162,10 +162,10 @@ impl LiveDashboard {
         cx.notify();
     }
 
-    /// Whether the page may change the period, which it leaves as it is in a recording the user
-    /// opened.
+    /// Whether the page may change the period of the recording it saves to, which it leaves as it
+    /// is in a recording the user opened.
     fn settings_retention_changeable(&self) -> bool {
-        self.native.source == SourceMode::Live
+        self.files_source().unwrap_or(self.worker.mode()) == SourceMode::Live
     }
 
     pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {

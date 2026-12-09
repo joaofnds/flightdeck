@@ -10,7 +10,6 @@ use serde_json::Value;
 
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::{Request, Snapshot, Update, Worker};
-use crate::live_source_mode::SourceMode;
 use crate::native_input::{Field, TextInput};
 
 gpui::actions!(
@@ -24,10 +23,7 @@ pub fn create_dashboard(
     seconds: Option<u32>,
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
-    let source = worker.mode();
-    create_dashboard_with(source, cx, move |_| {
-        LiveDashboard::new(worker, route, seconds)
-    })
+    create_dashboard_with(cx, move |_| LiveDashboard::new(worker, route, seconds))
 }
 
 /// The window of a test build given `--files`, whose pages the files draw from the files of
@@ -40,8 +36,7 @@ pub(crate) fn create_dashboard_from_files(
     recording: PathBuf,
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
-    let source = worker.mode();
-    create_dashboard_with(source, cx, move |_| {
+    create_dashboard_with(cx, move |_| {
         LiveDashboard::new_from_files(worker, route, seconds, recording)
     })
 }
@@ -51,10 +46,7 @@ pub(crate) fn restore_dashboard(
     state: crate::live_dashboard::WindowState,
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
-    let source = worker.mode();
-    create_dashboard_with(source, cx, move |cx| {
-        LiveDashboard::restore(worker, state, cx)
-    })
+    create_dashboard_with(cx, move |cx| LiveDashboard::restore(worker, state, cx))
 }
 
 /// The field a person types a second of the recording into, to inspect it.
@@ -68,7 +60,6 @@ const TIME_FIELD: Field = Field {
 };
 
 fn create_dashboard_with(
-    source: SourceMode,
     cx: &mut gpui::App,
     build: impl FnOnce(&mut Context<LiveDashboard>) -> LiveDashboard,
 ) -> Entity<LiveDashboard> {
@@ -79,7 +70,6 @@ fn create_dashboard_with(
     let entity = gpui::AppContext::new(cx, |cx| {
         let mut dashboard = build(cx);
         dashboard.settings.animate_fans = crate::live_launch::animate_fans(cx);
-        dashboard.native.source = source;
         dashboard.native.time_input = Some(input);
         cx.observe(&search, |dashboard, search, cx| {
             dashboard.app_search_changed(&search, cx);
@@ -163,7 +153,6 @@ pub struct NativeControls {
     candidate: Option<Candidate>,
     retirement: Option<RetiringReader>,
     pub notice: Option<String>,
-    pub source: SourceMode,
     pub time_menu_open: bool,
 }
 
@@ -439,7 +428,7 @@ impl LiveDashboard {
             return;
         }
 
-        self.recording_shown(SourceMode::Recorded);
+        self.recording_shown();
         self.native.notice = Some("Recording opened".into());
     }
 
@@ -448,19 +437,18 @@ impl LiveDashboard {
     /// newest second, as a window that opened a saved recording always has.
     #[cfg(debug_assertions)]
     pub(crate) fn files_live_again(&mut self) {
-        if self.native.source == SourceMode::Live || !self.files_window() {
+        if self.files_source() != Some(crate::live_source_mode::SourceMode::Recorded) {
             return;
         }
 
         self.files_open_live();
-        self.recording_shown(SourceMode::Live);
+        self.recording_shown();
     }
 
-    /// Shows the page of the recording the window now draws, from `source`, from its newest
-    /// second, keeping nothing the page chose of the recording before.
+    /// Shows the page of the recording the window now draws from its newest second, keeping
+    /// nothing the page chose of the recording before.
     #[cfg(debug_assertions)]
-    fn recording_shown(&mut self, source: SourceMode) {
-        self.native.source = source;
+    fn recording_shown(&mut self) {
         self.request = fresh_request(&self.request.route);
         self.accept_recording_reset();
     }
@@ -533,7 +521,6 @@ impl LiveDashboard {
             };
 
         if let Some(candidate) = self.native.candidate.take() {
-            self.native.source = candidate.worker.mode();
             let old = std::mem::replace(&mut self.worker, candidate.worker);
             self.generation = candidate.generation;
             self.accept_recording_reset();

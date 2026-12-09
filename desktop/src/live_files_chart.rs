@@ -34,6 +34,7 @@ use crate::live_projection::{
 };
 use crate::live_rankings::TopApps;
 use crate::live_source::{AppKey, Presentation, Request, Worker};
+use crate::live_source_mode::SourceMode;
 use crate::time_range::{Anchor, LOADED_SECONDS, Range};
 use app_list::{AppList, second_app_list};
 use cores::{CoresDrawn, FilesCores};
@@ -128,6 +129,12 @@ impl LiveDashboard {
         self.files_chart
             .as_ref()
             .map(|chart| chart.recording.as_path())
+    }
+
+    /// Where the files' readings come from, the live Mac or a recording the user opened, whichever
+    /// page the window shows: none where the files draw none of its pages.
+    pub(crate) fn files_source(&self) -> Option<SourceMode> {
+        self.files_chart.as_ref().map(FilesChart::source)
     }
 
     /// Whether the files draw the window's pages, as in a test build given `--files`, whichever
@@ -757,6 +764,16 @@ impl FilesChart {
             drawn: None,
             timings: FilesTimings::new(),
             error: None,
+        }
+    }
+
+    /// Where the readings of the files come from: the live Mac's recording the window opened over,
+    /// or a recording the user opened in its place.
+    fn source(&self) -> SourceMode {
+        if self.recording == self.live {
+            SourceMode::Live
+        } else {
+            SourceMode::Recorded
         }
     }
 

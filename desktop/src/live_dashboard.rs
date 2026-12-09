@@ -578,6 +578,15 @@ impl LiveDashboard {
         self.request.second.is_none()
     }
 
+    /// Where the readings of the page shown come from: the recording the files draw it from, in a
+    /// test build given `--files`, and otherwise the recording the worker reads.
+    pub(crate) fn source(&self) -> crate::live_source_mode::SourceMode {
+        match self.files_source() {
+            Some(source) if self.files_draw_request() => source,
+            _ => self.worker.mode(),
+        }
+    }
+
     /// Whether the page reads the live Mac, whose Store goes on while a second is held, since the
     /// pages of a held second read it.
     fn reads_live_mac(&self) -> bool {
@@ -814,7 +823,7 @@ impl LiveDashboard {
             return;
         }
 
-        if self.native.source != crate::live_source_mode::SourceMode::Live {
+        if self.source() != crate::live_source_mode::SourceMode::Live {
             return;
         }
 
@@ -1773,7 +1782,7 @@ impl LiveDashboard {
 
             return waiting("No live readings");
         };
-        if self.native.source == crate::live_source_mode::SourceMode::Recorded {
+        if self.source() == crate::live_source_mode::SourceMode::Recorded {
             return "Recorded".into();
         }
 
@@ -1907,6 +1916,12 @@ impl LiveDashboard {
     ) -> Option<
         &std::sync::Arc<crate::live_source::Presentation<crate::live_cpu_history::CPUHistory>>,
     > {
+        None
+    }
+
+    /// A release build draws no page from the files, so every page reads where the worker does.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_source(&self) -> Option<crate::live_source_mode::SourceMode> {
         None
     }
 
@@ -2089,9 +2104,10 @@ impl Render for LiveDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "automation")]
         self.measure_resume_frame(window, cx);
-        if self.rendered_source != Some(self.native.source) {
-            window.set_window_title(self.native.source.title());
-            self.rendered_source = Some(self.native.source);
+        let source = self.source();
+        if self.rendered_source != Some(source) {
+            window.set_window_title(source.title());
+            self.rendered_source = Some(source);
         }
 
         let root_focus = self.install_root_focus(window, cx);

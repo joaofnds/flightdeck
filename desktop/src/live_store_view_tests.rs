@@ -2208,7 +2208,7 @@ mod when_the_page_has_a_chart_by_app {
             // Method: the CPU page drawn from a View reads a saved recording instead.
             let mut dashboard = drawn_from_view("cpu");
 
-            dashboard.native.source = crate::live_source_mode::SourceMode::Recorded;
+            dashboard.worker = recorded_worker();
 
             assert_eq!(dashboard.app_chart_source(), AppChartSource::Reading);
         }
@@ -3133,7 +3133,7 @@ mod when_the_window_reads_a_saved_recording {
         // the recording's readings and never the live View under the recording's name. Method:
         // Overview of a recording, then a newer View.
         let mut dashboard = dashboard(&[reading_at(9_999, 0), reading_at(10_000, 0)]);
-        dashboard.native.source = crate::live_source_mode::SourceMode::Recorded;
+        dashboard.worker = recorded_worker();
         let before = dashboard.panels.clone();
 
         let changed = dashboard.take_view(newer_view());
@@ -3345,6 +3345,15 @@ fn apps_reading(trends: &[MachineSecond]) -> Box<crate::live_source::Snapshot> {
 /// An Overview newly opened, which the worker has not answered yet, as at launch.
 fn opening() -> LiveDashboard {
     opening_on("overview")
+}
+
+/// A reader of a recording the user opened, in place of the live Mac's.
+fn recorded_worker() -> Worker {
+    let root = scratch::directory().join(format!(
+        "flightdeck-missing-store-view-recorded-{}",
+        std::process::id()
+    ));
+    Worker::start_recorded(root).unwrap()
 }
 
 /// The page `route` newly opened, which the worker has not answered yet.
@@ -4294,9 +4303,7 @@ fn a_live_window_that_opens_a_saved_recording_parks_the_store(cx: &mut gpui::Tes
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     for _ in 0..2_000 {
         page.update(cx, LiveDashboard::tick);
-        if cx.update(|cx| page.read(cx).native.source)
-            == crate::live_source_mode::SourceMode::Recorded
-        {
+        if cx.update(|cx| page.read(cx).source()) == crate::live_source_mode::SourceMode::Recorded {
             break;
         }
         assert!(

@@ -78,7 +78,7 @@ pub(crate) fn source_pill_dot(status: &str, follows: bool) -> u32 {
 impl LiveDashboard {
     /// The window bar, which holds the macOS window buttons and moves the window when dragged.
     pub fn brandbar(&self) -> impl IntoElement {
-        let source = chrome_note(&self.request.route, self.native.source);
+        let source = chrome_note(&self.request.route, self.source());
 
         div()
             .id("window-bar")
@@ -207,7 +207,7 @@ impl LiveDashboard {
 
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.request.route.as_str();
-        let subtitle = route_subtitle(route, self.native.source);
+        let subtitle = route_subtitle(route, self.source());
         let header = div().px(px(24.0)).pt(px(24.0)).pb(px(8.0)).child(
             div()
                 .flex()
@@ -298,7 +298,7 @@ impl LiveDashboard {
     /// Returns to the latest reading, and is disabled while the charts already follow it.
     fn latest_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let paused = self.request.second.is_some();
-        let label = self.native.source.following_label(true);
+        let label = self.source().following_label(true);
         icon_button("Go to latest reading", Icon::Latest, !paused).when(paused, |button| {
             button
                 .debug_selector(move || format!("source-follow:{label}"))

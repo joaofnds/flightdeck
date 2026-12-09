@@ -610,7 +610,7 @@ fn opening_a_recording_with_an_unpresentable_result_preserves_the_current_record
     assert_eq!(dashboard.request, previous_request);
     assert_eq!(dashboard.generation, previous_generation);
     assert_eq!(
-        dashboard.native.source,
+        dashboard.source(),
         crate::live_source_mode::SourceMode::Live
     );
     assert_eq!(
@@ -636,18 +636,18 @@ fn a_saved_source_becomes_recorded_only_when_its_open_commits() {
     dashboard.begin_recording(missing_recording());
     let ready = candidate_reading(&dashboard);
     assert_eq!(
-        dashboard.native.source,
+        dashboard.source(),
         crate::live_source_mode::SourceMode::Live
     );
 
     assert!(dashboard.recording_receive(crate::live_source::Update::Ready(ready)));
 
     assert_eq!(
-        dashboard.native.source,
+        dashboard.source(),
         crate::live_source_mode::SourceMode::Recorded
     );
-    assert_eq!(dashboard.native.source.following_label(true), "Latest");
-    assert_eq!(dashboard.native.source.title(), "Flightdeck · Recorded");
+    assert_eq!(dashboard.source().following_label(true), "Latest");
+    assert_eq!(dashboard.source().title(), "Flightdeck · Recorded");
 }
 
 #[test]
@@ -660,10 +660,10 @@ fn canceling_an_open_keeps_the_current_source_mode() {
     dashboard.cancel_recording("Recording unchanged");
 
     assert_eq!(
-        dashboard.native.source,
+        dashboard.source(),
         crate::live_source_mode::SourceMode::Live
     );
-    assert_eq!(dashboard.native.source.following_label(true), "Live");
+    assert_eq!(dashboard.source().following_label(true), "Live");
 }
 
 #[test]

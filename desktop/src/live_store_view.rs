@@ -971,7 +971,7 @@ impl LiveDashboard {
         }
         // The store follows the live Mac, so a window that opened a saved recording draws only
         // what its worker reads of it.
-        if self.native.source != SourceMode::Live {
+        if self.source() != SourceMode::Live {
             return false;
         }
 

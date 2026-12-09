@@ -205,7 +205,7 @@ impl InputDriver {
 
     pub(super) fn await_source(&mut self, mode: SourceMode) {
         self.await_source_state(LiveDashboard::native_tick, |dashboard| {
-            dashboard.native.source == mode
+            dashboard.source() == mode
         });
     }
 

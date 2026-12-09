@@ -10,6 +10,7 @@ use super::tests::{
     MORNING, append_at, append_readouts, append_run_readouts, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
+use super::worker_tests::navigate;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
@@ -76,7 +77,7 @@ fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppCo
     let read = page.read_with(&context, |page, _| {
         (
             page.shown_summary()["cpu_celsius"].as_f64(),
-            page.native.source,
+            page.source(),
             page.native.notice.clone(),
         )
     });
@@ -157,6 +158,30 @@ fn the_computer_page_of_an_opened_recording_says_its_facts_are_saved(cx: &mut Te
         (before, after),
         ([true, true, false, false], [false, false, true, true])
     );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_are_live(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the files draw no Self page, so its diagnostics stay those of the live Mac while the
+    // window shows a recording the user opened, and its window bar says so.
+    // Method: open the CPU page over one recording, open a second, then open the Self page and
+    // read the note its window bar gives.
+    let shown = recording_at("files-open-self-live-shown", 50.0);
+    let opened = recording_at("files-open-self-live-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened);
+
+    navigate(&page, &mut context, "self");
+
+    let notes = [
+        "source-sidebar:Live Flightdeck diagnostics",
+        "source-sidebar:Saved Flightdeck diagnostics",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(notes, [true, false]);
     close_dashboard_window(&mut context, &page);
 }
 

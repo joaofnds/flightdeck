@@ -1,6 +1,5 @@
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SourceMode {
-    #[default]
     Live,
     Recorded,
 }

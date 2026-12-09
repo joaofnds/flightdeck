@@ -211,7 +211,7 @@ fn install_a_store(cx: &mut TestAppContext) {
 }
 
 /// Opens page `route` in the window of `page`, as the sidebar does.
-fn navigate(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, route: &str) {
+pub(super) fn navigate(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, route: &str) {
     page.update(context, |page, cx| page.navigate(route, cx));
     context.run_until_parked();
 }
