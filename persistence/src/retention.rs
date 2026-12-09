@@ -77,7 +77,7 @@ impl Period {
     }
 
     #[must_use]
-    pub fn seconds(self) -> u64 {
+    pub const fn seconds(self) -> u64 {
         self.seconds
     }
 

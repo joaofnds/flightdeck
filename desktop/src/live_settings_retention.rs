@@ -30,6 +30,10 @@ enum RetentionNotice {
     Refused(io::Error),
 }
 
+// A window the files draw shows the default before it reads its recording's period, which the
+// recording process keeps by the same default.
+const _: () = assert!(Period::DEFAULT.seconds() == RetentionPeriod::DEFAULT.seconds());
+
 impl Default for RetentionChoice {
     fn default() -> Self {
         Self {
@@ -158,13 +162,17 @@ impl LiveDashboard {
         if !self.settings_retention_changeable() {
             return;
         }
-        let Some(period) = Period::from_seconds(retention.seconds()) else {
-            return;
-        };
 
-        let saved = match self.files_shown_recording() {
-            Some(recording) => set_retention_save_files(recording, period.seconds()),
-            None => set_retention_save(self.worker.root(), period),
+        let saved = if let Some(recording) = self.files_shown_recording() {
+            let Some(period) = RetentionPeriod::from_seconds(retention.seconds()) else {
+                return;
+            };
+            set_retention_save_files(recording, period)
+        } else {
+            let Some(period) = Period::from_seconds(retention.seconds()) else {
+                return;
+            };
+            set_retention_save(self.worker.root(), period)
         };
         let choice = &mut self.settings.retention;
         match saved {
@@ -379,10 +387,9 @@ fn set_retention_save(root: &Path, period: Period) -> io::Result<()> {
     period.write(&PrivateDirectory::open(root)?)
 }
 
-/// Saves a period of `seconds` to the files recording at `recording`, which its process applies at
-/// its next seal.
-fn set_retention_save_files(recording: &Path, seconds: u64) -> io::Result<()> {
-    let period = RetentionPeriod::from_seconds(seconds).ok_or(io::ErrorKind::InvalidInput)?;
+/// Saves `period` to the files recording at `recording`, which its process applies at its next
+/// seal.
+fn set_retention_save_files(recording: &Path, period: RetentionPeriod) -> io::Result<()> {
     period.write(&Directory::open(recording)?)
 }
 
