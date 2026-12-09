@@ -85,8 +85,7 @@ fn at(second: u64) -> SystemTime {
 
 /// The colour of the dot beside the page's source pill.
 fn dot(page: &LiveDashboard) -> u32 {
-    let follows = page.request.second.is_none() && page.snapshot.is_some();
-    crate::live_views::chrome::source_pill_dot(&page.status(), follows)
+    page.source_pill_dot(&page.status())
 }
 
 #[test]

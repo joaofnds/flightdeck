@@ -62,20 +62,20 @@ fn pill_label(route: &str, status: &str) -> String {
     status.to_owned()
 }
 
-/// The colour of the dot beside the source pill's `status`: orange where the Store's budget
-/// refused what it must read next, green where the page `follows` the newest reading with one
-/// in hand, and muted otherwise.
-pub(crate) fn source_pill_dot(status: &str, follows: bool) -> u32 {
-    if status == BUDGET_REFUSED {
-        return ORANGE;
-    }
-    if follows {
-        return GREEN;
-    }
-    MUTED
-}
-
 impl LiveDashboard {
+    /// The colour of the dot beside the source pill, which reads `status`: orange where the
+    /// Store's budget refused what it must read next, green where the page follows the newest
+    /// reading with one in hand, and muted otherwise.
+    pub(crate) fn source_pill_dot(&self, status: &str) -> u32 {
+        if status == BUDGET_REFUSED {
+            return ORANGE;
+        }
+        if self.request.second.is_none() && self.snapshot.is_some() {
+            return GREEN;
+        }
+        MUTED
+    }
+
     /// The window bar, which holds the macOS window buttons and moves the window when dragged.
     pub fn brandbar(&self) -> impl IntoElement {
         let source = chrome_note(&self.request.route, self.source());
@@ -313,10 +313,7 @@ impl LiveDashboard {
 
     fn source_pill(&self) -> impl IntoElement {
         let status = self.status();
-        let dot = source_pill_dot(
-            &status,
-            self.request.second.is_none() && self.snapshot.is_some(),
-        );
+        let dot = self.source_pill_dot(&status);
 
         div()
             .debug_selector(|| format!("source-status:{status}"))
