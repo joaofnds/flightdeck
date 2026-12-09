@@ -228,12 +228,12 @@ impl SecondFill {
         };
         self.fill_processes(second, &read, tick, &program_number);
         self.fill_coalitions(second, collector, tick);
+        let recording_left_out = self.fill_recording(second, tick);
         let mut machine = MachineValues {
             second,
             tick,
-            left_out: machine_left_out,
+            left_out: machine_left_out + recording_left_out,
         };
-        self.fill_recording(&mut machine);
         machine.gauge(
             code("process_rows_left_out"),
             0,
@@ -552,14 +552,21 @@ impl SecondFill {
         slot.at = machine.tick + 1;
     }
 
-    /// What the recording process cost in the tick: the CPU time and the footprint its own row
-    /// holds, none where the tick pushed no row for it or the row withholds the reading.
-    fn fill_recording(&self, machine: &mut MachineValues<'_>) {
+    /// Fills `second` with what the recording process cost in tick `tick`, whose process rows
+    /// it holds: the CPU time and the footprint its own row holds, none where the tick pushed no
+    /// row for it or the row withholds the reading. Returns the values left out, a CPU time past
+    /// an `i64` or a value past the second's room.
+    pub(crate) fn fill_recording(&self, second: &mut Second, tick: u64) -> u64 {
+        let mut machine = MachineValues {
+            second,
+            tick,
+            left_out: 0,
+        };
         let Some(row) = self
             .processes
-            .row_of_pid(machine.second, self.recording_pid, machine.tick)
+            .row_of_pid(machine.second, self.recording_pid, tick)
         else {
-            return;
+            return 0;
         };
         // A copy, so the row's borrow of the second ends before the second takes the values.
         let usage = row.usage;
@@ -576,6 +583,7 @@ impl SecondFill {
                 usage.values[FOOTPRINT_BYTES],
             );
         }
+        machine.left_out
     }
 
     /// The process rows of the last tick filled that the second had no room for.
