@@ -645,7 +645,9 @@ pub(super) struct FilesChart {
     newest_wall_ns: Option<u64>,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
     /// second is chosen, and the heatmap reads where the charts read spans and none is chosen,
-    /// apart from the charts' reader, since a read at another level reads other columns.
+    /// apart from the charts' reader, since a read at another level reads other columns. It finds
+    /// the newest reading where the charts' range trails the clock too, which leaves the files
+    /// the charts' reader keeps as they were.
     seconds_reader: Reader,
     /// The chosen second, and on the CPU page the second before it, or where the charts read
     /// spans the seconds of their newest point and the heatmap's 900 seconds that end at the
@@ -1005,28 +1007,33 @@ impl FilesChart {
             }
             Laid::Newest(range) => range,
         };
-        let seconds = self.range_seconds(range, now_second);
-        let first_read = self.read_files(&seconds, now_second, groups)?;
-        let last = match newest_end(&self.points) {
-            Some(end) => end - 1,
-            // The newest reading is older than the range that ends at the clock, as in a
-            // recording opened long after it stopped.
-            None => match self
-                .reader
-                .newest_second(&self.recording)
-                .map_err(FilesError::Read)?
-            {
-                Some(newest) => newest,
-                None => return Ok(seconds),
-            },
-        };
-
-        let drawn = self.range_seconds(range, last);
-        // The newest reading trails the clock by more than a tick takes to land, as once the
-        // recording stopped, so the range that ends at it begins before the read did.
-        if drawn.start < first_read {
-            self.read_files(&drawn, now_second, groups)?;
+        let clock = self.range_seconds(range, now_second);
+        // The first read, or one after the charts showed seconds of the range that ends at the
+        // clock, finds the newest reading there. Where they showed older seconds, as in a
+        // recording opened long after it stopped, a read of that range would find nothing and
+        // leave the charts' files to be read again, so the read finds the newest reading first.
+        if self.panels_seconds.is_empty() || clock.start < self.panels_seconds.end {
+            let first_read = self.read_files(&clock, now_second, groups)?;
+            if let Some(end) = newest_end(&self.points) {
+                let drawn = self.range_seconds(range, end - 1);
+                // The newest reading trails the clock by more than a tick takes to land, so the
+                // range that ends at it begins before the read did.
+                if drawn.start < first_read {
+                    self.read_files(&drawn, now_second, groups)?;
+                }
+                return Ok(drawn);
+            }
         }
+
+        let newest = self
+            .seconds_reader
+            .newest_second(&self.recording)
+            .map_err(FilesError::Read)?;
+        let drawn = match newest {
+            Some(newest) => self.range_seconds(range, newest),
+            None => clock,
+        };
+        self.read_files(&drawn, now_second, groups)?;
         Ok(drawn)
     }
 

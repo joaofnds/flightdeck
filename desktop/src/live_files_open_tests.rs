@@ -6,8 +6,10 @@ use recording_files::lifecycle::Recording;
 
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
 use super::hold_tests::{chart_windows, show_every_chart};
+use super::hover_tests::hover;
 use super::tests::{
-    MORNING, append_at, append_readouts, append_run_readouts, window_from_files_on,
+    MORNING, append_at, append_readouts, append_run_readouts, recording_each_minute_sealed,
+    window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
 use super::worker_tests::navigate;
@@ -344,6 +346,29 @@ fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_new
 }
 
 #[gpui::test]
+fn a_hover_over_an_opened_recording_older_than_the_range_opens_none_of_its_charts_files_again(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a sealed minute file never changes, so a hover over a recording opened long after it
+    // stopped opens none of the files its charts already read, as a hover over the live one opens
+    // none, rather than read every minute of the range again at each move of the pointer.
+    // Method: make a recording of ten sealed minutes, open the CPU page over another recording
+    // with the clock a day later, and open the first. Hover one second, then another, and count
+    // the files the charts' reader opened for the second hover.
+    let shown = recording_at("files-open-hover-shown", 50.0);
+    let opened = recording_each_minute_sealed("files-open-hover-opened", 10);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+    open(&page, &mut context, opened);
+    hover(&page, &mut context, MORNING + 60);
+    let read = charts_files_read(&page, &context);
+
+    hover(&page, &mut context, MORNING + 120);
+
+    assert_eq!(charts_files_read(&page, &context), read);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut TestAppContext) {
     // Goal: a recording opened while its process still writes it is followed as the live one is,
     // its watch waking the page for each second appended, so the page draws the second as it
@@ -415,6 +440,16 @@ fn recording_at(label: &str, celsius: f64) -> PathBuf {
         [(celsius, 0), (celsius, 0), (celsius, 0)],
     );
     path
+}
+
+/// The files the reader of the charts of `page` has opened.
+fn charts_files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 {
+    page.read_with(context, |page, _| {
+        let Some(chart) = &page.files_chart else {
+            unreachable!("the page draws its charts from the files");
+        };
+        chart.reader.files_read()
+    })
 }
 
 /// The temperature the readouts of `page` give.
