@@ -172,6 +172,72 @@ fn a_hover_on_a_page_the_files_draw_reads_live_while_they_keep_up(cx: &mut TestA
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_hovered_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
+    // Goal: while the pointer rests on a second of a chart of a page the files draw, the chart
+    // shows that second's point beside its lines, as the readouts show its readings
+    // (TASK-224.7 scenario 5).
+    // Method: open the CPU page over the files of three seconds, rest the pointer on the oldest
+    // second of its CPU chart, and read which point the chart shows and which point is the
+    // oldest second's.
+    let recording = recording_path("files-hover-point");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hover(&page, &mut context, oldest);
+
+    let (shown, oldest_point) = page.read_with(&context, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        (page.chart_look(cpu).index, point_of(cpu, oldest))
+    });
+    assert_eq!(shown, oldest_point);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_is_where_the_chart_s_cursor_stands(cx: &mut TestAppContext) {
+    // Goal: while the pointer rests on a second of a chart of a page the files draw, the chart's
+    // cursor stands at that second's point (TASK-224.7 scenario 5).
+    // Method: open the CPU page over the files of three seconds, rest the pointer on the oldest
+    // second of its CPU chart, and read where the cursor stands and where the oldest second's
+    // point stands.
+    let recording = recording_path("files-hover-cursor");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hover(&page, &mut context, oldest);
+
+    let (cursor, oldest_position) = page.read_with(&context, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        let oldest_point = point_of(cpu, oldest).unwrap();
+        let positions = cpu.positions.as_ref().unwrap();
+        (
+            page.chart_look(cpu).cursor,
+            positions.get(oldest_point).copied(),
+        )
+    });
+    assert_eq!(cursor, oldest_position);
+    close_dashboard_window(&mut context, &page);
+}
+
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.
 fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     let window = page.read_with(context, |page, _| page.view_window().unwrap());
@@ -193,4 +259,12 @@ pub(super) fn leave_chart(context: &mut VisualTestContext) {
         Modifiers::none(),
     );
     context.run_until_parked();
+}
+
+/// The point of `panel` whose reading is of wall second `second`.
+pub(super) fn point_of(panel: &crate::data::Panel, second: u64) -> Option<usize> {
+    let places = panel.places.as_ref()?;
+    places
+        .iter()
+        .position(|place| place.wall_ns / 1_000_000_000 == second)
 }

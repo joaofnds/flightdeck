@@ -352,11 +352,8 @@ fn files_panels(
     seconds: &Range<u64>,
     shown: Shown<'_>,
 ) -> Result<Vec<Rc<Panel>>, String> {
-    let stride = points.level().span_seconds();
-    // Floors the end, so the last span lies whole inside the range.
-    let whole = seconds.start.div_ceil(stride).strict_mul(stride)..seconds.end / stride * stride;
     let mut panels = Vec::with_capacity(specifications.len() + 1);
-    if points.count() == 0 || whole.is_empty() {
+    let Some((drawn, domain)) = files_drawn(points, seconds) else {
         for specification in specifications {
             panels.push(Rc::new(super::empty_panel(specification)?));
         }
@@ -364,19 +361,8 @@ fn files_panels(
             panels.push(Rc::new(owners.empty_panel()?));
         }
         return Ok(panels);
-    }
+    };
 
-    let domain = Domain::spanning(&whole, stride);
-    // The points run oldest first, so those before the charts' first second come first and
-    // those from their end on come last.
-    let first = (0..points.count())
-        .take_while(|&index| points.wall_second(index) < domain.first)
-        .count();
-    let end = first
-        + (first..points.count())
-            .take_while(|&index| points.wall_second(index) < domain.end)
-            .count();
-    let drawn = FilesPoints { points, first, end };
     let coordinates = files_panels_coordinates(&drawn, &domain)?;
     for specification in specifications {
         let panel = if shown.shows(specification.id) {
@@ -395,6 +381,44 @@ fn files_panels(
         )?));
     }
     Ok(panels)
+}
+
+/// The point of the charts drawn of `points` over wall seconds `seconds` that shows wall second
+/// `second`: the newest whose reading or span holds it. None where no point drawn holds it.
+#[must_use]
+pub fn files_point_index(points: &Points, seconds: &Range<u64>, second: u64) -> Option<usize> {
+    let (drawn, domain) = files_drawn(points, seconds)?;
+    (0..drawn.count()).rev().find(|&index| {
+        let first = drawn.wall_second(index);
+        (first..first + domain.stride).contains(&second)
+    })
+}
+
+/// The points of `points` the charts over wall seconds `seconds` draw, those of the whole spans of
+/// `points`' level inside them, and the seconds those spans cover: none where no span lies whole
+/// inside them or `points` hold none.
+fn files_drawn<'points>(
+    points: &'points Points,
+    seconds: &Range<u64>,
+) -> Option<(FilesPoints<'points>, Domain)> {
+    let stride = points.level().span_seconds();
+    // Floors the end, so the last span lies whole inside the range.
+    let whole = seconds.start.div_ceil(stride).strict_mul(stride)..seconds.end / stride * stride;
+    if points.count() == 0 || whole.is_empty() {
+        return None;
+    }
+
+    let domain = Domain::spanning(&whole, stride);
+    // The points run oldest first, so those before the charts' first second come first and
+    // those from their end on come last.
+    let first = (0..points.count())
+        .take_while(|&index| points.wall_second(index) < domain.first)
+        .count();
+    let end = first
+        + (first..points.count())
+            .take_while(|&index| points.wall_second(index) < domain.end)
+            .count();
+    Some((FilesPoints { points, first, end }, domain))
 }
 
 /// The longest range a chart draws, the longest a read of the recording covers.

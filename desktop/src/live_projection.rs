@@ -23,9 +23,9 @@ pub(crate) mod files_projection;
 pub use files_projection::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, BesideLines, ChosenGroups, FILES_ROUTES,
     OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_display_name, app_measures_join, app_name,
-    measure_index, newest_end, page_app_groups, page_app_measures, page_app_totals, page_apps,
-    page_group_measures, page_lines, page_panels, readout_app_measures, readout_apps_watts,
-    readout_lines, readout_summary, readout_summary_of,
+    files_point_index, measure_index, newest_end, page_app_groups, page_app_measures,
+    page_app_totals, page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
+    readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 #[path = "live_resource_projection.rs"]
 mod resource_projection;

@@ -21,6 +21,8 @@ use crate::live_source::Snapshot;
 #[derive(Clone)]
 pub(crate) struct ChartLook {
     pub(crate) index: Option<usize>,
+    /// Where the cursor stands across the chart, none where it draws none.
+    pub(crate) cursor: Option<f32>,
     pub(crate) inspection: Inspection,
     pub(crate) hidden: Rc<Vec<String>>,
     pub(crate) time: Option<charts::TimeWindow>,
@@ -44,6 +46,7 @@ impl LiveDashboard {
     pub fn live_chart(&self, panel: &Rc<Panel>, cx: &mut Context<Self>) -> impl IntoElement {
         let ChartLook {
             index,
+            cursor,
             inspection,
             hidden,
             time,
@@ -52,7 +55,6 @@ impl LiveDashboard {
         let trailing = trailing_axes(panel, inspection, &hidden);
         let shown = crate::live_plot::Shown::new(Rc::clone(panel), inspection, hidden, time);
         let (plot, measured) = self.plots.plot(shown, cx);
-        let cursor = self.chart_cursor_fraction(panel);
         assert!(
             panel.kind != "timeline",
             "a timeline draws through live_timeline"
@@ -106,6 +108,7 @@ impl LiveDashboard {
         let index = self.chart_inspection_index(panel);
         ChartLook {
             index,
+            cursor: self.chart_cursor_fraction(panel),
             inspection: chart_inspection(panel, index),
             hidden: self.chart_hidden(panel),
             time: self.chart_time_window(),
@@ -124,6 +127,15 @@ impl LiveDashboard {
         };
         if self.store_view_draws(panel) {
             if let Some(index) = self.store_view_index(panel) {
+                return panel.positions.as_ref()?.get(index).copied();
+            }
+            return self.view_window()?.fraction_of(second);
+        }
+        // A chart the files drew stands its points where the files' seconds put them, whatever
+        // the reader's readings hold.
+        #[cfg(debug_assertions)]
+        if self.files_drew(panel) {
+            if let Some(index) = self.chart_files_index(panel, second) {
                 return panel.positions.as_ref()?.get(index).copied();
             }
             return self.view_window()?.fraction_of(second);
@@ -155,6 +167,13 @@ impl LiveDashboard {
         if self.store_view_draws(panel) {
             return self.store_view_index(panel);
         }
+        #[cfg(debug_assertions)]
+        if self.files_drew(panel) {
+            let Some(target) = self.reading_target() else {
+                return panel.selected_index;
+            };
+            return self.chart_files_index(panel, target.second);
+        }
         // Before the worker's first reading only the store's View draws a chart, at its newest
         // second.
         let Some(snapshot) = self.snapshot.as_deref() else {
@@ -165,6 +184,17 @@ impl LiveDashboard {
             Some(target) => target_index(panel, snapshot, target),
             None => inspection_index(panel, snapshot, None),
         }
+    }
+
+    /// The point of `panel`, a chart the files drew, that shows wall second `second`: a state
+    /// chart's cell that holds it, since such a chart lays its readings out as cells, and another
+    /// chart's point whose reading or span holds it.
+    #[cfg(debug_assertions)]
+    fn chart_files_index(&self, panel: &Panel, second: u64) -> Option<usize> {
+        if panel.kind == "timeline" {
+            return state_cell(panel, panel.window?.fraction_of(second)?);
+        }
+        self.files_point_index(second)
     }
 
     fn chart_reading(&self, panel: &Panel, index: Option<usize>) -> String {

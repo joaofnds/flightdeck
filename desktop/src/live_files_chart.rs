@@ -28,8 +28,8 @@ use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::{
     APP_LIST_ROUTE, BesideLines, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn,
-    Shown, app_measures_join, newest_end, page_app_groups, page_app_measures, page_app_totals,
-    page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
+    Shown, app_measures_join, files_point_index, newest_end, page_app_groups, page_app_measures,
+    page_app_totals, page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
     readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
@@ -363,6 +363,19 @@ impl LiveDashboard {
         super::status_at_newest(anchor.context_last, now, refused)
     }
 
+    /// Whether the files drew `panel`, a chart of the page they draw.
+    pub(crate) fn files_drew(&self, panel: &Panel) -> bool {
+        self.files_chart_shown()
+            .is_some_and(|chart| chart.panels.iter().any(|drawn| drawn.id == panel.id))
+    }
+
+    /// The point of the charts the files drew that shows wall second `second`, the newest whose
+    /// reading or span holds it: none where none does, and none where the files drew no chart.
+    pub(crate) fn files_point_index(&self, second: u64) -> Option<usize> {
+        let chart = self.files_chart_shown()?;
+        files_point_index(&chart.points, &chart.panels_seconds, second)
+    }
+
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
@@ -535,6 +548,8 @@ pub(super) struct FilesChart {
     seconds: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
+    /// The wall seconds the charts of the last read show, empty before it.
+    panels_seconds: std::ops::Range<u64>,
     /// What the readouts read of the second the page held or else the newest second the last read
     /// drew, keyed as the worker's summary of a second keys them, none before the first read of
     /// the page and on the Apps page, which shows no reading of the whole Mac.
@@ -642,6 +657,7 @@ impl FilesChart {
             read_name: None,
             read_succeeded: false,
             panels: Vec::new(),
+            panels_seconds: 0..0,
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
             summary: None,
@@ -758,15 +774,13 @@ impl FilesChart {
         let apps = self
             .read_apps(route, app.as_ref(), &groups, &seconds)
             .map_err(FilesError::Read)?;
-        let panels = page_panels(route, &self.points, &apps, seconds, self.read_charts())
-            .map_err(FilesError::Chart)?;
-        let changed = self.panels != panels
+        let panels_changed = self.draw_panels(route, &apps, seconds)?;
+        let changed = panels_changed
             || self.summary != summary
             || self.rankings != rankings
             || self.app_list != app_list
             || self.executables != executables
             || cores_changed;
-        self.panels = panels;
         self.summary = summary;
         self.rankings = rankings;
         self.app_list = app_list;
@@ -774,6 +788,28 @@ impl FilesChart {
         self.app = app.map(|(kind, key)| page_app_key(kind, &key));
         self.drawn_time(newest_wall_ns_before);
         self.read_succeeded = true;
+        Ok(changed)
+    }
+
+    /// Draws the charts of page `route` of the points read, over wall seconds `seconds`, with the
+    /// charts by owner `apps`. Whether they changed.
+    fn draw_panels(
+        &mut self,
+        route: &'static str,
+        apps: &[OwnersDrawn],
+        seconds: std::ops::Range<u64>,
+    ) -> Result<bool, FilesError> {
+        let panels = page_panels(
+            route,
+            &self.points,
+            apps,
+            seconds.clone(),
+            self.read_charts(),
+        )
+        .map_err(FilesError::Chart)?;
+        let changed = self.panels != panels;
+        self.panels = panels;
+        self.panels_seconds = seconds;
         Ok(changed)
     }
 

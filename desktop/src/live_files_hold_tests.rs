@@ -7,7 +7,7 @@ use recording_files::second::USER_NS;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, recording_of_apps};
 use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
-use super::hover_tests::leave_chart;
+use super::hover_tests::{leave_chart, point_of};
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, now_second,
     page_files_read, recording_each_minute_sealed, recording_of_every_reading, wall_second,
@@ -196,6 +196,95 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
         (page.shown_second(), celsius)
     });
     assert_eq!(shown, (Some(clock - 2), Some(90.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_is_the_point_the_chart_shows(cx: &mut TestAppContext) {
+    // Goal: while a second is held on a page the files draw, each chart shows the held second's
+    // point beside its lines, as the readouts show its readings (TASK-224.7 scenario 2).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest of them as a click on a chart does, and read which point the CPU chart shows and
+    // which point is the oldest second's.
+    let recording = recording_of_every_reading("files-hold-point");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hold(&page, &mut context, oldest);
+
+    let (shown, oldest_point) = page.read_with(&context, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        (page.chart_look(cpu).index, point_of(cpu, oldest))
+    });
+    assert_eq!(shown, oldest_point);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_is_the_cell_a_chart_of_states_shows(cx: &mut TestAppContext) {
+    // Goal: while a second is held on a page the files draw, a chart of states shows the cell
+    // that holds the held second, since such a chart lays its readings out as cells rather than
+    // points (TASK-224.7 scenario 2).
+    // Method: open the Memory page over the files of three seconds of every reading, hold the
+    // oldest of them as a click on a chart does, and read which cell the memory pressure chart
+    // shows and which cell holds the oldest second.
+    let recording = recording_of_every_reading("files-hold-cell");
+    let (page, mut context) = window_from_files_on(cx, "memory", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hold(&page, &mut context, oldest);
+
+    let (shown, oldest_cell) = page.read_with(&context, |page, _| {
+        let pressure = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-memory-pressure");
+        let pressure = pressure.unwrap();
+        let window = pressure.window.unwrap();
+        let cells = u64::try_from(pressure.positions.as_ref().unwrap().len()).unwrap();
+        let cell = (oldest - window.first) * cells / window.span;
+        (page.chart_look(pressure).index, usize::try_from(cell).ok())
+    });
+    assert_eq!(shown, oldest_cell);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
+    // Goal: where the charts read spans, a held second shows the point of the span that holds
+    // it, so the chart shows the mean of the held second's span (GLOSSARY Point; TASK-224.7
+    // scenario 2).
+    // Method: append one reading 30,000 seconds back, so the files reach that far, and three
+    // seconds ending at a span's end, open the CPU page over the files with the range at 30,000
+    // seconds, which reads ten-second spans, so its CPU chart draws two points, hold a second
+    // inside the older reading's span, and read which point the chart shows.
+    let recording = recording_path("files-hold-span-point");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second() / 10 * 10;
+    append_run_readouts(&opened, [3; 16], clock - 30_000, [(40.0, 0)]);
+    append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::Last(30_000), cx);
+    });
+    context.run_until_parked();
+
+    hold(&page, &mut context, clock - 30_000 + 5);
+
+    let (shown, points) = page.read_with(&context, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        let points = cpu.positions.as_ref().map(Vec::len);
+        (page.chart_look(cpu).index, points)
+    });
+    assert_eq!((shown, points), (Some(0), Some(2)));
     close_dashboard_window(&mut context, &page);
 }
 
