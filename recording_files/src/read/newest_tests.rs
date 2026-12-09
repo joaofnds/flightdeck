@@ -15,6 +15,8 @@ const MORNING: u64 = 1_796_119_200;
 /// 2026-12-02 at 00:00 UTC.
 const MIDNIGHT: u64 = 1_796_169_600;
 const DAY: u64 = 86_400;
+/// A clock a day after every reading the tests record.
+const CLOCK: u64 = MIDNIGHT + DAY;
 const SECOND_NS: u64 = 1_000_000_000;
 
 #[test]
@@ -35,7 +37,7 @@ fn the_newest_second_of_a_recording_still_written_is_that_of_its_newest_open_rea
             .any(|(_, name)| name.ends_with(".minute"))
     );
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
 }
@@ -57,7 +59,7 @@ fn the_newest_second_of_a_stopped_recording_is_that_of_its_newest_sealed_reading
     assert!(open_listing(&path).is_empty());
     assert!(path.join(date_name(MIDNIGHT / DAY - 1).as_str()).is_dir());
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
 }
@@ -86,7 +88,7 @@ fn the_newest_second_is_the_newest_reading_of_the_open_and_the_minute_files() {
             .all(|(_, _, run, _)| *run == [2; 16])
     );
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
 }
@@ -105,7 +107,7 @@ fn the_newest_second_of_a_minute_that_fails_its_checks_is_its_last() {
     record(&mut process, &mut mac, 1);
     open_file_facts_replaced(&path, b"Mac17,8");
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(MORNING + 119)));
 }
@@ -121,7 +123,7 @@ fn a_recording_that_holds_no_reading_has_no_newest_second() {
     Recording::open(&path).unwrap();
 
     let found = [path.as_path(), &scratch.0.join("absent")]
-        .map(|recording| Reader::new().newest_second(recording));
+        .map(|recording| Reader::new().newest_second(recording, CLOCK));
 
     assert_eq!(found, [Ok(None), Ok(None)]);
 }
@@ -142,7 +144,7 @@ fn a_recording_whose_period_keeps_no_minute_has_no_newest_second() {
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     retention_saved(&path, b"60", newest + DAY);
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(None));
 }
@@ -166,7 +168,7 @@ fn an_open_file_that_fails_its_checks_leaves_the_newest_second_to_the_others() {
     };
     fifo_make(&path.join("open").join(fifo.name().as_str()));
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
 }
@@ -185,9 +187,51 @@ fn an_open_file_whose_header_names_another_minute_than_its_name_leaves_the_newes
     let newest = record(&mut process, &mut mac, 1);
     open_header_beside(&path, newest / 60 + 60);
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
+}
+
+#[test]
+fn a_minute_after_the_clock_leaves_the_newest_second_to_the_readings_before_it() {
+    // Goal: a chart never ends after the clock, so a minute a recording names after it, as one
+    // from a Mac whose clock ran ahead or a crafted open file, leaves the newest second to the
+    // readings before the clock, rather than end every range at a minute that holds none of them
+    // (TASK-224.8 documentation review finding 2).
+    // Method: record a second, put beside its open file a header alone named for the same minute
+    // of the next day, and ask for the newest second before a clock an hour after the reading.
+    let scratch = Scratch::new("read-newest-after-clock");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let newest = record(&mut process, &mut mac, 1);
+    open_header_beside(&path, newest / 60 + DAY / 60);
+
+    let found = Reader::new().newest_second(&path, newest + 3_600);
+
+    assert_eq!(found, Ok(Some(newest)));
+}
+
+#[test]
+fn the_newest_second_before_a_clock_set_back_is_the_reading_before_it() {
+    // Goal: a chart never ends after the clock, so where the clock was set back since a stopped
+    // recording took its readings, the newest second is the newest reading before the clock,
+    // within its own minute too (TASK-224.8 documentation review finding 2).
+    // Method: record 150 seconds, a reading each second from the minute after `MORNING`, close
+    // the run's files and seal them all, and ask for the newest second before a clock ten
+    // seconds into the third minute.
+    let scratch = Scratch::new("read-newest-clock-set-back");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 150);
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let clock = MORNING + 2 * 60 + 10;
+
+    let found = Reader::new().newest_second(&path, clock);
+
+    assert_eq!(found, Ok(Some(clock - 1)));
 }
 
 #[test]
@@ -206,7 +250,7 @@ fn a_link_named_like_a_newer_day_leaves_the_newest_second_to_the_others() {
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     day_link_put(&scratch.0, &path.join(date_name(newest / DAY + 1).as_str()));
 
-    let found = Reader::new().newest_second(&path);
+    let found = Reader::new().newest_second(&path, CLOCK);
 
     assert_eq!(found, Ok(Some(newest)));
 }

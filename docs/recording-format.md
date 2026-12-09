@@ -723,12 +723,16 @@ earlier recordings need not be read (owner, 2026-11-02).
   already taken the day file in place of its hours.
 - The seconds a range at the second level reads come from minute files and open files.
 - **The newest reading.** A chart whose range the clock has passed, as in a recording opened long
-  after it stopped, ends its range at the recording's newest reading. A reader finds its minute as
-  the newest of the minutes the open files' headers name and of the minute files the period keeps
-  in the newest day directory that holds one, and reads that minute's seconds
-  (`Reader::newest_second`). An open file or a day directory that fails its checks names no
-  minute, and a newest minute that holds no reading passing its checks ends the range at its last
-  second, drawn as a gap.
+  after it stopped, ends its range at the recording's newest reading before the clock. A reader
+  finds its minute as the newest of the minutes that start before the clock among those the open
+  files' headers name and the minute files the period keeps in the newest day directory that holds
+  one, and reads that minute's seconds up to the clock (`Reader::newest_second`). It reads each
+  open file's header alone. A minute after the clock, as from a Mac whose clock ran ahead, names
+  no newest reading, since a chart never ends after the clock. An open file that is not a regular
+  file, or whose header does not recover or names another minute, run or part than its name, names
+  no minute, and neither does a day directory that fails its checks. A newest minute that holds no
+  reading before the clock that passes its checks, as an open file whose facts do not decode, ends
+  the range at its last second before the clock, drawn as a gap.
 - **Reads.** A reader reads the columns a page draws in as few reads as lie between them: a load
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). A page that

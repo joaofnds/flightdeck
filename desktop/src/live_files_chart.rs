@@ -1027,7 +1027,7 @@ impl FilesChart {
 
         let newest = self
             .seconds_reader
-            .newest_second(&self.recording)
+            .newest_second(&self.recording, now_second + 1)
             .map_err(FilesError::Read)?;
         let drawn = match newest {
             Some(newest) => self.range_seconds(range, newest),

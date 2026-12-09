@@ -838,29 +838,39 @@ impl Reader {
         }
     }
 
-    /// The wall second of the newest reading the recording at `recording` holds, where a chart
-    /// whose range the clock has passed ends: the newest second of the newest minute its open
-    /// files and the minute files the period keeps name, or that minute's last second where it
-    /// holds no reading that passes its checks, so the chart draws it as a gap. None where the
-    /// recording names no minute or has no directory yet.
+    /// The wall second of the newest reading before second `until` that the recording at
+    /// `recording` holds, where a chart whose range the clock has passed ends: the newest second
+    /// before `until` of the newest minute its open files and the minute files the period keep
+    /// name that starts before it, or that minute's last such second where it holds no reading
+    /// that passes its checks, so the chart draws it as a gap. A chart never ends after the clock,
+    /// so a minute from a Mac whose clock ran ahead does not move its range away from the
+    /// readings before the clock. None where the recording names no such minute or has no
+    /// directory yet.
     ///
     /// # Errors
     ///
     /// Where the recording's directory, `open/`, a day directory or a file fails to open or read
     /// for a reason a read does not draw as a gap.
-    pub fn newest_second(&mut self, recording: &Path) -> Result<Option<u64>, ReadError> {
+    pub fn newest_second(
+        &mut self,
+        recording: &Path,
+        until: u64,
+    ) -> Result<Option<u64>, ReadError> {
         let root = match Directory::open(recording) {
             Ok(root) => root,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ReadError::of(&error)),
         };
-        let open = self.newest_second_open(&root)?;
-        let sealed = self.newest_second_sealed(&root)?;
+        let minutes_end = until.div_ceil(60);
+        let open = self.newest_second_open(&root, minutes_end)?;
+        let sealed = self.newest_second_sealed(&root, minutes_end)?;
         let Some(wall_minute) = open.max(sealed) else {
             return Ok(None);
         };
 
-        let seconds = minute_seconds(wall_minute);
+        assert!(wall_minute < minutes_end);
+        let minute = minute_seconds(wall_minute);
+        let seconds = minute.start..minute.end.min(until);
         let last = seconds.end.strict_sub(1);
         let mut points = Points::new(&[]);
         self.read_seconds(recording, seconds, &mut points)?;
@@ -872,9 +882,13 @@ impl Reader {
         ))
     }
 
-    /// The newest wall minute the header of an open file of `root` names, none where no open
-    /// file names one, as where each fails its checks, which names no day.
-    fn newest_second_open(&mut self, root: &Directory) -> Result<Option<u64>, ReadError> {
+    /// The newest wall minute before `minutes_end` the header of an open file of `root` names,
+    /// none where no open file names one, as where each fails its checks, which names no day.
+    fn newest_second_open(
+        &mut self,
+        root: &Directory,
+        minutes_end: u64,
+    ) -> Result<Option<u64>, ReadError> {
         let open = root
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
@@ -890,8 +904,10 @@ impl Reader {
         let mut newest = None;
         for name in names {
             match self.newest_second_open_minute(&open, &name) {
-                Ok(Some(wall_minute)) => newest = newest.max(Some(wall_minute)),
-                Ok(None) | Err(ReadError::Refused) => {}
+                Ok(Some(wall_minute)) if wall_minute < minutes_end => {
+                    newest = newest.max(Some(wall_minute));
+                }
+                Ok(Some(_) | None) | Err(ReadError::Refused) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -926,10 +942,14 @@ impl Reader {
         Ok(Some(tables.wall_minute))
     }
 
-    /// The newest wall minute of a minute file the period keeps, from the newest day directory
-    /// of `root` that holds one, since a day directory holds only the minutes of its wall day.
-    /// None where no day directory holds one.
-    fn newest_second_sealed(&mut self, root: &Directory) -> Result<Option<u64>, ReadError> {
+    /// The newest wall minute before `minutes_end` of a minute file the period keeps, from the
+    /// newest day directory of `root` that holds one, since a day directory holds only the
+    /// minutes of its wall day. None where no day directory holds one.
+    fn newest_second_sealed(
+        &mut self,
+        root: &Directory,
+        minutes_end: u64,
+    ) -> Result<Option<u64>, ReadError> {
         let stamp_kept_min = read_stamp_kept_min(root);
         let mut days = Vec::new();
         self.listing
@@ -955,7 +975,7 @@ impl Reader {
                 .filter_map(|name| match *name {
                     FileName::Minute {
                         wall_minute, stamp, ..
-                    } if stamp >= stamp_kept_min => Some(wall_minute),
+                    } if stamp >= stamp_kept_min && wall_minute < minutes_end => Some(wall_minute),
                     _ => None,
                 })
                 .max();
