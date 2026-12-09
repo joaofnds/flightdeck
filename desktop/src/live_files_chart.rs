@@ -170,9 +170,9 @@ impl LiveDashboard {
             return;
         }
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let current = self.files_chart_shown().is_some_and(|chart| {
-            chart.watch_follows() && chart.read_succeeded && chart.read_for_frame(&chosen)
-        });
+        let current = self
+            .files_chart_shown()
+            .is_some_and(|chart| chart.watch_follows() && chart.read_for_frame(&chosen));
         if current {
             return;
         }
@@ -460,12 +460,13 @@ impl LiveDashboard {
 
     /// The charts the files drew for the page shown, none where they draw none of its charts.
     /// Charts drawn for another page are none too, since `switch_route` draws the new page before
-    /// the files are read for it, and they wait for that read.
+    /// the files are read for it, and they wait for that read. So are charts whose last read
+    /// failed, since it left them read in part, and they wait for a read that succeeds.
     fn files_chart_shown(&self) -> Option<&FilesChart> {
         let route = self.files_chart_route()?;
         self.files_chart
             .as_ref()
-            .filter(|chart| chart.route == route)
+            .filter(|chart| chart.route == route && chart.read_succeeded)
     }
 
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
@@ -565,9 +566,9 @@ pub(super) struct FilesChart {
     /// The reading of the held second the hold named that the last read read for, none where it
     /// named the second alone.
     read_name: Option<ReadingName>,
-    /// Whether the last read succeeded. One that failed drew nothing of what it read for, so the
-    /// page's next tick reads again whether or not the files changed, while a frame waits for that
-    /// tick rather than read again at every frame the error lasts.
+    /// Whether the last read succeeded. One that failed left the charts read in part, so the page
+    /// shows nothing of them, and its next tick reads again whether or not the files changed,
+    /// while a frame waits for that tick rather than read again at every frame the error lasts.
     read_succeeded: bool,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
     /// second is held, and the heatmap reads where the charts read spans and no second is held,

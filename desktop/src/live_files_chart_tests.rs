@@ -1982,7 +1982,7 @@ fn files_error(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Option<
 }
 
 /// Sets the permissions of `path` to `mode`.
-fn set_mode(path: &std::path::Path, mode: u32) {
+pub(super) fn set_mode(path: &std::path::Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 

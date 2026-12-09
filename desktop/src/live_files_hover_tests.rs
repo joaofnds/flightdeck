@@ -6,7 +6,7 @@ use recording_files::lifecycle::Recording;
 
 use super::hold_tests::newest_second;
 use super::tests::{
-    SECOND_NS, append_readouts, now_second, wall_second, window_from_files_after,
+    SECOND_NS, append_readouts, now_second, set_mode, wall_second, window_from_files_after,
     window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
@@ -61,6 +61,36 @@ fn a_hovered_second_is_the_second_the_page_shows(cx: &mut TestAppContext) {
 
     let shown = page.read_with(&context, |page, _| page.shown_second());
     assert_eq!(shown, Some(oldest));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_whose_read_failed_shows_no_reading_of_the_files(cx: &mut TestAppContext) {
+    // Goal: where the files' read of a hovered second fails, the page shows nothing of the files
+    // rather than the readings of the second they last read under the hovered second, since the
+    // failed read left them read in part (TASK-224.7 review).
+    // Method: append three seconds ending a second ago at 50, 55 and 61.5 degrees, open the CPU
+    // page over the files, which shows the newest, let the page enter the recording's directory
+    // but not list it, rest the pointer on the oldest second of its CPU chart, whose read fails,
+    // and read the second and the temperature the page shows.
+    let recording = recording_path("files-hover-failed");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording.clone(), now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    set_mode(&recording, 0o300);
+
+    hover(&page, &mut context, oldest);
+
+    set_mode(&recording, 0o700);
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.shown_second(), celsius)
+    });
+    assert_eq!(shown, (None, None));
     close_dashboard_window(&mut context, &page);
 }
 
