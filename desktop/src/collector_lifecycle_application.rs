@@ -92,11 +92,13 @@ impl Session {
         }
     }
 
-    fn reports(&self) -> &crate::self_reports::SelfReports {
+    /// What the collector reported of itself, none for a recording process, whose files hold
+    /// what it spent.
+    fn reports(&self) -> Option<&crate::self_reports::SelfReports> {
         match self {
-            Self::Ring(session) => session.reports(),
+            Self::Ring(session) => Some(session.reports()),
             #[cfg(debug_assertions)]
-            Self::Files(session) => session.reports(),
+            Self::Files(_) => None,
         }
     }
 }
@@ -296,8 +298,9 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
     let previous = collection.session.status();
     collection.session.tick();
     let mut changed = previous != collection.session.status();
-    let reports = collection.session.reports();
-    if reports.revision != dashboard.self_reports.revision {
+    if let Some(reports) = collection.session.reports()
+        && reports.revision != dashboard.self_reports.revision
+    {
         dashboard.self_reports = std::rc::Rc::new(reports.clone());
         if dashboard.request.route == "self" {
             changed = true;

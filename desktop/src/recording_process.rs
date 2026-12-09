@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 use collector::files::told;
 use policy::{Action, Policy};
 
-use crate::self_reports::SelfReports;
-
 #[path = "recording_process_policy.rs"]
 mod policy;
 
@@ -62,8 +60,6 @@ pub(super) struct RecordingProcess {
     running: Option<Running>,
     /// The moment the app began supervising, which the policy's times count from.
     began: Instant,
-    /// The files mode reports no cost of its own yet, so the window's own page shows none.
-    reports: SelfReports,
 }
 
 /// A recording process, the input it stops at the end of, which only the app holds, what it
@@ -107,7 +103,6 @@ impl RecordingProcess {
             policy: Policy::new(),
             running: None,
             began: Instant::now(),
-            reports: SelfReports::default(),
         }
     }
 
@@ -144,10 +139,6 @@ impl RecordingProcess {
 
     pub fn retry(&mut self) {
         self.policy.retry(self.began.elapsed());
-    }
-
-    pub fn reports(&self) -> &SelfReports {
-        &self.reports
     }
 
     /// Ends the running process as `running_end` does, so the quit leaves no process behind. The
