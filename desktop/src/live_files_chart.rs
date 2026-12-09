@@ -964,7 +964,7 @@ impl FilesChart {
             app_measures: &app_measures,
             groups: groups_asked(groups.app, &group_measures),
         };
-        points_holding(&mut self.points, &asked);
+        points_holding(&mut self.points, points_of(&asked));
         let first = seconds.start.saturating_sub(NEWEST_TRAIL_SECONDS);
         let read = if level == Level::Second {
             self.seconds_read(first, seconds.end)
@@ -1022,7 +1022,7 @@ impl FilesChart {
             app_measures: &app_measures,
             groups: None,
         };
-        points_holding(&mut self.seconds, &asked);
+        points_holding(&mut self.seconds, points_of(&asked));
         self.seconds_reader
             .read_seconds(&self.recording, listed, &mut self.seconds)
             .map_err(FilesError::Read)?;
@@ -1045,22 +1045,16 @@ impl FilesChart {
         groups_of: Option<&(KeyKind, Vec<u8>)>,
         read_of: fn(&Self, u64, u64) -> std::ops::Range<u64>,
     ) -> Result<Option<u64>, FilesError> {
-        let lines = self.seconds_lines_read();
-        let app_measures = readout_app_measures(self.route);
-        let group_measures = readout_group_measures(self.route);
-        let asked = PointsAsked {
-            lines: &lines,
-            app_measures: &app_measures,
-            groups: groups_asked(groups_of, &group_measures),
-        };
-        points_holding(&mut self.seconds, &asked);
+        let wanted = self.seconds_wanted(groups_of);
         let (Some(newest), Some(end)) =
             (self.points.count().checked_sub(1), newest_end(&self.points))
         else {
             // The charts drew no point, so the readouts read none.
-            self.seconds = points_of(&asked);
+            self.seconds = wanted;
             return Ok(None);
         };
+
+        points_holding(&mut self.seconds, wanted);
         let first = self.points.wall_second(newest);
         let last = end.min(now_second + 1);
         let newest_minute = ((last - 1) / 60 * 60).max(first);
@@ -1088,15 +1082,8 @@ impl FilesChart {
         chosen: u64,
         groups_of: Option<&(KeyKind, Vec<u8>)>,
     ) -> Result<(), FilesError> {
-        let lines = self.seconds_lines_read();
-        let app_measures = readout_app_measures(self.route);
-        let group_measures = readout_group_measures(self.route);
-        let asked = PointsAsked {
-            lines: &lines,
-            app_measures: &app_measures,
-            groups: groups_asked(groups_of, &group_measures),
-        };
-        points_holding(&mut self.seconds, &asked);
+        let wanted = self.seconds_wanted(groups_of);
+        points_holding(&mut self.seconds, wanted);
 
         let seconds = self.read_chosen_second_seconds(chosen);
         let read = match self.read_name {
@@ -1122,6 +1109,19 @@ impl FilesChart {
         } else {
             chosen..chosen + 1
         }
+    }
+
+    /// Points that hold what the readouts and the bars read of the seconds, with the process
+    /// groups of App `groups_of` the readouts read.
+    fn seconds_wanted(&self, groups_of: Option<&(KeyKind, Vec<u8>)>) -> Points {
+        let lines = self.seconds_lines_read();
+        let app_measures = readout_app_measures(self.route);
+        let group_measures = readout_group_measures(self.route);
+        points_of(&PointsAsked {
+            lines: &lines,
+            app_measures: &app_measures,
+            groups: groups_asked(groups_of, &group_measures),
+        })
     }
 
     /// The lines the readouts, and on the CPU page the heatmap and bars, read, none on the Apps
@@ -1353,10 +1353,9 @@ fn groups_asked<'a>(
         .map(|app| GroupsAsked { app, measures })
 }
 
-/// Makes `points` hold what `asked` asks for, keeping them where they already do, so a read
-/// reuses their room.
-fn points_holding(points: &mut Points, asked: &PointsAsked<'_>) {
-    let wanted = points_of(asked);
+/// Makes `points` hold what `wanted` holds, keeping them where they already do, so a read reuses
+/// their room.
+fn points_holding(points: &mut Points, wanted: Points) {
     if !points.reads_as(&wanted) {
         *points = wanted;
     }
