@@ -269,48 +269,69 @@ fn the_self_page_of_a_window_showing_an_opened_recording_says_its_diagnostics_ar
 }
 
 #[gpui::test]
-fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mut TestAppContext) {
+fn a_second_held_on_an_opened_recording_stays_while_the_recording_goes_on_collecting(
+    cx: &mut TestAppContext,
+) {
     // Goal: picking a second on a chart of an opened recording holds it, as on the live one, so
-    // every page shows that second's readings and the charts keep the range they showed while
-    // the recording goes on collecting (GLOSSARY Hold; TASK-224.8 observation 4).
-    // Method: open the CPU page over one recording, open a second whose three seconds read 70, 71
-    // and 72 degrees, and note its charts' windows. Hold the middle second, append a fourth
-    // second to the opened recording through another run, tick the page, and read the
-    // temperature and the windows, then open the Overview and read its temperature.
-    let shown = recording_at("files-open-hold-shown", 50.0);
-    let opened = recording_path("files-open-hold-opened");
-    append_readouts(
-        &Recording::open(&opened).unwrap(),
-        MORNING,
-        [(70.0, 0), (71.0, 0), (72.0, 0)],
-    );
-    let collecting = opened.clone();
-    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
-    open(&page, &mut context, opened);
+    // the page shows that second's readings and the charts keep the range they showed while the
+    // recording goes on collecting (GLOSSARY Hold; TASK-224.8 observation 4).
+    // Method: hold the middle of the opened recording's three seconds, append a fourth second
+    // to it through another run, tick the page, and read the temperature and the windows.
+    let (page, mut context, opened) = window_on_opened_seconds(cx, "files-open-hold-collecting");
     let windows = chart_windows(&page, &context);
-
     hold_second(&page, &mut context, MORNING + 1);
+
     append_run_readouts(
-        &Recording::open(&collecting).unwrap(),
+        &Recording::open(&opened).unwrap(),
         [2; 16],
         MORNING + 3,
         [(73.0, 0)],
     );
     page.update(&mut context, LiveDashboard::tick);
     context.run_until_parked();
+
     let held = (
         celsius_shown(&page, &context),
         chart_windows(&page, &context) == windows,
     );
+    assert_eq!(held, (Some(71.0), true));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mut TestAppContext) {
+    // Goal: a second held on a chart of an opened recording holds every page, as on the live
+    // one (GLOSSARY Hold; TASK-224.8 observation 4).
+    // Method: hold the middle of the opened recording's three seconds on the CPU page, open the
+    // Overview, tick it, and read its temperature.
+    let (page, mut context, _) = window_on_opened_seconds(cx, "files-open-hold-pages");
+    hold_second(&page, &mut context, MORNING + 1);
+
     page.update(&mut context, |page, cx| page.navigate("overview", cx));
     page.update(&mut context, LiveDashboard::tick);
     context.run_until_parked();
 
-    assert_eq!(
-        (held, celsius_shown(&page, &context)),
-        ((Some(71.0), true), Some(71.0))
-    );
+    assert_eq!(celsius_shown(&page, &context), Some(71.0));
     close_dashboard_window(&mut context, &page);
+}
+
+/// The CPU page of a window over a recording reading 50 degrees, which then opens a recording
+/// named `name` whose three seconds from `MORNING` read 70, 71 and 72 degrees, and the path of
+/// the opened recording.
+fn window_on_opened_seconds(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (Entity<LiveDashboard>, VisualTestContext, PathBuf) {
+    let shown = recording_at(&format!("{name}-shown"), 50.0);
+    let opened = recording_path(&format!("{name}-opened"));
+    append_readouts(
+        &Recording::open(&opened).unwrap(),
+        MORNING,
+        [(70.0, 0), (71.0, 0), (72.0, 0)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened.clone());
+    (page, context, opened)
 }
 
 #[gpui::test]
