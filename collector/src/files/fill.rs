@@ -9,10 +9,10 @@ use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
 };
 use recording_files::second::{
-    Absence, Attribution, COALITION_READINGS, EventKind, ExitNoticed, Label, MachineValue,
-    PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity, ProgramUnavailable,
-    SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM, Second,
-    SecondCoalition, SecondEvent, SecondProcess, Series, Tick, Usage,
+    Absence, Attribution, COALITION_READINGS, EventKind, ExitNoticed, FOOTPRINT_BYTES, Label,
+    MachineValue, PROCESS_GAUGE_FIRST, PROCESS_READINGS, PROGRAM_UNREAD, ProcessIdentity,
+    ProgramUnavailable, SOURCE_BATTERY, SOURCE_DISKS, SOURCE_IOREPORT, SOURCE_SMC, SOURCE_SYSTEM,
+    SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 
 use crate::collector::Collector;
@@ -68,6 +68,8 @@ pub struct SecondFill {
     event_number: u64,
     /// The process rows of the tick past the second's room or a pid past macOS's bound.
     process_rows_left_out: u64,
+    /// The pid of the process that records, whose own row is what the recording costs.
+    recording_pid: i32,
 }
 
 /// Each process's counters, creation, start, program and tick at its last read, the creation and
@@ -140,19 +142,24 @@ struct CoalitionSlot {
 const NO_PID: i32 = -1;
 
 impl SecondFill {
+    /// The fill of a run of `collector` in the process `recording_pid`.
     #[must_use]
-    pub fn new(collector: &Collector) -> Self {
+    pub fn new(collector: &Collector, recording_pid: i32) -> Self {
         let capacities = collector.capacities();
-        Self::with_room(Room {
-            cpus: capacities.cpus.max(capacities.cores),
-            coalitions: capacities.coalitions,
-            processes: capacities.processes,
-        })
+        Self::with_room(
+            Room {
+                cpus: capacities.cpus.max(capacities.cores),
+                coalitions: capacities.coalitions,
+                processes: capacities.processes,
+            },
+            recording_pid,
+        )
     }
 
     #[must_use]
-    pub fn with_room(room: Room) -> Self {
+    pub fn with_room(room: Room, recording_pid: i32) -> Self {
         assert!(room.coalitions <= SECOND_COALITIONS_MAX);
+        assert!((0..=crate::processes::PID_MAX).contains(&recording_pid));
         // A state's instance holds the most states the IOReport reader reads. The two bounds
         // are of two types, which no conversion compares in a `const` block.
         assert!(ACTIVE_STATES_MAX <= crate::usize_from_u32(STATES_MAX));
@@ -179,6 +186,7 @@ impl SecondFill {
             coalitions_at: 0,
             event_number: 0,
             process_rows_left_out: 0,
+            recording_pid,
         }
     }
 
@@ -225,6 +233,7 @@ impl SecondFill {
             tick,
             left_out: machine_left_out,
         };
+        self.fill_recording(&mut machine);
         machine.gauge(
             code("process_rows_left_out"),
             0,
@@ -541,6 +550,32 @@ impl SecondFill {
         }
         slot.counters = now;
         slot.at = machine.tick + 1;
+    }
+
+    /// What the recording process cost in the tick: the CPU time and the footprint its own row
+    /// holds, none where the tick pushed no row for it or the row withholds the reading.
+    fn fill_recording(&self, machine: &mut MachineValues<'_>) {
+        let Some(row) = self
+            .processes
+            .row_of_pid(machine.second, self.recording_pid, machine.tick)
+        else {
+            return;
+        };
+        // A copy, so the row's borrow of the second ends before the second takes the values.
+        let usage = row.usage;
+        if usage.has(USER_NS) && usage.has(SYSTEM_NS) {
+            match usage.values[USER_NS].checked_add(usage.values[SYSTEM_NS]) {
+                Some(cpu_ns) => machine.push(code("recording_cpu_ns"), 0, cpu_ns),
+                None => machine.left_out += 1,
+            }
+        }
+        if usage.has(FOOTPRINT_BYTES) {
+            machine.push(
+                code("recording_footprint_bytes"),
+                0,
+                usage.values[FOOTPRINT_BYTES],
+            );
+        }
     }
 
     /// The process rows of the last tick filled that the second had no room for.
@@ -1121,6 +1156,20 @@ impl ProcessTables {
     fn row_index(&mut self, index: usize, row: usize, tick: u64) {
         self.rows[index] = u32_of(row);
         self.rows_at[index] = tick + 1;
+    }
+
+    /// The row the tick pushed last for process `pid`, if it pushed one.
+    fn row_of_pid<'second>(
+        &self,
+        second: &'second Second,
+        pid: i32,
+        tick: u64,
+    ) -> Option<&'second SecondProcess> {
+        let entry = self.slots[self.slot_of(pid)];
+        if entry == 0 {
+            return None;
+        }
+        self.row_of(second, crate::usize_from_u32(entry - 1), tick)
     }
 
     /// The row the tick pushed last for pid `index`, if it pushed one.

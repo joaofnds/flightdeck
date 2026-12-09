@@ -84,7 +84,7 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
         facts: &facts[..facts_length],
     };
     let mut appender = Appender::new(&recording, run, &start)?;
-    let mut acquisition = Acquisition::new(&collector, meter);
+    let mut acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
     let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
     let recorded = acquisition.record(
@@ -243,10 +243,11 @@ struct Acquisition {
 }
 
 impl Acquisition {
-    /// The acquisition of `collector`, whose start charged `meter`.
-    fn new(collector: &Collector, meter: Meter) -> Self {
+    /// The acquisition of `collector`, whose start charged `meter`, in the process
+    /// `recording_pid`.
+    fn new(collector: &Collector, meter: Meter, recording_pid: i32) -> Self {
         Self {
-            fill: SecondFill::new(collector),
+            fill: SecondFill::new(collector, recording_pid),
             dictionary: FilesDictionary::new(),
             publication: Publication::whole(),
             second: Second::new(),

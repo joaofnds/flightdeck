@@ -1,7 +1,8 @@
 use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_PROCESSES_MAX};
 use recording_files::machine::code;
 use recording_files::second::{
-    Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
+    Absence, Attribution, FOOTPRINT_BYTES, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY,
+    SYSTEM_NS, Second, SecondProcess, USER_NS,
 };
 
 use super::fill::ProcessesRead;
@@ -150,12 +151,19 @@ impl TickRead {
     }
 }
 
+/// The pid of a test run's recording process: `PID_MAX`, which macOS gives no process, so no
+/// tick reads its row.
+const RECORDING_PID: i32 = crate::processes::PID_MAX;
+
 fn fill() -> SecondFill {
-    SecondFill::with_room(Room {
-        cpus: 1,
-        coalitions: 1,
-        processes: SECOND_PROCESSES_MAX,
-    })
+    SecondFill::with_room(
+        Room {
+            cpus: 1,
+            coalitions: 1,
+            processes: SECOND_PROCESSES_MAX,
+        },
+        RECORDING_PID,
+    )
 }
 
 /// The second `fill` makes of `read` at tick `tick`.
@@ -503,7 +511,7 @@ fn a_second_holds_the_battery_s_reading_while_it_is_fresh_and_names_it_only_wher
         crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
     collector.battery = Some(Battery::from_source(Box::new(StubBattery)));
     let mut meter = crate::cost::Meter::default();
-    let mut fill = SecondFill::new(&collector);
+    let mut fill = SecondFill::new(&collector, crate::processes::own_pid().unwrap());
     let mut second = Second::new();
 
     let mut seconds = Vec::new();
@@ -542,7 +550,7 @@ fn a_tick_s_fill_allocates_nothing() {
         crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
     let mut meter = crate::cost::Meter::default();
     let mut dictionary = FilesDictionary::new();
-    let mut fill = SecondFill::new(&collector);
+    let mut fill = SecondFill::new(&collector, crate::processes::own_pid().unwrap());
     let mut second = Second::new();
     let mut calls = 0;
     for tick in 1..=2 {
@@ -599,11 +607,14 @@ fn a_run_meeting_far_more_pids_than_its_entries_keeps_the_state_of_those_alive()
     // Method: read enough ticks of 5 processes, each tick 4 new pids, the last tick's 5 listed,
     // to meet twice as many pids as the fill has entries, and count the rows left out and the
     // change of the one process alive throughout.
-    let mut fill = SecondFill::with_room(Room {
-        cpus: 1,
-        coalitions: 1,
-        processes: 10,
-    });
+    let mut fill = SecondFill::with_room(
+        Room {
+            cpus: 1,
+            coalitions: 1,
+            processes: 10,
+        },
+        RECORDING_PID,
+    );
     let ticks = u64::try_from(fill.process_entries_count() / 2).unwrap();
     let alive = measured(creation(1, 0), 1);
     let mut left_out = 0;
@@ -652,4 +663,108 @@ fn a_process_whose_slot_follows_a_gone_process_s_keeps_its_state() {
     let change = live_user_time(&mut fill, process(alive, 300), identity, 2);
 
     assert_eq!(change, Ok(200));
+}
+
+/// The second a run recording from the process `recording_pid` fills of the last of `ticks`
+/// ticks of this Mac's processes.
+fn this_mac_second(recording_pid: i32, ticks: u64) -> Second {
+    let timebase = crate::clock::Timebase::read().unwrap();
+    let mut collector =
+        crate::collector::Collector::new(timebase, std::time::Duration::ZERO).unwrap();
+    let mut meter = crate::cost::Meter::default();
+    let mut dictionary = FilesDictionary::new();
+    let mut fill = SecondFill::new(&collector, recording_pid);
+    let mut second = Second::new();
+    for tick in 1..=ticks {
+        let times = crate::recording::observation_times(timebase).unwrap();
+        collector
+            .read_with_identity(&mut meter, &mut dictionary)
+            .unwrap();
+        fill.fill(&mut second, &collector, tick, &times, |reference| {
+            reference.files_number().unwrap()
+        });
+    }
+    second
+}
+
+/// The row of process `pid` in `second`.
+fn row_of_pid(second: &Second, pid: i32) -> &SecondProcess {
+    second
+        .processes
+        .iter()
+        .find(|row| row.identity.pid == pid)
+        .unwrap()
+}
+
+/// The value of the whole-Mac reading `name` in `second`, none where absent.
+fn machine_value(second: &Second, name: &str) -> Option<i64> {
+    second
+        .machine
+        .iter()
+        .find(|value| value.series.reading == code(name))
+        .map(|value| value.value)
+}
+
+#[test]
+fn a_second_holds_the_cpu_time_the_recording_process_spent_since_the_tick_before() {
+    // Goal: each second holds what the recording process itself spent on the CPU, so the Self
+    // page draws its cost from the files (docs/recording-format.md, What one second holds).
+    // Method: fill two ticks of this Mac as a run recording from this test's process, and take
+    // the user and system time of this process's own row.
+    let pid = crate::processes::own_pid().unwrap();
+
+    let second = this_mac_second(pid, 2);
+
+    let row = row_of_pid(&second, pid);
+    assert!(row.usage.has(USER_NS));
+    assert!(row.usage.has(SYSTEM_NS));
+    assert_eq!(
+        machine_value(&second, "recording_cpu_ns"),
+        Some(row.usage.values[USER_NS] + row.usage.values[SYSTEM_NS])
+    );
+}
+
+#[test]
+fn a_second_holds_the_footprint_of_the_recording_process() {
+    // Goal: each second holds the recording process's own memory footprint, so the Self page
+    // draws its cost from the files (docs/recording-format.md, What one second holds).
+    // Method: fill two ticks of this Mac as a run recording from this test's process, and take
+    // the footprint of this process's own row.
+    let pid = crate::processes::own_pid().unwrap();
+
+    let second = this_mac_second(pid, 2);
+
+    let row = row_of_pid(&second, pid);
+    assert!(row.usage.has(FOOTPRINT_BYTES));
+    assert_eq!(
+        machine_value(&second, "recording_footprint_bytes"),
+        Some(row.usage.values[FOOTPRINT_BYTES])
+    );
+}
+
+#[test]
+fn the_run_s_first_second_holds_no_cpu_time_of_the_recording_process() {
+    // Goal: a second whose own row has no change since a tick before holds no recording CPU,
+    // so the chart breaks its line rather than draw a made-up reading.
+    // Method: fill only the first tick of this Mac as a run recording from this process.
+    let pid = crate::processes::own_pid().unwrap();
+
+    let second = this_mac_second(pid, 1);
+
+    assert_eq!(machine_value(&second, "recording_cpu_ns"), None);
+}
+
+#[test]
+fn a_second_without_the_recording_process_s_row_holds_none_of_its_readings() {
+    // Goal: a tick that pushed no row for the recording process leaves its readings out, so the
+    // recording shows a gap rather than another process's cost.
+    // Method: fill two ticks of this Mac as a run recording from a pid no process holds.
+    let second = this_mac_second(RECORDING_PID, 2);
+
+    let readings = (
+        machine_value(&second, "recording_cpu_ns"),
+        machine_value(&second, "recording_footprint_bytes"),
+    );
+
+    assert_eq!(readings, (None, None));
 }

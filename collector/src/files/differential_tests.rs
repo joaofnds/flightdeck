@@ -114,7 +114,7 @@ fn run_two_ticks() -> Run {
     let mut publication = Publication::new(&ring.writer).unwrap();
     let mut files = FilesDictionary::new();
     let mut numbers = HashMap::new();
-    let mut fill = SecondFill::new(&collector);
+    let mut fill = SecondFill::new(&collector, crate::processes::own_pid().unwrap());
     let mut seconds = [Second::new(), Second::new()];
     let mut times = [ObservationTimes {
         wall_ns: 0,

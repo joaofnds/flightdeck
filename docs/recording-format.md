@@ -122,7 +122,8 @@ Each tick reads what today's collector reads, with its readers unchanged. One se
 - **The whole Mac:** each CPU's clock ticks in each state, each core's and the GPU's time in each
   frequency state, the memory readings, each network interface's counters, each physical disk's
   counters, power, the GPU's energy and memory, temperatures, fans, battery, load averages, open
-  files and thermal pressure.
+  files and thermal pressure, and what the recording process itself spent: its CPU time and its
+  memory footprint.
 - **Each process the tick read, live or exited during the tick:**
   - its index in the file's process table;
   - **its readings, each with its own presence:** CPU time (user and system), energy,
@@ -183,6 +184,11 @@ and filling it into a second (`collector/src/files/differential_tests.rs`):
   for an exit. Where macOS gives an exited process's pid to a new one within a tick, the exit's
   change is taken from the old process's read, which the new one's live read does not replace.
 - **The tracker's dropped events** are the tick's counts, which are their own changes.
+- **What the recording process spent** is copied from its own row in the second, the row of the
+  pid it runs as: `recording_cpu_ns`, the user and system time it spent since the tick before,
+  and `recording_footprint_bytes`, its footprint as read. A tick that pushed no row for it, or a
+  row that withholds one of those readings, leaves the reading absent. The builders it starts
+  run as their own processes and are not part of it.
 - **Per-process GPU time** stays out, as above.
 
 **Counters are stored as their change since the previous tick of the same run**, so a reading

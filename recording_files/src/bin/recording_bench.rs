@@ -822,8 +822,8 @@ fn process_at(process: u64, tick: u64, changing: u64, programs: u64) -> SecondPr
 /// A Mac17,8's whole-Mac readings, each reading its collector writes: 18 CPUs' ticks, 42
 /// interfaces' counters, each core's time in each of its frequency states, labeled with the
 /// state's clock, 15 GPU states, memory, power, temperatures, fans, load, one disk, open files,
-/// GPU memory and the collector's own counts, and the battery, whose reading of the minute the
-/// collector writes in each tick while it is fresh.
+/// GPU memory, the collector's own counts, CPU time and footprint, and the battery, whose
+/// reading of the minute the collector writes in each tick while it is fresh.
 fn machine_fill(second: &mut Second, tick: u64) {
     let random = mixed(tick);
     machine_fill_cpus(second, random);
@@ -863,6 +863,8 @@ fn machine_fill(second: &mut Second, tick: u64) {
         ("dropped_exits", 0),
         ("machine_values_left_out", 0),
         ("process_rows_left_out", 0),
+        ("recording_cpu_ns", 4_000_000 + signed(random % 2_000_000)),
+        ("recording_footprint_bytes", 60 << 20),
     ] {
         machine_push(second, (code(name), 0), value);
     }
