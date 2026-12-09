@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use collector::battery::BatteryReading;
 use collector::machine::Pressure;
@@ -455,8 +456,13 @@ fn place(run: u8, tick: u64, second: u64) -> MachinePlace {
     }
 }
 
-/// A new recording in the test process's directory.
+/// A new recording in the test process's directory. Two tests given one `label` would append to
+/// one recording and lock each other out of it, so a label given twice panics.
 pub(crate) fn recording_path(label: &str) -> PathBuf {
+    static LABELS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let new = LABELS.lock().unwrap().insert(label.to_owned());
+    assert!(new, "two tests share the recording {label:?}");
+
     scratch::directory().join(format!("{label}-recording"))
 }
 
