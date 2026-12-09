@@ -457,6 +457,65 @@ fn a_range_dragged_over_a_day_reaches_the_oldest_second_the_files_keep(cx: &mut 
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_held_second_the_files_hold_no_reading_of_shows_no_reading(cx: &mut TestAppContext) {
+    // Goal: a hold of a second in a gap shows the gap, no reading, rather than a reading of a
+    // second beside it (GLOSSARY Tick; TASK-224.7 scenario 9).
+    // Method: append run 1's two seconds at 50 and 55 degrees and, after a second with no
+    // reading, run 2's two seconds at 60 and 65, ending a second ago. Open the CPU page over the
+    // files, hold the second between the runs, and read the second the page shows and its
+    // temperature.
+    let recording = recording_path("files-hold-gap");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_readouts(&opened, clock - 5, [(50.0, 0), (55.0, 0)]);
+    append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0), (65.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+
+    hold(&page, &mut context, clock - 3);
+
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.shown_second(), celsius)
+    });
+    assert_eq!(shown, (Some(clock - 3), None));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppContext) {
+    // Goal: a hold that names a reading the files no longer hold shows no reading, rather than
+    // another run's reading of the same second (GLOSSARY Hold; TASK-224.7 scenario 9).
+    // Method: append run 1's three seconds ending a second ago at 50, 55 and 61.5 degrees, open
+    // the CPU page over the files, hold run 9's reading of the middle second, which no file
+    // holds, and read its temperature.
+    let recording = recording_path("files-hold-unheld-name");
+    let clock = now_second();
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        clock - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    let named = ReadingName {
+        wall_second: clock - 2,
+        run: [9; 16],
+        part: 0,
+        tick: 1,
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(named), cx);
+    });
+    context.run_until_parked();
+
+    let celsius = page.read_with(&context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    });
+    assert_eq!(celsius, None);
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of ticks 0 to 5 of one run from `MORNING`, in which Steady's process takes half a
 /// core each tick and Surge's two cores in ticks 4 and 5 alone.
 fn recording_of_apps_surging_last(label: &str) -> std::path::PathBuf {
