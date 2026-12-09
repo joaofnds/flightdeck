@@ -123,6 +123,26 @@ fn a_page_the_files_draw_lets_the_store_take_in_nothing(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_computer_page_the_files_draw_lets_the_store_take_in_nothing(cx: &mut TestAppContext) {
+    // Goal: the files bring the Computer page's facts, so a window that shows it keeps the Store
+    // from taking in the live Mac's readings, as the pages of charts do (TASK-224.8 observation 1).
+    // Method: install a Store over a live recording, open the Self page, which the files do not
+    // draw, over the files of three seconds of every reading, then open the Computer page from it
+    // and tick it, asking whether the Store runs before and after.
+    install_a_store(cx);
+    let recording = recording_of_every_reading("files-store-inactive-computer");
+    let (page, mut context) = window_from_files_on(cx, "self", recording, now_second());
+    let before = context.read(crate::live_dashboard::store_active);
+
+    navigate(&page, &mut context, "computer");
+    page.update(&mut context, LiveDashboard::tick);
+
+    let after = context.read(crate::live_dashboard::store_active);
+    assert_eq!((before, after), (true, false));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_the_files_do_not_draw_runs_the_store(cx: &mut TestAppContext) {
     // Goal: a page the files do not draw, opened from one they draw, runs the Store again, which
     // brings the page's readings (TASK-224.6 scenario 28).
