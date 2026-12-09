@@ -1438,10 +1438,7 @@ fn chart_hover_state(
     }
     let reach = state_reach(panel, chart_hover_fraction(bounds, position)?)?;
 
-    // The hover names a reading only with its boot, which a span's highest from the recording's
-    // files leaves out, so the pointer then names the second under it.
-    let place = reach.peak.place()?;
-    Some(crate::live_hover::Target::of_place(&place))
+    Some(crate::live_hover::Target::of_peak(&reach.peak))
 }
 
 /// Inspects the hovered reading, else the selected second, else the newest reading.
@@ -1597,10 +1594,10 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn a_cell_whose_state_the_files_read_hovers_the_second_under_the_pointer() {
-        // Goal: the hover names a reading only with its boot, which the files leave out of a
-        // span's highest reading, so a cell whose state the files read names no reading, and the
-        // pointer names the second under it, while a cell whose reading names its boot names it.
+    fn a_cell_whose_state_the_files_read_hovers_the_reading_that_read_it() {
+        // Goal: a hover of a cell of a chart of states names the reading that read the cell's
+        // state, whether the worker named it with its boot or the files named it by its run,
+        // part and tick (TASK-224.7 scenario 6).
         // Method: a chart of states of two cells, the first's state read by a reading of the
         // worker and the second's by one of the files, and hover each cell.
         use crate::data::Peak;
@@ -1635,9 +1632,16 @@ mod tests {
         let at_edge = |x| point(x, plot.center().y);
 
         let hovered = [plot.left(), plot.right() - px(1.0)]
-            .map(|x| chart_hover_state(&panel, bounds, at_edge(x)).map(|target| target.second));
+            .map(|x| chart_hover_state(&panel, bounds, at_edge(x)));
 
-        assert_eq!(hovered, [Some(9_000), None]);
+        let seconds = hovered
+            .each_ref()
+            .map(|target| target.as_ref().map(|target| target.second));
+        assert_eq!(seconds, [Some(9_000), Some(9_001)]);
+        assert_eq!(
+            hovered[1].as_ref().and_then(|target| target.name),
+            Some(name)
+        );
     }
 
     #[test]

@@ -25,8 +25,10 @@ use crate::live_store_fixtures::{
 
 /// The reading `peak` names, which the store names with its boot.
 fn store_place(peak: Peak) -> MachinePlace {
-    peak.place()
-        .expect("the store names every reading with its boot")
+    let Peak::Place(place) = peak else {
+        panic!("the store names every reading with its boot");
+    };
+    place
 }
 
 /// `place` as a trend point's reach names a reading.

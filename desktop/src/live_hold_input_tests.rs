@@ -3770,7 +3770,7 @@ impl InputDriver {
     fn pick_maximum_at(&mut self, place: crate::data::MachinePlace) {
         self.view
             .update_in(&mut self.context, |dashboard, window, cx| {
-                dashboard.chart_inspector_hold(place, window, cx);
+                dashboard.chart_inspector_hold(crate::data::Peak::Place(place), window, cx);
             });
         self.context.run_until_parked();
     }

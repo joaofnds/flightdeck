@@ -91,6 +91,15 @@ impl Target {
         }
     }
 
+    /// The reading `peak` names, which read a line's highest, whatever else read its wall second.
+    pub fn of_peak(peak: &crate::data::Peak) -> Self {
+        match peak {
+            crate::data::Peak::Place(place) => Self::of_place(place),
+            #[cfg(debug_assertions)]
+            crate::data::Peak::Name(name) => Self::of_name(*name),
+        }
+    }
+
     /// The reading `place`, whatever else read its wall second.
     pub fn of_place(place: &crate::data::MachinePlace) -> Self {
         Self {

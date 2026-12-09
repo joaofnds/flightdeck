@@ -434,12 +434,16 @@ impl Points {
         }
     }
 
-    /// The highest reading of `line`, which the points hold, in the span of point `index`, none
-    /// at the second level, where a point stands only for its reading.
+    /// The highest reading of `line`, which the points hold, in the span of point `index`. At the
+    /// second level a point stands only for its reading, which is then its highest.
     #[must_use]
     pub fn high(&self, index: usize, line: Line) -> Option<High> {
         if self.level == Level::Second {
-            return None;
+            let value = self.value(index, line)?;
+            return Some(High {
+                value,
+                name: self.place(index).name(),
+            });
         }
         self.highs[self.position(index, line)]
     }

@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL};
 use crate::dashboard::control;
-use crate::data::{LineExtremes, MachinePlace, Panel, Peak};
+use crate::data::{LineExtremes, Panel, Peak};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_presentation::clock;
 
@@ -44,13 +44,6 @@ struct SampleSummary {
 struct SampleMaximum {
     value: f32,
     place: Option<Peak>,
-}
-
-impl SampleMaximum {
-    /// The reading a hold can name, one named with its boot, since a hold names no other.
-    fn held_place(&self) -> Option<MachinePlace> {
-        self.place?.place()
-    }
 }
 
 /// The most lines a chart's table gives a row.
@@ -264,13 +257,13 @@ impl LiveDashboard {
         for (line_index, summary) in inspector.summaries.iter().enumerate() {
             let held = summary
                 .maximum
-                .is_some_and(|maximum| maximum.held_place().is_some());
+                .is_some_and(|maximum| maximum.place.is_some());
             if held && self.chart_series_visible(panel, line_index) {
                 stops.push(inspector.maximum_stops[line_index].clone());
             }
         }
         let total = self.chart_inspector_total(panel, inspector);
-        if total.is_some_and(|total| total.held_place().is_some()) {
+        if total.is_some_and(|total| total.place.is_some()) {
             stops.push(inspector.maximum_stops[inspector.summaries.len()].clone());
         }
 
@@ -295,12 +288,12 @@ impl LiveDashboard {
         inspector.stack_total.filter(|_| every_line_shown)
     }
 
-    /// Lets go of the dialog and holds the reading at `place` on every page. A hold stays in the
+    /// Lets go of the dialog and holds the reading `place` names on every page. A hold stays in the
     /// window the charts show, and the table was drawn before this event, so a reading that window
     /// has since left holds nothing.
     pub(crate) fn chart_inspector_hold(
         &mut self,
-        place: MachinePlace,
+        place: Peak,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -313,14 +306,14 @@ impl LiveDashboard {
         }
 
         self.pointer = crate::live_hover::controller::PointerPlace::AtHeldPick;
-        self.pin_target(crate::live_hover::Target::of_place(&place), cx);
+        self.pin_target(crate::live_hover::Target::of_peak(&place), cx);
     }
 
     /// The control of the row `name` that says when its maximum was read and holds that reading.
     fn chart_inspector_maximum(
         panel: &Panel,
         name: &str,
-        place: MachinePlace,
+        place: Peak,
         stop: &ChartDataStop,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -393,7 +386,7 @@ impl LiveDashboard {
 
             visible_count += 1;
             let summary = &inspector.summaries[line_index];
-            let place = summary.maximum.and_then(|maximum| maximum.held_place());
+            let place = summary.maximum.and_then(|maximum| maximum.place);
             let maximum = place.map(|place| {
                 let stop = &inspector.maximum_stops[line_index];
                 Self::chart_inspector_maximum(panel, &line.name, place, stop, cx)
@@ -412,7 +405,7 @@ impl LiveDashboard {
             table = table.child("No visible series. Enable one in the chart legend.");
         }
         if let Some(total) = self.chart_inspector_total(panel, inspector) {
-            let maximum = total.held_place().map(|place| {
+            let maximum = total.place.map(|place| {
                 let stop = &inspector.maximum_stops[inspector.summaries.len()];
                 Self::chart_inspector_maximum(panel, CHART_DATA_TOTAL, place, stop, cx)
             });
@@ -903,10 +896,10 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn a_line_s_highest_reading_from_the_files_says_when_it_was_read_and_offers_no_hold() {
-        // Goal: a hold names a reading with its boot, which the files leave out of a span's
-        // highest reading, so the Data table says when such a reading was read and offers no
-        // hold of it, while a reading that names its boot offers one.
+    fn a_line_s_highest_reading_from_the_files_says_when_it_was_read_and_offers_its_hold() {
+        // Goal: the Data table says when a line's highest reading was read and offers to hold it,
+        // whether the worker named it with its boot or the files named it by its run, part and
+        // tick, which leave the boot out (TASK-224.7 scenario 6).
         // Method: the same line said to reach 95 at wall second 9,000, once by a reading of the
         // worker and once by one of the files, and read each summary's maximum.
         let worker = reaching_panel(false);
@@ -927,12 +920,10 @@ mod tests {
 
         let maxima = [worker, files].map(|panel| chart_summaries(&panel, REACHING_VIEW)[0].maximum);
 
-        let held = maxima.map(|maximum| maximum.and_then(|maximum| maximum.held_place()));
+        let held = maxima.map(|maximum| maximum.and_then(|maximum| maximum.place));
         assert_eq!(maxima.map(read_at), [Some(9_000), Some(9_000)]);
-        assert_eq!(
-            held.map(|place| place.map(|place| place.second())),
-            [Some(9_000), None]
-        );
+        assert!(matches!(held[0], Some(Peak::Place(place)) if place.second() == 9_000));
+        assert_eq!(held[1], Some(Peak::Name(name)));
     }
 
     #[test]

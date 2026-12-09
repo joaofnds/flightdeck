@@ -57,6 +57,42 @@ fn ten_second_spans_of_sealed_minutes_keep_their_first_and_highest_reading() {
 }
 
 #[test]
+fn a_point_of_the_second_level_names_its_own_reading_as_its_highest() {
+    // Goal: a chart at the second level names, for each point, the reading that read its
+    // highest, which is the point's own reading, by the second, run, part and tick that read it,
+    // so a pick of a line's highest holds that reading even where another run read the same
+    // second (GLOSSARY.md Peak). Method: record two minutes and seal them, then read the CPU busy
+    // share of those minutes at the second level and compare it with the seconds written.
+    let scratch = Scratch::new("read-seconds-named");
+    let path = recording_path(&scratch.0);
+    let mut mac = mac_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..130, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    parts_named(&path, &mut written);
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(
+            &path,
+            MORNING..MORNING + 2 * MINUTE,
+            Level::Second,
+            &mut points,
+        )
+        .unwrap();
+
+    // The first tick reads no busy share, which takes a tick before it, so it names no highest.
+    let mut expected = vec![(MORNING, None, None)];
+    expected.extend(spans_of(
+        &written,
+        Level::Second,
+        MORNING..MORNING + 2 * MINUTE,
+    ));
+    assert_eq!(spans_drawn(&points, Line::CpuBusy), expected);
+}
+
+#[test]
 fn minute_spans_of_an_ended_hour_come_from_its_hour_file_across_runs() {
     // Goal: a chart at the minute level reads an ended hour from its hour file alone, and a span
     // two runs share keeps the highest of both, named with the run that read it (docs/
