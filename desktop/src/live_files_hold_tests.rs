@@ -1349,7 +1349,10 @@ fn held(app: Option<&AppKey>, second: u64) -> Chosen<'_> {
 }
 
 /// The seconds each chart of `page` shows that is drawn against the clock.
-fn chart_windows(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Vec<TimeWindow> {
+pub(super) fn chart_windows(
+    page: &Entity<LiveDashboard>,
+    context: &VisualTestContext,
+) -> Vec<TimeWindow> {
     page.read_with(context, |page, _| {
         page.panels
             .iter()

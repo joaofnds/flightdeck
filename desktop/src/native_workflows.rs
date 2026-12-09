@@ -439,10 +439,30 @@ impl LiveDashboard {
             return;
         }
 
-        self.native.source = SourceMode::Recorded;
+        self.recording_shown(SourceMode::Recorded);
+        self.native.notice = Some("Recording opened".into());
+    }
+
+    /// Draws the window's pages again from the live recording it opened over, where they drew a
+    /// recording the user opened, so that the window opened again shows the live Mac from its
+    /// newest second, as a window that opened a saved recording always has.
+    #[cfg(debug_assertions)]
+    pub(crate) fn files_live_again(&mut self) {
+        if self.native.source == SourceMode::Live || !self.files_window() {
+            return;
+        }
+
+        self.files_open_live();
+        self.recording_shown(SourceMode::Live);
+    }
+
+    /// Shows the page of the recording the window now draws, from `source`, from its newest
+    /// second, keeping nothing the page chose of the recording before.
+    #[cfg(debug_assertions)]
+    fn recording_shown(&mut self, source: SourceMode) {
+        self.native.source = source;
         self.request = fresh_request(&self.request.route);
         self.accept_recording_reset();
-        self.native.notice = Some("Recording opened".into());
     }
 
     fn native_candidate_tick(&mut self, cx: &mut Context<Self>) {

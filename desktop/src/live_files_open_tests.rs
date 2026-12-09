@@ -5,9 +5,11 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::Recording;
 
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
-use super::tests::{MORNING, append_readouts, window_from_files_on};
+use super::hold_tests::chart_windows;
+use super::tests::{MORNING, append_readouts, append_run_readouts, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::recording_path;
 use crate::live_source_mode::SourceMode;
 
@@ -121,6 +123,83 @@ fn the_computer_page_of_an_opened_recording_shows_the_mac_that_recorded_it(
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_second_held_on_an_opened_recording_shows_its_readings_on_every_page(cx: &mut TestAppContext) {
+    // Goal: picking a second on a chart of an opened recording holds it, as on the live one, so
+    // every page shows that second's readings and the charts keep the range they showed while
+    // the recording goes on collecting (GLOSSARY Hold; TASK-224.8 observation 4).
+    // Method: open the CPU page over one recording, open a second whose three seconds read 70, 71
+    // and 72 degrees, and note its charts' windows. Hold the middle second, append a fourth
+    // second to the opened recording through another run, tick the page, and read the
+    // temperature and the windows, then open the Overview and read its temperature.
+    let shown = recording_at("files-open-hold-shown", 50.0);
+    let opened = recording_path("files-open-hold-opened");
+    append_readouts(
+        &Recording::open(&opened).unwrap(),
+        MORNING,
+        [(70.0, 0), (71.0, 0), (72.0, 0)],
+    );
+    let collecting = opened.clone();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened);
+    let windows = chart_windows(&page, &context);
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_second(MORNING + 1), cx);
+    });
+    context.run_until_parked();
+    append_run_readouts(
+        &Recording::open(&collecting).unwrap(),
+        [2; 16],
+        MORNING + 3,
+        [(73.0, 0)],
+    );
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+    let held = (
+        celsius_shown(&page, &context),
+        chart_windows(&page, &context) == windows,
+    );
+    page.update(&mut context, |page, cx| page.navigate("overview", cx));
+    page.update(&mut context, LiveDashboard::tick);
+    context.run_until_parked();
+
+    assert_eq!(
+        (held, celsius_shown(&page, &context)),
+        ((Some(71.0), true), Some(71.0))
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window closed while it showed a recording the user opened opens again on the live
+    // recording it opened over, following its newest second, as a window that opened a saved
+    // recording always has, rather than holding a second of the opened one over the live one
+    // (TASK-224.8 observation 4).
+    // Method: open the CPU page over one recording, open a second, hold its middle second, and
+    // read what the window keeps for opening again: its recording, its held second and its
+    // hold.
+    let shown = recording_at("files-open-again-shown", 50.0);
+    let opened = recording_at("files-open-again-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    open(&page, &mut context, opened);
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_second(MORNING + 1), cx);
+    });
+    context.run_until_parked();
+
+    let kept = page.update(&mut context, |page, _| {
+        let state = page.window_state();
+        (state.files, state.request.second, state.hold.is_none())
+    });
+
+    assert_eq!(kept, (Some(shown), None, true));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of ticks 0 to 2 of run 1 from `MORNING`, each at `celsius` degrees.
 fn recording_at(label: &str, celsius: f64) -> PathBuf {
     let path = recording_path(label);
@@ -130,6 +209,13 @@ fn recording_at(label: &str, celsius: f64) -> PathBuf {
         [(celsius, 0), (celsius, 0), (celsius, 0)],
     );
     path
+}
+
+/// The temperature the readouts of `page` give.
+fn celsius_shown(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> Option<f64> {
+    page.read_with(context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    })
 }
 
 /// Opens the recording at `recording` in `page`, as File > Open Recording does once the user

@@ -140,6 +140,16 @@ impl LiveDashboard {
         Ok(())
     }
 
+    /// Draws the pages the files draw from the files of the live recording the window opened
+    /// over again, in place of those of a recording the user opened.
+    pub(crate) fn files_open_live(&mut self) {
+        let Some(chart) = &mut self.files_chart else {
+            unreachable!("only a window the files draw opens their live recording again");
+        };
+
+        chart.reopen(chart.live.clone());
+    }
+
     /// Draws the pages the files draw from the files of `recording`, the recording the closed
     /// window drew them from, before the window opened again makes its first request.
     pub(super) fn files_restore(&mut self, recording: Option<PathBuf>) {
@@ -548,6 +558,9 @@ fn chosen_groups(executable: Option<&str>) -> Result<ChosenGroups, String> {
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
+    /// The recording the window opened over, the live Mac's, which it draws again once it shows
+    /// no recording the user opened.
+    live: PathBuf,
     /// The clock whose second the range of each read ends at while the page follows the Mac.
     clock: Box<dyn Fn() -> SystemTime>,
     reader: Reader,
@@ -703,6 +716,7 @@ impl Drawn {
 impl FilesChart {
     fn new(recording: PathBuf) -> Self {
         Self {
+            live: recording.clone(),
             recording,
             clock: Box::new(SystemTime::now),
             reader: Reader::new(),
@@ -738,10 +752,11 @@ impl FilesChart {
     }
 
     /// Reads the files of `recording` in place of those it read, keeping nothing read of them but
-    /// the clock it reads by and what wakes the page when the files change.
+    /// the clock it reads by, the live recording and what wakes the page when the files change.
     fn reopen(&mut self, recording: PathBuf) {
         let mut reopened = Self::new(recording);
         std::mem::swap(&mut reopened.clock, &mut self.clock);
+        std::mem::swap(&mut reopened.live, &mut self.live);
         reopened.signal = self.signal.take();
         *self = reopened;
     }

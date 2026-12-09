@@ -447,6 +447,8 @@ impl LiveDashboard {
     }
 
     pub(crate) fn window_state(&mut self) -> WindowState {
+        #[cfg(debug_assertions)]
+        self.files_live_again();
         // A window that follows the store's View draws every point of its charts from the View
         // once it opens again, as a page whose reader rested does, so it keeps none of them. A
         // held second keeps the View it was held over, so its window keeps none either.
