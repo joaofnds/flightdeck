@@ -1042,6 +1042,31 @@ fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newes
     assert_eq!(chart.newest_wall_ns, Some((MORNING + 19 * 60) * SECOND_NS));
 }
 
+#[gpui::test]
+fn every_page_the_files_draw_lays_out_a_row_of_cards_but_the_computer_s(cx: &mut TestAppContext) {
+    // Goal: a page the files draw lays out its summary cards in a row of their own, and the
+    // Computer page, which tells of the Mac's parts and has no cards, lays out none.
+    // Method: open each page of `FILES_ROUTES` over a recording holding no second, tick it, and
+    // say whether its rows hold the cards.
+    let recording = recording_path("files-chart-summary-rows");
+    Recording::open(&recording).unwrap();
+
+    let laid: Vec<_> = FILES_ROUTES
+        .into_iter()
+        .map(|route| {
+            let page = page_from_files(cx, route, recording.clone());
+            page.update(cx, LiveDashboard::tick);
+            let rows = page.read_with(cx, |page, _| page.reading_rows());
+            (route, rows.iter().any(|row| matches!(row, Row::Summary)))
+        })
+        .collect();
+
+    let cards: Vec<_> = FILES_ROUTES
+        .map(|route| (route, route != "computer"))
+        .into();
+    assert_eq!(laid, cards);
+}
+
 #[test]
 fn every_page_the_files_draw_opens_each_file_once() {
     // Goal: at a range whose charts read seconds, every reading a page shows of the files, its
