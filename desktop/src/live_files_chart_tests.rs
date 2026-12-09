@@ -441,6 +441,31 @@ fn pausing_a_range_of_spans_the_files_sealed_holds_their_newest_second(cx: &mut 
 }
 
 #[gpui::test]
+fn pausing_a_range_of_spans_the_files_sealed_on_a_page_of_charts_by_app_holds_their_newest_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the newest span is sealed, which a stopped run leaves, a page whose charts by
+    // App read spans holds the newest second the files hold, as the Overview does, though the
+    // minute file keeps the Apps of every span of its minute.
+    // Method: record a second at the start of each of three minutes and seal them, open the
+    // Memory page over the files, pick six hours, pause, and read the second the page holds.
+    let recording = recording_each_minute_sealed("files-chart-span-sealed-apps-pause", 3);
+    let newest = MORNING + 2 * 60;
+    let (page, mut context) = window_from_files_on(cx, "memory", recording, newest + 60);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+
+    page.update(&mut context, LiveDashboard::pause);
+    context.run_until_parked();
+
+    let held = page.read_with(&context, |page, _| page.request.second);
+    assert_eq!(held, Some(newest));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_drawn_from_files_that_keep_a_week_shows_a_week(cx: &mut TestAppContext) {
     // Goal: a page drawn from the files reaches back as far as their retention period keeps,
     // so a week's range shows a week where the files keep a week (TASK-224 AC #4).

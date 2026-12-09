@@ -438,7 +438,7 @@ impl Reader {
     }
 
     /// The owners under measure `measure` of the minute file `file`, which `self.minute` last
-    /// read, each of its ten-second spans a point: the owners `asked`.
+    /// read, each of its ten-second spans that holds a second a point: the owners `asked`.
     pub(super) fn read_apps_spans_minute(
         &mut self,
         file: &File,
@@ -466,7 +466,7 @@ impl Reader {
 }
 
 /// The owners under measure `measure` of the hour or day file `file`, which `reader` last read,
-/// each of its spans of `level` a point: the owners `asked`.
+/// each of its spans of `level` that holds a second a point: the owners `asked`.
 pub(super) fn read_apps_spans_period(
     reader: &mut PeriodFile,
     file: &File,
@@ -486,8 +486,9 @@ pub(super) fn read_apps_spans_period(
 }
 
 /// Takes into `owners`, the owners of rows `rows` of a file, a point for each of its spans of
-/// `level` from wall second `start`, whose totals are `totals`, and the summary of each owner over
-/// each span, which `decode` passes to the function it is given, each with its row and its span.
+/// `level` from wall second `start` that holds a second, whose totals are `totals`, and the
+/// summary of each owner over each span, which `decode` passes to the function it is given, each
+/// with its row and its span.
 /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
 fn read_apps_spans(
     mut owners: FileOwners,
@@ -496,7 +497,13 @@ fn read_apps_spans(
     decode: impl FnOnce(&mut dyn FnMut(usize, usize, &AppSummary)) -> Result<(), ReadError>,
 ) -> Result<FileOwners, ReadError> {
     let span_start = |span| read_apps_span_start(start, level, span);
-    for (span, totals) in totals.iter().enumerate() {
+    // A span the file holds no second of, as where a run stopped within its minute, holds no
+    // reading, so it is no point.
+    let held = totals
+        .iter()
+        .enumerate()
+        .filter(|(_, totals)| totals.seconds > 0);
+    for (span, totals) in held {
         owners.totals_add(span_start(span), *totals)?;
     }
 
