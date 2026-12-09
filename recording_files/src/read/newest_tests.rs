@@ -104,12 +104,12 @@ fn the_newest_second_of_a_minute_that_fails_its_checks_is_its_last() {
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record(&mut process, &mut mac, 1);
+    let newest = record(&mut process, &mut mac, 1);
     open_file_facts_replaced(&path, b"Mac17,8");
 
     let found = Reader::new().newest_second(&path, CLOCK);
 
-    assert_eq!(found, Ok(Some(MORNING + 119)));
+    assert_eq!(found, Ok(Some(newest / 60 * 60 + 59)));
 }
 
 #[test]
@@ -232,6 +232,27 @@ fn the_newest_second_before_a_clock_set_back_is_the_reading_before_it() {
     let found = Reader::new().newest_second(&path, clock);
 
     assert_eq!(found, Ok(Some(clock - 1)));
+}
+
+#[test]
+fn a_newer_day_that_holds_no_minute_leaves_the_newest_second_to_the_days_before_it() {
+    // Goal: the newest minute is in the newest day directory that holds one, which need not be
+    // the newest day directory, as one retention emptied or a crafted recording holds
+    // (TASK-224.8 testing review finding 8).
+    // Method: record 150 seconds, close the run's files and seal them all, make an empty
+    // directory for the next day, and ask for the newest second.
+    let scratch = Scratch::new("read-newest-day-empty");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let newest = record(&mut process, &mut mac, 150);
+    process.appender.close();
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    std::fs::create_dir(path.join(date_name(newest / DAY + 1).as_str())).unwrap();
+
+    let found = Reader::new().newest_second(&path, CLOCK);
+
+    assert_eq!(found, Ok(Some(newest)));
 }
 
 #[test]

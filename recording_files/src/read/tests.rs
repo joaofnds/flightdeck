@@ -1,6 +1,6 @@
 use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{FileFacts, Gap, NamedLevel, Points, Reader, recording_check};
 use crate::ReadError;
@@ -540,36 +540,53 @@ fn a_read_gives_the_facts_of_the_mac_that_recorded_its_newest_point() {
     assert_eq!(points.facts(), Some(&recorded));
 }
 
-#[test]
-fn a_directory_is_a_recording_only_where_it_holds_open_files() {
-    // Goal: a reader takes a directory for a recording only where it holds `open/`, which opening
-    // a recording makes before it writes any file, so a folder of other files and a recording's
-    // own `open/` are refused, and a recording that holds no reading yet is taken (TASK-224.8
-    // observation 4).
-    // Method: make a folder holding a file and an opened recording, then check the folder, the
-    // recording's `open/`, the recording and the file.
-    let scratch = Scratch::new("read-recording-check");
-    std::fs::write(scratch.0.join("notes.txt"), b"notes").unwrap();
-    let recording = recording_path(&scratch.0);
-    drop(Recording::open(&recording).unwrap());
+macro_rules! recording_check_cases {
+    ($($name:ident, $label:literal, $made:expr, $expected:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a reader takes a directory for a recording only where it holds `open/`, which
+            // opening a recording makes before it writes any file, so a folder of other files and
+            // a recording's own `open/` are refused, and a recording that holds no reading yet is
+            // taken (TASK-224.8 observation 4).
+            // Method: make the directory the row names in a scratch folder, and check it.
+            let scratch = Scratch::new(concat!("read-recording-check-", $label));
+            let made: fn(&Path) -> PathBuf = $made;
+            let path = made(&scratch.0);
 
-    let checks = [
-        scratch.0.clone(),
-        recording.join("open"),
-        recording,
-        scratch.0.join("notes.txt"),
-    ]
-    .map(|path| recording_check(&path));
+            let checked = recording_check(&path);
 
-    assert_eq!(
-        checks,
-        [
-            Err(ReadError::Unreadable(io::ErrorKind::NotFound)),
-            Err(ReadError::Unreadable(io::ErrorKind::NotFound)),
-            Ok(()),
-            Err(ReadError::Unreadable(io::ErrorKind::NotADirectory)),
-        ]
-    );
+            assert_eq!(checked, $expected);
+        }
+    )*};
+}
+
+recording_check_cases! {
+    an_opened_recording_is_a_recording, "opened", |folder| {
+        let recording = recording_path(folder);
+        drop(Recording::open(&recording).unwrap());
+        recording
+    }, Ok(());
+    a_folder_holding_only_open_files_is_a_recording, "open-only", |folder| {
+        std::fs::create_dir(folder.join("open")).unwrap();
+        folder.to_path_buf()
+    }, Ok(());
+    a_folder_holding_only_a_lock_is_no_recording, "lock-only", |folder| {
+        std::fs::write(folder.join("lock"), b"").unwrap();
+        folder.to_path_buf()
+    }, Err(ReadError::Unreadable(io::ErrorKind::NotFound));
+    a_folder_of_other_files_is_no_recording, "other-files", |folder| {
+        std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
+        folder.to_path_buf()
+    }, Err(ReadError::Unreadable(io::ErrorKind::NotFound));
+    a_recording_s_own_open_directory_is_no_recording, "open-directory", |folder| {
+        let recording = recording_path(folder);
+        drop(Recording::open(&recording).unwrap());
+        recording.join("open")
+    }, Err(ReadError::Unreadable(io::ErrorKind::NotFound));
+    a_file_is_no_recording, "file", |folder| {
+        std::fs::write(folder.join("notes.txt"), b"notes").unwrap();
+        folder.join("notes.txt")
+    }, Err(ReadError::Unreadable(io::ErrorKind::NotADirectory));
 }
 
 #[test]
