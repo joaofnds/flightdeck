@@ -31,26 +31,24 @@ impl Volume {
         let mount = directory.join("mount");
         std::fs::create_dir(&mount).unwrap();
         volume_command(
-            &[
-                "create",
-                "-quiet",
-                "-fs",
-                "APFS",
-                "-volname",
-                "fd",
-                "-size",
-                VOLUME_SIZE,
-            ],
-            &image,
+            Command::new("hdiutil")
+                .args([
+                    "create",
+                    "-fs",
+                    "APFS",
+                    "-volname",
+                    "fd",
+                    "-size",
+                    VOLUME_SIZE,
+                ])
+                .arg(&image),
         );
-        let attached = Command::new("hdiutil")
-            .args(["attach", "-nobrowse", "-noverify", "-mountpoint"])
-            .arg(&mount)
-            .arg(&image)
-            .output()
-            .unwrap();
-        assert!(attached.status.success());
-        let listed = String::from_utf8(attached.stdout).unwrap();
+        let listed = volume_command(
+            Command::new("hdiutil")
+                .args(["attach", "-nobrowse", "-noverify", "-mountpoint"])
+                .arg(&mount)
+                .arg(&image),
+        );
         let device = listed.split_whitespace().next().unwrap().to_owned();
         assert!(device.starts_with("/dev/disk"), "{listed}");
 
@@ -146,13 +144,13 @@ fn volume_holders() -> String {
     disks.chain(tools).collect::<Vec<_>>().join("\n")
 }
 
-fn volume_command(arguments: &[&str], path: &Path) {
-    let status = Command::new("hdiutil")
-        .args(arguments)
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(status.success());
+/// Runs `command`, an hdiutil command, and gives what it printed. A refusal fails the test with
+/// what hdiutil said.
+fn volume_command(command: &mut Command) -> String {
+    let output = command.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{command:?}: {said}");
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
