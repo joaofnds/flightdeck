@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::Reader;
 use super::retention_tests::retention_saved;
 use super::tests::{cpu_second_at, day_link_put, open_file_facts_replaced};
@@ -5,6 +7,7 @@ use crate::directory::tests::{Scratch, fifo_make};
 use crate::lifecycle::harness::{Mac, Process, files, open_listing, recording_path};
 use crate::lifecycle::{Outcome, Recording, no_steps};
 use crate::names::{FileName, date_name};
+use crate::open_file::{OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::second::Second;
 
 /// 2026-12-01 at 10:00 UTC.
@@ -169,6 +172,25 @@ fn an_open_file_that_fails_its_checks_leaves_the_newest_second_to_the_others() {
 }
 
 #[test]
+fn an_open_file_whose_header_names_another_minute_than_its_name_leaves_the_newest_second_alone() {
+    // Goal: an open file's name and header name one minute, so a file whose header names a later
+    // minute than its name, as in a crafted recording, is refused as a read refuses it, rather
+    // than move the newest second to a minute no file holds (TASK-224 AC #9).
+    // Method: record a second, put beside its open file a header alone, named for the same
+    // minute and run, whose header names the hour after it, and ask for the newest second.
+    let scratch = Scratch::new("read-newest-open-renamed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let newest = record(&mut process, &mut mac, 1);
+    open_header_beside(&path, newest / 60 + 60);
+
+    let found = Reader::new().newest_second(&path);
+
+    assert_eq!(found, Ok(Some(newest)));
+}
+
+#[test]
 fn a_link_named_like_a_newer_day_leaves_the_newest_second_to_the_others() {
     // Goal: a symbolic link in a crafted recording, named like a day directory, is refused as a
     // read refuses it, so the newest second is that of the days that pass their checks
@@ -187,6 +209,36 @@ fn a_link_named_like_a_newer_day_leaves_the_newest_second_to_the_others() {
     let found = Reader::new().newest_second(&path);
 
     assert_eq!(found, Ok(Some(newest)));
+}
+
+/// Puts beside the one open file of the recording at `path` a file of a header alone, named as
+/// the next part of the same minute and run, whose header names that part and `wall_minute`.
+fn open_header_beside(path: &Path, wall_minute: u64) {
+    let listed = open_listing(path);
+    let [(name, minute_of_day, run, part)] = listed.as_slice() else {
+        unreachable!("the recording holds one open file");
+    };
+    let bytes = std::fs::read(path.join("open").join(name)).unwrap();
+    let mut tables = OpenTables::new();
+    let read = OpenFileReader::new().read_header(bytes.as_slice(), &mut tables);
+    assert_eq!(read, Ok(true));
+    let header = OpenHeader {
+        run: tables.run,
+        part: part + 1,
+        wall_minute,
+        boot: tables.boot,
+        retention_offset_ns: tables.retention_offset_ns,
+        facts: &tables.facts,
+    };
+    let mut written = Vec::new();
+    OpenFileWriter::new().begin(&header, &mut written).unwrap();
+
+    let beside = FileName::Open {
+        minute_of_day: *minute_of_day,
+        run: *run,
+        part: part + 1,
+    };
+    std::fs::write(path.join("open").join(beside.name().as_str()), written).unwrap();
 }
 
 /// Appends `ticks` seconds of `cpu_second_at` to `process`, a second apart, and returns the

@@ -889,13 +889,41 @@ impl Reader {
 
         let mut newest = None;
         for name in names {
-            match self.read_opens_file_decode(&open, &name) {
-                Ok(Some((wall_minute, ..))) => newest = newest.max(Some(wall_minute)),
+            match self.newest_second_open_minute(&open, &name) {
+                Ok(Some(wall_minute)) => newest = newest.max(Some(wall_minute)),
                 Ok(None) | Err(ReadError::Refused) => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(newest)
+    }
+
+    /// The wall minute the header of the open file `name` in `open` names, read without its
+    /// seconds, none where the file holds no header yet or was sealed since the listing.
+    fn newest_second_open_minute(
+        &mut self,
+        open: &Directory,
+        name: &FileName,
+    ) -> Result<Option<u64>, ReadError> {
+        let file = match self.file_opened(open, name) {
+            Ok(file) => file,
+            // A seal deleted the file after the listing, once it had renamed in the minute file
+            // the newest day's listing finds.
+            Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let tables = &mut self.decoded.tables;
+        if !self
+            .open
+            .read_header(&file, tables)
+            .map_err(ReadError::Unreadable)?
+        {
+            // The appender has made the file and not yet written its header.
+            return Ok(None);
+        }
+
+        name.open_check(tables)?;
+        Ok(Some(tables.wall_minute))
     }
 
     /// The newest wall minute of a minute file the period keeps, from the newest day directory

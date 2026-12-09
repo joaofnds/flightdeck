@@ -560,6 +560,33 @@ impl OpenFileReader {
         recovered
     }
 
+    /// Reads `source`'s header into `tables`, which it clears first, as `read_tables` does, and
+    /// none of its seconds. Whether the header record was whole, without which the file holds
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Where a read of the header failed, rather than its record failing a check, as
+    /// `Recovered::unreadable` gives it.
+    pub fn read_header(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        tables: &mut OpenTables,
+    ) -> Result<bool, std::io::ErrorKind> {
+        tables.clear();
+        let length = source.length().map_err(|error| error.kind())?;
+        let (kind, _, raw) = match self.record_read(source, 0, length) {
+            Ok(record) => record,
+            Err(ReadError::Refused) => return Ok(false),
+            Err(ReadError::Unreadable(kind)) => return Err(kind),
+        };
+
+        match self.header_read(kind, raw, &mut Counts::new(), tables) {
+            Ok(()) => Ok(true),
+            Err(Refusal) => Ok(false),
+        }
+    }
+
     /// Hands each item of `source` to `visit`, up to its first `length` bytes and to the first
     /// record that fails a check. A visitor that keeps items keeps only those of the seconds
     /// before `Recovered::whole_length`, the last it saw end.

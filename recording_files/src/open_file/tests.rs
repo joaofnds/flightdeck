@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use model::programs::Program;
 
-use super::{Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use super::{Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::allocator_count::allocator_calls_in;
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
@@ -509,6 +509,24 @@ fn a_file_the_disk_cannot_read_is_reported_unreadable_rather_than_torn() {
     let recovered = OpenFileReader::new().read(&source, &mut file);
 
     assert_eq!(recovered.unreadable, Some(io::ErrorKind::Other));
+}
+
+#[test]
+fn reading_a_file_s_header_reads_none_of_its_seconds() {
+    // Goal: the newest reading of a recording lies in the newest minute an open file's header
+    // names, so finding it reads each open file's header alone rather than each of its seconds
+    // (TASK-224.8 security review finding 5).
+    // Method: read the header of a file of three seconds whose reads fail past its header.
+    let bytes = written(&[(0, 2), (1, 2), (2, 2)]);
+    let source = crate::test_files::FailingSource {
+        bytes: &bytes,
+        fails_from: u64::try_from(written(&[]).len()).unwrap(),
+    };
+    let mut tables = OpenTables::new();
+
+    let read = OpenFileReader::new().read_header(&source, &mut tables);
+
+    assert_eq!((read, tables.wall_minute), (Ok(true), MINUTE));
 }
 
 #[test]
