@@ -1,7 +1,10 @@
+use std::path::PathBuf;
+
 use gpui::TestAppContext;
 use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
+use recording_files::names::open_name;
 
 use super::tests::{MORNING, append_at, set_mode, window_from_files_after, window_from_files_on};
 use crate::live_dashboard::LiveDashboard;
@@ -193,6 +196,122 @@ fn a_held_second_with_no_reading_shows_the_facts_of_the_newest_mac_the_files_nam
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_held_missed_tick_shows_the_facts_of_the_newest_mac_the_files_name(cx: &mut TestAppContext) {
+    // Goal: a held missed tick has no reading and so no Mac of its own, so the Computer page
+    // shows the facts of the Mac that recorded the newest reading the charts drew, as it does
+    // between runs (TASK-224.8 observation 1).
+    // Method: append ticks 0 and 2 from `MORNING` through run 1 of this Mac, missing tick 1, then
+    // three ticks through run 2 of another Mac from five seconds after `MORNING`. Open the
+    // Computer page over the files, hold the missed tick's second, and read the model identifier
+    // its card shows.
+    let recording = recording_path("files-computer-held-missed");
+    let opened = Recording::open(&recording).unwrap();
+    append_run(&opened, [1; 16], &THIS_MAC, [MORNING, MORNING + 2]);
+    append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 5);
+
+    let models = models_held(cx, recording, MORNING + 8, MORNING + 1);
+
+    assert_eq!(models, [false, true]);
+}
+
+#[gpui::test]
+fn a_held_second_whose_file_fails_its_checks_shows_the_facts_of_the_newest_mac_the_files_name(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a file whose header fails its checks is a gap, so a held second it held has no
+    // reading, and the Computer page shows the facts of the Mac that recorded the newest reading
+    // the charts drew rather than failing to show any (TASK-224.8 observation 1).
+    // Method: append three seconds from `MORNING` through run 1 of this Mac, then three through
+    // run 2 of another Mac from five seconds after `MORNING`. Rename run 1's file as run 3's, so
+    // its header names another run than its name, open the Computer page over the files, hold
+    // run 1's middle second, and read the model identifier its card shows.
+    let recording = recording_path("files-computer-held-refused");
+    let opened = Recording::open(&recording).unwrap();
+    append_ticks(&opened, [1; 16], &THIS_MAC, MORNING);
+    append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING + 5);
+    let open = recording.join("open");
+    std::fs::rename(
+        open.join(open_name(MORNING / 60, [1; 16], 0).as_str()),
+        open.join(open_name(MORNING / 60, [3; 16], 0).as_str()),
+    )
+    .unwrap();
+
+    let models = models_held(cx, recording, MORNING + 8, MORNING + 1);
+
+    assert_eq!(models, [false, true]);
+}
+
+#[gpui::test]
+fn a_run_begun_after_a_hold_leaves_the_facts_shown_for_a_held_second_with_no_reading(
+    cx: &mut TestAppContext,
+) {
+    // Goal: under a hold, every page shows the held second's readings rather than the live
+    // Mac's, and the charts keep their range, so a run that begins after the hold began leaves
+    // the facts the Computer page shows for a held second with no reading (GLOSSARY Hold;
+    // TASK-224.8 observation 1).
+    // Method: append three seconds from `MORNING` through run 1 of another Mac, then three
+    // through run 2 of this Mac from five seconds after `MORNING`. Open the Computer page over
+    // the files and hold the second between the runs. Then append a second through run 3 of the
+    // other Mac, read the files again as the watch's wake does, and read the model identifier
+    // the card shows.
+    let recording = recording_path("files-computer-held-new-run");
+    let opened = Recording::open(&recording).unwrap();
+    append_ticks(&opened, [1; 16], &OTHER_MAC, MORNING);
+    append_ticks(&opened, [2; 16], &THIS_MAC, MORNING + 5);
+    let (page, mut context) = window_from_files_on(cx, "computer", recording, MORNING + 9);
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_second(MORNING + 3), cx);
+    });
+    context.run_until_parked();
+
+    append_run(&opened, [3; 16], &OTHER_MAC, [MORNING + 8]);
+    page.update(&mut context, LiveDashboard::files_chart_read);
+    context.run_until_parked();
+
+    assert_eq!(models_shown(&mut context), [true, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_two_runs_read_shows_the_facts_of_the_run_whose_reading_the_page_shows(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where two runs read the held second, as after the clock was set back, the page shows
+    // the reading of the run that sorts last, and the Computer page shows the facts of the Mac
+    // that recorded that reading rather than the other's (TASK-224.8 observation 1).
+    // Method: append three seconds from `MORNING` through run 1 of this Mac and the same three
+    // through run 2 of another Mac, which sorts after run 1. Open the Computer page over the
+    // files, hold the middle second, and read the model identifier its card shows.
+    let recording = recording_path("files-computer-held-two-runs");
+    let opened = Recording::open(&recording).unwrap();
+    append_ticks(&opened, [1; 16], &THIS_MAC, MORNING);
+    append_ticks(&opened, [2; 16], &OTHER_MAC, MORNING);
+
+    let models = models_held(cx, recording, MORNING + 3, MORNING + 1);
+
+    assert_eq!(models, [false, true]);
+}
+
+/// The models the Computer page of `recording` names, as `models_shown` reads them, once it
+/// holds wall second `held` with its clock at `clock_second`.
+fn models_held(
+    cx: &mut TestAppContext,
+    recording: PathBuf,
+    clock_second: u64,
+    held: u64,
+) -> [bool; 2] {
+    let (page, mut context) = window_from_files_on(cx, "computer", recording, clock_second);
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_second(held), cx);
+    });
+    context.run_until_parked();
+
+    let models = models_shown(&mut context);
+    close_dashboard_window(&mut context, &page);
+    models
+}
+
 /// Whether the Computer page's model card in `context` names this Mac's model, and whether it
 /// names the other Mac's.
 fn models_shown(context: &mut gpui::VisualTestContext) -> [bool; 2] {
@@ -211,6 +330,18 @@ pub(super) fn append_ticks(
     facts: &Facts<'_>,
     first: u64,
 ) {
+    append_run(recording, identity, facts, [first, first + 1, first + 2]);
+}
+
+/// Appends a tick of run `identity`, through a run whose facts are `facts`, at each wall second
+/// of `seconds`, each numbered by its seconds past the first, so a second left out is a missed
+/// tick.
+fn append_run<const COUNT: usize>(
+    recording: &Recording,
+    identity: [u8; 16],
+    facts: &Facts<'_>,
+    seconds: [u64; COUNT],
+) {
     let mut encoded = [0; FACTS_BYTES_MAX];
     let length = facts_encode(facts, &mut encoded).unwrap();
     let start = AppenderStart {
@@ -224,8 +355,8 @@ pub(super) fn append_ticks(
     };
     let mut appender = Appender::new(recording, run, &start).unwrap();
 
-    for tick in 0..3 {
-        append_at(&mut appender, first + tick, tick);
+    for second in seconds {
+        append_at(&mut appender, second, second - seconds[0]);
     }
     appender.close();
 }
