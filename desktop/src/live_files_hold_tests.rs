@@ -42,6 +42,68 @@ fn a_second_held_on_a_page_the_files_draw_asks_its_reader_nothing(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_hold_naming_a_reading_of_the_reader_on_a_page_the_files_draw_asks_its_reader_nothing(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the files read the held second of a page they draw whatever reading its target
+    // names, so a target naming one of the reader's readings, as the CPU heatmap's cells named
+    // them, asks the reader nothing at the page's tick (TASK-224 AC #7; TASK-224.7 review, spec
+    // finding 1).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest of them by a target naming a reading of the reader's, let the tick look at the hold
+    // before the files read it, and look in the live reader's mailbox for a page to read. The
+    // tick's look comes before it rests the reader, which drops what this reader, with no thread
+    // of its own, was sent, so the mailbox is read right after the look.
+    let recording = recording_of_every_reading("files-hold-reader-identity");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    let identity = serde_json::json!({
+        "run": "01010101010101010101010101010101",
+        "boot": "00000000000000000000000000000002",
+        "publication": 3,
+    });
+    let target = Target {
+        second: oldest,
+        identity: Some(identity),
+        name: None,
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(target, cx);
+        page.hold_tick();
+    });
+
+    assert!(!reads_a_page(&page, &context));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_s_reading_is_complete_once_the_files_read_it(cx: &mut TestAppContext) {
+    // Goal: the reading of a second held on a page the files draw is complete only once the
+    // files read it, so a timed hold, as the control socket's hold profile times it, ends at
+    // the frame that shows the held second's readings rather than at the page's tick (TASK-224
+    // AC #13; TASK-224.7 review, spec finding 4).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest of them as a click on a chart does, and say whether its reading is complete after
+    // the tick's look at the hold, before the files read it, and then after a frame they read
+    // it for.
+    let recording = recording_of_every_reading("files-hold-complete");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    let before_read = page.update(&mut context, |page, cx| {
+        page.pin_second(oldest, cx);
+        page.hold_tick();
+        page.held_reading().unwrap().complete
+    });
+    context.run_until_parked();
+
+    let after_read = page.read_with(&context, |page, _| page.held_reading().unwrap().complete);
+    assert_eq!((before_read, after_read), (false, true));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_the_files_draw_says_it_is_paused_while_a_second_is_held(cx: &mut TestAppContext) {
     // Goal: while a second is held on a page the files draw, its status says the page is paused,
     // as it says on a page its reader draws, though the files' newest second keeps up with the

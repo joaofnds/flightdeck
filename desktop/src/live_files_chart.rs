@@ -217,28 +217,37 @@ impl LiveDashboard {
         chart.error = error;
 
         let remembered = self.files_app_remember();
-        let hover_read = self.files_chart_read_hover(failure);
+        let shown_read = self.files_chart_read_shown(failure);
         if drawn_changed || remembered {
             self.rebuild();
         }
-        if drawn_changed || remembered || error_changed || hover_read {
+        if drawn_changed || remembered || error_changed || shown_read {
             cx.notify();
         }
     }
 
-    /// Ends the timing of the hover whose second the files just read for, which brings its
-    /// readings, or with the read's `failure` where it failed. Whether a hover waited on it.
-    fn files_chart_read_hover(&mut self, failure: Option<String>) -> bool {
-        let Some(hover) = &mut self.preview else {
+    /// Completes the reading of the second the files just read for, which brings its readings,
+    /// or with the read's `failure` where it failed: the hover's, whose timing it ends, or else
+    /// the hold's. Whether a hover or a hold waited on it.
+    fn files_chart_read_shown(&mut self, failure: Option<String>) -> bool {
+        if let Some(hover) = &mut self.preview {
+            if hover.complete {
+                return false;
+            }
+            hover.complete = true;
+            hover.failure = failure;
+            self.hover_timed();
+            return true;
+        }
+        let Some(hold) = &mut self.hold else {
             return false;
         };
-        if hover.complete {
+        if hold.reading.complete {
             return false;
         }
 
-        hover.complete = true;
-        hover.failure = failure;
-        self.hover_timed();
+        hold.reading.complete = true;
+        hold.reading.failure = failure;
         true
     }
 

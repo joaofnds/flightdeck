@@ -138,6 +138,12 @@ impl LiveDashboard {
     /// Reads the held second where its reading lacks what the page shows and no read of the
     /// page or of a hover's second is out, either of which a read of its own would cancel.
     pub(super) fn hold_tick(&mut self) {
+        // The files read the held second of a page they draw and complete its reading, whatever
+        // reading its target names, so the reader is never asked for it.
+        #[cfg(debug_assertions)]
+        if self.files_draw_request() {
+            return;
+        }
         if self.preview.is_some() {
             return;
         }
@@ -285,7 +291,7 @@ impl LiveDashboard {
     }
 
     /// The held second's reading, while the page holds a second of the live Mac.
-    #[cfg(feature = "automation")]
+    #[cfg(any(feature = "automation", all(test, debug_assertions)))]
     pub(crate) fn held_reading(&self) -> Option<&Preview> {
         self.hold.as_ref().map(|hold| &hold.reading)
     }
