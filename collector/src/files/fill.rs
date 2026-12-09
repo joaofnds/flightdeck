@@ -159,7 +159,8 @@ impl SecondFill {
     #[must_use]
     pub fn with_room(room: Room, recording_pid: i32) -> Self {
         assert!(room.coalitions <= SECOND_COALITIONS_MAX);
-        assert!((0..=crate::processes::PID_MAX).contains(&recording_pid));
+        assert!(recording_pid >= 0);
+        assert!(recording_pid <= crate::processes::PID_MAX);
         // A state's instance holds the most states the IOReport reader reads. The two bounds
         // are of two types, which no conversion compares in a `const` block.
         assert!(ACTIVE_STATES_MAX <= crate::usize_from_u32(STATES_MAX));
