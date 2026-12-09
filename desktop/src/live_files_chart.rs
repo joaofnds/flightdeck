@@ -64,6 +64,9 @@ mod executables_tests;
 #[cfg(test)]
 #[path = "live_files_groups_tests.rs"]
 mod groups_tests;
+#[cfg(test)]
+#[path = "live_files_hold_tests.rs"]
+mod hold_tests;
 #[path = "live_files_rankings.rs"]
 mod rankings;
 #[cfg(test)]
@@ -110,13 +113,11 @@ impl LiveDashboard {
         self.files_chart = recording.map(FilesChart::new);
     }
 
-    /// Whether the files draw the page the request names, one of `FILES_ROUTES` that follows the
-    /// newest second, whether or not macOS shows the window. Its reader then reads nothing, and
-    /// neither does the Store.
+    /// Whether the files draw the page the request names, one of `FILES_ROUTES`, whether it
+    /// follows the newest second or holds one, and whether or not macOS shows the window. Its
+    /// reader then reads nothing, and neither does the Store.
     pub(crate) fn files_draw_request(&self) -> bool {
-        self.files_chart.is_some()
-            && self.request.second.is_none()
-            && FILES_ROUTES.contains(&self.request.route.as_str())
+        self.files_chart.is_some() && FILES_ROUTES.contains(&self.request.route.as_str())
     }
 
     /// Whether the files bring the second the page shows: they draw the page the request names,
@@ -370,13 +371,11 @@ impl LiveDashboard {
     }
 
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
-    /// a window macOS shows, from the moment macOS reports it shown until it reports
-    /// it hidden, while it names no second, since the files' charts follow their newest second
-    /// alone. A held second is a second the page names, so a page that holds one draws its own.
+    /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
     /// The files are the live Mac of a test build given `--files`, whatever its reader of the
     /// recording `--recording` names, which that build opens read-only, reads.
     fn files_chart_route(&self) -> Option<&'static str> {
-        if !self.presence.visible() || self.request.second.is_some() {
+        if !self.presence.visible() {
             return None;
         }
 

@@ -196,6 +196,6 @@ fn navigate(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, route
 }
 
 /// Whether the live reader of `page`'s window would read a page at its next step.
-fn reads_a_page(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> bool {
+pub(super) fn reads_a_page(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> bool {
     page.read_with(context, |page, _| page.worker.reads_a_page().unwrap())
 }

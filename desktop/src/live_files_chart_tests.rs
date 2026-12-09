@@ -463,21 +463,6 @@ fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_page_that_names_a_second_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: the files' chart follows the newest second alone, so a page that shows an earlier
-    // second, as a held one, reads none of them.
-    // Method: append three seconds ending a second ago, open Overview over the files, name a
-    // second in its request, and tick it.
-    let recording = recording_ending_now("files-chart-named-second");
-    let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.request.second = Some(1));
-
-    page.update(cx, LiveDashboard::tick);
-
-    assert_eq!(files_read(cx, &page), 0);
-}
-
-#[gpui::test]
 fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     // Goal: a second appended to the files wakes the page that draws its chart from them, so
     // the chart draws the second as it lands (TASK-224 AC #3).
