@@ -2,17 +2,23 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use recording_files::lifecycle::Recording;
 use recording_files::read::ReadingName;
+use recording_files::second::USER_NS;
 
+use super::app_list_tests::bundle_key;
+use super::apps_tests::{STEADY, recording_of_apps};
+use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
 use super::tests::{
-    append_at, append_readouts, append_run_readouts, now_second, recording_of_every_reading,
-    window_from_files_on,
+    MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, now_second,
+    recording_of_every_reading, wall_second, window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
+use super::{Chosen, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_source::AppKey;
 
 #[gpui::test]
 fn a_second_held_on_a_page_the_files_draw_asks_its_reader_nothing(cx: &mut TestAppContext) {
@@ -114,6 +120,151 @@ fn a_held_second_two_runs_read_shows_the_reading_the_hold_names(cx: &mut TestApp
     });
     assert_eq!(celsius, Some(50.0));
     close_dashboard_window(&mut context, &page);
+}
+
+#[test]
+fn a_held_second_s_app_list_lists_the_apps_of_that_second() {
+    // Goal: while a second is held, the Apps page lists the Apps of the held second rather than
+    // the newest second's (TASK-224.7 scenario 8).
+    // Method: append ticks 0 to 5, Steady's process at half a core each tick and Surge's at two
+    // cores in ticks 4 and 5 alone, and read the Apps page holding tick 3 over the four seconds
+    // that end at tick 5.
+    let path = recording_of_apps_surging_last("files-hold-app-list");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            last_four_held(),
+            wall_second(MORNING + 6),
+            &held(None, MORNING + 3),
+        )
+        .unwrap();
+
+    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
+    let names: Vec<_> = list["apps"].as_array().into_iter().flatten().collect();
+    let names: Vec<_> = names
+        .iter()
+        .map(|app| app["display_name"].as_str())
+        .collect();
+    assert_eq!(names, [Some("Steady.app")]);
+}
+
+#[test]
+fn a_held_second_s_top_apps_rank_the_apps_of_that_second() {
+    // Goal: while a second is held, the Top apps cards rank the Apps of the held second rather
+    // than the newest second's (TASK-224.7 scenario 8).
+    // Method: append ticks 0 to 5, Steady's process at half a core each tick and Surge's at two
+    // cores in ticks 4 and 5 alone, read the CPU page holding tick 3 over the four seconds that
+    // end at tick 5, and read the Apps its CPU card ranks.
+    let path = recording_of_apps_surging_last("files-hold-top-apps");
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            last_four_held(),
+            wall_second(MORNING + 6),
+            &held(None, MORNING + 3),
+        )
+        .unwrap();
+
+    let top = chart
+        .rankings
+        .as_ref()
+        .map(|apps| &apps.top.metrics[0].entries);
+    let names: Vec<_> = top
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.app.name.as_str())
+        .collect();
+    assert_eq!(names, ["Steady"]);
+}
+
+#[test]
+fn a_held_second_s_process_groups_are_those_of_that_second() {
+    // Goal: while a second is held, the Apps page's process group table lists the chosen App's
+    // groups at the held second rather than at the newest second (TASK-224.7 scenario 8).
+    // Method: append ticks 0 to 5 of Steady's main process and its helper in ticks 4 and 5
+    // alone, choose Steady, read the Apps page holding tick 3 over the four seconds that end at
+    // tick 5, and read the table's groups.
+    let path = recording_of_programs_running(
+        "files-hold-groups",
+        steady_groups,
+        &[(0, cpu(500_000_000), 0..6), (1, cpu(250_000_000), 4..6)],
+    );
+    let mut chart = FilesChart::new(path);
+    let steady = bundle_key(STEADY);
+
+    chart
+        .read(
+            "apps",
+            last_four_held(),
+            wall_second(MORNING + 6),
+            &held(Some(&steady), MORNING + 3),
+        )
+        .unwrap();
+
+    let groups: Vec<_> = chart
+        .executables
+        .iter()
+        .map(|group| group.name.as_str())
+        .collect();
+    assert_eq!(groups, ["steady"]);
+}
+
+#[gpui::test]
+fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
+    // Goal: while a second is held, the CPU page's bars show the logical CPUs of the held second
+    // rather than the newest second's (TASK-224.7 scenario 8).
+    // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
+    // tick, open the CPU page over the files, hold the middle second, and read each CPU's busy
+    // share in the bars.
+    let recording = recording_path("files-hold-bars");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0); 3],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let middle = newest_second(&page, &context) - 1;
+
+    hold(&page, &mut context, middle);
+
+    let bars = page.read_with(&context, |page, _| {
+        let cpus = page.shown_cpu_detail().map(|activity| activity.cpus.iter());
+        cpus.into_iter()
+            .flatten()
+            .map(|cpu| cpu.busy_percent)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(bars, [Some(10.0), Some(20.0)]);
+    close_dashboard_window(&mut context, &page);
+}
+
+/// A recording of ticks 0 to 5 of one run from `MORNING`, in which Steady's process takes half a
+/// core each tick and Surge's two cores in ticks 4 and 5 alone.
+fn recording_of_apps_surging_last(label: &str) -> std::path::PathBuf {
+    let cores = [SECOND_NS / 2, 2 * SECOND_NS];
+    recording_of_apps((label, 6), USER_NS, cores)
+}
+
+/// The four seconds that end at tick 5 of `MORNING`, as a hold keeps them.
+fn last_four_held() -> Laid {
+    Laid::Held(TimeWindow {
+        first: MORNING + 2,
+        span: 4,
+    })
+}
+
+/// What a page chose that holds `second` and chose App `app`.
+fn held(app: Option<&AppKey>, second: u64) -> Chosen<'_> {
+    Chosen {
+        app,
+        executable: None,
+        second: Some(second),
+        name: None,
+    }
 }
 
 /// The seconds each chart of `page` shows that is drawn against the clock.

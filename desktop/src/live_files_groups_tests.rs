@@ -570,7 +570,7 @@ fn recording_of_groups(label: &str, processes: &[(u32, i64)]) -> PathBuf {
 pub(super) type Readings = [i64; PROCESS_READINGS];
 
 /// The readings of a process that took `user_ns` of CPU time in user mode.
-fn cpu(user_ns: i64) -> Readings {
+pub(super) fn cpu(user_ns: i64) -> Readings {
     let mut values = [0; PROCESS_READINGS];
     values[USER_NS] = user_ns;
     values
@@ -601,7 +601,7 @@ pub(super) fn recording_of_programs(
 /// A recording of ticks 0 to 5 of one run, a second apart from `MORNING`, with a process of each
 /// of `processes`, its program, as `programs` names them, what it read each second and the ticks
 /// it ran in.
-fn recording_of_programs_running(
+pub(super) fn recording_of_programs_running(
     label: &str,
     programs: fn(u32) -> Program<'static>,
     processes: &[(u32, Readings, std::ops::Range<u64>)],
