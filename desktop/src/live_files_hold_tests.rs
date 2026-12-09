@@ -99,7 +99,7 @@ fn a_held_page_s_charts_keep_their_range_as_the_files_gain_a_second(cx: &mut Tes
     let held = chart_windows(&page, &context);
 
     append_at(&mut appender, now, 3);
-    page.update(&mut context, |page, cx| page.files_chart_read(cx));
+    page.update(&mut context, LiveDashboard::files_chart_read);
     context.run_until_parked();
 
     assert_eq!(chart_windows(&page, &context), held);
@@ -160,7 +160,7 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
     append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0)]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::Last(30_000), cx)
+        page.set_range(Range::Last(30_000), cx);
     });
     context.run_until_parked();
 

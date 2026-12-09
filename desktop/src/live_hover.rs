@@ -83,6 +83,7 @@ impl Target {
     }
 
     /// The reading of the recording's files `name`, whatever else read its wall second.
+    #[cfg(debug_assertions)]
     pub fn of_name(name: ReadingName) -> Self {
         Self {
             second: name.wall_second,
