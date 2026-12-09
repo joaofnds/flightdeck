@@ -21,7 +21,7 @@ mod tests {
     use std::os::unix::process::CommandExt;
 
     use collector::files::told::PROTOCOL;
-    use recording_files::full_disk::{Disk, fill};
+    use recording_files::full_disk::{Disk, fill, free};
     use recording_files::lifecycle::Recording;
     use recording_files::parts::Parts;
 
@@ -205,7 +205,7 @@ mod tests {
         fill(&filler).unwrap();
 
         let paused = running.line(Duration::from_secs(30));
-        std::fs::remove_file(&filler).unwrap();
+        free(&filler).unwrap();
         let resumed = running.line(Duration::from_secs(150));
 
         assert_eq!(paused.as_deref(), Some("paused: the disk is full"));

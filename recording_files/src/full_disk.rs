@@ -155,3 +155,11 @@ pub fn fill(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Empties and removes the filler `fill` wrote at `path`, so its room is free at once. A removal
+/// alone frees nothing while another process, such as one indexing the volume, holds the file
+/// open, and emptying it frees its blocks whoever holds it.
+pub fn free(path: &Path) -> io::Result<()> {
+    File::options().write(true).open(path)?.set_len(0)?;
+    std::fs::remove_file(path)
+}

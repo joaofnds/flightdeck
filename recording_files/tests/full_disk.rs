@@ -11,7 +11,7 @@ mod tests {
     use model::programs::Program;
     use recording_files::bounds::FACTS_BYTES_MAX;
     use recording_files::facts::{Facts, facts_encode};
-    use recording_files::full_disk::{Disk, fill};
+    use recording_files::full_disk::{Disk, fill, free};
     use recording_files::lifecycle::{Appender, AppenderStart, Outcome, Recording, Run, Shared};
     use recording_files::open_file::{DecodedFile, OpenFileReader};
     use recording_files::second::{
@@ -50,7 +50,7 @@ mod tests {
 
         let full = append(&mut appender, &mut second, 1, 1);
         let still_full = append(&mut appender, &mut second, 2, 2);
-        std::fs::remove_file(&filler).unwrap();
+        free(&filler).unwrap();
         let same_minute = append(&mut appender, &mut second, 3, 3);
         let next_minute = append(&mut appender, &mut second, 4, 61);
         drop(appender);
@@ -80,6 +80,25 @@ mod tests {
         let listed = String::from_utf8(listed.stdout).unwrap();
         assert!(!listed.contains(mount.to_str().unwrap()), "{listed}");
         assert!(!mount.parent().unwrap().exists(), "{}", mount.display());
+    }
+
+    #[test]
+    fn a_filler_freed_while_another_process_holds_it_open_leaves_room() {
+        // Goal: room freed on a full disk is room at once, even where another process, such as
+        // one that indexes a new volume, holds the filler open, which a removal alone leaves
+        // taken until that process closes it.
+        // Method: fill a disk image, hold the filler open as another process would, free it, and
+        // write a file of 64 KiB.
+        let disk = Disk::attached("free", 2).unwrap();
+        let filler = disk.mount().join("filler");
+        fill(&filler).unwrap();
+        let held = std::fs::File::open(&filler).unwrap();
+
+        free(&filler).unwrap();
+        let written = std::fs::write(disk.mount().join("after"), vec![0; 65_536]);
+
+        drop(held);
+        assert!(written.is_ok(), "{written:?}");
     }
 
     fn append(appender: &mut Appender, second: &mut Second, tick: u64, offset: u64) -> Outcome {

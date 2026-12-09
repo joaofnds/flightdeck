@@ -586,7 +586,7 @@ impl Drop for Scratch {
 mod full_disk {
     use std::time::Duration;
 
-    use recording_files::full_disk::{Disk, fill};
+    use recording_files::full_disk::{Disk, fill, free};
 
     use super::{Configuration, RecordingProcess, collector_built, stopped_status, tick_until};
 
@@ -611,7 +611,7 @@ mod full_disk {
         let paused = tick_until(&mut session, Duration::from_secs(30), |status| {
             status == &Some(("Recording paused: the disk is full".to_owned(), false))
         });
-        std::fs::remove_file(&filler).unwrap();
+        free(&filler).unwrap();
         let resumed = tick_until(&mut session, Duration::from_secs(150), Option::is_none);
 
         assert!(paused, "{:?}", session.status());
