@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use num_traits::ToPrimitive;
 use recording_files::apps::KeyKind;
-use recording_files::read::{OwnerReading, Points, RankedOwner};
+use recording_files::read::{OwnerReading, Points, RankedOwner, ReadingName};
 use serde_json::{Value, json};
 
 use super::FilesError;
@@ -20,14 +20,16 @@ pub struct AppList {
     pub first: Option<(KeyKind, Vec<u8>)>,
 }
 
-/// The Apps of the newest second `seconds` hold, a read at the second level, highest CPU first,
-/// each with its readings, and the processes of no App counted apart: none where they hold no
-/// second.
-pub fn second_app_list(seconds: &Points) -> Result<Option<AppList>, FilesError> {
-    let Some(newest) = seconds.count().checked_sub(1) else {
+/// The Apps of the reading `shown` names, of those `seconds` hold, a read at the second level,
+/// highest CPU first, each with its readings, and the processes of no App counted apart: none
+/// where it names no reading.
+pub fn second_app_list(
+    seconds: &Points,
+    shown: Option<ReadingName>,
+) -> Result<Option<AppList>, FilesError> {
+    let Some(reading) = shown else {
         return Ok(None);
     };
-    let second = seconds.wall_second(newest);
 
     let mut apps: Vec<ListedApp> = Vec::new();
     let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
@@ -35,7 +37,7 @@ pub fn second_app_list(seconds: &Points) -> Result<Option<AppList>, FilesError> 
     for (place, name) in APP_LIST_MEASURES.into_iter().enumerate() {
         let measure = measure_index(name);
         let ranked = seconds
-            .ranked_apps_in(measure, second..second + 1)
+            .ranked_apps_of(measure, reading)
             .map_err(FilesError::Read)?;
         for app in ranked.ranked() {
             let reading = ranked.reading(app);

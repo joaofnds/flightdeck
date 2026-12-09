@@ -4,7 +4,7 @@ use std::path::Path;
 use model::programs::Program;
 
 use super::gaps_tests::{column_damaged, minute_file_of};
-use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader};
+use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -274,6 +274,56 @@ fn the_apps_of_one_second_read_with_their_known_and_unknown_members() {
         unknown: 1,
     };
     assert_eq!(readings, [(STEADY, steady), (SURGE, surge)]);
+}
+
+#[test]
+fn the_apps_of_a_reading_are_those_of_the_run_that_read_it() {
+    // Goal: the Apps of one reading rank the run that read it alone where two runs read its
+    // second, as a page that holds the reading shows them (GLOSSARY Hold).
+    // Method: record run 1 for twenty seconds, Steady at 0.3 s of CPU each, crash, set the clock
+    // back ten seconds, record run 2 past the minute's end, Surge at a second of CPU each, and
+    // seal, so the minute files of both runs hold second 15. Rank the Apps of run 1's reading of
+    // it.
+    let scratch = Scratch::new("read-apps-reading");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut run_1 = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut run_1, &mut mac, (USER_NS, 0..20), |_| {
+        [Ran::Using(300_000_000), Ran::Not]
+    });
+    drop(run_1);
+    mac.wall_ns -= 10 * SECOND_NS;
+    let mut run_2 = Process::start(&path, &mac, [2; 16], &mut no_steps).unwrap();
+    record_apps(&mut run_2, &mut mac, (USER_NS, 0..60), |_| {
+        [Ran::Not, Ran::Using(SECOND_NS)]
+    });
+    run_2.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    assert_eq!(minute_files(&path), 2);
+    let mut points = Points::with_apps(&[], &[CPU]);
+    Reader::new()
+        .read_at(&path, first + 15..first + 16, Level::Second, &mut points)
+        .unwrap();
+    let name = ReadingName {
+        wall_second: first + 15,
+        run: [1; 16],
+        part: 0,
+        tick: 15,
+    };
+
+    let apps = points.ranked_apps_of(CPU, name).unwrap();
+
+    assert_eq!(keys(&apps), [STEADY]);
+}
+
+/// The count of minute files the recording at `path` holds.
+fn minute_files(path: &Path) -> usize {
+    let named = files(path)
+        .into_iter()
+        .map(|(directory, name)| name_parse(&directory, &name));
+    named
+        .filter(|name| matches!(name, Ok(FileName::Minute { .. })))
+        .count()
 }
 
 #[test]

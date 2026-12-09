@@ -335,28 +335,23 @@ impl LiveDashboard {
         self.files_chart_shown()?.summary.as_ref()
     }
 
-    /// The Apps the Top apps cards of a page the files draw rank, at the newest second the
-    /// readouts read, and that second alone, since the files name no reading of the worker's: none
-    /// where the files draw none of the page's charts or the page has no such card.
+    /// The Apps the Top apps cards of a page the files draw rank, at the reading the readouts read,
+    /// and the name of that reading, at which a picked App opens: none where the files draw none
+    /// of the page's charts or the page has no such card.
     pub(crate) fn files_top_apps(&self) -> Option<(&TopApps, Target)> {
         let apps = self.files_chart_shown()?.rankings.as_ref()?;
-        let target = Target {
-            second: apps.second,
-            identity: None,
-            name: None,
-        };
-        Some((&apps.top, target))
+        Some((&apps.top, Target::of_name(apps.reading)))
     }
 
-    /// The Apps page's list of the Apps of the newest second the files hold, in the shape the
+    /// The Apps page's list of the Apps of the reading the page shows, in the shape the
     /// worker's App list gives, which the page lists in place of the worker's: none where the files
     /// draw no Apps page, and none before they first read for it.
     pub(crate) fn files_app_list(&self) -> Option<&Value> {
         Some(&self.files_chart_shown()?.app_list.as_ref()?.listed)
     }
 
-    /// The Apps page's process group table of the App the files drew, at the newest second they
-    /// hold, which the page shows in place of the worker's: none where the files list no Apps.
+    /// The Apps page's process group table of the App the files drew, at the reading the page
+    /// shows, which the page shows in place of the worker's: none where the files list no Apps.
     pub(crate) fn files_executables(&self) -> Option<&[Executable]> {
         let chart = self.files_chart_shown()?;
         chart.app_list.as_ref()?;
@@ -774,21 +769,23 @@ impl FilesChart {
         } else {
             None
         };
-        let mut seconds = self.read_range(
-            laid,
-            now_second,
-            &GroupsRead {
-                app: groups_of.as_ref(),
-                measures: &group_measures,
-            },
-        )?;
+        let groups_read = GroupsRead {
+            app: groups_of.as_ref(),
+            measures: &group_measures,
+        };
+        let mut seconds = self.read_range(laid, now_second, &groups_read)?;
 
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
+        let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
-            (None, None, second_app_list(self.seconds_points())?)
+            (None, None, second_app_list(self.seconds_points(), shown)?)
         } else {
             let summary = self.readouts()?;
-            (Some(summary), second_apps(self.seconds_points())?, None)
+            (
+                Some(summary),
+                second_apps(self.seconds_points(), shown)?,
+                None,
+            )
         };
         // Where the newest seconds listed no App, as once the collector stopped, the page draws the
         // first App the charts' newest second lists, whose process groups they read again.
@@ -802,7 +799,7 @@ impl FilesChart {
             };
             seconds = self.read_range(laid, now_second, &groups)?;
         }
-        let executables = second_executables(self.seconds_points())?;
+        let executables = second_executables(self.seconds_points(), self.shown())?;
         let apps = self
             .read_apps(route, app.as_ref(), &groups, &seconds)
             .map_err(FilesError::Read)?;
@@ -1024,7 +1021,8 @@ impl FilesChart {
             .read_seconds(&self.recording, listed, &mut self.seconds)
             .map_err(FilesError::Read)?;
 
-        let app_list = second_app_list(&self.seconds)?;
+        let shown = shown_name(&self.seconds, self.read_second, self.read_name);
+        let app_list = second_app_list(&self.seconds, shown)?;
         Ok(app_list.and_then(|list| list.first))
     }
 
@@ -1136,6 +1134,11 @@ impl FilesChart {
     /// seconds read apart from them where they are spans.
     fn seconds_points(&self) -> &Points {
         seconds_of(&self.points, &self.seconds, self.read_second)
+    }
+
+    /// The name of the reading the readouts read, none where they read none.
+    fn shown(&self) -> Option<ReadingName> {
+        shown_name(self.seconds_points(), self.read_second, self.read_name)
     }
 
     /// Draws the CPU page's heatmap of the 900 seconds that end at the newest second of the
@@ -1357,6 +1360,16 @@ fn seconds_of<'points>(
     } else {
         seconds
     }
+}
+
+/// The name of the reading among `seconds` the page shows, as `shown_of` finds it.
+fn shown_name(
+    seconds: &Points,
+    held: Option<u64>,
+    name: Option<ReadingName>,
+) -> Option<ReadingName> {
+    let shown = shown_of(seconds, held, name)?;
+    Some(seconds.place(shown).name())
 }
 
 /// The index among `seconds` of the reading the page shows: where it holds second `held`, the

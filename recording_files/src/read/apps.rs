@@ -9,7 +9,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Reader, SECOND_NS, minute_seconds};
+use super::{Reader, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
     f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
@@ -75,6 +75,9 @@ pub(super) struct FileOwners {
     keys: Vec<(KeyKind, Vec<u8>)>,
     /// Each point by its first wall second.
     points: BTreeMap<u64, FilePoint>,
+    /// The run and part whose ticks the points are, each a second, none where they are spans,
+    /// which no ranking of one reading takes.
+    run_part: Option<([u8; 16], u32)>,
 }
 
 /// One point of a file's owners.
@@ -106,6 +109,7 @@ impl FileOwners {
             groups_of,
             keys,
             points: BTreeMap::new(),
+            run_part: None,
         }
     }
 
@@ -116,6 +120,11 @@ impl FileOwners {
             Some(app) => Owners::GroupsOf(app),
         };
         self.measure == measure && held == owners
+    }
+
+    /// Whether the run and part these owners' points are of read the reading `name` names.
+    pub(super) fn read(&self, name: &ReadingName) -> bool {
+        self.run_part == Some((name.run, name.part))
     }
 
     /// The points that start within wall seconds `seconds`, oldest first.
@@ -208,16 +217,19 @@ impl RankedOwners {
     /// other kinds of owner too, ranked over the points that start within wall seconds `seconds`:
     /// the owners `owners`.
     /// Refuses a sum past an `i64`, which only files a hand or a fault made reach.
-    pub(super) fn of(
+    pub(super) fn of<'a>(
         (measure, owners): OwnerMeasure<'_>,
-        files: &[Arc<FileOwners>],
+        files: impl IntoIterator<Item = &'a Arc<FileOwners>>,
         seconds: &Range<u64>,
     ) -> Result<Self, ReadError> {
         let kind = MEASURES[measure].kind;
         let mut totals = SpanTotals::default();
         let mut ranked: Vec<RankedOwner> = Vec::new();
         let mut places = BTreeMap::new();
-        for file in files.iter().filter(|file| file.holds((measure, owners))) {
+        for file in files
+            .into_iter()
+            .filter(|file| file.holds((measure, owners)))
+        {
             // Each of the file's owners' place in `ranked`, once it had a member in a point taken.
             let mut file_places = vec![None; file.keys.len()];
             for (_, point) in file.taken(seconds) {
@@ -364,6 +376,7 @@ impl Reader {
             Owners::Apps => &grouping.process_app,
         };
         let mut file = FileOwners::of((measure, owners), keys);
+        file.run_part = Some((decoded.tables.run, decoded.tables.part));
         let mut owner_seconds = vec![AppSecond::default(); file.keys.len()];
         let start = minute_seconds(decoded.tables.wall_minute).start;
         assert_eq!(decoded.seconds.len(), decoded.tables.ticks.len());
@@ -401,6 +414,8 @@ impl Reader {
         let mut apps = FileOwners::new(measure, self.minute.apps(file)?);
         let header = self.minute.header();
         let (start, part) = (minute_seconds(header.wall_minute).start, header.part);
+        assert_eq!(part, self.decoded.tables.part);
+        apps.run_part = Some((self.decoded.tables.run, part));
         let ticks = &self.decoded.tables.ticks;
         let mut refused = Ok(());
         let count = apps.keys.len();

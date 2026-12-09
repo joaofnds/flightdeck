@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use recording_files::apps::KeyKind;
-use recording_files::read::{OwnerReading, Points};
+use recording_files::read::{OwnerReading, Points, ReadingName};
 
 use super::FilesError;
 use super::rankings::{counted, reading_known, reading_sum};
@@ -69,20 +69,22 @@ pub fn readout_group_measures(route: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The process groups of the App whose groups `seconds` rank, a read at the second level, at the
-/// newest second they hold, in the worker's table's order: none where they rank no App's groups
-/// or hold no second.
-pub fn second_executables(seconds: &Points) -> Result<Vec<Executable>, FilesError> {
-    let (Some(_), Some(newest)) = (seconds.grouped_app(), seconds.count().checked_sub(1)) else {
+/// The process groups of the App whose groups `seconds` rank, a read at the second level, in the
+/// reading `shown` names, in the worker's table's order: none where they rank no App's groups or
+/// it names no reading.
+pub fn second_executables(
+    seconds: &Points,
+    shown: Option<ReadingName>,
+) -> Result<Vec<Executable>, FilesError> {
+    let (Some(_), Some(reading)) = (seconds.grouped_app(), shown) else {
         return Ok(Vec::new());
     };
-    let second = seconds.wall_second(newest);
 
     let mut groups: Vec<Executable> = Vec::new();
     let mut places: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
     for column in &TABLE_COLUMNS {
         let ranked = seconds
-            .ranked_groups_in(measure_index(column.measure), second..second + 1)
+            .ranked_groups_of(measure_index(column.measure), reading)
             .map_err(FilesError::Read)?;
         for group in ranked.ranked() {
             let index = *places.entry(group.key.clone()).or_insert_with(|| {

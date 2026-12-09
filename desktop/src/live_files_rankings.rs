@@ -1,11 +1,11 @@
-//! The Top apps cards of the pages the files draw: the Apps of the newest second the readouts
-//! read, ranked under each measure the cards show, in the shape the live Mac's cards draw.
+//! The Top apps cards of the pages the files draw: the Apps of the reading the readouts read,
+//! ranked under each measure the cards show, in the shape the live Mac's cards draw.
 use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::apps::KeyKind;
-use recording_files::read::{Points, RankedOwners};
+use recording_files::read::{Points, RankedOwners, ReadingName};
 use serde_json::Value;
 
 use super::FilesError;
@@ -13,28 +13,30 @@ use crate::live_projection::{app_name, measure_index};
 use crate::live_rankings::{App, Entry, Metric, RANKED_METRICS, RANKS_MAX, Ranking, TopApps};
 use crate::live_source::{AppKey, app_key_bytes, app_key_bytes_hex};
 
-/// The Top apps of one second the files ranked, and that second.
+/// The Top apps of one reading the files ranked, and the name of that reading.
 #[derive(Debug, PartialEq)]
 pub struct SecondApps {
     pub top: TopApps,
-    pub second: u64,
+    pub reading: ReadingName,
 }
 
-/// The Top apps of the newest second `seconds` hold, a read at the second level, under each
-/// measure it ranks the Apps under. None where it holds no second or ranks no App, as on a page
-/// with no Top apps card.
-pub fn second_apps(seconds: &Points) -> Result<Option<SecondApps>, FilesError> {
-    let Some(newest) = seconds.count().checked_sub(1) else {
+/// The Top apps of the reading `shown` names, of those `seconds` hold, a read at the second
+/// level, under each measure it ranks the Apps under. None where it names no reading or ranks no
+/// App, as on a page with no Top apps card.
+pub fn second_apps(
+    seconds: &Points,
+    shown: Option<ReadingName>,
+) -> Result<Option<SecondApps>, FilesError> {
+    let Some(reading) = shown else {
         return Ok(None);
     };
-    let second = seconds.wall_second(newest);
     let mut ranked: [Option<RankedOwners>; 5] = [None, None, None, None, None];
     for (place, metric) in ranked.iter_mut().zip(RANKED_METRICS) {
         let Some(measure) = metric_measure(metric) else {
             continue;
         };
         if seconds.app_measures().contains(&measure) {
-            let apps = seconds.ranked_apps_in(measure, second..second + 1);
+            let apps = seconds.ranked_apps_of(measure, reading);
             *place = Some(apps.map_err(FilesError::Read)?);
         }
     }
@@ -63,7 +65,7 @@ pub fn second_apps(seconds: &Points) -> Result<Option<SecondApps>, FilesError> {
         ungrouped_members,
         metrics,
     };
-    Ok(Some(SecondApps { top, second }))
+    Ok(Some(SecondApps { top, reading }))
 }
 
 /// How many Apps `ranked` counts at its second and how many processes of no App, the most any of

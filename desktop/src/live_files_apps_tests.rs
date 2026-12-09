@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui::TestAppContext;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::read::ReadingName;
 use recording_files::second::{
     Absence, Attribution, DISK_READ_BYTES, ENERGY_NJ, MachineValue, PROCESS_READINGS,
     PROGRAM_UNREAD, ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
@@ -611,12 +612,12 @@ fn the_top_apps_count_apart_the_apps_and_processes_the_files_could_not_measure()
 }
 
 #[gpui::test]
-fn a_files_page_s_top_apps_open_an_app_at_the_newest_second_alone(cx: &mut TestAppContext) {
-    // Goal: an App picked on a Top apps card of a page the files draw opens at the second the
-    // files ranked it at, naming no reading of the worker's, since the files name none
-    // (TASK-224.6 scenario 8).
+fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppContext) {
+    // Goal: an App picked on a Top apps card of a page the files draw opens at the reading the
+    // files ranked it at, named as the files name it, so a second another run read too opens at
+    // that reading (TASK-224.6 scenario 8; GLOSSARY Hold).
     // Method: append six ticks ending a second ago, open the CPU page over the files, tick it,
-    // and read what its cards rank and the second they name.
+    // and read what its cards rank and the reading they name.
     let first = now_second() - 6;
     let recording = recording_of_apps_from(
         ("a_files_page_s_top_apps_open_an_app", 6),
@@ -636,11 +637,12 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_second_alone(cx: &mut TestA
         reading,
         Ok((
             2,
-            Target {
-                second: first + 5,
-                identity: None,
-                name: None,
-            }
+            Target::of_name(ReadingName {
+                wall_second: first + 5,
+                run: [1; 16],
+                part: 0,
+                tick: 5,
+            })
         ))
     );
 }

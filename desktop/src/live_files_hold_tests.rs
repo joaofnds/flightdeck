@@ -1,12 +1,12 @@
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
-use recording_files::lifecycle::Recording;
+use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::read::ReadingName;
-use recording_files::second::USER_NS;
+use recording_files::second::{Second, USER_NS};
 
 use super::app_list_tests::bundle_key;
-use super::apps_tests::{STEADY, recording_of_apps};
-use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
+use super::apps_tests::{STEADY, app_process, recording_of_apps};
+use super::groups_tests::{Readings, cpu, recording_of_programs_running, steady_groups};
 use super::hover_tests::{heatmap_cell_of, leave_chart, point_of, step_heatmap_left};
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
@@ -19,7 +19,7 @@ use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
-use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_source::AppKey;
 use crate::time_range::Range;
 
@@ -589,6 +589,189 @@ fn a_held_second_draws_the_app_its_list_lists_first() {
     assert_eq!(chart.app, Some(bundle_key(STEADY)));
 }
 
+#[test]
+fn a_held_second_the_files_hold_no_reading_of_ranks_no_apps() {
+    // Goal: a hold of a second in a gap ranks no Apps in the Top apps cards, as its readouts show
+    // no reading, rather than the Apps of the second before the gap (GLOSSARY Hold; TASK-224.7
+    // scenario 9).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING` and run 2's at seconds 4 to 6,
+    // Steady's process at half a core in each, read the CPU page holding second 3, which no
+    // run read, and read the Apps its CPU card ranks.
+    let path = recording_of_two_runs(
+        "files-hold-gap-top-apps",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 4, 0, cpu(500_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &held(None, MORNING + 3),
+        )
+        .unwrap();
+
+    assert_eq!(cpu_ranked(&chart), Vec::<&str>::new());
+}
+
+#[test]
+fn a_held_reading_s_top_apps_rank_the_apps_of_the_run_that_read_it() {
+    // Goal: where two runs read the held second, the Top apps cards rank the Apps of the reading
+    // the hold names alone, rather than both runs' Apps together (GLOSSARY Hold; TASK-224.7
+    // scenario 9).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING`, Steady's process at half a
+    // core, and run 2's at seconds 1 to 3, Surge's at two cores, read the CPU page holding run
+    // 1's reading of second 2, and read the Apps its CPU card ranks.
+    let path = recording_of_two_runs(
+        "files-hold-run-top-apps",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 1, 2, cpu(2_000_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "cpu",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &run_1_held(None),
+        )
+        .unwrap();
+
+    assert_eq!(cpu_ranked(&chart), ["Steady"]);
+}
+
+#[gpui::test]
+fn a_held_reading_s_top_apps_open_an_app_at_that_reading(cx: &mut TestAppContext) {
+    // Goal: an App picked in the Top apps cards of a held reading opens at that reading, rather
+    // than at the newest reading of its second, which another run may have read (GLOSSARY Hold).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING`, Steady's process at half a
+    // core, and run 2's at seconds 1 to 3, Surge's at two cores, open the CPU page over the files,
+    // hold run 1's reading of second 2, and read the reading the cards open an App at.
+    let path = recording_of_two_runs(
+        "files-hold-run-top-apps-target",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 1, 2, cpu(2_000_000_000)),
+        ],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, MORNING + 4);
+    let name = run_1_held(None).name.unwrap();
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(name), cx);
+    });
+    context.run_until_parked();
+
+    let target = page.read_with(&context, |page, _| {
+        page.files_top_apps().map(|(_, target)| target)
+    });
+    assert_eq!(target, Some(Target::of_name(name)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[test]
+fn a_held_reading_s_app_list_lists_the_apps_of_the_run_that_read_it() {
+    // Goal: where two runs read the held second, the Apps page lists the Apps of the reading the
+    // hold names alone, rather than both runs' Apps together (GLOSSARY Hold; TASK-224.7
+    // scenario 9).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING`, Steady's process at half a
+    // core, and run 2's at seconds 1 to 3, Surge's at two cores, read the Apps page holding run
+    // 1's reading of second 2, and read the Apps it lists.
+    let path = recording_of_two_runs(
+        "files-hold-run-app-list",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 1, 2, cpu(2_000_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &run_1_held(None),
+        )
+        .unwrap();
+
+    let list = chart.app_list.map(|list| list.listed).unwrap_or_default();
+    let apps = list["apps"].as_array().into_iter().flatten();
+    let names: Vec<_> = apps.map(|app| app["display_name"].as_str()).collect();
+    assert_eq!(names, [Some("Steady.app")]);
+}
+
+#[test]
+fn a_held_reading_draws_the_app_the_run_that_read_it_lists_first() {
+    // Goal: where two runs read the held second and the Apps page chose no App, the page draws
+    // the totals and process groups of the App the reading the hold names lists first, rather
+    // than the App the other run's reading lists first (GLOSSARY Hold).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING`, Steady's process at half a
+    // core, and run 2's at seconds 1 to 3, Surge's at two cores, read the Apps page holding run
+    // 1's reading of second 2 with no App chosen, and read the App the page draws.
+    let path = recording_of_two_runs(
+        "files-hold-run-app-drawn",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 1, 2, cpu(2_000_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &run_1_held(None),
+        )
+        .unwrap();
+
+    assert_eq!(chart.app, Some(bundle_key(STEADY)));
+}
+
+#[test]
+fn a_held_reading_s_process_groups_are_those_of_the_run_that_read_it() {
+    // Goal: where two runs read the held second, the Apps page's process group table lists the
+    // chosen App's groups in the reading the hold names alone, rather than both runs' groups
+    // together (GLOSSARY Hold; TASK-224.7 scenario 9).
+    // Method: append run 1's ticks at seconds 0 to 2 of `MORNING`, Steady's main process at half
+    // a core, and run 2's at seconds 1 to 3, Steady's helper at a quarter, choose Steady, read
+    // the Apps page holding run 1's reading of second 2, and read the table's groups.
+    let path = recording_of_two_runs(
+        "files-hold-run-groups",
+        &[
+            (MORNING, 0, cpu(500_000_000)),
+            (MORNING + 1, 1, cpu(250_000_000)),
+        ],
+    );
+    let mut chart = FilesChart::new(path);
+    let steady = bundle_key(STEADY);
+
+    chart
+        .read(
+            "apps",
+            runs_held(),
+            wall_second(MORNING + 7),
+            &run_1_held(Some(&steady)),
+        )
+        .unwrap();
+
+    let groups: Vec<_> = chart
+        .executables
+        .iter()
+        .map(|group| group.name.as_str())
+        .collect();
+    assert_eq!(groups, ["steady"]);
+}
+
 #[gpui::test]
 fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
     // Goal: while a second is held, the CPU page's bars show the logical CPUs of the held second
@@ -934,6 +1117,61 @@ fn a_hold_reads_only_the_file_holding_its_second(cx: &mut TestAppContext) {
 fn recording_of_apps_surging_last(label: &str) -> std::path::PathBuf {
     let cores = [SECOND_NS / 2, 2 * SECOND_NS];
     recording_of_apps((label, 6), USER_NS, cores)
+}
+
+/// A recording of two runs, run 1 and run 2, each of three ticks a second apart: run `index + 1`
+/// from wall second `runs[index].0`, with one process of program `runs[index].1`, as
+/// `steady_groups` names them, which reads `runs[index].2` each tick.
+fn recording_of_two_runs(label: &str, runs: &[(u64, u32, Readings); 2]) -> std::path::PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    let mut second = Second::new();
+    for (run, &(first, program, values)) in (1..).zip(runs) {
+        let mut appender = appender_start(&recording, [run; 16]);
+        for tick in 0..3 {
+            tick_at(&mut second, first + tick, tick);
+            second.processes.push(app_process(program, values));
+            assert_eq!(appender.append(&second, steady_groups), Outcome::Written);
+        }
+        appender.close();
+    }
+    path
+}
+
+/// The seconds 0 to 6 of `MORNING`, which a hold of `recording_of_two_runs` keeps.
+fn runs_held() -> Laid {
+    Laid::Held(TimeWindow {
+        first: MORNING,
+        span: 7,
+    })
+}
+
+/// What a page chose that holds run 1's reading of second 2 of `MORNING`, its third tick, and
+/// chose App `app`.
+fn run_1_held(app: Option<&AppKey>) -> Chosen<'_> {
+    Chosen {
+        app,
+        executable: None,
+        second: Some(MORNING + 2),
+        name: Some(ReadingName {
+            wall_second: MORNING + 2,
+            run: [1; 16],
+            part: 0,
+            tick: 2,
+        }),
+    }
+}
+
+/// The names of the Apps `chart`'s CPU card ranks, none where it ranks none.
+fn cpu_ranked(chart: &FilesChart) -> Vec<&str> {
+    let top = chart
+        .rankings
+        .as_ref()
+        .map(|apps| &apps.top.metrics[0].entries);
+    top.into_iter()
+        .flatten()
+        .map(|entry| entry.app.name.as_str())
+        .collect()
 }
 
 /// The four seconds that end at tick 5 of `MORNING`, as a hold keeps them.
