@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 
 use crate::charts::{BLUE, GRID, LINE, MUTED, PANEL, RED};
+use crate::live_source_mode::SourceMode;
 
 /// The prototype's yellow, which the airflow key and the hot end of the tint use.
 const AIRFLOW_YELLOW: u32 = 0x00fa_de2a;
@@ -95,7 +96,7 @@ pub(super) fn view(
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(model_card(&inventory))
+        .child(model_card(&inventory, dashboard.source()))
         .child(schematic_reference(dashboard, cx))
 }
 
@@ -109,11 +110,13 @@ fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Cow<'_, [
     }
 }
 
-fn model_card(inventory: &[(String, String)]) -> impl IntoElement {
-    let (title, generation) = if inventory_value(inventory, "Model identifier") == "Mac17,8" {
-        ("MacBook Pro", "16-inch · 2026")
-    } else {
-        ("This Mac", "Current hardware inventory")
+/// The card of the Mac `inventory` describes, headed by its name where Flightdeck knows one and
+/// otherwise by where its readings come from, given by `source`.
+fn model_card(inventory: &[(String, String)], source: SourceMode) -> impl IntoElement {
+    let (title, generation) = match (inventory_value(inventory, "Model identifier"), source) {
+        ("Mac17,8", _) => ("MacBook Pro", "16-inch · 2026"),
+        (_, SourceMode::Live) => ("This Mac", "Current hardware inventory"),
+        (_, SourceMode::Recorded) => ("The Mac that recorded", "Saved hardware inventory"),
     };
     div()
         .id("computer-specifications")

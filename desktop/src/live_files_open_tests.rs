@@ -162,6 +162,44 @@ fn the_computer_page_of_an_opened_recording_says_its_facts_are_saved(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_model_card_of_an_opened_recording_of_another_mac_does_not_name_this_mac(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the model card of a Mac Flightdeck knows no name for heads its facts with the Mac they
+    // come from, so over an opened recording it names the Mac that recorded it rather than this
+    // Mac (TASK-224.8 observation 4).
+    // Method: open the Computer page over a recording of this Mac, open a recording of another
+    // Mac, and look for each heading of the model card.
+    let shown = recording_path("files-open-model-card-shown");
+    append_ticks(
+        &Recording::open(&shown).unwrap(),
+        [1; 16],
+        &THIS_MAC,
+        MORNING,
+    );
+    let opened = recording_path("files-open-model-card-opened");
+    append_ticks(
+        &Recording::open(&opened).unwrap(),
+        [2; 16],
+        &OTHER_MAC,
+        MORNING,
+    );
+    let (page, mut context) = window_from_files_on(cx, "computer", shown, MORNING + 3);
+
+    open(&page, &mut context, opened);
+
+    let headings = [
+        "computer-model:This Mac",
+        "computer-generation:Current hardware inventory",
+        "computer-model:The Mac that recorded",
+        "computer-generation:Saved hardware inventory",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(headings, [false, false, true, true]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_of_an_opened_recording_says_its_readings_are_recorded(cx: &mut TestAppContext) {
     // Goal: the readings of an opened recording are saved ones, so the page names them recorded,
     // as a window that opened a saved recording through its worker does, rather than judging
