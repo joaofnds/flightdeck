@@ -1065,6 +1065,7 @@ macro_rules! refused_request_cases {
             let chosen = Chosen {
                 app: Some(&app),
                 executable: $executable,
+                second: None,
             };
 
             let read = chart.read("apps", Range::History, wall_second(now_second()), &chosen);
@@ -1368,6 +1369,7 @@ pub(super) fn app_chosen(app: Option<&AppKey>) -> Chosen<'_> {
     Chosen {
         app,
         executable: None,
+        second: None,
     }
 }
 
@@ -1714,7 +1716,7 @@ fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
 
 /// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
 /// `cpu_second_at` and the CPU temperature and memory pressure of `readouts`.
-fn append_readouts<const COUNT: usize>(
+pub(super) fn append_readouts<const COUNT: usize>(
     recording: &Recording,
     first: u64,
     readouts: [(f64, i64); COUNT],

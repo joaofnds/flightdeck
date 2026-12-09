@@ -527,6 +527,7 @@ fn group_chosen<'a>(app: &'a AppKey, executable: &'a str) -> Chosen<'a> {
     Chosen {
         app: Some(app),
         executable: Some(executable),
+        second: None,
     }
 }
 

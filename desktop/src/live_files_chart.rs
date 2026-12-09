@@ -286,9 +286,10 @@ impl LiveDashboard {
         self.panels = panels;
     }
 
-    /// The readings of the newest second the files' charts drew, keyed as the worker's summary of
-    /// a second keys them, which the page's readouts read in place of its own: none where the
-    /// files draw none of the page's charts, and none before they first read for the page.
+    /// The readings of the second the page shows, the second it holds or else the newest second
+    /// the files' charts drew, keyed as the worker's summary of a second keys them, which the
+    /// page's readouts read in place of its own: none where the files draw none of the page's
+    /// charts, and none before they first read for the page.
     pub(crate) fn files_summary(&self) -> Option<&Value> {
         self.files_chart_shown()?.summary.as_ref()
     }
@@ -385,11 +386,13 @@ impl LiveDashboard {
     }
 }
 
-/// What the page chose, as its request names it: the App, and of the App's processes the
-/// executable whose group it names.
+/// What the page chose, as its request names it: the App, of the App's processes the
+/// executable whose group it names, and the second it holds.
 struct Chosen<'a> {
     app: Option<&'a AppKey>,
     executable: Option<&'a str>,
+    /// The second the page holds, none while it follows the newest second.
+    second: Option<u64>,
 }
 
 impl<'a> Chosen<'a> {
@@ -397,6 +400,7 @@ impl<'a> Chosen<'a> {
         Self {
             app: request.app.as_ref(),
             executable: request.executable.as_deref(),
+            second: request.second,
         }
     }
 }
@@ -442,18 +446,21 @@ pub(super) struct FilesChart {
     /// The executable whose group of the App's processes the page named that the last read read
     /// for, none where it named none.
     read_executable: Option<String>,
+    /// The second the page held that the last read read for, none where it followed the newest.
+    read_second: Option<u64>,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
-    /// Where the charts read spans, the seconds of their newest point and the heatmap's 900
-    /// seconds that end at its newest reading, of the lines the readouts, the heatmap and the bars
-    /// read. Unused where the charts read seconds, since `points` then hold them.
+    /// The held second, or where the charts read spans the seconds of their newest point, and the
+    /// heatmap's 900 seconds that end at the newest of those, of the lines the readouts, the
+    /// heatmap and the bars read. Unused where the charts read seconds and no second is held,
+    /// since `points` then hold them.
     seconds: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
-    /// What the readouts read of the newest second the last read drew, keyed as the worker's
-    /// summary of a second keys them, none before the first read of the page and on the Apps
-    /// page, which shows no reading of the whole Mac.
+    /// What the readouts read of the second the page held or else the newest second the last read
+    /// drew, keyed as the worker's summary of a second keys them, none before the first read of
+    /// the page and on the Apps page, which shows no reading of the whole Mac.
     summary: Option<Value>,
     /// The Apps the Top apps cards rank at the newest second the readouts read, none before the
     /// first read of the page and on a page that draws no such card.
@@ -554,6 +561,7 @@ impl FilesChart {
             read_shown: None,
             read_app: None,
             read_executable: None,
+            read_second: None,
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
@@ -696,6 +704,7 @@ impl FilesChart {
         self.read_pixels = self.plot_pixels;
         self.read_app = chosen.app.cloned();
         self.read_executable = chosen.executable.map(str::to_owned);
+        self.read_second = chosen.second;
         self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
 
         Ok(())
@@ -810,8 +819,10 @@ impl FilesChart {
         self.reader
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
-        if level > Level::Second {
-            self.read_newest_seconds(now_second, groups.app)?;
+        match self.read_second {
+            Some(held) => self.read_held_second(held, groups.app)?,
+            None if level > Level::Second => self.read_newest_seconds(now_second, groups.app)?,
+            None => {}
         }
         Ok(first)
     }
@@ -899,6 +910,30 @@ impl FilesChart {
         Ok(())
     }
 
+    /// Reads the held second `held` as the readouts and the bars read it, and on the CPU page the
+    /// heatmap's seconds that end at it, with the process groups of App `groups_of` the readouts
+    /// read.
+    fn read_held_second(
+        &mut self,
+        held: u64,
+        groups_of: Option<&(KeyKind, Vec<u8>)>,
+    ) -> Result<(), FilesError> {
+        let lines = self.seconds_lines_read();
+        let app_measures = readout_app_measures(self.route);
+        let group_measures = readout_group_measures(self.route);
+        let asked = PointsAsked {
+            lines: &lines,
+            app_measures: &app_measures,
+            groups: groups_asked(groups_of, &group_measures),
+        };
+        points_holding(&mut self.seconds, &asked);
+
+        let read = self.seconds_read(held, held + 1);
+        self.seconds_reader
+            .read_seconds(&self.recording, read, &mut self.seconds)
+            .map_err(FilesError::Read)
+    }
+
     /// The lines the readouts, and on the CPU page the heatmap and bars, read, none on the Apps
     /// page, which shows no reading of the whole Mac.
     fn seconds_lines_read(&self) -> Vec<Line> {
@@ -923,10 +958,11 @@ impl FilesChart {
         }
     }
 
-    /// The seconds the readouts, the heatmap and the bars read: the charts' points where those
-    /// are seconds, and the seconds read apart from them otherwise.
+    /// The seconds the readouts, the heatmap and the bars read: those read apart from the charts
+    /// where a second is held, and otherwise the charts' points where those are seconds and the
+    /// seconds read apart from them where they are spans.
     fn seconds_points(&self) -> &Points {
-        seconds_of(&self.points, &self.seconds)
+        seconds_of(&self.points, &self.seconds, self.read_second)
     }
 
     /// Draws the CPU page's heatmap and bars of the files read for the charts' range `seconds`
@@ -937,7 +973,8 @@ impl FilesChart {
         seconds: &std::ops::Range<u64>,
         now_second: u64,
     ) -> Result<bool, FilesError> {
-        let cpus = match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
+        let shown = seconds_of(&self.points, &self.seconds, self.read_second);
+        let cpus = match self.cores.draw(shown)? {
             CoresDrawn::Drawn(changed) => return Ok(changed),
             CoresDrawn::Short(cpus) => cpus,
         };
@@ -950,7 +987,8 @@ impl FilesChart {
             measures: &group_measures,
         };
         self.read_files(seconds, now_second, &groups)?;
-        match self.cores.draw(seconds_of(&self.points, &self.seconds))? {
+        let shown = seconds_of(&self.points, &self.seconds, self.read_second);
+        match self.cores.draw(shown)? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
                 "The count of logical CPUs grew while the files were read".into(),
@@ -958,8 +996,9 @@ impl FilesChart {
         }
     }
 
-    /// What the readouts read of the newest second the charts drew, keyed as the worker's summary
-    /// of a second keys them. Every reading is none where the charts drew no point.
+    /// What the readouts read of the newest second they read, the held second or else the newest
+    /// the charts drew, keyed as the worker's summary of a second keys them. Every reading is none
+    /// where they read no second.
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
         let Some(newest) = seconds.count().checked_sub(1) else {
@@ -987,6 +1026,7 @@ impl FilesChart {
             && self.read_pixels == self.plot_pixels
             && self.read_app.as_ref() == chosen.app
             && self.read_executable.as_deref() == chosen.executable
+            && self.read_second == chosen.second
     }
 
     /// The seconds of `range` where `last` is the newest second.
@@ -1112,9 +1152,14 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
 }
 
 /// The seconds the readouts, the heatmap and the bars read: the charts' `points` where those are
-/// seconds, and `seconds`, read apart from them, otherwise.
-fn seconds_of<'points>(points: &'points Points, seconds: &'points Points) -> &'points Points {
-    if points.level() == Level::Second {
+/// seconds and the page holds no second, and `seconds`, read apart from them, where it holds
+/// second `held` or the charts read spans.
+fn seconds_of<'points>(
+    points: &'points Points,
+    seconds: &'points Points,
+    held: Option<u64>,
+) -> &'points Points {
+    if held.is_none() && points.level() == Level::Second {
         points
     } else {
         seconds
