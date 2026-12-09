@@ -92,30 +92,36 @@ impl CPUHistory {
         });
         Self::from_wire(wire).map(Some)
     }
+}
 
-    /// The bars of the reading the heatmap is read for, each of its logical CPUs, which `bars`
-    /// read with `cores_lines` of at least that many CPUs, none where `bars` hold no such
-    /// reading.
-    pub(crate) fn activity_of_files(&self, bars: &Points) -> Result<Option<CPUActivity>, String> {
-        let sample = &self.wire.observations[self.wire.selected_index];
-        let Some(index) = (0..bars.count())
-            .find(|&index| observation_of(bars.place(index)) == sample.observation)
-        else {
-            return Ok(None);
-        };
+/// The bars of a reading the files hold.
+pub(crate) enum FilesBars {
+    /// The busy share of each logical CPU the reading read, where its interval is available.
+    Shown(CPUActivity),
+    /// The reading read more logical CPUs than the points hold the lines of, this many.
+    Short(u32),
+}
 
-        let cpus = (0..sample.cpu_count)
-            .map(|cpu| {
-                let busy_percent = if sample.interval_available {
-                    bars.value(index, Line::LogicalCpuBusy(cpu))
-                } else {
-                    None
-                };
-                json!({"cpu":cpu,"busy_percent":busy_percent})
-            })
-            .collect::<Vec<_>>();
-        sample.activity(&cpus).map(Some)
+/// The bars of reading `index` of `points`, which hold `cores_lines` of `cpus` logical CPUs.
+pub(crate) fn files_bars(points: &Points, index: usize, cpus: u32) -> Result<FilesBars, String> {
+    let Some(sample) = files_samples(points, &[index])?.pop() else {
+        unreachable!("a sample of each reading asked for");
+    };
+    if sample.cpu_count > cpus {
+        return Ok(FilesBars::Short(sample.cpu_count));
     }
+
+    let busy = (0..sample.cpu_count)
+        .map(|cpu| {
+            let busy_percent = if sample.interval_available {
+                points.value(index, Line::LogicalCpuBusy(cpu))
+            } else {
+                None
+            };
+            json!({"cpu":cpu,"busy_percent":busy_percent})
+        })
+        .collect::<Vec<_>>();
+    sample.activity(&busy).map(FilesBars::Shown)
 }
 
 /// The indices of the readings of `points` from `first` on, in the heatmap's order: by wall clock,

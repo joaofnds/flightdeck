@@ -411,8 +411,8 @@ impl LiveDashboard {
         self.files_cores()?.heatmap.as_ref()
     }
 
-    /// The bars of the newest reading of the heatmap the files drew, which the CPU page shows in
-    /// place of its own, as `files_cpu_history` is shown.
+    /// The bars of the reading the files' CPU page shows, which the page shows in place of its
+    /// own, as `files_cpu_history` is shown.
     pub(crate) fn files_cpu_detail(&self) -> Option<&CPUActivity> {
         self.files_cores()?.activity.as_ref()
     }
@@ -538,13 +538,14 @@ pub(super) struct FilesChart {
     /// page's next tick reads again whether or not the files changed, while a frame waits for that
     /// tick rather than read again at every frame the error lasts.
     read_succeeded: bool,
-    /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
-    /// spans, apart from the charts' reader, since a read at another level reads other columns.
+    /// The reader of the seconds the readouts and the bars read where the charts read spans or a
+    /// second is held, and the heatmap reads where the charts read spans and no second is held,
+    /// apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
-    /// The held second, or where the charts read spans the seconds of their newest point, and the
-    /// heatmap's 900 seconds that end at the newest of those, of the lines the readouts, the
-    /// heatmap and the bars read. Unused where the charts read seconds and no second is held,
-    /// since `points` then hold them.
+    /// The held second, and on the CPU page the second before it, or where the charts read spans
+    /// the seconds of their newest point and the heatmap's 900 seconds that end at the newest of
+    /// those, of the lines the readouts, the heatmap and the bars read. Unused where the charts
+    /// read seconds and no second is held, since `points` then hold them.
     seconds: Points,
     /// The charts of the last read, none before it.
     panels: Vec<Rc<Panel>>,
@@ -1041,9 +1042,8 @@ impl FilesChart {
         Ok(())
     }
 
-    /// Reads the held second `held` as the readouts and the bars read it, and on the CPU page the
-    /// heatmap's seconds that end at it, with the process groups of App `groups_of` the readouts
-    /// read.
+    /// Reads the held second `held` as the readouts and the bars read it, with the process groups
+    /// of App `groups_of` the readouts read.
     fn read_held_second(
         &mut self,
         held: u64,
@@ -1059,10 +1059,21 @@ impl FilesChart {
         };
         points_holding(&mut self.seconds, &asked);
 
-        let read = self.seconds_read(held, held + 1);
+        let read = self.held_read(held);
         self.seconds_reader
             .read_seconds(&self.recording, read, &mut self.seconds)
             .map_err(FilesError::Read)
+    }
+
+    /// The wall seconds a read of held second `held` takes, and on the CPU page the second before
+    /// it too, since the busy share the bars show of a reading runs from the reading of the tick
+    /// before it.
+    fn held_read(&self, held: u64) -> std::ops::Range<u64> {
+        if self.route == "cpu" {
+            held.saturating_sub(1)..held + 1
+        } else {
+            held..held + 1
+        }
     }
 
     /// The lines the readouts, and on the CPU page the heatmap and bars, read, none on the Apps
@@ -1079,7 +1090,7 @@ impl FilesChart {
     }
 
     /// The wall seconds a read of the seconds from `first` up to `end` takes, and on the CPU page
-    /// the heatmap's 900 seconds that end there too.
+    /// the heatmap's 900 seconds that end there too, so that the page opens each file once.
     fn seconds_read(&self, first: u64, end: u64) -> std::ops::Range<u64> {
         if self.route == "cpu" {
             let history = history_seconds(end - 1);
@@ -1089,23 +1100,24 @@ impl FilesChart {
         }
     }
 
-    /// The seconds the readouts, the heatmap and the bars read: those read apart from the charts
-    /// where a second is held, and otherwise the charts' points where those are seconds and the
+    /// The seconds the readouts and the bars read: those read apart from the charts where a
+    /// second is held, and otherwise the charts' points where those are seconds and the
     /// seconds read apart from them where they are spans.
     fn seconds_points(&self) -> &Points {
         seconds_of(&self.points, &self.seconds, self.read_second)
     }
 
-    /// Draws the CPU page's heatmap and bars of the files read for the charts' range `seconds`
-    /// up to `now_second`, and reads those files again where the bars need more logical CPUs than
-    /// the read held. Whether the reading the heatmap is drawn for changed.
+    /// Draws the CPU page's heatmap of the 900 seconds that end at the newest second of the
+    /// charts' range `seconds`, and its bars of the reading the readouts read up to `now_second`,
+    /// and reads those again where the bars need more logical CPUs than the read held. Whether
+    /// the reading the heatmap is drawn for or the reading the bars show changed.
     fn cores_draw(
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
     ) -> Result<bool, FilesError> {
-        let shown = seconds_of(&self.points, &self.seconds, self.read_second);
-        let cpus = match self.cores.draw(shown)? {
+        let last_second = seconds.end - 1;
+        let cpus = match self.cores_draw_read(last_second)? {
             CoresDrawn::Drawn(changed) => return Ok(changed),
             CoresDrawn::Short(cpus) => cpus,
         };
@@ -1118,13 +1130,30 @@ impl FilesChart {
             measures: &group_measures,
         };
         self.read_files(seconds, now_second, &groups)?;
-        let shown = seconds_of(&self.points, &self.seconds, self.read_second);
-        match self.cores.draw(shown)? {
+        match self.cores_draw_read(last_second)? {
             CoresDrawn::Drawn(changed) => Ok(changed),
             CoresDrawn::Short(_) => Err(FilesError::Chart(
                 "The count of logical CPUs grew while the files were read".into(),
             )),
         }
+    }
+
+    /// Draws the heatmap of the 900 seconds that end at the charts' newest second `last_second`,
+    /// of the seconds the page read where they hold them, and the bars of the reading the
+    /// readouts read.
+    fn cores_draw_read(&mut self, last_second: u64) -> Result<CoresDrawn, FilesError> {
+        let heatmap = if self.points.level() == Level::Second {
+            CPUHistory::from_files(&self.points).map_err(FilesError::Chart)?
+        } else if self.read_second.is_none() {
+            CPUHistory::from_files(&self.seconds).map_err(FilesError::Chart)?
+        } else {
+            // The read of a held second holds that second alone.
+            self.cores.heatmap_read(&self.recording, last_second)?
+        };
+
+        let bars = seconds_of(&self.points, &self.seconds, self.read_second);
+        let shown = shown_of(bars, self.read_second, self.read_name);
+        self.cores.draw(heatmap, bars, shown)
     }
 
     /// What the readouts read of the newest second they read, the held second or else the newest
@@ -1283,7 +1312,7 @@ fn points_of(asked: &PointsAsked<'_>) -> Points {
     }
 }
 
-/// The seconds the readouts, the heatmap and the bars read: the charts' `points` where those are
+/// The seconds the readouts and the bars read: the charts' `points` where those are
 /// seconds and the page holds no second, and `seconds`, read apart from them, where it holds
 /// second `held` or the charts read spans.
 fn seconds_of<'points>(

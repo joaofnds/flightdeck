@@ -464,6 +464,87 @@ fn a_held_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_held_second_s_heatmap_draws_every_second_the_charts_show(cx: &mut TestAppContext) {
+    // Goal: while a second is held, the CPU page's heatmap keeps drawing the seconds up to the
+    // newest the charts show, as the charts keep their range, rather than stop at the held
+    // second (GLOSSARY Hold).
+    // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
+    // tick, open the CPU page over the files, hold the middle second, and read each CPU's busy
+    // share in the heatmap's rows.
+    let recording = recording_path("files-hold-heatmap");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0); 3],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let middle = newest_second(&page, &context) - 1;
+
+    hold(&page, &mut context, middle);
+
+    let rows = page.read_with(&context, |page, _| {
+        let rows = page
+            .shown_cpu_history()
+            .map(|history| history.cpus().iter());
+        rows.into_iter()
+            .flatten()
+            .map(|row| row.busy_percent().to_vec())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [
+            vec![None, Some(10.0), Some(20.0)],
+            vec![None, Some(20.0), Some(40.0)],
+        ]
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_s_heatmap_draws_every_second_the_charts_show_where_they_read_spans(
+    cx: &mut TestAppContext,
+) {
+    // Goal: where the charts read spans, the CPU page's heatmap keeps drawing the seconds up to
+    // the newest the charts show while a second is held, though the page reads the held second
+    // apart from them (GLOSSARY Hold).
+    // Method: append one reading 30,000 seconds back, so the files reach that far, and three
+    // seconds ending a second ago, whose two logical CPUs grow busier each tick, open the CPU
+    // page over the files with the range at 30,000 seconds, which reads ten-second spans, hold
+    // the middle second, and read each CPU's busy share in the heatmap's rows.
+    let recording = recording_path("files-hold-heatmap-spans");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_run_readouts(&opened, [3; 16], clock - 30_000, [(40.0, 0)]);
+    append_readouts(&opened, clock - 3, [(50.0, 0); 3]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::Last(30_000), cx);
+    });
+    context.run_until_parked();
+
+    hold(&page, &mut context, clock - 2);
+
+    let rows = page.read_with(&context, |page, _| {
+        let rows = page
+            .shown_cpu_history()
+            .map(|history| history.cpus().iter());
+        rows.into_iter()
+            .flatten()
+            .map(|row| row.busy_percent().to_vec())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [
+            vec![None, Some(10.0), Some(20.0)],
+            vec![None, Some(20.0), Some(40.0)],
+        ]
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn pausing_a_page_the_files_draw_holds_the_second_it_shows(cx: &mut TestAppContext) {
     // Goal: Pause on a page the files draw holds the second the page shows, so the page stops
     // following the files as they gain seconds (GLOSSARY Hold; TASK-224.7 scenario 7).
