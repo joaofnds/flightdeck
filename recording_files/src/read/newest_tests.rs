@@ -26,7 +26,11 @@ fn the_newest_second_of_a_recording_still_written_is_that_of_its_newest_open_rea
     let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
     let newest = record(&mut process, &mut mac, 150);
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    assert!(files(&path).iter().any(|(_, name)| name.ends_with(".minute")));
+    assert!(
+        files(&path)
+            .iter()
+            .any(|(_, name)| name.ends_with(".minute"))
+    );
 
     let found = Reader::new().newest_second(&path);
 
