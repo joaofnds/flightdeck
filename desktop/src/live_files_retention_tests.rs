@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, TestAppContext, VisualTestContext, Window,
+};
 use recording_files::directory::Directory;
 use recording_files::lifecycle::Recording;
 use recording_files::retention::RetentionPeriod;
@@ -98,6 +101,33 @@ fn settings_over_an_opened_recording_shows_its_period_and_offers_no_change(
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_click_on_controls_drawn_before_an_open_changes_nothing_in_the_opened_recording(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window hands a click to the controls of the frame it drew last, so a click that
+    // lands after a recording opened, before the window draws again, reaches the controls of the
+    // recording shown before, and Flightdeck still changes nothing in the recording it opened.
+    // Method: open Settings in a window the files of one recording draw, find the control that
+    // raises the period, then in one update, which the test platform ends by drawing, open a
+    // recording that holds two hours and click where the control was. Read both periods.
+    let shown = recording_holding("files-retention-stale-shown", DAY_SECONDS);
+    let opened = recording_holding("files-retention-stale-opened", 2 * HOUR_SECONDS);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown.clone(), MORNING + 3);
+    open_settings(&page, &mut context);
+    let increase = context.debug_bounds("retention-increase").unwrap();
+
+    context.update(|window, cx| {
+        page.update(cx, |page, _| page.begin_recording(opened.clone()));
+        click_before_drawing(window, cx, increase.center());
+    });
+    context.run_until_parked();
+
+    let periods = (period_seconds(&opened), period_seconds(&shown));
+    assert_eq!(periods, (2 * HOUR_SECONDS, DAY_SECONDS));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording that holds a period of `seconds`.
 fn recording_holding(label: &str, seconds: u64) -> PathBuf {
     let path = recording_path(label);
@@ -125,4 +155,27 @@ fn click(context: &mut VisualTestContext, selector: &'static str) {
     let bounds = context.debug_bounds(selector).unwrap();
     context.simulate_click(bounds.center(), Modifiers::none());
     context.run_until_parked();
+}
+
+/// Presses and releases the primary button at `position` as the platform delivers a click, without
+/// the draw the test platform runs after each update.
+fn click_before_drawing(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    let modifiers = Modifiers::none();
+    let button = MouseButton::Left;
+    let press = MouseDownEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let release = MouseUpEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 1,
+    };
+
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    window.dispatch_event(PlatformInput::MouseUp(release), cx);
 }
