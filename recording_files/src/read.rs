@@ -1384,6 +1384,21 @@ fn of_file_facts_utf8(text: &[u8]) -> Result<String, ReadError> {
     Ok(text.to_owned())
 }
 
+/// Whether the directory at `recording` is a recording a reader reads: one that holds `open/`,
+/// which opening a recording makes before it writes any file. A folder of other files and a
+/// recording's own `open/` are not, while a recording that holds no reading yet is. It writes
+/// nothing.
+///
+/// # Errors
+///
+/// Where `recording` or its `open/` does not open as a directory.
+pub fn recording_check(recording: &Path) -> Result<(), ReadError> {
+    let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
+    root.open_directory(&Name::text("open"))
+        .map_err(|error| ReadError::of(&error))?;
+    Ok(())
+}
+
 /// How many seconds before its newest the recording at `recording` keeps: its retention period,
 /// or as long as a recording may keep where the period does not read, since a reader then keeps
 /// every file. None where the recording has no directory yet.

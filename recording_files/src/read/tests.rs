@@ -1,14 +1,16 @@
+use std::io;
 use std::ops::Range;
 use std::path::Path;
 
-use super::{FileFacts, Gap, NamedLevel, Points, Reader};
+use super::{FileFacts, Gap, NamedLevel, Points, Reader, recording_check};
+use crate::ReadError;
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::directory::tests::{Scratch, fifo_make};
 use crate::facts::{Facts, Level as PerformanceLevel, facts_encode};
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, recording_path, second_at};
-use crate::lifecycle::{Crash, Outcome, Step, no_steps};
+use crate::lifecycle::{Crash, Outcome, Recording, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::names::{FileName, date_name};
@@ -536,6 +538,38 @@ fn a_read_gives_the_facts_of_the_mac_that_recorded_its_newest_point() {
         boot_wall_ns: Some(MORNING * SECOND_NS),
     };
     assert_eq!(points.facts(), Some(&recorded));
+}
+
+#[test]
+fn a_directory_is_a_recording_only_where_it_holds_open_files() {
+    // Goal: a reader takes a directory for a recording only where it holds `open/`, which opening
+    // a recording makes before it writes any file, so a folder of other files and a recording's
+    // own `open/` are refused, and a recording that holds no reading yet is taken (TASK-224.8
+    // observation 4).
+    // Method: make a folder holding a file and an opened recording, then check the folder, the
+    // recording's `open/`, the recording and the file.
+    let scratch = Scratch::new("read-recording-check");
+    std::fs::write(scratch.0.join("notes.txt"), b"notes").unwrap();
+    let recording = recording_path(&scratch.0);
+    drop(Recording::open(&recording).unwrap());
+
+    let checks = [
+        scratch.0.clone(),
+        recording.join("open"),
+        recording,
+        scratch.0.join("notes.txt"),
+    ]
+    .map(|path| recording_check(&path));
+
+    assert_eq!(
+        checks,
+        [
+            Err(ReadError::Unreadable(io::ErrorKind::NotFound)),
+            Err(ReadError::Unreadable(io::ErrorKind::NotFound)),
+            Ok(()),
+            Err(ReadError::Unreadable(io::ErrorKind::NotADirectory)),
+        ]
+    );
 }
 
 #[test]
