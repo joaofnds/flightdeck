@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use recording_files::lifecycle::Recording;
 
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
-use super::hold_tests::chart_windows;
+use super::hold_tests::{chart_windows, show_every_chart};
 use super::tests::{
     MORNING, append_at, append_readouts, append_run_readouts, window_from_files_on,
 };
@@ -333,6 +333,38 @@ fn an_opened_recording_still_written_draws_each_second_appended_to_it(cx: &mut T
     let newest = page.read_with(&context, |page, _| page.files_newest_second());
     assert_eq!(newest, Some(MORNING + 3));
     appender.close();
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the Data table sums up the readings of the chart it is open on, so a recording opened
+    // while it is open replaces the readings of the recording shown before (TASK-224.8
+    // observation 4).
+    // Method: append three seconds at 50 degrees to one recording, and 70, 90 and 70 degrees to
+    // another. Open the CPU temperature chart's Data table over the first, open the second, and
+    // look for each recording's highest reading.
+    let shown = recording_at("files-open-table-shown", 50.0);
+    let opened = recording_path("files-open-table-opened");
+    append_readouts(
+        &Recording::open(&opened).unwrap(),
+        MORNING,
+        [(70.0, 0), (90.0, 0), (70.0, 0)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    show_every_chart(&mut context);
+    let data = context
+        .debug_bounds("chart-data:live-cpu-temperature")
+        .unwrap();
+    context.simulate_click(data.center(), Modifiers::none());
+    context.run_until_parked();
+
+    open(&page, &mut context, opened);
+
+    let highest = ["50 °C", "90 °C"].map(|cell| context.debug_bounds(cell).is_some());
+    assert_eq!(highest, [false, true]);
     close_dashboard_window(&mut context, &page);
 }
 

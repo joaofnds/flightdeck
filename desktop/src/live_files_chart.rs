@@ -360,7 +360,8 @@ impl LiveDashboard {
     /// Makes the charts the files drew the page's charts, over the seconds the page shows: the
     /// range laid against the files' newest second, or those the charts showed when the page
     /// held a second. A page the files draw asks its reader nothing, so a chart the files no
-    /// longer draw, such as every group's once a group is named, leaves it.
+    /// longer draw, such as every group's once a group is named, leaves it. The Data table sums
+    /// up the charts it is open on again.
     pub(crate) fn files_chart_splice(&mut self) {
         let Some(chart) = self.files_chart_shown() else {
             return;
@@ -373,6 +374,7 @@ impl LiveDashboard {
             }
         }
         self.panels = panels;
+        self.refresh_chart_inspector();
     }
 
     /// The readings of the second the page shows, the second it holds or else the newest second

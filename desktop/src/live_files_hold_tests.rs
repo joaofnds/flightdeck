@@ -1469,7 +1469,7 @@ fn files_read(page: &Entity<LiveDashboard>, context: &VisualTestContext) -> u64 
 
 /// Makes the window tall enough that the list draws every chart of the CPU page, the temperature
 /// chart last, so the files read for each of them.
-fn show_every_chart(context: &mut VisualTestContext) {
+pub(super) fn show_every_chart(context: &mut VisualTestContext) {
     context.simulate_resize(gpui::size(gpui::px(1_000.0), gpui::px(3_600.0)));
     context.run_until_parked();
 }
