@@ -200,6 +200,32 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_newest_reading(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a recording opened a day after it stopped draws the range that ends at its newest
+    // reading, as the charts end at the newest reading of any recording, rather than a range
+    // that ends at the clock and holds nothing (TASK-224.8 observation 4).
+    // Method: append three seconds at 70 degrees from `MORNING` to a recording. Open the CPU
+    // page over another recording with the clock a day later, open the first, and read the
+    // temperature the readouts give and the newest second the page follows.
+    let shown = recording_at("files-open-older-shown", 50.0);
+    let opened = recording_at("files-open-older-opened", 70.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+
+    open(&page, &mut context, opened);
+
+    let read = page.read_with(&context, |page, _| {
+        (
+            page.shown_summary()["cpu_celsius"].as_f64(),
+            page.files_newest_second(),
+        )
+    });
+    assert_eq!(read, (Some(70.0), Some(MORNING + 2)));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// A recording of ticks 0 to 2 of run 1 from `MORNING`, each at `celsius` degrees.
 fn recording_at(label: &str, celsius: f64) -> PathBuf {
     let path = recording_path(label);

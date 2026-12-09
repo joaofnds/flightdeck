@@ -954,11 +954,21 @@ impl FilesChart {
         };
         let seconds = self.range_seconds(range, now_second);
         let first_read = self.read_files(&seconds, now_second, groups)?;
-        let Some(end) = newest_end(&self.points) else {
-            return Ok(seconds);
+        let last = match newest_end(&self.points) {
+            Some(end) => end - 1,
+            // The newest reading is older than the range that ends at the clock, as in a
+            // recording opened long after it stopped.
+            None => match self
+                .reader
+                .newest_second(&self.recording)
+                .map_err(FilesError::Read)?
+            {
+                Some(newest) => newest,
+                None => return Ok(seconds),
+            },
         };
 
-        let drawn = self.range_seconds(range, end - 1);
+        let drawn = self.range_seconds(range, last);
         // The newest reading trails the clock by more than a tick takes to land, as once the
         // recording stopped, so the range that ends at it begins before the read did.
         if drawn.start < first_read {
