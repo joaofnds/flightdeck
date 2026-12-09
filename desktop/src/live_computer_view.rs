@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 
 use crate::charts::{BLUE, GRID, LINE, MUTED, PANEL, RED};
@@ -87,14 +89,24 @@ pub(super) fn view(
     dashboard: &crate::live_dashboard::LiveDashboard,
     cx: &mut Context<crate::live_dashboard::LiveDashboard>,
 ) -> impl IntoElement {
-    let inventory = &dashboard.inventory;
+    let inventory = view_inventory(dashboard);
     assert!(inventory.len() <= 16);
     div()
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(model_card(inventory))
+        .child(model_card(&inventory))
         .child(schematic_reference(dashboard, cx))
+}
+
+/// The model card's rows: where the files draw the page, those of the facts of the second they
+/// show, loading until a file names them, and otherwise those of the worker's reading.
+fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Cow<'_, [(String, String)]> {
+    if dashboard.files_draw_request() {
+        Cow::Owned(crate::live_inventory::rows(dashboard.files_summary()))
+    } else {
+        Cow::Borrowed(&dashboard.inventory)
+    }
 }
 
 fn model_card(inventory: &[(String, String)]) -> impl IntoElement {

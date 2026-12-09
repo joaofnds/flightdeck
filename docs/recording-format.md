@@ -831,8 +831,9 @@ It checks, before any value is used:
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
 - every kept reading's name against its span (0 to 59 in a minute, 0 to 3,599 in an hour, 0 to
   86,399 in a day), the file's seconds and its run table;
-- for a chart's read, the machine facts: they decode, and each performance level's name is UTF-8,
-  as macOS names its levels, so a chart never draws a name no Mac gave;
+- for a page's read, the machine facts: they decode, and each text among them, the model, the chip,
+  the architecture and each performance level's name, is UTF-8, as the collector writes them, so a
+  page never shows a name no Mac gave;
 - every float in a summary against NaN and infinity. The seal leaves such a reading out of its
   span's summaries, as it does a counter's second without elapsed time, so a valid file holds none;
 - a frames index's rows against their column: each row's lengths within their bounds, and the rows

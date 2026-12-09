@@ -9,7 +9,7 @@ use num_traits::ToPrimitive;
 use recording_files::level::Level;
 use recording_files::lines::{CpuLevel, Line, LoadWindow};
 use recording_files::machine::FANS_MAX;
-use recording_files::read::{NamedLevel, Place, Points, ReadingName};
+use recording_files::read::{FileFacts, Place, Points, ReadingName};
 use serde_json::{Value, json};
 use viewer::store::FAN_CHANNELS_MAX;
 
@@ -50,10 +50,23 @@ pub fn newest_end(points: &Points) -> Option<u64> {
     Some(points.wall_second(newest) + points.level().span_seconds())
 }
 
-/// The pages whose charts draw from the files.
-pub const FILES_ROUTES: [&str; 9] = [
-    "overview", "cpu", "memory", "gpu", "storage", "energy", "network", "battery", "apps",
+/// The pages the files draw.
+pub const FILES_ROUTES: [&str; 10] = [
+    "overview",
+    "cpu",
+    "memory",
+    "gpu",
+    "storage",
+    "energy",
+    "network",
+    "battery",
+    "apps",
+    COMPUTER_ROUTE,
 ];
+
+/// The page of the facts of the Mac that recorded the readings, which draws no chart and reads no
+/// line.
+pub const COMPUTER_ROUTE: &str = "computer";
 
 /// Which charts of a page read the files.
 #[derive(Clone, Copy, Debug)]
@@ -216,7 +229,7 @@ pub fn readout_lines() -> Vec<Line> {
 #[must_use]
 pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -> Value {
     let beside = BesideLines {
-        levels: points.levels(),
+        facts: points.facts(),
         apps_watts,
     };
     let mut summary = readout_summary_of(&beside, |line| points.value(index, line));
@@ -230,10 +243,10 @@ pub fn readout_summary(points: &Points, index: usize, apps_watts: Option<f64>) -
     summary
 }
 
-/// What the readouts read beside the files' lines: the chip's performance levels and the power
-/// every App spent, each none where the files hold none.
+/// What the readouts read beside the files' lines: the facts of the Mac that recorded them and
+/// the power every App spent, each none where the files hold none.
 pub struct BesideLines<'a> {
-    pub levels: Option<&'a [NamedLevel; 2]>,
+    pub facts: Option<&'a FileFacts>,
     pub apps_watts: Option<f64>,
 }
 
@@ -241,12 +254,21 @@ pub struct BesideLines<'a> {
 /// read `beside` the lines, and each line's `value`.
 #[must_use]
 pub fn readout_summary_of(beside: &BesideLines<'_>, value: impl Fn(Line) -> Option<f64>) -> Value {
-    let levels = beside.levels.map(|levels| {
+    let facts = beside.facts;
+    let levels = facts.and_then(|facts| facts.levels.as_ref()).map(|levels| {
         levels
             .each_ref()
             .map(|level| json!({"name": level.name.as_str(), "logical_cpus": level.logical_cpus}))
     });
-    let mut summary = json!({ "performance_levels": levels });
+    let mut summary = json!({
+        "performance_levels": levels,
+        "machine_model": facts.and_then(|facts| facts.model.as_deref()),
+        "machine_chip": facts.and_then(|facts| facts.chip.as_deref()),
+        "machine_architecture": facts.and_then(|facts| facts.architecture.as_deref()),
+        "machine_cpu_cores": facts.and_then(|facts| facts.cpu_cores),
+        "machine_gpu_cores": facts.and_then(|facts| facts.gpu_cores),
+        "machine_memory_bytes": facts.and_then(|facts| facts.memory_bytes),
+    });
     summary[super::APPS_POWER_KEY] = Value::from(beside.apps_watts);
     for readout in &READOUTS {
         let number = value(readout.line());

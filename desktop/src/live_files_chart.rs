@@ -27,10 +27,10 @@ use crate::live_cpu_history::files::history_seconds;
 use crate::live_executables::Executable;
 use crate::live_hover::{Preview, Target};
 use crate::live_projection::{
-    APP_LIST_ROUTE, BesideLines, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS, OwnersDrawn,
-    Shown, app_measures_join, files_point_index, newest_end, page_app_groups, page_app_measures,
-    page_app_totals, page_apps, page_group_measures, page_lines, page_panels, readout_app_measures,
-    readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
+    APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES, OVERVIEW_PLOT_PIXELS,
+    OwnersDrawn, Shown, app_measures_join, files_point_index, newest_end, page_app_groups,
+    page_app_measures, page_app_totals, page_apps, page_group_measures, page_lines, page_panels,
+    readout_app_measures, readout_apps_watts, readout_lines, readout_summary, readout_summary_of,
 };
 use crate::live_rankings::TopApps;
 use crate::live_source::{AppKey, Presentation, Request, Worker};
@@ -55,6 +55,9 @@ mod app_list_tests;
 #[cfg(test)]
 #[path = "live_files_apps_tests.rs"]
 mod apps_tests;
+#[cfg(test)]
+#[path = "live_files_computer_tests.rs"]
+mod computer_tests;
 #[path = "live_files_cores.rs"]
 mod cores;
 #[path = "live_files_executables.rs"]
@@ -778,6 +781,8 @@ impl FilesChart {
         let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
             (None, None, second_app_list(self.seconds_points(), shown)?)
+        } else if route == COMPUTER_ROUTE {
+            (self.computer_summary(), None, None)
         } else {
             let summary = self.readouts()?;
             (
@@ -1125,9 +1130,10 @@ impl FilesChart {
     }
 
     /// The lines the readouts, and on the CPU page the heatmap and bars, read, none on the Apps
-    /// page, which shows no reading of the whole Mac.
+    /// page, which shows no reading of the whole Mac, and none on the Computer page, which shows
+    /// its facts alone.
     fn seconds_lines_read(&self) -> Vec<Line> {
-        if self.route == APP_LIST_ROUTE {
+        if [APP_LIST_ROUTE, COMPUTER_ROUTE].contains(&self.route) {
             return Vec::new();
         }
         let mut lines = readout_lines();
@@ -1218,7 +1224,7 @@ impl FilesChart {
         let seconds = self.seconds_points();
         let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
             let beside = BesideLines {
-                levels: self.points.levels(),
+                facts: self.points.facts(),
                 apps_watts: None,
             };
             return Ok(readout_summary_of(&beside, |line| {
@@ -1229,6 +1235,23 @@ impl FilesChart {
         let apps_watts =
             readout_apps_watts(self.route, seconds, shown).map_err(FilesError::Read)?;
         Ok(readout_summary(seconds, shown, apps_watts))
+    }
+
+    /// The facts the Computer page shows, keyed as the worker's summary of a second keys them:
+    /// those of the Mac that recorded the second the readouts read, or where they read none, those
+    /// the charts name, since a second with no reading has no Mac of its own. None before any file
+    /// the read took a point from, since no Mac has recorded facts yet.
+    fn computer_summary(&self) -> Option<Value> {
+        let seconds = self.seconds_points();
+        let facts = match shown_of(seconds, self.read_second, self.read_name) {
+            Some(_) => seconds.facts(),
+            None => self.points.facts(),
+        }?;
+        let beside = BesideLines {
+            facts: Some(facts),
+            apps_watts: None,
+        };
+        Some(readout_summary_of(&beside, |_| None))
     }
 
     /// The highest of `line` a span of the charts keeps where that highest is the reading the

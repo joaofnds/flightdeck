@@ -117,13 +117,20 @@ pub struct Gap {
     pub seconds: Range<u64>,
 }
 
-/// What a file's facts tell a chart of the Mac that recorded it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileFacts {
-    /// The chip's two performance levels, the fastest first, none where the facts name none.
-    levels: Option<[NamedLevel; 2]>,
+/// What a file's facts tell a page of the Mac that recorded it, each fact none where the facts
+/// name none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileFacts {
+    pub model: Option<String>,
+    pub chip: Option<String>,
+    pub architecture: Option<String>,
+    pub cpu_cores: Option<u32>,
+    pub gpu_cores: Option<u32>,
+    pub memory_bytes: Option<u64>,
+    /// The chip's two performance levels, the fastest first.
+    pub levels: Option<[NamedLevel; 2]>,
     /// The wall clock when the Mac booted, in nanoseconds.
-    boot_wall_ns: Option<u64>,
+    pub boot_wall_ns: Option<u64>,
 }
 
 /// One performance level of the chip, as a file's facts name it.
@@ -511,6 +518,12 @@ impl Points {
             unreachable!("the points hold the line");
         };
         index.strict_mul(self.lines.len()).strict_add(position)
+    }
+
+    /// The facts of the file that holds the newest point, none where the points hold none.
+    #[must_use]
+    pub fn facts(&self) -> Option<&FileFacts> {
+        Some(&self.facts.as_ref()?.1)
     }
 
     /// The chip's two performance levels, the fastest first, as the facts of the file that
@@ -1340,6 +1353,12 @@ fn of_file_facts(facts: &[u8]) -> Result<FileFacts, ReadError> {
         None => None,
     };
     Ok(FileFacts {
+        model: of_file_facts_text(facts.model)?,
+        chip: of_file_facts_text(facts.chip)?,
+        architecture: of_file_facts_text(facts.architecture)?,
+        cpu_cores: facts.cpu_cores,
+        gpu_cores: facts.gpu_cores,
+        memory_bytes: facts.memory_bytes,
         levels,
         boot_wall_ns: facts.boot_wall_ns,
     })
@@ -1347,11 +1366,22 @@ fn of_file_facts(facts: &[u8]) -> Result<FileFacts, ReadError> {
 
 /// The level `level` names, refused where its name is not UTF-8, which macOS never gives.
 fn of_file_facts_level(level: PerformanceLevel<'_>) -> Result<NamedLevel, ReadError> {
-    let name = std::str::from_utf8(level.name).map_err(|_| ReadError::Refused)?;
     Ok(NamedLevel {
-        name: name.to_owned(),
+        name: of_file_facts_utf8(level.name)?,
         logical_cpus: level.logical_cpus,
     })
+}
+
+/// The text fact `text`, none where the facts name none, refused where it is not UTF-8, which the
+/// collector never writes.
+fn of_file_facts_text(text: Option<&[u8]>) -> Result<Option<String>, ReadError> {
+    text.map(of_file_facts_utf8).transpose()
+}
+
+/// The text `text` of a file's facts, refused where it is not UTF-8.
+fn of_file_facts_utf8(text: &[u8]) -> Result<String, ReadError> {
+    let text = std::str::from_utf8(text).map_err(|_| ReadError::Refused)?;
+    Ok(text.to_owned())
 }
 
 /// How many seconds before its newest the recording at `recording` keeps: its retention period,

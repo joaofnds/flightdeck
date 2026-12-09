@@ -14,7 +14,7 @@ use recording_files::lifecycle::{
 use recording_files::machine::code;
 use recording_files::names::open_name;
 use recording_files::period::LeftOut;
-use recording_files::read::NamedLevel;
+use recording_files::read::{FileFacts, NamedLevel};
 use recording_files::retention::{ClockReading, RetentionPeriod};
 use recording_files::second::{MachineValue, PROCESS_READINGS, RESIDENT_BYTES, Second, Series};
 
@@ -53,12 +53,15 @@ macro_rules! readout_cases {
             // Method: the readouts' summary of a second at which every line reads 1, the Apps
             // spent a watt and the chip names both performance levels, and the cards of the page
             // that read no reading.
-            let levels = ["Super", "Performance"].map(|name| NamedLevel {
-                name: name.into(),
-                logical_cpus: 1,
-            });
+            let facts = FileFacts {
+                levels: Some(["Super", "Performance"].map(|name| NamedLevel {
+                    name: name.into(),
+                    logical_cpus: 1,
+                })),
+                ..FileFacts::default()
+            };
             let beside = crate::live_projection::BesideLines {
-                levels: Some(&levels),
+                facts: Some(&facts),
                 apps_watts: Some(1.0),
             };
             let summary = crate::live_projection::readout_summary_of(&beside, |_| Some(1.0));
@@ -580,10 +583,10 @@ fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_page_the_files_do_not_draw_reads_no_file(cx: &mut TestAppContext) {
     // Goal: a page outside `FILES_ROUTES` reads none of the files.
-    // Method: append three seconds ending a second ago, open the Computer page over the files,
-    // and tick it.
-    let recording = recording_ending_now("files-chart-computer-page");
-    let page = page_from_files(cx, "computer", recording);
+    // Method: append three seconds ending a second ago, open the Self page over the files, and
+    // tick it.
+    let recording = recording_ending_now("files-chart-self-page");
+    let page = page_from_files(cx, "self", recording);
 
     page.update(cx, LiveDashboard::tick);
 

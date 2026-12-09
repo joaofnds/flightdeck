@@ -35,6 +35,7 @@ unasked_page_cases! {
     a_network_page_drawn_from_the_files_asks_its_reader_nothing, "network";
     a_battery_page_drawn_from_the_files_asks_its_reader_nothing, "battery";
     an_apps_page_drawn_from_the_files_asks_its_reader_nothing, "apps";
+    a_computer_page_drawn_from_the_files_asks_its_reader_nothing, "computer";
 }
 
 #[gpui::test]
@@ -56,11 +57,11 @@ fn another_page_the_files_draw_asks_the_reader_nothing(cx: &mut TestAppContext) 
 fn a_page_the_files_draw_rests_the_reader_of_the_page_it_left(cx: &mut TestAppContext) {
     // Goal: opening a page the files draw from one its reader reads rests the reader, which
     // otherwise goes on reading the page left (TASK-224.6 scenario 23).
-    // Method: open the Computer page, which the files do not draw, over the files of three
-    // seconds of every reading, open the CPU page from it, and look in the live reader's
-    // mailbox for a page to read before and after.
+    // Method: open the Self page, which the files do not draw, over the files of three seconds
+    // of every reading, open the CPU page from it, and look in the live reader's mailbox for a
+    // page to read before and after.
     let recording = recording_of_every_reading("files-rests-the-page-left");
-    let (page, mut context) = window_from_files_on(cx, "computer", recording, now_second());
+    let (page, mut context) = window_from_files_on(cx, "self", recording, now_second());
     let before = reads_a_page(&page, &context);
 
     navigate(&page, &mut context, "cpu");
@@ -74,11 +75,11 @@ fn a_page_the_files_do_not_draw_asks_the_reader_for_its_readings(cx: &mut TestAp
     // Goal: a page the files do not draw, opened from one they draw, asks its reader for its
     // readings, though the reader rested (TASK-224.6 scenario 24).
     // Method: open the CPU page over the files of three seconds of every reading, open the
-    // Computer page from it, and look in the live reader's mailbox for a page to read.
-    let recording = recording_of_every_reading("files-asks-for-computer");
+    // Self page from it, and look in the live reader's mailbox for a page to read.
+    let recording = recording_of_every_reading("files-asks-for-self");
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
 
-    navigate(&page, &mut context, "computer");
+    navigate(&page, &mut context, "self");
 
     assert!(reads_a_page(&page, &context));
     close_dashboard_window(&mut context, &page);
@@ -89,11 +90,11 @@ fn a_page_the_files_draw_rests_a_reader_asked_since_it_rested(cx: &mut TestAppCo
     // Goal: a page the files draw rests a reader that rested once and has since been asked for a
     // page the files do not draw, before the reader answers (TASK-224.6 scenario 25).
     // Method: open the CPU page over the files of three seconds of every reading, which rests
-    // its reader, open the Computer page from it and the Memory page before any reply, and look
-    // in the live reader's mailbox for a page to read.
+    // its reader, open the Self page from it and the Memory page before any reply, and look in
+    // the live reader's mailbox for a page to read.
     let recording = recording_of_every_reading("files-rests-a-reader-asked-since");
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
-    navigate(&page, &mut context, "computer");
+    navigate(&page, &mut context, "self");
 
     navigate(&page, &mut context, "memory");
 
@@ -105,12 +106,12 @@ fn a_page_the_files_draw_rests_a_reader_asked_since_it_rested(cx: &mut TestAppCo
 fn a_page_the_files_draw_lets_the_store_take_in_nothing(cx: &mut TestAppContext) {
     // Goal: a window whose page the files draw keeps the Store from taking in the live Mac's
     // readings, which the files bring (TASK-224 AC #2; TASK-224.6 scenario 27).
-    // Method: install a Store over a live recording, open the Computer page, which the files do
-    // not draw, over the files of three seconds of every reading, then open the CPU page from it
-    // and tick it, asking whether the Store runs before and after.
+    // Method: install a Store over a live recording, open the Self page, which the files do not
+    // draw, over the files of three seconds of every reading, then open the CPU page from it and
+    // tick it, asking whether the Store runs before and after.
     install_a_store(cx);
     let recording = recording_of_every_reading("files-store-inactive");
-    let (page, mut context) = window_from_files_on(cx, "computer", recording, now_second());
+    let (page, mut context) = window_from_files_on(cx, "self", recording, now_second());
     let before = context.read(crate::live_dashboard::store_active);
 
     navigate(&page, &mut context, "cpu");
@@ -126,13 +127,13 @@ fn a_page_the_files_do_not_draw_runs_the_store(cx: &mut TestAppContext) {
     // Goal: a page the files do not draw, opened from one they draw, runs the Store again, which
     // brings the page's readings (TASK-224.6 scenario 28).
     // Method: install a Store over a live recording, open the CPU page over the files of three
-    // seconds of every reading, then open the Computer page from it and tick it, and ask whether
-    // the Store runs.
+    // seconds of every reading, then open the Self page from it and tick it, and ask whether the
+    // Store runs.
     install_a_store(cx);
     let recording = recording_of_every_reading("files-store-active-again");
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
 
-    navigate(&page, &mut context, "computer");
+    navigate(&page, &mut context, "self");
     page.update(&mut context, LiveDashboard::tick);
 
     assert!(context.read(crate::live_dashboard::store_active));

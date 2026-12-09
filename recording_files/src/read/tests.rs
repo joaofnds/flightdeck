@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::Path;
 
-use super::{Gap, NamedLevel, Points, Reader};
+use super::{FileFacts, Gap, NamedLevel, Points, Reader};
 use crate::bounds::FACTS_BYTES_MAX;
 use crate::directory::Directory;
 use crate::directory::tests::{Scratch, fifo_make};
@@ -444,6 +444,98 @@ fn a_file_whose_level_names_are_not_text_reads_as_a_gap_of_its_seconds_in_the_ra
         (read, points.count(), points.gaps()),
         (Ok(()), 0, cpu_gap(MORNING + 60..newest).as_slice())
     );
+}
+
+macro_rules! text_fact_not_text_cases {
+    ($($name:ident, $fact:ident;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: a text fact that is not UTF-8, which the collector never writes, is refused
+            // and drawn as a gap rather than shown with the bytes it could not read replaced.
+            // Method: record a second through a process whose files' facts hold the fact as
+            // bytes that are not UTF-8, and read the range.
+            let scratch = Scratch::new(concat!("read-fact-", stringify!($fact)));
+            let path = recording_path(&scratch.0);
+            let mut mac = Mac::booted_at(MORNING);
+            let mut written = Vec::new();
+            let facts = Facts {
+                $fact: Some(b"Mac\xff"),
+                ..Facts::default()
+            };
+            let mut encoded = [0; FACTS_BYTES_MAX];
+            let length = facts_encode(&facts, &mut encoded).unwrap();
+            let mut process =
+                Process::start_with_facts(&path, &mac, [1; 16], &encoded[..length], &mut no_steps)
+                    .unwrap();
+            record(&mut process, &mut mac, 0..1, &mut written);
+            let newest = written.last().unwrap().0 / SECOND_NS + 1;
+            let mut points = Points::new(&[Line::CpuBusy]);
+
+            let read =
+                Reader::new().read_at(&path, newest - 960..newest, Level::Second, &mut points);
+
+            assert_eq!(
+                (read, points.count(), points.gaps()),
+                (Ok(()), 0, cpu_gap(MORNING + 60..newest).as_slice())
+            );
+        }
+    )*};
+}
+
+text_fact_not_text_cases! {
+    a_file_whose_model_is_not_text_reads_as_a_gap_of_its_seconds_in_the_range, model;
+    a_file_whose_chip_is_not_text_reads_as_a_gap_of_its_seconds_in_the_range, chip;
+    a_file_whose_architecture_is_not_text_reads_as_a_gap_of_its_seconds_in_the_range, architecture;
+}
+
+#[test]
+fn a_read_gives_the_facts_of_the_mac_that_recorded_its_newest_point() {
+    // Goal: a read gives each fact of the Mac that recorded the file of its newest point, so the
+    // Computer page shows the Mac the readings came from.
+    // Method: record a second through a process whose files' facts name an M5 Pro, read the
+    // range, and compare the facts the points give with those recorded.
+    let scratch = Scratch::new("read-facts");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let level = |name: &'static [u8], logical_cpus| PerformanceLevel { name, logical_cpus };
+    let facts = Facts {
+        model: Some(b"Mac17,8"),
+        chip: Some(b"Apple M5 Pro"),
+        architecture: Some(b"arm64"),
+        cpu_cores: Some(18),
+        gpu_cores: Some(20),
+        memory_bytes: Some(1 << 36),
+        levels: Some([level(b"Super", 6), level(b"Performance", 12)]),
+        boot_wall_ns: Some(MORNING * SECOND_NS),
+    };
+    let mut encoded = [0; FACTS_BYTES_MAX];
+    let length = facts_encode(&facts, &mut encoded).unwrap();
+    let mut process =
+        Process::start_with_facts(&path, &mac, [1; 16], &encoded[..length], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..1, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    Reader::new()
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+
+    let named = |name: &str, logical_cpus| NamedLevel {
+        name: name.to_owned(),
+        logical_cpus,
+    };
+    let recorded = FileFacts {
+        model: Some("Mac17,8".to_owned()),
+        chip: Some("Apple M5 Pro".to_owned()),
+        architecture: Some("arm64".to_owned()),
+        cpu_cores: Some(18),
+        gpu_cores: Some(20),
+        memory_bytes: Some(1 << 36),
+        levels: Some([named("Super", 6), named("Performance", 12)]),
+        boot_wall_ns: Some(MORNING * SECOND_NS),
+    };
+    assert_eq!(points.facts(), Some(&recorded));
 }
 
 #[test]

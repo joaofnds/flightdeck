@@ -191,7 +191,7 @@ mod tests {
         // Method: the figure of the readouts' summary of a second at which every line reads 1.
         // The third temperature callout reads no recording, so it stays out.
         let beside = crate::live_projection::BesideLines {
-            levels: None,
+            facts: None,
             apps_watts: None,
         };
         let summary = crate::live_projection::readout_summary_of(&beside, |_| Some(1.0));
