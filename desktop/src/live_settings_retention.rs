@@ -272,7 +272,9 @@ impl LiveDashboard {
                 } else if let Some(RetentionNotice::Unread(_)) = self.settings.retention.notice {
                     row
                 } else {
-                    row.child(settings_view_retention_period(self.settings.retention.shown))
+                    row.child(settings_view_retention_period(
+                        self.settings.retention.shown,
+                    ))
                 }
             })
     }
