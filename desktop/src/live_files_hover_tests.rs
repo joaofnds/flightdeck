@@ -19,10 +19,10 @@ use crate::live_projection::files_projection::tests::recording_path;
 #[gpui::test]
 fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: a hover on a page the files draw shows the hovered second's readings, read from the
-    // files, and asks the page's reader nothing (TASK-224.7 scenario 5).
+    // files (TASK-224.7 scenario 5).
     // Method: append three seconds ending a second ago whose CPU reads 50, 55 and 61.5 degrees,
     // open the CPU page over the files, rest the pointer on the oldest second of its CPU chart,
-    // and read the temperature its readouts give and the live reader's mailbox.
+    // and read the temperature its readouts give.
     let recording = recording_path("files-hover-readouts");
     append_readouts(
         &Recording::open(&recording).unwrap(),
@@ -38,6 +38,26 @@ fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppCon
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, Some(50.0));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_asks_the_live_reader_nothing(cx: &mut TestAppContext) {
+    // Goal: a hover on a page the files draw reads the hovered second from the files alone, and
+    // asks the live reader nothing (TASK-224.7 scenario 5).
+    // Method: append three seconds ending a second ago, open the CPU page over the files, rest
+    // the pointer on the oldest second of its CPU chart, and read the live reader's mailbox.
+    let recording = recording_path("files-hover-asks-no-reader");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hover(&page, &mut context, oldest);
+
     assert!(!reads_a_page(&page, &context));
     close_dashboard_window(&mut context, &page);
 }
