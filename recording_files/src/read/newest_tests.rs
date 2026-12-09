@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::Reader;
 use super::retention_tests::retention_saved;
@@ -112,20 +112,32 @@ fn the_newest_second_of_a_minute_that_fails_its_checks_is_its_last() {
     assert_eq!(found, Ok(Some(newest / 60 * 60 + 59)));
 }
 
-#[test]
-fn a_recording_that_holds_no_reading_has_no_newest_second() {
-    // Goal: before a run's first reading, nothing places the range, so a chart's range ends at
-    // the clock, as it does before the recording's directory exists.
-    // Method: make a recording that holds no file, and ask for its newest second and for that
-    // of a directory that does not exist.
-    let scratch = Scratch::new("read-newest-empty");
-    let path = recording_path(&scratch.0);
-    Recording::open(&path).unwrap();
+macro_rules! no_newest_second_cases {
+    ($($name:ident, $label:literal, $made:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            // Goal: before a run's first reading, nothing places the range, so a chart's range
+            // ends at the clock, as it does before the recording's directory exists.
+            // Method: make the directory the row names in a scratch folder, and ask for its
+            // newest second.
+            let scratch = Scratch::new(concat!("read-newest-none-", $label));
+            let made: fn(&Path) -> PathBuf = $made;
+            let path = made(&scratch.0);
 
-    let found = [path.as_path(), &scratch.0.join("absent")]
-        .map(|recording| Reader::new().newest_second(recording, CLOCK));
+            let found = Reader::new().newest_second(&path, CLOCK);
 
-    assert_eq!(found, [Ok(None), Ok(None)]);
+            assert_eq!(found, Ok(None));
+        }
+    )*};
+}
+
+no_newest_second_cases! {
+    a_recording_that_holds_no_reading_has_no_newest_second, "empty", |folder| {
+        let recording = recording_path(folder);
+        drop(Recording::open(&recording).unwrap());
+        recording
+    };
+    a_directory_that_does_not_exist_has_no_newest_second, "absent", |folder| folder.join("absent");
 }
 
 #[test]
