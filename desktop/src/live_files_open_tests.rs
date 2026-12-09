@@ -32,12 +32,10 @@ fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext
 
     open(&page, &mut context, opened);
 
-    let read = page.read_with(&context, |page, _| {
-        (
-            page.shown_summary()["cpu_celsius"].as_f64(),
-            page.snapshot.is_none(),
-        )
-    });
+    let read = (
+        celsius_shown(&page, &context),
+        page.read_with(&context, |page, _| page.snapshot.is_none()),
+    );
     assert_eq!(read, (Some(70.0), true));
     close_dashboard_window(&mut context, &page);
 }
@@ -106,13 +104,11 @@ fn a_folder_that_holds_no_recording_leaves_the_page_as_it_was(cx: &mut TestAppCo
 
     open(&page, &mut context, folder);
 
-    let read = page.read_with(&context, |page, _| {
-        (
-            page.shown_summary()["cpu_celsius"].as_f64(),
-            page.source(),
-            page.native.notice.clone(),
-        )
-    });
+    let read = (
+        celsius_shown(&page, &context),
+        page.read_with(&context, |page, _| page.source()),
+        page.read_with(&context, |page, _| page.native.notice.clone()),
+    );
     assert_eq!(
         read,
         (
@@ -359,12 +355,10 @@ fn an_opened_recording_older_than_the_range_draws_the_range_that_ends_at_its_new
 
     open(&page, &mut context, opened);
 
-    let read = page.read_with(&context, |page, _| {
-        (
-            page.shown_summary()["cpu_celsius"].as_f64(),
-            page.files_newest_second(),
-        )
-    });
+    let read = (
+        celsius_shown(&page, &context),
+        page.read_with(&context, |page, _| page.files_newest_second()),
+    );
     assert_eq!(read, (Some(70.0), Some(MORNING + 2)));
     close_dashboard_window(&mut context, &page);
 }
