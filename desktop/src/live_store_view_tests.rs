@@ -834,8 +834,8 @@ fn shown_logical_cpus(dashboard: &LiveDashboard) -> (Option<u64>, Option<u64>) {
         .as_deref()
         .and_then(|activity| activity.observation["wall_ns"].as_u64());
     let heatmap = snapshot.cpu_history.as_deref().and_then(|history| {
-        let (second, _) = history.target(history.selected()?)?;
-        Some(second)
+        let target = history.target(history.selected()?)?;
+        Some(target.unwrap().second)
     });
 
     (bars, heatmap)

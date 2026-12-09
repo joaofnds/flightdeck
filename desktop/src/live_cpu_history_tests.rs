@@ -125,12 +125,13 @@ fn hits_the_actual_predecessor_interval_and_selects_the_exact_publication() {
 
     assert_eq!(
         history.target(inspection),
-        Some((
-            1001,
-            json!({
-        "run":"00000000000000010000000000000002",
-        "boot":"00000000000000030000000000000004","publication":2})
-        ))
+        Some(Ok(Target {
+            second: 1001,
+            identity: Some(json!({
+                "run":"00000000000000010000000000000002",
+                "boot":"00000000000000030000000000000004","publication":2})),
+            name: None,
+        }))
     );
     assert_eq!(history.value(inspection), Some(0.0));
     assert_eq!(history.inspect(0, gap), None);
@@ -171,7 +172,7 @@ fn later_intervals_own_overlapping_wall_time_even_when_their_row_is_missing() {
     assert_eq!(history.value(older), Some(0.0));
     assert_eq!(history.value(newer), None);
     assert_eq!(
-        history.target(newer).unwrap().1["run"],
+        history.target(newer).unwrap().unwrap().identity.unwrap()["run"],
         "00000000000000050000000000000006"
     );
 }
@@ -346,8 +347,9 @@ fn keyboard_inspection_preserves_exact_observations_and_clamps_at_the_context_bo
         })
     );
     assert_eq!(clamped, first);
-    assert_eq!(history.target(first.unwrap()).unwrap().0, 1000);
-    assert_eq!(history.target(history.selected().unwrap()).unwrap().0, 1001);
+    let second = |inspection| history.target(inspection).unwrap().unwrap().second;
+    assert_eq!(second(first.unwrap()), 1000);
+    assert_eq!(second(history.selected().unwrap()), 1001);
 }
 
 #[test]
@@ -382,7 +384,8 @@ fn decodes_the_maximum_cpu_page_with_bounded_retained_memory_and_geometry() {
         .observation
         .wall_ns;
     let inspection = history.inspect(31, history.fraction(last - 1)).unwrap();
-    assert_eq!(history.target(inspection).unwrap().1["publication"], 4097);
+    let target = history.target(inspection).unwrap().unwrap();
+    assert_eq!(target.identity.unwrap()["publication"], 4097);
     assert_eq!(history.value(inspection), Some(33.333_333_333_333_336));
 }
 
@@ -418,7 +421,7 @@ fn maximum_fixture() -> (Value, Value) {
 
 /// What `history` holds by capacity, its own bytes and those it allocated.
 pub(crate) fn retained_bytes(history: &CPUHistory) -> usize {
-    size_of::<CPUHistory>()
+    let retained = size_of::<CPUHistory>()
         + size_of::<CPUHistoryWire>()
         + history.wire.observations.capacity() * size_of::<CPUSample>()
         + history
@@ -442,7 +445,11 @@ pub(crate) fn retained_bytes(history: &CPUHistory) -> usize {
             .sum::<usize>()
         + history.wire.intervals.capacity() * size_of::<CPUInterval>()
         + history.wire.observation.run.capacity()
-        + history.wire.observation.boot.capacity()
+        + history.wire.observation.boot.capacity();
+    #[cfg(debug_assertions)]
+    let retained =
+        retained + history.wire.names.capacity() * size_of::<recording_files::read::ReadingName>();
+    retained
 }
 
 macro_rules! rejects_payload {

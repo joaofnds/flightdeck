@@ -89,6 +89,11 @@ impl CPUHistory {
             context_seconds: CONTEXT_SECONDS,
             intervals: Vec::new(),
             selected_index: 0,
+            #[cfg(debug_assertions)]
+            names: indices
+                .iter()
+                .map(|&index| points.place(index).name())
+                .collect(),
         });
         Self::from_wire(wire).map(Some)
     }

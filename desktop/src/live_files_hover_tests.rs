@@ -6,7 +6,8 @@ use recording_files::lifecycle::Recording;
 
 use super::hold_tests::newest_second;
 use super::tests::{
-    append_readouts, now_second, wall_second, window_from_files_after, window_from_files_on,
+    SECOND_NS, append_readouts, now_second, wall_second, window_from_files_after,
+    window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use crate::live_dashboard::LiveDashboard;
@@ -236,6 +237,90 @@ fn a_hovered_second_is_where_the_chart_s_cursor_stands(cx: &mut TestAppContext) 
     });
     assert_eq!(cursor, oldest_position);
     close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_heatmap_cell_shows_the_reading_it_draws(cx: &mut TestAppContext) {
+    // Goal: a hover on a cell of the CPU page's heatmap, which the files draw, shows the reading
+    // the cell draws, as a hover on a chart shows its second (TASK-224.7 scenario 5).
+    // Method: append three seconds ending a second ago whose CPU reads 50, 55 and 61.5 degrees,
+    // open the CPU page over the files, rest the pointer on the heatmap's cell of the middle
+    // reading, and read the second the page shows and its temperature.
+    let recording = recording_path("files-hover-heatmap");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let middle = newest_second(&page, &context) - 1;
+
+    let cell = heatmap_cell_of(&page, &mut context, middle);
+    context.simulate_mouse_move(cell, None, Modifiers::none());
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.shown_second(), celsius)
+    });
+    assert_eq!(shown, (Some(middle), Some(55.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_key_steps_the_heatmap_from_the_reading_a_hover_of_it_shows(cx: &mut TestAppContext) {
+    // Goal: the heatmap of a page the files draw inspects the reading its hover shows, so a key
+    // steps from that reading rather than from the newest (TASK-224.7 scenario 5).
+    // Method: append four seconds ending a second ago, open the CPU page over the files, rest
+    // the pointer on the heatmap's cell of the third reading, step left with the heatmap
+    // focused, and read the second the page shows.
+    let recording = recording_path("files-hover-heatmap-step");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 4,
+        [(50.0, 0); 4],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let third = newest_second(&page, &context) - 1;
+    let cell = heatmap_cell_of(&page, &mut context, third);
+    context.simulate_mouse_move(cell, None, Modifiers::none());
+    context.run_until_parked();
+
+    step_heatmap_left(&page, &mut context);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(third - 1));
+    close_dashboard_window(&mut context, &page);
+}
+
+/// Presses the left arrow with the CPU page's heatmap focused, as a person steps it.
+pub(super) fn step_heatmap_left(page: &Entity<LiveDashboard>, context: &mut VisualTestContext) {
+    let focus = page.read_with(context, |page, _| page.cpu_history_focus.clone().unwrap());
+    context.update(|window, cx| focus.focus(window, cx));
+    context.simulate_keystrokes("left");
+    context.run_until_parked();
+}
+
+/// Where the CPU page's heatmap draws the reading of wall second `second`, at the middle row of
+/// the cell that ends at that second, as a reading's cell runs from the tick before it.
+pub(super) fn heatmap_cell_of(
+    page: &Entity<LiveDashboard>,
+    context: &mut VisualTestContext,
+    second: u64,
+) -> gpui::Point<gpui::Pixels> {
+    context.simulate_resize(gpui::size(gpui::px(1_000.0), gpui::px(3_600.0)));
+    context.run_until_parked();
+    let cells = context.debug_bounds("cpu-history-cells").unwrap();
+    let fraction = page.read_with(context, |page, _| {
+        let history = page.shown_cpu_history().unwrap();
+        history.fraction(second * SECOND_NS - SECOND_NS / 2)
+    });
+    let fraction = num_traits::ToPrimitive::to_f32(&fraction).unwrap();
+
+    gpui::point(
+        cells.origin.x + cells.size.width * fraction,
+        cells.center().y,
+    )
 }
 
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.

@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::live_cpu::CPUActivity;
+use crate::live_hover::Target;
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -25,6 +26,11 @@ struct CPUHistoryWire {
     intervals: Vec<CPUInterval>,
     #[serde(skip)]
     selected_index: usize,
+    /// The files' name of each of `observations`, where the files read them, and none where the
+    /// old recording did.
+    #[cfg(debug_assertions)]
+    #[serde(skip)]
+    names: Vec<recording_files::read::ReadingName>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -32,7 +38,7 @@ struct CPUObservation {
     run: String,
     boot: String,
     /// The old recording's number for the reading, none for a reading of the files, which name
-    /// it by its run, boot and tick alone.
+    /// it by its run, part and tick.
     publication: Option<u64>,
     run_tick: u64,
     wall_ns: u64,
@@ -158,6 +164,10 @@ impl CPUHistory {
     /// The steps `decode` and `from_view` end in, which hold a history to itself, kept in one
     /// place so a step added later reaches each.
     fn from_wire(mut wire: Box<CPUHistoryWire>) -> Result<Self, String> {
+        #[cfg(debug_assertions)]
+        if !wire.names.is_empty() {
+            assert_eq!(wire.names.len(), wire.observations.len());
+        }
         wire.validate()?;
         wire.project_intervals();
 
@@ -276,7 +286,10 @@ impl CPUHistory {
             .flatten()
     }
 
-    pub fn target(&self, inspection: CPUInspection) -> Option<(u64, Value)> {
+    /// The reading `inspection` inspects, as a hover or a hold names it: by the files' name where
+    /// the files read it, and otherwise by its run, boot and publication. None where it inspects
+    /// no reading.
+    pub fn target(&self, inspection: CPUInspection) -> Option<Result<Target, String>> {
         let CPUInspection::Sample {
             row,
             observation_index,
@@ -288,11 +301,46 @@ impl CPUHistory {
         self.wire.cpus.get(row)?;
         let point = &self.wire.observations.get(observation_index)?.observation;
 
-        Some((
-            point.wall_ns / NS,
-            serde_json::json!({
-            "run":point.run,"boot":point.boot,"publication":point.publication}),
-        ))
+        #[cfg(debug_assertions)]
+        if let Some(&name) = self.wire.names.get(observation_index) {
+            return Some(Ok(Target::of_name(name)));
+        }
+        let identity = json!({"run":point.run,"boot":point.boot,"publication":point.publication});
+        Some(Target::exact(point.wall_ns / NS, &identity))
+    }
+
+    /// The inspection of row `row` at the reading `target` names, none where the history holds
+    /// no such reading. A target of a second alone names the newest reading the files hold of
+    /// it, the one a page the files draw shows.
+    pub(crate) fn target_inspection(&self, target: &Target, row: usize) -> Option<CPUInspection> {
+        #[cfg(debug_assertions)]
+        if target.identity.is_none() {
+            return self.target_inspection_named(target, row);
+        }
+        let identity = target.identity.as_ref()?;
+        self.matching_inspection(identity, row)
+    }
+
+    /// The inspection of row `row` at the reading of the files `target` names by its name, or by
+    /// its second alone.
+    #[cfg(debug_assertions)]
+    fn target_inspection_named(&self, target: &Target, row: usize) -> Option<CPUInspection> {
+        self.wire.cpus.get(row)?;
+        let names = &self.wire.names;
+        let name = match target.name {
+            Some(name) => name,
+            None => names
+                .iter()
+                .filter(|name| name.wall_second == target.second)
+                .max()
+                .copied()?,
+        };
+        let observation_index = names.iter().position(|&named| named == name)?;
+
+        Some(CPUInspection::Sample {
+            row,
+            observation_index,
+        })
     }
 
     pub(crate) fn matching_inspection(
@@ -426,6 +474,8 @@ impl CPUHistoryWire {
             context_seconds: CONTEXT_SECONDS,
             intervals: Vec::new(),
             selected_index: 0,
+            #[cfg(debug_assertions)]
+            names: Vec::new(),
         })
     }
 }

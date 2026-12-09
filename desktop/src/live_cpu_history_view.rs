@@ -245,13 +245,10 @@ impl LiveDashboard {
                     return Some(CPUInspection::Gap);
                 }
             }
+            let row = inspected_row(self.cpu_inspection);
             return Some(
-                target
-                    .identity
-                    .as_ref()
-                    .and_then(|identity| {
-                        history.matching_inspection(identity, inspected_row(self.cpu_inspection))
-                    })
+                history
+                    .target_inspection(target, row)
                     .unwrap_or(CPUInspection::Gap),
             );
         }
@@ -387,8 +384,8 @@ impl LiveDashboard {
         let inspection = row
             .and_then(|row| history.inspect(row, f64::from(lens.to_full(fraction))))
             .unwrap_or(CPUInspection::Gap);
-        let target = if let Some((second, identity)) = history.target(inspection) {
-            match Target::exact(second, &identity) {
+        let target = if let Some(target) = history.target(inspection) {
+            match target {
                 Ok(target) => target,
                 Err(error) => {
                     eprintln!("CPU hover target unavailable: {error}");
@@ -423,12 +420,12 @@ impl LiveDashboard {
             self.cpu_inspection
                 .and_then(|inspection| history.target(inspection))
         });
-        let Some((second, identity)) = target else {
+        let Some(target) = target else {
             self.end_reading_preview(cx);
             return;
         };
 
-        match Target::exact(second, &identity) {
+        match target {
             Ok(target) => {
                 self.set_reading_target(HOVER_SOURCE.into(), target, Origin::Keyboard, cx);
             }
@@ -508,17 +505,15 @@ impl LiveDashboard {
         let Some(inspection) = self.cpu_history_inspection(history) else {
             return;
         };
-        let Some((second, identity)) = history.target(inspection) else {
-            return;
+        let target = match history.target(inspection) {
+            Some(Ok(target)) => target,
+            Some(Err(error)) => {
+                eprintln!("CPU selection target unavailable: {error}");
+                return;
+            }
+            None => return,
         };
-        self.pin_target(
-            Target {
-                second,
-                identity: Some(identity),
-                name: None,
-            },
-            cx,
-        );
+        self.pin_target(target, cx);
         self.focus_inspection(window, cx);
         window.prevent_default();
         cx.notify();

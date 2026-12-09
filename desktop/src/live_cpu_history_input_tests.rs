@@ -739,7 +739,8 @@ impl CPUHistoryDriver {
         self.view.read_with(&self.context, |dashboard, _| {
             let history = dashboard.snapshot.as_ref()?.cpu_history.as_ref()?;
             let inspection = dashboard.cpu_inspection.or_else(|| history.selected())?;
-            history.target(inspection)?.1["publication"].as_u64()
+            let target = history.target(inspection)?.unwrap();
+            target.identity?["publication"].as_u64()
         })
     }
 

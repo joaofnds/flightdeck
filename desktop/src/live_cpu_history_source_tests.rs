@@ -17,7 +17,12 @@ fn reads_a_partial_cpu_page_from_real_saved_counters_at_the_exact_same_second_id
 
     let history = snapshot.cpu_history.as_ref().unwrap();
     assert_eq!(
-        history.target(history.selected().unwrap()).unwrap().1["publication"],
+        history
+            .target(history.selected().unwrap())
+            .unwrap()
+            .unwrap()
+            .identity
+            .unwrap()["publication"],
         3
     );
     assert_eq!(history.offset(), 32);

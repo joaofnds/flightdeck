@@ -7,7 +7,7 @@ use recording_files::second::USER_NS;
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, recording_of_apps};
 use super::groups_tests::{cpu, recording_of_programs_running, steady_groups};
-use super::hover_tests::{leave_chart, point_of};
+use super::hover_tests::{heatmap_cell_of, leave_chart, point_of, step_heatmap_left};
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
     now_second, page_files_read, recording_each_minute_sealed, recording_of_every_reading,
@@ -419,6 +419,59 @@ fn a_stacked_line_s_highest_picked_in_the_data_table_holds_the_reading_that_read
         (page.shown_second(), bytes)
     });
     assert_eq!(shown, (Some(clock - 2), Some(3 * GIBIBYTE)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_heatmap_cell_picked_holds_the_reading_it_draws(cx: &mut TestAppContext) {
+    // Goal: picking a cell of the CPU page's heatmap, which the files draw, holds the reading the
+    // cell draws, by its run, and shows its value, even where another run read the same second
+    // (GLOSSARY Hold; TASK-224.7 scenario 6).
+    // Method: append run 1's three seconds ending a second ago at 50, 90 and 50 degrees, and run
+    // 2's reading of the middle second at 60 degrees, which sorts after run 1's and, as its run's
+    // first, draws no cell. Open the CPU page over the files, move the pointer to the heatmap's
+    // cell of the middle second and click it, and read the second shown and its temperature.
+    let recording = recording_path("files-hold-heatmap-cell");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second();
+    append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+
+    let cell = heatmap_cell_of(&page, &mut context, clock - 2);
+    context.simulate_mouse_move(cell, None, Modifiers::none());
+    context.simulate_click(cell, Modifiers::none());
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.shown_second(), celsius)
+    });
+    assert_eq!(shown, (Some(clock - 2), Some(90.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_key_steps_the_heatmap_from_the_reading_of_a_held_second(cx: &mut TestAppContext) {
+    // Goal: while a second is held on a page the files draw, the heatmap inspects the reading of
+    // it the page shows, so a key steps from that reading rather than from the newest (GLOSSARY
+    // Hold; TASK-224.7 scenario 8).
+    // Method: append four seconds ending a second ago, open the CPU page over the files, hold
+    // the third second, step left with the heatmap focused, and read the second the page shows.
+    let recording = recording_path("files-hold-heatmap-step");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 4,
+        [(50.0, 0); 4],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let third = newest_second(&page, &context) - 1;
+    hold(&page, &mut context, third);
+
+    step_heatmap_left(&page, &mut context);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(third - 1));
     close_dashboard_window(&mut context, &page);
 }
 
