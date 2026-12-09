@@ -16,10 +16,18 @@ use crate::charts::{self, BLUE, MUTED, ORANGE, PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source_mode::SourceMode;
 
-/// What the page shows of the period, and what a save refused.
+/// What the page shows of the period, and what a read or a save refused.
 pub(crate) struct RetentionChoice {
     shown: Retention,
-    notice: Option<String>,
+    notice: Option<RetentionNotice>,
+}
+
+/// What went wrong with the period, with the error that says why.
+enum RetentionNotice {
+    /// The period the recording holds did not read.
+    Unread(io::Error),
+    /// The period the user chose was not saved.
+    Refused(io::Error),
 }
 
 impl Default for RetentionChoice {
@@ -124,12 +132,7 @@ impl LiveDashboard {
                 }
                 choice.notice = None;
             }
-            Err(error) => {
-                self.settings.retention.notice = Some(format!(
-                    "The retention period did not read, so nothing is deleted until you choose \
-                    one here: {error}"
-                ));
-            }
+            Err(error) => self.settings.retention.notice = Some(RetentionNotice::Unread(error)),
         }
     }
 
@@ -155,9 +158,7 @@ impl LiveDashboard {
                 choice.shown = retention;
                 choice.notice = None;
             }
-            Err(error) => {
-                choice.notice = Some(format!("The retention period was not saved: {error}"));
-            }
+            Err(error) => choice.notice = Some(RetentionNotice::Refused(error)),
         }
         cx.notify();
     }
@@ -168,9 +169,22 @@ impl LiveDashboard {
         self.files_source().unwrap_or(self.worker.mode()) == SourceMode::Live
     }
 
-    pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let choice = &self.settings.retention;
+    /// What the page says went wrong with the period, none where nothing did.
+    pub(crate) fn settings_retention_notice(&self) -> Option<String> {
+        let notice = match self.settings.retention.notice.as_ref()? {
+            RetentionNotice::Unread(error) => format!(
+                "The retention period did not read, so nothing is deleted until you choose one \
+                here: {error}"
+            ),
+            RetentionNotice::Refused(error) => {
+                format!("The retention period was not saved: {error}")
+            }
+        };
 
+        Some(notice)
+    }
+
+    pub(crate) fn settings_view_retention(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .w_full()
             .max_w(px(760.0))
@@ -191,7 +205,10 @@ impl LiveDashboard {
                     .border_color(charts::alpha(TEXT, 0.12))
                     .child(self.settings_view_retention_row(cx)),
             )
-            .children(choice.notice.as_deref().map(settings_view_retention_notice))
+            .children(
+                self.settings_retention_notice()
+                    .map(settings_view_retention_notice),
+            )
     }
 
     fn settings_view_retention_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -360,13 +377,13 @@ fn settings_retention_control(id: &'static str, label: &'static str) -> Stateful
         .hover(|style| style.border_color(rgb(TEXT)))
 }
 
-fn settings_view_retention_notice(notice: &str) -> impl IntoElement {
+fn settings_view_retention_notice(notice: String) -> impl IntoElement {
     div()
         .id("retention-notice")
         .debug_selector(|| "retention-notice".into())
         .role(gpui::Role::Status)
-        .aria_label(notice.to_owned())
+        .aria_label(notice.clone())
         .text_size(px(13.0))
         .text_color(rgb(ORANGE))
-        .child(notice.to_owned())
+        .child(notice)
 }
