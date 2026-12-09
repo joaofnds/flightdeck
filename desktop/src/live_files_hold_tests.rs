@@ -42,6 +42,25 @@ fn a_second_held_on_a_page_the_files_draw_asks_its_reader_nothing(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_page_the_files_draw_says_it_is_paused_while_a_second_is_held(cx: &mut TestAppContext) {
+    // Goal: while a second is held on a page the files draw, its status says the page is paused,
+    // as it says on a page its reader draws, though the files' newest second keeps up with the
+    // clock (TASK-224.7 scenario 1).
+    // Method: open the Overview over the files of three seconds of every reading, hold the
+    // oldest of them as a click on a chart does, and read the page's status a second after the
+    // newest.
+    let recording = recording_of_every_reading("files-hold-status-paused");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let newest = newest_second(&page, &context);
+
+    hold(&page, &mut context, newest - 2);
+
+    let status = page.read_with(&context, |page, _| page.status_at(wall_second(newest + 1)));
+    assert_eq!(status, "Paused");
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_held_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContext) {
     // Goal: the readouts of a page the files draw show the held second's readings rather than
     // the newest second's (TASK-224 AC #7; TASK-224.7 scenario 2).

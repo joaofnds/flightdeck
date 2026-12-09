@@ -349,6 +349,20 @@ impl LiveDashboard {
         Some(&chart.executables)
     }
 
+    /// The status of a page the files draw at `now`, while the Store's budget is `refused`. Its
+    /// reader rests, so only the files name its newest second, and the charts go on following it
+    /// under a hover, so it is judged against the clock. A held page says it is paused, as the
+    /// reader's page does.
+    pub(crate) fn files_status_at(&self, now: SystemTime, refused: bool) -> String {
+        if self.request.second.is_some() {
+            return super::waiting_status("Paused", refused);
+        }
+        let Some(anchor) = self.files_anchor() else {
+            return super::waiting_status("No live readings", refused);
+        };
+        super::status_at_newest(anchor.context_last, now, refused)
+    }
+
     /// What the range of a page the files draw is laid against, their newest second the charts
     /// drew: none where they draw none of its charts or the charts drew no reading.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {

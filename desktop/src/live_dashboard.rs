@@ -1750,24 +1750,14 @@ impl LiveDashboard {
         // what it reads while it waits. A page whose newest second keeps up with the clock still
         // reads Live, so a refusal that clears within three seconds never shows on it.
         let refused = self.worker.budget_refused();
-        let waiting = |status: &str| -> String {
-            if refused {
-                return BUDGET_REFUSED.into();
-            }
-            status.into()
-        };
+        let waiting = |status: &str| waiting_status(status, refused);
         // Computer shows the machine facts of the latest reading, with no time selection.
         if self.request.route == "computer" {
             return waiting("System snapshot");
         }
-        // The reader of a page the files draw rests, so only the files name its newest second, and
-        // the charts go on following it under a hover, so it is judged against the clock.
         #[cfg(debug_assertions)]
         if self.files_draw_request() {
-            let Some(anchor) = self.files_anchor() else {
-                return waiting("No live readings");
-            };
-            return status_at_newest(anchor.context_last, now, refused);
+            return self.files_status_at(now, refused);
         }
         let Some(snapshot) = &self.snapshot else {
             // At launch the store's View draws the page before the worker's first reading.
@@ -1865,6 +1855,15 @@ impl LiveDashboard {
             .child(self.wheel_hold(cx))
             .child(body)
     }
+}
+
+/// What a page says while it waits, `status`, or where the Store's budget is `refused`, that the
+/// budget is why.
+fn waiting_status(status: &str, refused: bool) -> String {
+    if refused {
+        return BUDGET_REFUSED.into();
+    }
+    status.into()
 }
 
 /// Whether `newest`, the newest second a page shows, keeps up with the clock at `now`, and where
