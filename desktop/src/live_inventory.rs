@@ -18,10 +18,7 @@ const LABELS: [&str; 6] = [
 #[must_use]
 pub fn rows(summary: Option<&Value>) -> Vec<(String, String)> {
     let Some(summary) = summary else {
-        return LABELS
-            .iter()
-            .map(|label| ((*label).to_owned(), "Loading".to_owned()))
-            .collect();
+        return rows_each("Loading");
     };
 
     let readings = [
@@ -40,6 +37,20 @@ pub fn rows(summary: Option<&Value>) -> Vec<(String, String)> {
         .iter()
         .zip(readings)
         .map(|(label, reading)| ((*label).to_owned(), rows_reading(reading)))
+        .collect()
+}
+
+/// The model card's rows where the facts did not read, each unavailable.
+#[must_use]
+pub fn rows_unread() -> Vec<(String, String)> {
+    rows_each("Unavailable")
+}
+
+/// Each label of the model card beside `reading`.
+fn rows_each(reading: &str) -> Vec<(String, String)> {
+    LABELS
+        .iter()
+        .map(|label| ((*label).to_owned(), reading.to_owned()))
         .collect()
 }
 

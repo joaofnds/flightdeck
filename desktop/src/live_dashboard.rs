@@ -1914,6 +1914,12 @@ impl LiveDashboard {
         None
     }
 
+    /// A release build reads no files, so no read of them fails.
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_read_failed(&self) -> bool {
+        false
+    }
+
     /// A release build draws no heatmap from the files.
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
     pub(crate) fn files_cpu_history(

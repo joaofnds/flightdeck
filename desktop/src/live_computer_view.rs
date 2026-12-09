@@ -101,9 +101,12 @@ pub(super) fn view(
 }
 
 /// The model card's rows: where the files draw the page, those of the facts of the second they
-/// show, loading until a file names them, and otherwise those of the worker's reading.
+/// show, loading until a file names them and unavailable after a read of them failed, and
+/// otherwise those of the worker's reading.
 fn view_inventory(dashboard: &crate::live_dashboard::LiveDashboard) -> Cow<'_, [(String, String)]> {
-    if dashboard.files_draw_request() {
+    if dashboard.files_read_failed() {
+        Cow::Owned(crate::live_inventory::rows_unread())
+    } else if dashboard.files_draw_request() {
         Cow::Owned(crate::live_inventory::rows(dashboard.files_summary()))
     } else {
         Cow::Borrowed(&dashboard.inventory)

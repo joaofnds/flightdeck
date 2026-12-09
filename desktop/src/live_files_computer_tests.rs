@@ -3,7 +3,8 @@ use recording_files::bounds::FACTS_BYTES_MAX;
 use recording_files::facts::{Facts, facts_encode};
 use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 
-use super::tests::{MORNING, append_at, window_from_files_after, window_from_files_on};
+use super::tests::{MORNING, append_at, set_mode, window_from_files_after, window_from_files_on};
+use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::recording_path;
@@ -82,6 +83,36 @@ fn the_computer_page_of_files_that_hold_no_reading_shows_its_facts_loading(
         context.debug_bounds(selector.leak()).is_some()
     });
     assert_eq!(loading, [true; 5]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn the_computer_page_after_a_read_that_failed_shows_its_facts_unavailable(cx: &mut TestAppContext) {
+    // Goal: a read of the files that fails shows nothing it read, so the model card says its
+    // facts are unavailable, as the page's status says why, rather than loading, which only a
+    // page whose files hold no facts yet says (TASK-224.8 observation 1).
+    // Method: open the Computer page over the files of three seconds, let the page enter the
+    // recording's directory but not list it, tick the page, whose read fails, and look for the
+    // model loading and unavailable.
+    let recording = recording_path("files-computer-read-failed");
+    append_ticks(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        &THIS_MAC,
+        MORNING,
+    );
+    let (page, mut context) = window_from_files_on(cx, "computer", recording.clone(), MORNING + 3);
+
+    set_mode(&recording, 0o300);
+    page.update(&mut context, LiveDashboard::tick);
+    set_mode(&recording, 0o700);
+    context.run_until_parked();
+
+    let shown = ["Loading", "Unavailable"].map(|fact| {
+        let selector = format!("computer-spec:Model identifier:{fact}");
+        context.debug_bounds(selector.leak()).is_some()
+    });
+    assert_eq!(shown, [false, true]);
     close_dashboard_window(&mut context, &page);
 }
 

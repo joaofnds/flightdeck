@@ -511,7 +511,19 @@ impl LiveDashboard {
         let route = self.files_chart_route()?;
         self.files_chart
             .as_ref()
-            .filter(|chart| chart.route == route && chart.read_succeeded)
+            .filter(|chart| chart.route == route && chart.last_read == LastRead::Succeeded)
+    }
+
+    /// Whether the files' last read for the page shown failed, so the page shows nothing it read
+    /// and its status says why.
+    pub(crate) fn files_read_failed(&self) -> bool {
+        let Some(route) = self.files_chart_route() else {
+            return false;
+        };
+
+        self.files_chart
+            .as_ref()
+            .is_some_and(|chart| chart.route == route && chart.last_read == LastRead::Failed)
     }
 
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
@@ -576,6 +588,16 @@ fn chosen_groups(executable: Option<&str>) -> Result<ChosenGroups, String> {
     Ok(name.map_or(ChosenGroups::Unnamed, ChosenGroups::Named))
 }
 
+/// What came of the files' last read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastRead {
+    /// The files have not been read.
+    Pending,
+    Succeeded,
+    /// The read failed, or is under way.
+    Failed,
+}
+
 /// The files the charts read, what they read of them and the charts they drew.
 pub(super) struct FilesChart {
     recording: PathBuf,
@@ -615,10 +637,10 @@ pub(super) struct FilesChart {
     /// The reading of the chosen second the hover or hold named that the last read read for, none
     /// where it named the second alone.
     read_name: Option<ReadingName>,
-    /// Whether the last read succeeded. One that failed left the charts read in part, so the page
+    /// What came of the last read. One that failed left the charts read in part, so the page
     /// shows nothing of them, and its next tick reads again whether or not the files changed,
     /// while a frame waits for that tick rather than read again at every frame the error lasts.
-    read_succeeded: bool,
+    last_read: LastRead,
     /// When the tick took the newest reading the last read found, none where it found none.
     newest_wall_ns: Option<u64>,
     /// The reader of the seconds the readouts and the bars read where the charts read spans or a
@@ -752,7 +774,7 @@ impl FilesChart {
             read_executable: None,
             read_second: None,
             read_name: None,
-            read_succeeded: false,
+            last_read: LastRead::Pending,
             newest_wall_ns: None,
             panels: Vec::new(),
             panels_seconds: 0..0,
@@ -849,7 +871,7 @@ impl FilesChart {
         now: SystemTime,
         chosen: &Chosen<'_>,
     ) -> Result<bool, FilesError> {
-        self.read_succeeded = false;
+        self.last_read = LastRead::Failed;
         self.read_for(route, chosen)?;
         let groups = chosen_groups(chosen.executable).map_err(FilesError::Request)?;
         let newest_wall_ns_before = self.newest_wall_ns;
@@ -909,7 +931,7 @@ impl FilesChart {
         self.executables = executables;
         self.app = app.map(|(kind, key)| page_app_key(kind, &key));
         self.drawn_time(newest_wall_ns_before);
-        self.read_succeeded = true;
+        self.last_read = LastRead::Succeeded;
         Ok(changed)
     }
 
