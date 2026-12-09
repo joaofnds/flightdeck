@@ -26,7 +26,7 @@ mod summaries;
 
 use apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
-use plan::Plan;
+use plan::{Plan, Runs};
 
 #[cfg(test)]
 mod apps_tests;
@@ -864,11 +864,38 @@ impl Reader {
         seconds: Range<u64>,
         points: &mut Points,
     ) -> Result<(), ReadError> {
+        self.read_seconds_of(recording, seconds, Runs::Every, points)
+    }
+
+    /// Reads into `points` each reading run `run` took of wall seconds `seconds`, as
+    /// `read_seconds` reads every run's, opening only that run's files.
+    ///
+    /// # Panics
+    ///
+    /// Where `seconds` ends before it starts, or covers more than an hour.
+    pub fn read_run_seconds(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        run: [u8; 16],
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
+        self.read_seconds_of(recording, seconds, Runs::Only(run), points)
+    }
+
+    /// Reads into `points` each reading the files of `runs` hold of wall seconds `seconds`.
+    fn read_seconds_of(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        runs: Runs,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
         assert!(
             seconds.end.strict_sub(seconds.start) <= Level::Hour.span_seconds(),
             "a read of seconds covers at most an hour"
         );
-        self.read_at(recording, seconds, Level::Second, points)
+        self.read_at_runs(recording, seconds, Level::Second, runs, points)
     }
 
     /// Reads into `points` what the recording at `recording` holds of wall seconds `seconds` at
@@ -890,6 +917,19 @@ impl Reader {
         level: Level,
         points: &mut Points,
     ) -> Result<(), ReadError> {
+        self.read_at_runs(recording, seconds, level, Runs::Every, points)
+    }
+
+    /// Reads into `points` what the files of `runs` hold of wall seconds `seconds` at `level`, as
+    /// `read_at` reads every run's.
+    fn read_at_runs(
+        &mut self,
+        recording: &Path,
+        seconds: Range<u64>,
+        level: Level,
+        runs: Runs,
+        points: &mut Points,
+    ) -> Result<(), ReadError> {
         assert!(seconds.start <= seconds.end);
         // A recording keeps no reading longer than its retention period, so a longer range is a
         // caller's bug, and the bound bounds the days the read lists.
@@ -909,7 +949,7 @@ impl Reader {
         }
         points.clear(level, &seconds);
         let root = Directory::open(recording).map_err(|error| ReadError::of(&error))?;
-        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root));
+        let plan = Plan::new(&seconds, level, read_stamp_kept_min(&root)).taking(runs);
         if level > Level::Second {
             return self.read_summaries(&root, &plan, points);
         }
@@ -1238,9 +1278,13 @@ impl Reader {
         let listed = self
             .listing
             .list(open, self.bounds.open_entries, |name| {
-                if let Ok(parsed @ FileName::Open { minute_of_day, .. }) = name_parse("open", name)
+                if let Ok(
+                    parsed @ FileName::Open {
+                        minute_of_day, run, ..
+                    },
+                ) = name_parse("open", name)
                 {
-                    if plan.takes_open(minute_of_day) {
+                    if plan.takes_open(minute_of_day) && plan.takes_run(run) {
                         names.push(parsed);
                     }
                 }

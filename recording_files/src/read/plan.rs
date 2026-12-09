@@ -15,11 +15,20 @@ const DAY_HOURS: u64 = 24;
 const DAY_MINUTES: u64 = 1_440;
 
 /// What a read of a chart takes: its level, the wall seconds of the level's spans that start
-/// within its range, and the oldest stamp of a file it reads.
+/// within its range, the oldest stamp of a file it reads, and the runs whose files it reads.
 pub(crate) struct Plan {
     level: Level,
     seconds: Range<u64>,
     stamp_kept_min: u64,
+    runs: Runs,
+}
+
+/// The runs whose minute and open files a read takes.
+#[derive(Clone, Copy)]
+pub(crate) enum Runs {
+    Every,
+    /// The one run of this identity, as a hold of a reading that names its run reads.
+    Only([u8; 16]),
 }
 
 impl Plan {
@@ -36,6 +45,20 @@ impl Plan {
             level,
             seconds: start..end,
             stamp_kept_min,
+            runs: Runs::Every,
+        }
+    }
+
+    /// The plan, taking the minute and open files of `runs` alone.
+    pub(crate) fn taking(self, runs: Runs) -> Self {
+        Self { runs, ..self }
+    }
+
+    /// Whether the plan takes the minute and open files of run `run`.
+    pub(crate) fn takes_run(&self, run: [u8; 16]) -> bool {
+        match self.runs {
+            Runs::Every => true,
+            Runs::Only(only) => only == run,
         }
     }
 
@@ -156,13 +179,17 @@ impl Plan {
 
         files.extend(listed.iter().filter(|name| match **name {
             FileName::Minute {
-                wall_minute, stamp, ..
+                wall_minute,
+                run,
+                stamp,
+                ..
             } => {
                 let wall_hour = wall_minute / (HOUR_SECONDS / MINUTE_SECONDS); // floors
                 self.reaches(wall_minute, MINUTE_SECONDS)
                     && !by_days.contains(&wall_hour)
                     && !by_hours.contains(&wall_hour)
                     && stamp >= self.stamp_kept_min
+                    && self.takes_run(run)
             }
             _ => false,
         }));

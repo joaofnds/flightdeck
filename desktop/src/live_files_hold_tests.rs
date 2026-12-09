@@ -1187,7 +1187,7 @@ fn a_held_highest_whose_minute_expired_shows_the_value_its_hour_keeps(cx: &mut T
     let clock = MORNING + HOUR_SECONDS + 10;
     append_run_readouts(&opened, [2; 16], MORNING, [(70.0, 0)]);
     append_readouts(&opened, MORNING + 120, [(50.0, 0), (90.0, 1), (50.0, 2)]);
-    hour_built(&opened, clock);
+    process_started(&opened, clock);
     minute_deleted(&recording, MORNING + 120);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
@@ -1223,6 +1223,48 @@ fn a_hold_reads_only_the_file_holding_its_second(cx: &mut TestAppContext) {
     hold(&page, &mut context, MORNING + 2 * 60);
 
     assert_eq!(files_read(&page, &context) - before, 1);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hold_of_a_reading_two_runs_read_reads_only_the_named_run_s_file(cx: &mut TestAppContext) {
+    // Goal: a hold names the run that read its reading, so it reads only that run's minute file,
+    // even where another run read the same minute (decision.md decision 8; GLOSSARY Hold).
+    // Method: append run 1's three seconds from MORNING and run 2's from a second later, seal
+    // both runs' minute as the recording process does when it starts four minutes later, open
+    // the Overview over the files then, hold run 1's reading of a second both runs read, and
+    // count the files the page's readers opened for the hold.
+    let recording = recording_path("files-hold-named-run");
+    let opened = Recording::open(&recording).unwrap();
+    append_readouts(&opened, MORNING, [(50.0, 0), (55.0, 0), (60.0, 0)]);
+    append_run_readouts(
+        &opened,
+        [2; 16],
+        MORNING + 1,
+        [(70.0, 0), (75.0, 0), (80.0, 0)],
+    );
+    process_started(&opened, MORNING + 4 * 60);
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 4 * 60);
+    let before = files_read(&page, &context);
+    let named = ReadingName {
+        wall_second: MORNING + 2,
+        run: [1; 16],
+        part: 0,
+        tick: 2,
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(named), cx);
+    });
+    context.run_until_parked();
+
+    let celsius = page.read_with(&context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    });
+    assert_eq!(
+        (files_read(&page, &context) - before, celsius),
+        (1, Some(60.0))
+    );
     close_dashboard_window(&mut context, &page);
 }
 
@@ -1339,7 +1381,7 @@ fn append_late_readout(recording: &Recording, wall_second: u64, celsius: f64) {
 
 /// Seals the minutes `recording` holds and builds the file of each ended hour, as the recording
 /// process does when it starts at wall second `now`.
-fn hour_built(recording: &Recording, now: u64) {
+fn process_started(recording: &Recording, now: u64) {
     let run = Run {
         identity: [3; 16],
         boot: 1,

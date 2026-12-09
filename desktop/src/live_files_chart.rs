@@ -1081,7 +1081,8 @@ impl FilesChart {
     }
 
     /// Reads the chosen second `chosen` as the readouts and the bars read it, with the process
-    /// groups of App `groups_of` the readouts read.
+    /// groups of App `groups_of` the readouts read, from the files of the run that read the
+    /// reading the page named, or of every run where it named none.
     fn read_chosen_second(
         &mut self,
         chosen: u64,
@@ -1097,10 +1098,19 @@ impl FilesChart {
         };
         points_holding(&mut self.seconds, &asked);
 
-        let read = self.read_chosen_second_seconds(chosen);
-        self.seconds_reader
-            .read_seconds(&self.recording, read, &mut self.seconds)
-            .map_err(FilesError::Read)
+        let seconds = self.read_chosen_second_seconds(chosen);
+        let read = match self.read_name {
+            Some(name) => self.seconds_reader.read_run_seconds(
+                &self.recording,
+                seconds,
+                name.run,
+                &mut self.seconds,
+            ),
+            None => self
+                .seconds_reader
+                .read_seconds(&self.recording, seconds, &mut self.seconds),
+        };
+        read.map_err(FilesError::Read)
     }
 
     /// The wall seconds a read of chosen second `chosen` takes, and on the CPU page the second

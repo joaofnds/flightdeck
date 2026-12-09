@@ -556,6 +556,76 @@ fn a_read_of_the_seconds_of_an_hour_reads_each_of_them() {
 }
 
 #[test]
+fn a_read_of_a_run_s_seconds_opens_only_that_run_s_files() {
+    // Goal: a read of the seconds one run read, as a hold of a reading that names its run reads
+    // them, opens only that run's files, though another run read the same minute (GLOSSARY Hold).
+    // Method: record two runs into one minute, the second still open, then read ten seconds of
+    // the first run's newest minute as that run's and count the files opened.
+    let scratch = Scratch::new("read-run-seconds");
+    let path = recording_path(&scratch.0);
+    let (first, written) = two_runs_in_one_minute(&path, Sealing::LeaveOpen);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    reader
+        .read_run_seconds(&path, first, [1; 16], &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read(), 1);
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn a_read_of_a_run_s_sealed_seconds_opens_only_that_run_s_minute_file() {
+    // Goal: as a read of a run's seconds opens only that run's open files, it opens only that
+    // run's minute files, once a seal has renamed both runs' minutes in (GLOSSARY Hold).
+    // Method: record two runs into one minute and seal the second's too, then read ten seconds
+    // of the first run's newest minute as that run's and count the files opened.
+    let scratch = Scratch::new("read-run-sealed-seconds");
+    let path = recording_path(&scratch.0);
+    let (first, written) = two_runs_in_one_minute(&path, Sealing::Seal);
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    reader
+        .read_run_seconds(&path, first, [1; 16], &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read(), 1);
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+/// Whether a seal follows the second run of `two_runs_in_one_minute`.
+#[derive(Clone, Copy)]
+enum Sealing {
+    LeaveOpen,
+    Seal,
+}
+
+/// Records run 1's 150 seconds into the recording at `path`, seals its ended minutes and drops
+/// the process as a crash would, then starts run 2 five seconds later and records its 30 seconds
+/// into the minute run 1 ended in and the next, sealing run 2's ended minute where `sealing`
+/// says. The ten newest wall seconds run 1 read, and what it wrote of them.
+fn two_runs_in_one_minute(path: &Path, sealing: Sealing) -> (Range<u64>, Vec<(u64, Option<f64>)>) {
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut first = Process::start(path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut first, &mut mac, 0..150, &mut written);
+    first.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    drop(first);
+    mac.wait(5);
+    let mut second = Process::start(path, &mac, [2; 16], &mut no_steps).unwrap();
+    record(&mut second, &mut mac, 0..30, &mut Vec::new());
+    match sealing {
+        Sealing::LeaveOpen => {}
+        Sealing::Seal => second.sealer.pass(&mac.reading(), &mut no_steps).unwrap(),
+    }
+
+    let end = written[149].0 / SECOND_NS + 1;
+    (end - 10..end, written.split_off(140))
+}
+
+#[test]
 #[should_panic(expected = "a read of seconds covers at most an hour")]
 fn a_read_of_seconds_longer_than_an_hour_is_refused() {
     // Goal: a read of seconds stays within the widest span a summary covers, so a readout never

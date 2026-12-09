@@ -198,7 +198,11 @@ column, under Versions.
 
 **Reading one second.** In a minute file a hold decodes the columns of that one file that its page
 shows. In the open file, gauges are stored as changes within the file, so a hold replays the file
-up to its second. Neither reads another file.
+up to its second. A hold that names a reading reads only the file of the run that took it. A hold
+of a second alone reads the file of each run that read the second's minute, since it shows the
+newest reading of the second. On the CPU page a hold also reads the tick before, since a busy
+share runs from the tick before it, and at a minute's first second that tick lies in the minute
+before.
 
 **Never stored:** a made-up value. A failed source leaves its readings absent for that second, and
 an absent reading is a gap on the chart.
