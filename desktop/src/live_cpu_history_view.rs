@@ -515,6 +515,7 @@ impl LiveDashboard {
             Target {
                 second,
                 identity: Some(identity),
+                name: None,
             },
             cx,
         );

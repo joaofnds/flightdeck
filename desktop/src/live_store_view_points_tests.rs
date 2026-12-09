@@ -768,6 +768,7 @@ fn a_hover_of_a_second_the_view_lacks_on_a_rested_page_asks_its_reader_for_the_p
     let lacked = Target {
         second: 9_000,
         identity: None,
+        name: None,
     };
 
     page.update(cx, |page, cx| {

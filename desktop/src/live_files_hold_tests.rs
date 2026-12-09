@@ -1,14 +1,17 @@
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use recording_files::lifecycle::Recording;
+use recording_files::read::ReadingName;
 
 use super::tests::{
-    append_at, append_readouts, now_second, recording_of_every_reading, window_from_files_on,
+    append_at, append_readouts, append_run_readouts, now_second, recording_of_every_reading,
+    window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
 #[gpui::test]
@@ -76,6 +79,40 @@ fn a_held_page_s_charts_keep_their_range_as_the_files_gain_a_second(cx: &mut Tes
     context.run_until_parked();
 
     assert_eq!(chart_windows(&page, &context), held);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_two_runs_read_shows_the_reading_the_hold_names(cx: &mut TestAppContext) {
+    // Goal: where two runs read the held second, as a collector restart can, the page shows the
+    // reading the hold names, as a pick of a line's highest names it, rather than the second's
+    // newest (GLOSSARY Peak; TASK-224.7 scenario 4).
+    // Method: append run 1's three seconds ending a second ago, at 50, 55 and 61.5 degrees, and
+    // run 2's reading of the oldest of them at 70 degrees, which sorts after run 1's. Open the
+    // CPU page over the files, hold run 1's reading of that second, and read the temperature its
+    // readouts give.
+    let recording = recording_path("files-hold-run");
+    let opened = Recording::open(&recording).unwrap();
+    let first = now_second() - 3;
+    append_readouts(&opened, first, [(50.0, 0), (55.0, 1), (61.5, 2)]);
+    append_run_readouts(&opened, [2; 16], first, [(70.0, 0)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let named = ReadingName {
+        wall_second: first,
+        run: [1; 16],
+        part: 0,
+        tick: 0,
+    };
+
+    page.update(&mut context, |page, cx| {
+        page.pin_target(Target::of_name(named), cx);
+    });
+    context.run_until_parked();
+
+    let celsius = page.read_with(&context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    });
+    assert_eq!(celsius, Some(50.0));
     close_dashboard_window(&mut context, &page);
 }
 

@@ -105,6 +105,7 @@ fn a_pinned_window_shown_again_keeps_its_reading_without_waking_its_reader(
                 Target {
                     second: 10_000,
                     identity: Some(identity),
+                    name: None,
                 },
                 cx,
             );

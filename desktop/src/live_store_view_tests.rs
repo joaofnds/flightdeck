@@ -116,6 +116,7 @@ fn a_retained_hover_does_not_substitute_a_different_publication() {
         identity: Some(crate::live_rankings::stamp_identity(
             &apps_of(&old, "Older", 10).observation.unwrap().stamp,
         )),
+        name: None,
     };
 
     let reading = dashboard.store_view_held(&target);
@@ -140,6 +141,7 @@ fn a_recent_hover_finds_the_exact_sibling_instead_of_the_last_in_its_second() {
         identity: Some(crate::live_rankings::stamp_identity(
             &old_apps.observation.unwrap().stamp,
         )),
+        name: None,
     };
     let mut held = view(1, &[], &[old.clone(), newer.clone()]);
     held.apps = [Arc::new(old_apps), Arc::new(apps_of(&newer, "Newer", 20))]
@@ -171,6 +173,7 @@ fn a_battery_hover_of_the_earlier_of_two_publications_of_a_second_shows_its_own_
         identity: Some(crate::live_rankings::stamp_identity(
             &earlier_apps.observation.as_ref().unwrap().stamp,
         )),
+        name: None,
     };
     held.apps = [
         Arc::new(earlier_apps),

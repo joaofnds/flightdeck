@@ -14,9 +14,10 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::level::{Level, level_for};
 use recording_files::lines::Line;
-use recording_files::read::{Points, Reader, kept_seconds};
+use recording_files::read::{Points, Reader, ReadingName, kept_seconds};
 use serde_json::Value;
 
+use super::hold::Hold;
 use super::{LiveDashboard, Presence, zoom_panel};
 use crate::chart_axes::TimeWindow;
 use crate::data::Panel;
@@ -167,7 +168,8 @@ impl LiveDashboard {
             return;
         }
         let current = self.files_chart_shown().is_some_and(|chart| {
-            chart.watch_follows() && chart.read_for_frame(&Chosen::of(&self.request))
+            chart.watch_follows()
+                && chart.read_for_frame(&Chosen::of(&self.request, self.hold.as_ref()))
         });
         if current {
             return;
@@ -202,7 +204,12 @@ impl LiveDashboard {
 
         let watched = chart.watch_keep();
         let now = (chart.clock)();
-        let read = chart.read(route, laid, now, &Chosen::of(&self.request));
+        let read = chart.read(
+            route,
+            laid,
+            now,
+            &Chosen::of(&self.request, self.hold.as_ref()),
+        );
         let drawn_changed = read == Ok(true);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
@@ -248,7 +255,7 @@ impl LiveDashboard {
         {
             chart.plot_pixels = pixels.max(1);
         }
-        if !chart.read_for_frame(&Chosen::of(&self.request)) {
+        if !chart.read_for_frame(&Chosen::of(&self.request, self.hold.as_ref())) {
             cx.defer_in(window, |page, _, cx| page.files_chart_read(cx));
         }
     }
@@ -307,6 +314,7 @@ impl LiveDashboard {
         let target = Target {
             second: apps.second,
             identity: None,
+            name: None,
         };
         Some((&apps.top, target))
     }
@@ -401,21 +409,24 @@ enum Laid {
     Held(TimeWindow),
 }
 
-/// What the page chose, as its request names it: the App, of the App's processes the
-/// executable whose group it names, and the second it holds.
+/// What the page chose, as its request and its hold name it: the App, of the App's processes the
+/// executable whose group it names, and the second it holds with the reading of it the hold names.
 struct Chosen<'a> {
     app: Option<&'a AppKey>,
     executable: Option<&'a str>,
     /// The second the page holds, none while it follows the newest second.
     second: Option<u64>,
+    /// The reading of the held second the hold names, none where it names the second alone.
+    name: Option<ReadingName>,
 }
 
 impl<'a> Chosen<'a> {
-    fn of(request: &'a Request) -> Self {
+    fn of(request: &'a Request, hold: Option<&Hold>) -> Self {
         Self {
             app: request.app.as_ref(),
             executable: request.executable.as_deref(),
             second: request.second,
+            name: hold.and_then(|hold| hold.reading.target.name),
         }
     }
 }
@@ -463,6 +474,9 @@ pub(super) struct FilesChart {
     read_executable: Option<String>,
     /// The second the page held that the last read read for, none where it followed the newest.
     read_second: Option<u64>,
+    /// The reading of the held second the hold named that the last read read for, none where it
+    /// named the second alone.
+    read_name: Option<ReadingName>,
     /// The reader of the seconds the readouts, the heatmap and the bars read where the charts read
     /// spans, apart from the charts' reader, since a read at another level reads other columns.
     seconds_reader: Reader,
@@ -577,6 +591,7 @@ impl FilesChart {
             read_app: None,
             read_executable: None,
             read_second: None,
+            read_name: None,
             panels: Vec::new(),
             seconds_reader: Reader::new(),
             seconds: Points::new(&readout_lines()),
@@ -720,6 +735,7 @@ impl FilesChart {
         self.read_app = chosen.app.cloned();
         self.read_executable = chosen.executable.map(str::to_owned);
         self.read_second = chosen.second;
+        self.read_name = chosen.name;
         self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
 
         Ok(())
@@ -1025,7 +1041,7 @@ impl FilesChart {
     /// where they read no second.
     fn readouts(&self) -> Result<Value, FilesError> {
         let seconds = self.seconds_points();
-        let Some(newest) = seconds.count().checked_sub(1) else {
+        let Some(shown) = shown_of(seconds, self.read_second, self.read_name) else {
             let beside = BesideLines {
                 levels: None,
                 apps_watts: None,
@@ -1034,8 +1050,8 @@ impl FilesChart {
         };
 
         let apps_watts =
-            readout_apps_watts(self.route, seconds, newest).map_err(FilesError::Read)?;
-        Ok(readout_summary(seconds, newest, apps_watts))
+            readout_apps_watts(self.route, seconds, shown).map_err(FilesError::Read)?;
+        Ok(readout_summary(seconds, shown, apps_watts))
     }
 
     /// The charts the last read read for.
@@ -1051,6 +1067,7 @@ impl FilesChart {
             && self.read_app.as_ref() == chosen.app
             && self.read_executable.as_deref() == chosen.executable
             && self.read_second == chosen.second
+            && self.read_name == chosen.name
     }
 
     /// The seconds of `range` where `last` is the newest second.
@@ -1187,5 +1204,24 @@ fn seconds_of<'points>(
         points
     } else {
         seconds
+    }
+}
+
+/// The index among `seconds` of the reading the page shows: where it holds second `held`, the
+/// reading of it `name` names, or the newest reading of it where `name` names none, and
+/// otherwise the newest reading. None where `seconds` hold no such reading.
+fn shown_of(seconds: &Points, held: Option<u64>, name: Option<ReadingName>) -> Option<usize> {
+    let newest = seconds.count().checked_sub(1)?;
+    let Some(held) = held else {
+        return Some(newest);
+    };
+
+    let mut of_held = (0..=newest)
+        .rev()
+        .skip_while(|&index| seconds.wall_second(index) > held)
+        .take_while(|&index| seconds.wall_second(index) == held);
+    match name {
+        Some(name) => of_held.find(|&index| seconds.place(index).name() == name),
+        None => of_held.next(),
     }
 }

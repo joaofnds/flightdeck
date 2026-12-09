@@ -1375,7 +1375,11 @@ impl LiveDashboard {
         self.pinning = Pinning::Unpinned;
         if let Some(second) = second {
             if let Some(last) = self.live_window_last() {
-                let target = crate::live_hover::Target { second, identity };
+                let target = crate::live_hover::Target {
+                    second,
+                    identity,
+                    name: None,
+                };
                 self.hold_target(target, last, cx);
                 return;
             }
@@ -1439,6 +1443,7 @@ impl LiveDashboard {
                 .unwrap_or(crate::live_hover::Target {
                     second,
                     identity: None,
+                    name: None,
                 });
         }
 
@@ -1449,7 +1454,11 @@ impl LiveDashboard {
             crate::live_projection::inspection_identity(&snapshot.selection, second)
         });
 
-        crate::live_hover::Target { second, identity }
+        crate::live_hover::Target {
+            second,
+            identity,
+            name: None,
+        }
     }
 
     /// Selects the reading of `target`, from the first row of each of the page's tables.
@@ -1538,6 +1547,7 @@ impl LiveDashboard {
             Some(identity) => crate::live_hover::Target {
                 second,
                 identity: Some(identity.clone()),
+                name: None,
             },
             None => held,
         };
@@ -1659,7 +1669,11 @@ impl LiveDashboard {
         };
 
         if let Some(last) = self.live_window_last() {
-            let target = crate::live_hover::Target { second, identity };
+            let target = crate::live_hover::Target {
+                second,
+                identity,
+                name: None,
+            };
             self.hold_target(target, last, cx);
             return;
         }

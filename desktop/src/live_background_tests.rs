@@ -271,6 +271,7 @@ fn reopening_preserves_the_pinned_observation_and_selected_range(cx: &mut TestAp
                             "boot": "00000000000000000000000000000002",
                             "publication": 7,
                         })),
+                        name: None,
                     },
                     cx,
                 );

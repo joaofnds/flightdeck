@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use collector::recording::identity_text;
 use collector::ring::Identity;
+use recording_files::read::ReadingName;
 use serde_json::{Value, json};
 use viewer::live_app_response::Page;
 use viewer::store::MachineSecond;
@@ -32,6 +33,9 @@ pub enum Origin {
 pub struct Target {
     pub second: u64,
     pub identity: Option<Value>,
+    /// The reading of the recording's files the target names, none where it names one of the
+    /// worker's or a second alone.
+    pub name: Option<ReadingName>,
 }
 
 pub struct Preview {
@@ -74,7 +78,17 @@ impl Target {
         Ok(Self {
             second,
             identity: Some(json!({"run":run,"boot":boot,"publication":publication})),
+            name: None,
         })
+    }
+
+    /// The reading of the recording's files `name`, whatever else read its wall second.
+    pub fn of_name(name: ReadingName) -> Self {
+        Self {
+            second: name.wall_second,
+            identity: None,
+            name: Some(name),
+        }
     }
 
     /// The reading `place`, whatever else read its wall second.
@@ -86,6 +100,7 @@ impl Target {
                 "boot": identity_text(Identity(place.boot)).to_string(),
                 "publication": place.publication,
             })),
+            name: None,
         }
     }
 
@@ -103,6 +118,7 @@ impl Target {
         Self {
             second,
             identity: None,
+            name: None,
         }
     }
 

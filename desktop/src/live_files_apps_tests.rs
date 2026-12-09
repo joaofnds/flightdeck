@@ -599,6 +599,7 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_second_alone(cx: &mut TestA
             Target {
                 second: first + 5,
                 identity: None,
+                name: None,
             }
         ))
     );

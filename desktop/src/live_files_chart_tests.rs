@@ -1066,6 +1066,7 @@ macro_rules! refused_request_cases {
                 app: Some(&app),
                 executable: $executable,
                 second: None,
+                name: None,
             };
 
             let now = wall_second(now_second());
@@ -1371,6 +1372,7 @@ pub(super) fn app_chosen(app: Option<&AppKey>) -> Chosen<'_> {
         app,
         executable: None,
         second: None,
+        name: None,
     }
 }
 
@@ -1413,6 +1415,7 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
     };
     append_machine(
         &Recording::open(&recording).unwrap(),
+        [1; 16],
         now_second() - 2,
         [memory(9, 9, 9), memory(5, 2, 1)],
     );
@@ -1452,6 +1455,7 @@ fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut Tes
     };
     append_machine(
         &Recording::open(&recording).unwrap(),
+        [1; 16],
         now_second() - 2,
         [battery(1, 4_000, 10), battery(0, 3_820, 11)],
     );
@@ -1495,6 +1499,7 @@ fn a_shown_battery_page_s_details_read_the_newest_second_of_the_files(cx: &mut T
     };
     append_machine(
         &Recording::open(&recording).unwrap(),
+        [1; 16],
         now_second() - 2,
         [battery(4_000, 10, 70), battery(3_820, 11, 96)],
     );
@@ -1525,6 +1530,7 @@ fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_readi
     ];
     append_machine(
         &Recording::open(&recording).unwrap(),
+        [1; 16],
         now_second() - 1,
         [battery],
     );
@@ -1722,23 +1728,35 @@ pub(super) fn append_readouts<const COUNT: usize>(
     first: u64,
     readouts: [(f64, i64); COUNT],
 ) {
+    append_run_readouts(recording, [1; 16], first, readouts);
+}
+
+/// Appends a tick of run `run` at each wall second from `first`, as `append_readouts` appends
+/// run 1's.
+pub(super) fn append_run_readouts<const COUNT: usize>(
+    recording: &Recording,
+    run: [u8; 16],
+    first: u64,
+    readouts: [(f64, i64); COUNT],
+) {
     let seconds = readouts.map(|(celsius, pressure)| {
         [
             ("cpu_celsius", celsius.to_bits().cast_signed()),
             ("memory_pressure", pressure),
         ]
     });
-    append_machine(recording, first, seconds);
+    append_machine(recording, run, first, seconds);
 }
 
-/// Appends a tick of run 1 at each wall second from `first`, each reading the CPUs of
+/// Appends a tick of run `run` at each wall second from `first`, each reading the CPUs of
 /// `cpu_second_at` and its own whole-Mac readings of `seconds`, each of instance zero.
 fn append_machine<const COUNT: usize, const READINGS: usize>(
     recording: &Recording,
+    run: [u8; 16],
     first: u64,
     seconds: [[(&str, i64); READINGS]; COUNT],
 ) {
-    let mut appender = appender_start(recording, [1; 16]);
+    let mut appender = appender_start(recording, run);
     let mut second = Second::new();
 
     for (tick, readings) in (0..).zip(seconds) {

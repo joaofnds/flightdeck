@@ -4113,6 +4113,7 @@ impl InputDriver {
             let target = Target {
                 second: request.second.unwrap(),
                 identity: request.identity.clone(),
+                name: None,
             };
             let snapshot = dashboard.snapshot.as_deref().unwrap();
             let mut reply = Preview::resident(snapshot, &request, target).reading;

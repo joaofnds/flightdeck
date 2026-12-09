@@ -1262,6 +1262,7 @@ impl LiveDashboard {
         Some(Target {
             second,
             identity: Some(stamp_identity(&observation.stamp)),
+            name: None,
         })
     }
 
