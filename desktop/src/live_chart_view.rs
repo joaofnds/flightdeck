@@ -138,7 +138,7 @@ impl LiveDashboard {
             let name = self
                 .reading_target()
                 .filter(|target| target.second == second)
-                .and_then(|target| target.name);
+                .and_then(crate::live_hover::Target::name);
             if let Some(index) = self.chart_files_index(panel, second, name) {
                 return panel.positions.as_ref()?.get(index).copied();
             }
@@ -176,7 +176,7 @@ impl LiveDashboard {
             let Some(target) = self.reading_target() else {
                 return panel.selected_index;
             };
-            return self.chart_files_index(panel, target.second, target.name);
+            return self.chart_files_index(panel, target.second, target.name());
         }
         // Before the worker's first reading only the store's View draws a chart, at its newest
         // second.
@@ -511,11 +511,7 @@ impl LiveDashboard {
     ) {
         if let Some(second) = second {
             let target = if self.files_draw_request() {
-                crate::live_hover::Target {
-                    second,
-                    identity: None,
-                    name: None,
-                }
+                crate::live_hover::Target::of_second(second)
             } else {
                 let Some(snapshot) = self.snapshot.as_deref() else {
                     return;
@@ -1262,7 +1258,7 @@ fn target_index(
     snapshot: &Snapshot,
     target: &crate::live_hover::Target,
 ) -> Option<usize> {
-    target.identity.as_ref()?;
+    target.identity()?;
     if panel.id.starts_with("live-process-groups-") {
         return crate::live_process_history::groups::index(
             snapshot.process_history.as_ref()?.all()?,
@@ -1719,7 +1715,9 @@ mod tests {
             .map(|target| target.as_ref().map(|target| target.second));
         assert_eq!(seconds, [Some(9_000), Some(9_001)]);
         assert_eq!(
-            hovered[1].as_ref().and_then(|target| target.name),
+            hovered[1]
+                .as_ref()
+                .and_then(crate::live_hover::Target::name),
             Some(name)
         );
     }

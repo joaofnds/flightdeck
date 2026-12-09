@@ -63,11 +63,7 @@ fn a_hold_naming_a_reading_of_the_reader_on_a_page_the_files_draw_asks_its_reade
         "boot": "00000000000000000000000000000002",
         "publication": 3,
     });
-    let target = Target {
-        second: oldest,
-        identity: Some(identity),
-        name: None,
-    };
+    let target = Target::of_identity(oldest, identity);
 
     page.update(&mut context, |page, cx| {
         page.pin_target(target, cx);

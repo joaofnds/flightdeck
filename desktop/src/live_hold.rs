@@ -34,7 +34,7 @@ impl LiveDashboard {
             .map_or(target.second, |hold| hold.anchor_second);
         // The page stops following the store's View once its request names the second.
         let in_view = self.store_view_held(&target);
-        self.inspect_target_request(target.clone());
+        self.inspect_target_request(&target);
         self.generation = 0;
         self.reply_pending = false;
         let hovered = self.preview.take();
@@ -95,7 +95,7 @@ impl LiveDashboard {
         } else {
             ExactInspection::of(
                 reading.target.second,
-                reading.target.identity.as_ref(),
+                reading.target.identity(),
                 &reading.request,
             )
         };
@@ -170,7 +170,7 @@ impl LiveDashboard {
         let reading = &hold.reading;
         let Some(exact_inspection) = ExactInspection::of(
             reading.target.second,
-            reading.target.identity.as_ref(),
+            reading.target.identity(),
             &reading.request,
         ) else {
             hold.reading.complete = true;
@@ -206,11 +206,11 @@ impl LiveDashboard {
         };
 
         let mut target = hold.reading.target.clone();
-        if target.identity.is_none() {
+        if target.identity().is_none() {
             target = self.inspection_target(target.second);
             assert!(target.second <= hold.last);
             self.request.second = Some(target.second);
-            self.request.identity.clone_from(&target.identity);
+            self.request.identity = target.identity().cloned();
         }
         let in_view = self.store_view_held(&target);
         let reading = self.hold_resident(target, in_view);
@@ -241,7 +241,7 @@ impl LiveDashboard {
     /// lacks.
     pub(crate) fn link_target(&mut self, target: &Target) {
         self.request.second = Some(target.second);
-        self.request.identity.clone_from(&target.identity);
+        self.request.identity = target.identity().cloned();
         let Some(hold) = &self.hold else {
             return;
         };
@@ -328,7 +328,10 @@ impl LiveDashboard {
         };
 
         assert_eq!(self.request.second, Some(hold.reading.target.second));
-        assert_eq!(self.request.identity, hold.reading.target.identity);
+        assert_eq!(
+            self.request.identity.as_ref(),
+            hold.reading.target.identity()
+        );
     }
 
     /// The generation of the hold's read of its second, while one is out or was answered.

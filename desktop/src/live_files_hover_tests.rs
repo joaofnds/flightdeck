@@ -161,11 +161,7 @@ fn a_tick_before_the_files_read_a_hovered_second_ends_no_timing(cx: &mut TestApp
     let oldest = newest_second(&page, &context) - 2;
 
     let timed = page.update(&mut context, |page, cx| {
-        let target = Target {
-            second: oldest,
-            identity: None,
-            name: None,
-        };
+        let target = Target::of_second(oldest);
         page.hover_reading_target("live-cpu".into(), target, Instant::now(), cx);
         page.preview_tick(cx);
         TimedHover::latest(&page.hover_timings)

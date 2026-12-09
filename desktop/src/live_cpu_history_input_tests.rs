@@ -740,7 +740,7 @@ impl CPUHistoryDriver {
             let history = dashboard.snapshot.as_ref()?.cpu_history.as_ref()?;
             let inspection = dashboard.cpu_inspection.or_else(|| history.selected())?;
             let target = history.target(inspection)?.unwrap();
-            target.identity?["publication"].as_u64()
+            target.identity()?["publication"].as_u64()
         })
     }
 

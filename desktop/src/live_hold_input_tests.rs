@@ -4110,11 +4110,7 @@ impl InputDriver {
         let generation = self.reader_commands();
         self.view.update(&mut self.context, |dashboard, cx| {
             let request = dashboard.worker.sent_request().unwrap();
-            let target = Target {
-                second: request.second.unwrap(),
-                identity: request.identity.clone(),
-                name: None,
-            };
+            let target = Target::of_shown(request.second.unwrap(), request.identity.clone());
             let snapshot = dashboard.snapshot.as_deref().unwrap();
             let mut reply = Preview::resident(snapshot, &request, target).reading;
             reply.generation = generation;

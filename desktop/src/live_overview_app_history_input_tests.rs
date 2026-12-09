@@ -408,7 +408,7 @@ impl InputDriver {
             let mut snapshot = route_ranked_snapshot(preview.generation.unwrap());
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.selection.legacy_mut().unwrap()["summary"] =
                 snapshot.selection.trends_json()[0].clone();
             snapshot.rankings = Some(std::sync::Arc::new(
@@ -454,7 +454,7 @@ impl InputDriver {
             let mut snapshot = route_ranked_snapshot(preview.generation.unwrap() + 1);
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.rankings = Some(std::sync::Arc::new(
                 crate::live_source::Presentation::Shared(route_ranked_payload(
                     &snapshot,

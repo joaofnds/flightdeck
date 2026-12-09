@@ -21,7 +21,7 @@ fn reads_a_partial_cpu_page_from_real_saved_counters_at_the_exact_same_second_id
             .target(history.selected().unwrap())
             .unwrap()
             .unwrap()
-            .identity
+            .identity()
             .unwrap()["publication"],
         3
     );

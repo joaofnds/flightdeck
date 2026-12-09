@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use collector::recording::identity_text;
 use collector::ring::Identity;
+#[cfg(debug_assertions)]
 use recording_files::read::ReadingName;
 use serde_json::{Value, json};
 use viewer::live_app_response::Page;
@@ -32,10 +33,19 @@ pub enum Origin {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub second: u64,
-    pub identity: Option<Value>,
-    /// The reading of the recording's files the target names, none where it names one of the
-    /// worker's or a second alone.
-    pub name: Option<ReadingName>,
+    pub reading: TargetReading,
+}
+
+/// Which reading of its second a target names.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TargetReading {
+    /// The second alone, whichever reading of it the page shows.
+    SecondAlone,
+    /// The worker's reading of this identity.
+    Identity(Value),
+    /// The reading of the recording's files of this name.
+    #[cfg(debug_assertions)]
+    Name(ReadingName),
 }
 
 pub struct Preview {
@@ -73,13 +83,35 @@ pub struct HeldSecond {
 }
 
 impl Target {
+    /// The second alone, whichever reading of it the page shows.
+    pub fn of_second(second: u64) -> Self {
+        Self {
+            second,
+            reading: TargetReading::SecondAlone,
+        }
+    }
+
+    /// The worker's reading of `identity`, which read `second`.
+    pub fn of_identity(second: u64, identity: Value) -> Self {
+        Self {
+            second,
+            reading: TargetReading::Identity(identity),
+        }
+    }
+
+    /// The worker's reading of `identity` where the page names one, and otherwise the second
+    /// alone.
+    pub fn of_shown(second: u64, identity: Option<Value>) -> Self {
+        match identity {
+            Some(identity) => Self::of_identity(second, identity),
+            None => Self::of_second(second),
+        }
+    }
+
     pub fn exact(second: u64, identity: &Value) -> Result<Self, String> {
         let (run, boot, publication) = identity_signature(identity)?;
-        Ok(Self {
-            second,
-            identity: Some(json!({"run":run,"boot":boot,"publication":publication})),
-            name: None,
-        })
+        let identity = json!({"run":run,"boot":boot,"publication":publication});
+        Ok(Self::of_identity(second, identity))
     }
 
     /// The reading of the recording's files `name`, whatever else read its wall second.
@@ -87,8 +119,28 @@ impl Target {
     pub fn of_name(name: ReadingName) -> Self {
         Self {
             second: name.wall_second,
-            identity: None,
-            name: Some(name),
+            reading: TargetReading::Name(name),
+        }
+    }
+
+    /// The identity of the worker's reading the target names, none where it names a second
+    /// alone or a reading of the files.
+    pub fn identity(&self) -> Option<&Value> {
+        match &self.reading {
+            TargetReading::Identity(identity) => Some(identity),
+            TargetReading::SecondAlone => None,
+            #[cfg(debug_assertions)]
+            TargetReading::Name(_) => None,
+        }
+    }
+
+    /// The name of the reading of the files the target names, none where it names a second
+    /// alone or one of the worker's readings.
+    #[cfg(debug_assertions)]
+    pub fn name(&self) -> Option<ReadingName> {
+        match self.reading {
+            TargetReading::Name(name) => Some(name),
+            TargetReading::SecondAlone | TargetReading::Identity(_) => None,
         }
     }
 
@@ -103,15 +155,12 @@ impl Target {
 
     /// The reading `place`, whatever else read its wall second.
     pub fn of_place(place: &crate::data::MachinePlace) -> Self {
-        Self {
-            second: place.second(),
-            identity: Some(json!({
-                "run": identity_text(Identity(place.run)).to_string(),
-                "boot": identity_text(Identity(place.boot)).to_string(),
-                "publication": place.publication,
-            })),
-            name: None,
-        }
+        let identity = json!({
+            "run": identity_text(Identity(place.run)).to_string(),
+            "boot": identity_text(Identity(place.boot)).to_string(),
+            "publication": place.publication,
+        });
+        Self::of_identity(place.second(), identity)
     }
 
     pub fn regular(snapshot: &Snapshot, second: u64) -> Self {
@@ -125,15 +174,11 @@ impl Target {
             }
         }
 
-        Self {
-            second,
-            identity: None,
-            name: None,
-        }
+        Self::of_second(second)
     }
 
     pub fn matches(&self, observation: &Value) -> bool {
-        self.identity.as_ref().is_some_and(|identity| {
+        self.identity().is_some_and(|identity| {
             match (
                 identity_publication(identity),
                 identity_publication(observation),
@@ -162,7 +207,7 @@ impl Preview {
         let mut reading = resident_reading(snapshot, &target);
         let mut preview_request = crate::live_source::Request {
             second: Some(target.second),
-            identity: target.identity.clone(),
+            identity: target.identity().cloned(),
             load_resident_history: false,
             load_app_attribution_history: false,
             load_process_history: false,
@@ -285,7 +330,7 @@ fn resident_cpu_detail(
     target: &Target,
 ) -> Option<crate::live_cpu::CPUActivity> {
     let history = snapshot.cpu_history.as_ref()?;
-    let identity = target.identity.as_ref()?;
+    let identity = target.identity()?;
     match history.activity(identity) {
         Ok(activity) => activity,
         Err(error) => {
@@ -298,7 +343,7 @@ fn resident_cpu_detail(
 /// The readings of `target` the committed snapshot already holds.
 fn resident_reading(snapshot: &Snapshot, target: &Target) -> Box<Snapshot> {
     let summary = resident_summary(snapshot, target);
-    let selected = target.identity.clone().unwrap_or(Value::Null);
+    let selected = target.identity().cloned().unwrap_or(Value::Null);
     Box::new(Snapshot {
         generation: snapshot.generation,
         catalog: snapshot.catalog.clone(),
@@ -409,7 +454,7 @@ fn resident_app_part<'a>(
     let Some(parts) = snapshot.app_parts.as_deref() else {
         return Ok(None);
     };
-    let Some(identity) = target.identity.as_ref() else {
+    let Some(identity) = target.identity() else {
         return Ok(None);
     };
     let Some(key) = request.app.as_ref() else {
@@ -433,7 +478,7 @@ fn resident_rankings(
     target: &Target,
 ) -> Option<Arc<crate::live_source::Presentation<crate::live_rankings::Rankings>>> {
     let window = snapshot.app_ranks.as_ref()?;
-    let identity = target.identity.as_ref()?;
+    let identity = target.identity()?;
     match crate::live_rankings::observation_key(identity) {
         Ok(key) => {
             let ranks = window.get(&key)?;

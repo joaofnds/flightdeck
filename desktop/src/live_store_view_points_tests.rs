@@ -765,11 +765,7 @@ fn a_hover_of_a_second_the_view_lacks_on_a_rested_page_asks_its_reader_for_the_p
     // step, then whether the page waits on a reply.
     let seconds = memory_seconds(&[9_999, 10_000]);
     let page = cx.new(|_| rested_on(route, &seconds, worker_reading(&seconds)));
-    let lacked = Target {
-        second: 9_000,
-        identity: None,
-        name: None,
-    };
+    let lacked = Target::of_second(9_000);
 
     page.update(cx, |page, cx| {
         page.set_reading_target("live-cpu-plot".into(), lacked, Origin::Pointer, cx);
@@ -949,7 +945,7 @@ fn shown_points(page: &LiveDashboard) -> Vec<(String, Option<usize>)> {
 /// The second the page's hold names and the run, boot and publication of its reading.
 fn held_target(page: &LiveDashboard) -> (u64, (String, String, u64)) {
     let target = &page.hold.as_ref().unwrap().reading.target;
-    let identity = target.identity.as_ref().unwrap();
+    let identity = target.identity().unwrap();
 
     (target.second, identity_signature(identity).unwrap())
 }
@@ -1015,7 +1011,7 @@ fn hover_a_second_no_reading_names(
     second: u64,
 ) {
     let target = cx.update(|cx| page.read(cx).inspection_target(second));
-    assert_eq!(target.identity, None);
+    assert_eq!(target.identity(), None);
 
     page.update(cx, |page, cx| {
         page.set_reading_target("live-cpu-plot".into(), target, Origin::Pointer, cx);

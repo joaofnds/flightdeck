@@ -63,16 +63,12 @@ fn a_second_held_alone_inspects_the_reading_of_it_a_page_the_files_draw_shows() 
         &[(MORNING + 2, 100), (MORNING + 3, 100), (MORNING + 4, 100)],
     );
     let history = heatmap(&path, MORNING + 4);
-    let held = Target {
-        second: MORNING + 2,
-        identity: None,
-        name: None,
-    };
+    let held = Target::of_second(MORNING + 2);
 
     let inspection = history.target_inspection(&held, 0).unwrap();
 
     let target = history.target(inspection).unwrap().unwrap();
-    assert_eq!(target.name.map(|name| name.run), Some([2; 16]));
+    assert_eq!(target.name().map(|name| name.run), Some([2; 16]));
 }
 
 #[test]

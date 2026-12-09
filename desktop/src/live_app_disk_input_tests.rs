@@ -322,7 +322,7 @@ impl AppHoverDriver {
             assert_eq!(snapshot.selection["second"], preview.target.second);
             assert_eq!(
                 Some(&snapshot.selection["selected"]),
-                preview.target.identity.as_ref()
+                preview.target.identity()
             );
             assert!(dashboard.preview_receive(Update::Ready(snapshot)));
             cx.notify();
@@ -392,7 +392,7 @@ impl AppHoverDriver {
             assert_eq!(snapshot.selection["second"], preview.target.second);
             assert_eq!(
                 Some(&snapshot.selection["selected"]),
-                preview.target.identity.as_ref()
+                preview.target.identity()
             );
             assert!(dashboard.preview_receive(Update::Ready(snapshot)));
             cx.notify();
@@ -464,7 +464,7 @@ impl AppHoverDriver {
             assert_eq!(snapshot.selection["second"], preview.target.second);
             assert_eq!(
                 Some(&snapshot.selection["selected"]),
-                preview.target.identity.as_ref()
+                preview.target.identity()
             );
             assert!(dashboard.preview_receive(Update::Ready(snapshot)));
             cx.notify();

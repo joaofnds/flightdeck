@@ -111,13 +111,12 @@ fn a_retained_hover_does_not_substitute_a_different_publication() {
             &budget,
         )));
     dashboard.take_view(Arc::new(held));
-    let target = Target {
-        second: 8_200,
-        identity: Some(crate::live_rankings::stamp_identity(
+    let target = Target::of_identity(
+        8_200,
+        crate::live_rankings::stamp_identity(
             &apps_of(&old, "Older", 10).observation.unwrap().stamp,
-        )),
-        name: None,
-    };
+        ),
+    );
 
     let reading = dashboard.store_view_held(&target);
 
@@ -136,13 +135,10 @@ fn a_recent_hover_finds_the_exact_sibling_instead_of_the_last_in_its_second() {
         ..old.clone()
     };
     let old_apps = apps_of(&old, "Older", 10);
-    let target = Target {
-        second: 10_005,
-        identity: Some(crate::live_rankings::stamp_identity(
-            &old_apps.observation.unwrap().stamp,
-        )),
-        name: None,
-    };
+    let target = Target::of_identity(
+        10_005,
+        crate::live_rankings::stamp_identity(&old_apps.observation.unwrap().stamp),
+    );
     let mut held = view(1, &[], &[old.clone(), newer.clone()]);
     held.apps = [Arc::new(old_apps), Arc::new(apps_of(&newer, "Newer", 20))]
         .into_iter()
@@ -168,13 +164,10 @@ fn a_battery_hover_of_the_earlier_of_two_publications_of_a_second_shows_its_own_
     let mut dashboard = dashboard_on("battery", &[reading_at(9_999, 0), reading_at(10_000, 0)]);
     let mut held = view(1, &[], &[earlier.clone(), later.clone()]);
     let earlier_apps = apps_of(&earlier, "Earlier", 10);
-    let target = Target {
-        second: 10_005,
-        identity: Some(crate::live_rankings::stamp_identity(
-            &earlier_apps.observation.as_ref().unwrap().stamp,
-        )),
-        name: None,
-    };
+    let target = Target::of_identity(
+        10_005,
+        crate::live_rankings::stamp_identity(&earlier_apps.observation.as_ref().unwrap().stamp),
+    );
     held.apps = [
         Arc::new(earlier_apps),
         Arc::new(apps_of(&later, "Later", 20)),
@@ -856,7 +849,7 @@ fn preview_on(dashboard: &LiveDashboard, second: &MachineSecond) -> Preview {
 fn hold_on(dashboard: &mut LiveDashboard, second: &MachineSecond) {
     let reading = preview_on(dashboard, second);
     dashboard.request.second = Some(reading.target.second);
-    dashboard.request.identity = reading.target.identity.clone();
+    dashboard.request.identity = reading.target.identity().cloned();
     dashboard.hold = Some(crate::live_dashboard::hold::Hold {
         last: reading.target.second,
         anchor_second: reading.target.second,

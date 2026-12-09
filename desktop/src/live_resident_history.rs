@@ -497,7 +497,7 @@ impl Observation {
     }
 
     pub(crate) fn matches(&self, target: &Target) -> bool {
-        let Some(identity) = &target.identity else {
+        let Some(identity) = target.identity() else {
             return false;
         };
         let Ok(run) = crate::live_projection::identity(&identity["run"]) else {

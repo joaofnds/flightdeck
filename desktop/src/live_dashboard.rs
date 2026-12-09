@@ -1375,11 +1375,7 @@ impl LiveDashboard {
         self.pinning = Pinning::Unpinned;
         if let Some(second) = second {
             if let Some(last) = self.live_window_last() {
-                let target = crate::live_hover::Target {
-                    second,
-                    identity,
-                    name: None,
-                };
+                let target = crate::live_hover::Target::of_shown(second, identity);
                 self.hold_target(target, last, cx);
                 return;
             }
@@ -1407,7 +1403,7 @@ impl LiveDashboard {
         if let Some(second) = self.store_view_last_second() {
             let identity = self
                 .store_view_target(second)
-                .and_then(|target| target.identity);
+                .and_then(|target| target.identity().cloned());
             return (Some(second), identity);
         }
         let Some(snapshot) = self.context_snapshot() else {
@@ -1425,7 +1421,7 @@ impl LiveDashboard {
 
     pub fn inspect(&mut self, second: u64, cx: &mut Context<Self>) {
         let target = self.inspection_target(second);
-        self.inspect_target(target, cx);
+        self.inspect_target(&target, cx);
     }
 
     /// Whether the page's reading names `second` itself: it keeps the points of its newest
@@ -1445,11 +1441,7 @@ impl LiveDashboard {
             let second = self.store_view_point_second(second).unwrap_or(second);
             return self
                 .store_view_target(second)
-                .unwrap_or(crate::live_hover::Target {
-                    second,
-                    identity: None,
-                    name: None,
-                });
+                .unwrap_or(crate::live_hover::Target::of_second(second));
         }
 
         let second = self.context_snapshot().map_or(second, |snapshot| {
@@ -1459,23 +1451,19 @@ impl LiveDashboard {
             crate::live_projection::inspection_identity(&snapshot.selection, second)
         });
 
-        crate::live_hover::Target {
-            second,
-            identity,
-            name: None,
-        }
+        crate::live_hover::Target::of_shown(second, identity)
     }
 
     /// Selects the reading of `target`, from the first row of each of the page's tables.
-    fn inspect_target(&mut self, target: crate::live_hover::Target, cx: &mut Context<Self>) {
+    fn inspect_target(&mut self, target: &crate::live_hover::Target, cx: &mut Context<Self>) {
         self.inspect_target_request(target);
         self.select(cx);
     }
 
     /// Makes `target` the request's reading, from the first row of each of the page's tables.
-    fn inspect_target_request(&mut self, target: crate::live_hover::Target) {
+    fn inspect_target_request(&mut self, target: &crate::live_hover::Target) {
         self.request.second = Some(target.second);
-        self.request.identity = target.identity;
+        self.request.identity = target.identity().cloned();
         self.request.apps_offset = 0;
         self.request.members_offset = 0;
         self.request.cpu_offset = 0;
@@ -1498,7 +1486,7 @@ impl LiveDashboard {
             self.hold_target(target, last, cx);
             return;
         }
-        self.inspect_target(target, cx);
+        self.inspect_target(&target, cx);
     }
 
     /// The pinned second, while one is pinned.
@@ -1549,11 +1537,7 @@ impl LiveDashboard {
         // A request can name another reading of the stretch than the one a chart draws, as a held
         // maximum does, and the readings the page holds then show that one.
         let target = match &self.request.identity {
-            Some(identity) => crate::live_hover::Target {
-                second,
-                identity: Some(identity.clone()),
-                name: None,
-            },
+            Some(identity) => crate::live_hover::Target::of_identity(second, identity.clone()),
             None => held,
         };
         if let Some(snapshot) = &self.snapshot {
@@ -1687,11 +1671,7 @@ impl LiveDashboard {
         };
 
         if let Some(last) = self.live_window_last() {
-            let target = crate::live_hover::Target {
-                second,
-                identity,
-                name: None,
-            };
+            let target = crate::live_hover::Target::of_shown(second, identity);
             self.hold_target(target, last, cx);
             return;
         }

@@ -504,7 +504,7 @@ impl<'a> Chosen<'a> {
             app: request.app.as_ref(),
             executable: request.executable.as_deref(),
             second: shown.map_or(request.second, |target| Some(target.second)),
-            name: shown.and_then(|target| target.name),
+            name: shown.and_then(Target::name),
         }
     }
 }

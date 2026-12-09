@@ -468,7 +468,7 @@ impl InputDriver {
             let mut snapshot = accepted_snapshot(preview.generation.unwrap());
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.selection.legacy_mut().unwrap()["summary"] =
                 preview.reading.selection["summary"].clone();
             let Rankings::Ready(mut rankings) = disk_rankings(&snapshot) else {

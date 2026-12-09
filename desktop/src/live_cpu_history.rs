@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::live_cpu::CPUActivity;
-use crate::live_hover::Target;
+use crate::live_hover::{Target, TargetReading};
 
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -313,12 +313,15 @@ impl CPUHistory {
     /// no such reading. A target of a second alone names the newest reading the files hold of
     /// it, the one a page the files draw shows.
     pub(crate) fn target_inspection(&self, target: &Target, row: usize) -> Option<CPUInspection> {
-        #[cfg(debug_assertions)]
-        if target.identity.is_none() {
-            return self.target_inspection_named(target, row);
+        match &target.reading {
+            TargetReading::Identity(identity) => self.matching_inspection(identity, row),
+            #[cfg(debug_assertions)]
+            TargetReading::SecondAlone | TargetReading::Name(_) => {
+                self.target_inspection_named(target, row)
+            }
+            #[cfg(not(debug_assertions))]
+            TargetReading::SecondAlone => None,
         }
-        let identity = target.identity.as_ref()?;
-        self.matching_inspection(identity, row)
     }
 
     /// The inspection of row `row` at the reading of the files `target` names by its name, or by
@@ -327,7 +330,7 @@ impl CPUHistory {
     fn target_inspection_named(&self, target: &Target, row: usize) -> Option<CPUInspection> {
         self.wire.cpus.get(row)?;
         let names = &self.wire.names;
-        let name = match target.name {
+        let name = match target.name() {
             Some(name) => name,
             None => names
                 .iter()

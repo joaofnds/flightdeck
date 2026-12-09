@@ -236,14 +236,9 @@ impl InputDriver {
                 && dashboard.hold.as_ref().is_some_and(|hold| {
                     hold.reading.complete
                         && hold.reading.failure.is_none()
-                        && hold
-                            .reading
-                            .target
-                            .identity
-                            .as_ref()
-                            .is_some_and(|identity| {
-                                identity["publication"].as_u64() == Some(publication)
-                            })
+                        && hold.reading.target.identity().is_some_and(|identity| {
+                            identity["publication"].as_u64() == Some(publication)
+                        })
                 })
         });
     }
@@ -284,7 +279,7 @@ impl InputDriver {
                 "reply_pending":dashboard.reply_pending,
                 "hold":dashboard.hold.as_ref().map(|hold| serde_json::json!({
                     "second":hold.reading.target.second,
-                    "identity":hold.reading.target.identity,
+                    "identity":hold.reading.target.identity(),
                     "complete":hold.reading.complete,
                     "failure":hold.reading.failure})),
                 "notice":dashboard.native.notice,

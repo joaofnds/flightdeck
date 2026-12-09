@@ -55,7 +55,8 @@ impl LiveDashboard {
             // A page opened again names no reading of its charts' seconds until its next reading,
             // so a hover of one is ignored until the pointer moves after that reading arrives.
             Some(snapshot) => {
-                if target.identity.is_none() && snapshot.points_keeping == PointsKeeping::Dropped {
+                if target.identity().is_none() && snapshot.points_keeping == PointsKeeping::Dropped
+                {
                     return false;
                 }
             }
@@ -219,7 +220,7 @@ impl LiveDashboard {
 
         // A second the reading has no point for is a gap, so the hover shows nothing. Where the
         // points are left to the View, the page cannot tell a gap from a second the View lacks.
-        if preview.target.identity.is_none() && !points_left_to_view {
+        if preview.target.identity().is_none() && !points_left_to_view {
             preview.complete = true;
             self.hover_timed();
             cx.notify();
@@ -360,7 +361,7 @@ impl LiveDashboard {
         if self
             .preview
             .as_ref()
-            .is_some_and(|preview| !preview.complete && preview.target.identity.is_none())
+            .is_some_and(|preview| !preview.complete && preview.target.identity().is_none())
         {
             return true;
         }
@@ -486,7 +487,7 @@ fn preview_tick_inspection(preview: &Preview, reader_rested: bool) -> Option<Exa
     }
     ExactInspection::of(
         preview.target.second,
-        preview.target.identity.as_ref(),
+        preview.target.identity(),
         &preview.request,
     )
 }

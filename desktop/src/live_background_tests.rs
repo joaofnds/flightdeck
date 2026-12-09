@@ -264,15 +264,14 @@ fn reopening_preserves_the_pinned_observation_and_selected_range(cx: &mut TestAp
             let dashboard = view.downcast::<LiveDashboard>().unwrap();
             dashboard.update(cx, |dashboard, cx| {
                 dashboard.pin_target(
-                    crate::live_hover::Target {
-                        second: 100,
-                        identity: Some(serde_json::json!({
+                    crate::live_hover::Target::of_identity(
+                        100,
+                        serde_json::json!({
                             "run": "00000000000000000000000000000001",
                             "boot": "00000000000000000000000000000002",
                             "publication": 7,
-                        })),
-                        name: None,
-                    },
+                        }),
+                    ),
                     cx,
                 );
                 dashboard.set_range(

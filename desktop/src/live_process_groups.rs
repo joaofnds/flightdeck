@@ -365,15 +365,10 @@ fn divisor(metric: ProcessGroupMetric) -> f64 {
 }
 
 pub fn index(payload: &AppProcessGroupsHistory, target: &Target) -> Option<usize> {
-    target.identity.as_ref()?;
+    let identity = target.identity()?;
 
     let signature = || -> Result<_, String> {
-        let (run, boot, publication) = crate::live_source::identity_signature(
-            target
-                .identity
-                .as_ref()
-                .ok_or("Hover identity unavailable")?,
-        )?;
+        let (run, boot, publication) = crate::live_source::identity_signature(identity)?;
         let run = collector::recording::parse_identity(&run)
             .map_err(|error| error.to_string())?
             .0;

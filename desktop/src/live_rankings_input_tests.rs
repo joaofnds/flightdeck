@@ -888,7 +888,7 @@ impl InputDriver {
             let mut snapshot = accepted_snapshot(preview.generation.unwrap());
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.rankings = Some(std::sync::Arc::new(
                 crate::live_source::Presentation::Shared(ranked_payload(
                     &snapshot,
@@ -910,7 +910,7 @@ impl InputDriver {
             let mut snapshot = accepted_snapshot(preview.generation.unwrap());
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.selection.legacy_mut().unwrap()["summary"] =
                 snapshot.selection.trends_json()[0].clone();
             snapshot.selection.legacy_mut().unwrap()["summary"]["cpu_percent"] = json!(13);
@@ -1022,7 +1022,7 @@ impl InputDriver {
         self.view.read_with(&self.context, |dashboard, _| {
             assert_eq!(dashboard.request.route, "apps");
             assert_eq!(dashboard.request.second, Some(expected.second));
-            assert_eq!(dashboard.request.identity, expected.identity);
+            assert_eq!(dashboard.request.identity.as_ref(), expected.identity());
             assert_eq!(
                 dashboard.request.app,
                 Some(crate::live_source::AppKey {
@@ -1104,7 +1104,7 @@ impl InputDriver {
             let mut snapshot = route_ranked_snapshot(preview.generation.unwrap());
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.selection.legacy_mut().unwrap()["summary"] =
                 snapshot.selection.trends_json()[0].clone();
             snapshot

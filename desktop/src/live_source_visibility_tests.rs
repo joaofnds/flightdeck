@@ -101,14 +101,7 @@ fn a_pinned_window_shown_again_keeps_its_reading_without_waking_its_reader(
         .window
         .update(&mut window.cx, |dashboard, _, cx| {
             let identity = dashboard.snapshot.as_ref().unwrap().selection["selected"].clone();
-            dashboard.pin_target(
-                Target {
-                    second: 10_000,
-                    identity: Some(identity),
-                    name: None,
-                },
-                cx,
-            );
+            dashboard.pin_target(Target::of_identity(10_000, identity), cx);
         })
         .unwrap();
     assert_eq!(window.reader.receive(), (Received::Continued, true));

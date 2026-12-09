@@ -177,7 +177,7 @@ impl InputDriver {
             snapshot.catalog["path"] = preview.reading.catalog["path"].clone();
             snapshot.selection.legacy_mut().unwrap()["second"] = json!(preview.target.second);
             snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity.clone().unwrap();
+                preview.target.identity().cloned().unwrap();
             snapshot.selection.legacy_mut().unwrap()["summary"] =
                 preview.reading.selection["summary"].clone();
             let summary = snapshot.selection["summary"].clone();

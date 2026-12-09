@@ -1259,11 +1259,10 @@ impl LiveDashboard {
                 .map(|sample| &sample.observation)
                 .or_else(|| store_view_stretch_observation(view, second))?,
         };
-        Some(Target {
+        Some(Target::of_identity(
             second,
-            identity: Some(stamp_identity(&observation.stamp)),
-            name: None,
-        })
+            stamp_identity(&observation.stamp),
+        ))
     }
 
     /// The second `target` names as the View the page draws holds it, whatever hover is shown,
@@ -1320,7 +1319,7 @@ fn store_view_matches(
     if second.wall_ns / NANOSECONDS_PER_SECOND != target.second {
         return false;
     }
-    let Some(identity) = &target.identity else {
+    let Some(identity) = target.identity() else {
         return true;
     };
     let Some(observation) = observation else {
