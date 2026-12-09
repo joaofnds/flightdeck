@@ -80,6 +80,9 @@ pub struct Points {
     owners: Vec<Arc<FileOwners>>,
     /// The wall seconds the read took, of which the owners' points count.
     seconds: Range<u64>,
+    /// The newest wall second an open file gave the newest span of a read at a level of
+    /// summaries, none where no open file gave that span one.
+    open_newest: Option<u64>,
 }
 
 /// The process groups of one App a read ranks, and the measures of `crate::summary::MEASURES` it
@@ -191,6 +194,7 @@ impl Points {
             groups: None,
             owners: Vec::new(),
             seconds: 0..0,
+            open_newest: None,
         }
     }
 
@@ -434,6 +438,25 @@ impl Points {
         }
     }
 
+    /// The newest wall second the points stand for: at the second level their newest reading's,
+    /// and at a level of summaries the newest second an open file gave their newest span, or
+    /// else the last second of that span the read took, since a sealed span names no second
+    /// within it.
+    #[must_use]
+    pub fn newest_second(&self) -> Option<u64> {
+        let newest = self.count().checked_sub(1)?;
+        let start = self.wall_second(newest);
+        // An open file holds seconds newer than any sealed file, so where it gave the newest span
+        // a second, the span's newest second is the newest it gave.
+        if let Some(open_newest) = self.open_newest {
+            return Some(open_newest);
+        }
+        let end = start
+            .strict_add(self.level.span_seconds())
+            .min(self.seconds.end);
+        Some(end.strict_sub(1))
+    }
+
     /// The highest reading of `line`, which the points hold, in the span of point `index`. At the
     /// second level a point stands only for its reading, which is then its highest.
     #[must_use]
@@ -515,6 +538,7 @@ impl Points {
         self.highs.clear();
         self.facts = None;
         self.gaps.clear();
+        self.open_newest = None;
     }
 
     /// The points of each second of `file`, of the lines of these points, a line that reads one

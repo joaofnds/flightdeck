@@ -359,6 +359,88 @@ fn a_day_picked_on_a_page_drawn_from_the_files_draws_a_reading_a_day_back(cx: &m
 }
 
 #[gpui::test]
+fn a_range_of_spans_shows_the_newest_second_the_files_hold(cx: &mut TestAppContext) {
+    // Goal: where the charts read spans, the page shows and follows the newest second the files
+    // hold, not the end of the span that holds it, which lies ahead of the clock until the span
+    // ends, so the page neither reads "Clock changed" nor shows a second still to come.
+    // Method: append three seconds at the start of a minute, open Overview over the files with
+    // the clock a second past them, pick six hours, which draws a point for each span of several
+    // seconds, and read the second the page shows and its status.
+    let (recording, newest) = recording_of_a_morning_run("files-chart-span-newest");
+    let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| {
+        let status = page.status_at(wall_second(newest + NEWEST_TRAIL_SECONDS));
+        (page.shown_second(), status)
+    });
+    assert_eq!(shown, (Some(newest), "Live".to_owned()));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_range_of_spans_follows_the_newest_second_the_files_hold(cx: &mut TestAppContext) {
+    // Goal: while the pointer rests on a chart that reads spans, the page goes on following the
+    // newest second the files hold, not the end of the span that holds it, so its status does
+    // not read "Clock changed" while the readouts read the hovered second.
+    // Method: append three seconds at the start of a minute, open the CPU page over the files
+    // with the clock a second past them, pick six hours, rest the pointer on the CPU chart at
+    // the newest second, and read the page's status.
+    let (recording, newest) = recording_of_a_morning_run("files-chart-span-hover");
+    let clock = newest + NEWEST_TRAIL_SECONDS;
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+    let window = page.read_with(&context, |page, _| page.view_window().unwrap());
+    let plot = crate::charts::plot_bounds(context.debug_bounds("live-cpu-plot").unwrap());
+    let x = plot.left() + plot.size.width * window.fraction_of(newest).unwrap();
+
+    context.simulate_mouse_move(
+        gpui::point(x, plot.center().y),
+        None,
+        gpui::Modifiers::none(),
+    );
+    context.run_until_parked();
+
+    let status = page.read_with(&context, |page, _| {
+        (
+            page.files_chart.as_ref().unwrap().read_second.is_some(),
+            page.status_at(wall_second(clock)),
+        )
+    });
+    assert_eq!(status, (true, "Live".to_owned()));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn pausing_a_range_of_spans_the_files_sealed_holds_their_newest_second(cx: &mut TestAppContext) {
+    // Goal: where the newest span the charts read is sealed, which a stopped run leaves, Pause
+    // holds the newest second the files hold, the one the readouts show, not the end of the span,
+    // which may hold no reading (GLOSSARY Hold).
+    // Method: record a second at the start of each of three minutes and seal them, open Overview
+    // over the files, pick six hours, pause, and read the second the page holds.
+    let recording = recording_each_minute_sealed("files-chart-span-sealed-pause", 3);
+    let newest = MORNING + 2 * 60;
+    let (page, mut context) = window_from_files(cx, recording, newest + 60);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(360), cx);
+    });
+    context.run_until_parked();
+
+    page.update(&mut context, LiveDashboard::pause);
+    context.run_until_parked();
+
+    let held = page.read_with(&context, |page, _| page.request.second);
+    assert_eq!(held, Some(newest));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_page_drawn_from_files_that_keep_a_week_shows_a_week(cx: &mut TestAppContext) {
     // Goal: a page drawn from the files reaches back as far as their retention period keeps,
     // so a week's range shows a week where the files keep a week (TASK-224 AC #4).

@@ -1401,7 +1401,7 @@ impl LiveDashboard {
         // The page shows the files' newest second, which no reading of the worker names.
         #[cfg(debug_assertions)]
         if self.files_draw_request() {
-            return (self.files_anchor().map(|anchor| anchor.selected), None);
+            return (self.files_newest_second(), None);
         }
         // The page shows the View's newest second, which the worker may not have read yet.
         if let Some(second) = self.store_view_last_second() {

@@ -43,6 +43,8 @@ pub(super) struct Spans {
     /// The Apps under each of `app_measures`, and the groups under each measure `groups` asks, of
     /// each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
+    /// The newest second an open file gave each span, by the span's first wall second.
+    open_newest: BTreeMap<u64, u64>,
 }
 
 impl Spans {
@@ -63,6 +65,7 @@ impl Spans {
             app_measures: app_measures.to_vec(),
             groups: groups.cloned(),
             owners: Vec::new(),
+            open_newest: BTreeMap::new(),
         }
     }
 
@@ -123,6 +126,11 @@ impl Spans {
         }
         for index in 0..seconds.count() {
             let name = seconds.place(index).name();
+            let span = self.level.span_seconds();
+            // Floors to its span's start.
+            let start = name.wall_second.strict_div(span).strict_mul(span);
+            let newest = self.open_newest.entry(start).or_default();
+            *newest = (*newest).max(name.wall_second);
             for position in 0..self.lines.len() {
                 if let Some(value) = seconds.value(index, self.lines[position]) {
                     let mut summary = SeriesSummary::default();
@@ -147,7 +155,12 @@ impl Spans {
         points.gaps_take(&self.gaps, &self.seconds);
         points.gaps_sort();
         let none = vec![SeriesSummary::default(); self.lines.len()];
-        for start in self.points_held() {
+        let held = self.points_held();
+        points.open_newest = held
+            .last()
+            .and_then(|start| self.open_newest.get(start))
+            .copied();
+        for start in held {
             points.spans.push(start);
             for summary in self.summaries.get(&start).unwrap_or(&none) {
                 points

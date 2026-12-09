@@ -360,7 +360,7 @@ impl LiveDashboard {
         let Some(anchor) = self.files_anchor() else {
             return super::waiting_status("No live readings", refused);
         };
-        super::status_at_newest(anchor.context_last, now, refused)
+        super::status_at_newest(anchor.selected, now, refused)
     }
 
     /// Whether the files drew `panel`, a chart of the page they draw.
@@ -376,27 +376,44 @@ impl LiveDashboard {
         files_point_index(&chart.points, &chart.panels_seconds, second)
     }
 
-    /// What the range of a page the files draw is laid against, their newest second the charts
-    /// drew: none where they draw none of its charts or the charts drew no reading.
+    /// What the range of a page the files draw is laid against: the newest second it follows,
+    /// and the last second of its charts' newest point, where a span the clock has not reached
+    /// the end of yet ends. None where the files draw none of its charts or it follows no
+    /// second.
     pub(crate) fn files_anchor(&self) -> Option<Anchor> {
         let chart = self.files_chart_shown()?;
-        let newest = newest_end(&chart.points)? - 1;
         Some(Anchor {
-            selected: newest,
-            context_last: newest,
+            selected: self.files_newest_second()?,
+            context_last: newest_end(&chart.points)? - 1,
             reach_seconds: chart.reach_seconds(),
         })
     }
 
     /// The second the readouts of a page the files draw read: the hovered or held second the
-    /// files last read for, and otherwise the newest second their charts drew. None where they
-    /// draw none of the page's charts or the charts drew no reading.
+    /// files last read for, and otherwise the newest second they read. None where the files draw
+    /// none of the page's charts or the readouts read no second.
     pub(crate) fn files_shown_second(&self) -> Option<u64> {
         let chart = self.files_chart_shown()?;
         match chart.read_second {
             Some(second) => Some(second),
-            None => Some(newest_end(&chart.points)? - 1),
+            None => self.files_newest_second(),
         }
+    }
+
+    /// The newest second a page the files draw follows, which Pause holds: the newest second its
+    /// readouts read, and while they read a hovered or held second instead, the newest second
+    /// the charts' read names. None where the files draw none of the page's charts or neither
+    /// read a second.
+    pub(crate) fn files_newest_second(&self) -> Option<u64> {
+        let chart = self.files_chart_shown()?;
+        if chart.read_second.is_some() {
+            return chart.points.newest_second();
+        }
+        // A span a sealed file gave names no second within it, where a run stopped before its
+        // end, so the readouts' read of the span's seconds names the newest exactly.
+        let seconds = seconds_of(&chart.points, &chart.seconds, None);
+        let newest = seconds.count().checked_sub(1)?;
+        Some(seconds.wall_second(newest))
     }
 
     /// How many seconds up to the newest they hold the files the page draws from reach back,
