@@ -1568,23 +1568,36 @@ impl LiveDashboard {
 
     /// The seconds the charts show, which is the whole history unless a range narrows it.
     pub(crate) fn view_window(&self) -> Option<crate::chart_axes::TimeWindow> {
-        let anchor = self.range_anchor()?;
-        if self.hold.is_some() {
-            return Some(self.range.held_window(&anchor));
+        if let Some(window) = self.held_window() {
+            return Some(window);
         }
 
+        let anchor = self.range_anchor()?;
         Some(self.range.window(&anchor))
+    }
+
+    /// The seconds the charts keep while a second is held, none while none is.
+    pub(crate) fn held_window(&self) -> Option<crate::chart_axes::TimeWindow> {
+        let anchor = self.hold_anchor()?;
+        Some(self.range.held_window(&anchor))
+    }
+
+    /// What the range is laid against while a second is held: the hold's anchor second and the
+    /// last second the charts held. None while no second is held.
+    fn hold_anchor(&self) -> Option<crate::time_range::Anchor> {
+        let hold = self.hold.as_ref()?;
+        Some(crate::time_range::Anchor {
+            selected: hold.anchor_second,
+            context_last: hold.last,
+            reach_seconds: self.range_reach_seconds(),
+        })
     }
 
     /// What the range is laid against: the selected second, or the hold's anchor second while
     /// one is held, and the last second the charts hold.
     pub(crate) fn range_anchor(&self) -> Option<crate::time_range::Anchor> {
-        if let Some(hold) = &self.hold {
-            return Some(crate::time_range::Anchor {
-                selected: hold.anchor_second,
-                context_last: hold.last,
-                reach_seconds: self.range_reach_seconds(),
-            });
+        if let Some(anchor) = self.hold_anchor() {
+            return Some(anchor);
         }
         #[cfg(debug_assertions)]
         if let Some(anchor) = self.files_anchor() {

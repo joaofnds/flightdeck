@@ -194,12 +194,9 @@ impl LiveDashboard {
     /// charts may not be current, and lets go of it once the read and the watch succeed.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) {
         let route = self.files_chart_route();
-        let laid = match self.hold {
-            Some(_) => self
-                .view_window()
-                .map_or(Laid::Newest(self.range), Laid::Held),
-            None => Laid::Newest(self.range),
-        };
+        let laid = self
+            .held_window()
+            .map_or(Laid::Newest(self.range), Laid::Held);
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
         let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
             return;
