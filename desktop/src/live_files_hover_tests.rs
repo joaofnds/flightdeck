@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use recording_files::lifecycle::Recording;
@@ -7,6 +9,8 @@ use super::tests::{append_readouts, now_second, window_from_files_on};
 use super::worker_tests::reads_a_page;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
+use crate::live_hover::Target;
+use crate::live_hover::timings::tests::TimedHover;
 use crate::live_projection::files_projection::tests::recording_path;
 
 #[gpui::test]
@@ -57,6 +61,87 @@ fn a_hovered_second_is_the_second_the_page_shows(cx: &mut TestAppContext) {
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_hover_s_timing_ends_once_the_files_read_its_second(cx: &mut TestAppContext) {
+    // Goal: the hover timings the control socket reports time a hover on a page the files draw
+    // up to the files' read of the hovered second, which brings its readings, so a measurement
+    // of the hover measures that read (TASK-224.7 scenario 5).
+    // Method: open the CPU page over the files of three seconds, rest the pointer on the oldest
+    // second of its CPU chart, and read the page's hover timings.
+    let recording = recording_path("files-hover-timed");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    hover(&page, &mut context, oldest);
+
+    let timed = page.read_with(&context, |page, _| TimedHover::latest(&page.hover_timings));
+    assert_eq!(timed, [TimedHover::complete("cpu", oldest)]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_tick_before_the_files_read_a_hovered_second_ends_no_timing(cx: &mut TestAppContext) {
+    // Goal: a tick of the page between a hover and the files' read of its second leaves the hover
+    // timed, so the timing still ends at that read rather than at the tick (TASK-224.7
+    // scenario 5).
+    // Method: open the CPU page over the files of three seconds, hover its oldest second and tick
+    // the hover before the page draws a frame, which reads the files, and read the hover timings
+    // the tick left.
+    let recording = recording_path("files-hover-ticked");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+
+    let timed = page.update(&mut context, |page, cx| {
+        let target = Target {
+            second: oldest,
+            identity: None,
+            name: None,
+        };
+        page.hover_reading_target("live-cpu".into(), target, Instant::now(), cx);
+        page.preview_tick(cx);
+        TimedHover::latest(&page.hover_timings)
+    });
+
+    assert_eq!(timed, []);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hover_s_end_shows_the_newest_second_again(cx: &mut TestAppContext) {
+    // Goal: once the pointer leaves the chart, a page the files draw shows the newest second's
+    // readings again, as before the hover (TASK-224.7 scenario 5).
+    // Method: open the CPU page over the files of three seconds whose CPU reads 50, 55 and 61.5
+    // degrees, rest the pointer on the oldest second of its CPU chart, move it off the chart, and
+    // read the temperature the readouts give.
+    let recording = recording_path("files-hover-left");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    hover(&page, &mut context, oldest);
+
+    leave_chart(&mut context);
+
+    let celsius = page.read_with(&context, |page, _| {
+        page.shown_summary()["cpu_celsius"].as_f64()
+    });
+    assert_eq!(celsius, Some(61.5));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.
 fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     let window = page.read_with(context, |page, _| page.view_window().unwrap());
@@ -65,5 +150,17 @@ fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: 
     let position = gpui::point(plot.left() + plot.size.width * fraction, plot.center().y);
 
     context.simulate_mouse_move(position, None, Modifiers::none());
+    context.run_until_parked();
+}
+
+/// Moves the pointer off the CPU chart, to the window's left edge beside it.
+fn leave_chart(context: &mut VisualTestContext) {
+    let bounds = context.debug_bounds("live-cpu-plot").unwrap();
+
+    context.simulate_mouse_move(
+        gpui::point(gpui::px(20.0), bounds.center().y),
+        None,
+        Modifiers::none(),
+    );
     context.run_until_parked();
 }

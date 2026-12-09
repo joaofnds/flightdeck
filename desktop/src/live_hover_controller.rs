@@ -194,6 +194,7 @@ impl LiveDashboard {
         let selection_reading = self.selection_reading();
         let reader_rested = self.reader_rested();
         let points_left_to_view = self.points_left_to_view();
+        let files_read = self.files_draw_request();
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -204,6 +205,11 @@ impl LiveDashboard {
         }
 
         if preview.complete {
+            return;
+        }
+        // The files' read of the hovered second completes the hover, as the page draws its next
+        // frame.
+        if files_read {
             return;
         }
 

@@ -204,6 +204,7 @@ impl LiveDashboard {
         let now = (chart.clock)();
         let read = chart.read(route, laid, now, &chosen);
         let drawn_changed = read == Ok(true);
+        let failure = read.as_ref().err().map(ToString::to_string);
         // A read that failed leaves the charts older than a watch that failed does, so its error
         // shows first.
         let error = read.err().or(watched.err());
@@ -211,12 +212,29 @@ impl LiveDashboard {
         chart.error = error;
 
         let remembered = self.files_app_remember();
+        let hover_read = self.files_chart_read_hover(failure);
         if drawn_changed || remembered {
             self.rebuild();
         }
-        if drawn_changed || remembered || error_changed {
+        if drawn_changed || remembered || error_changed || hover_read {
             cx.notify();
         }
+    }
+
+    /// Ends the timing of the hover whose second the files just read for, which brings its
+    /// readings, or with the read's `failure` where it failed. Whether a hover waited on it.
+    fn files_chart_read_hover(&mut self, failure: Option<String>) -> bool {
+        let Some(hover) = &mut self.preview else {
+            return false;
+        };
+        if hover.complete {
+            return false;
+        }
+
+        hover.complete = true;
+        hover.failure = failure;
+        self.hover_timed();
+        true
     }
 
     /// Keeps as the page's choice the App whose totals the files drew where the page chose none,
