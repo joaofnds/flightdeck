@@ -420,13 +420,13 @@ impl Reader {
     ) -> Result<(), ReadError> {
         assert_eq!(level, Level::TenSeconds);
         let file = self.file_opened(day, name)?;
-        self.minute.reread(&file)?;
-        name.minute_check(self.minute.header())?;
-        let header = self.minute.header();
+        self.decoder.minute.reread(&file)?;
+        name.minute_check(self.decoder.minute.header())?;
+        let header = self.decoder.minute.header();
         let minute = (header.wall_minute, header.run, header.part);
         facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
         let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
-        let minute = &mut self.minute;
+        let minute = &mut self.decoder.minute;
         // A minute file holds one run, and its decoder refuses a name of any other.
         summaries_take(
             spans,

@@ -652,6 +652,43 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
 }
 
 #[test]
+fn a_later_read_draws_each_minute_it_kept_from_that_minute_s_file() {
+    // Goal: a read keeps each sealed minute's points under that minute's file, though it decoded
+    // the files on several threads, so a later read of part of the range draws each minute it
+    // takes from what it kept as that minute's seconds.
+    // Method: record 270 seconds and seal the four ended minutes, read the whole range, then read
+    // on the same reader the range from the third minute and compare it with what was written.
+    let scratch = Scratch::new("read-kept-minutes");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..270, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let third_minute = written[120].0 / SECOND_NS;
+    let mut reader = Reader::new();
+    reader
+        .read_at(
+            &path,
+            newest - 960..newest,
+            Level::Second,
+            &mut Points::new(&[Line::CpuBusy]),
+        )
+        .unwrap();
+    let before = reader.files_read();
+    let mut points = Points::new(&[Line::CpuBusy]);
+
+    reader
+        .read_at(&path, third_minute..newest, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(before, 5);
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(drawn(&points, Line::CpuBusy), written[120..]);
+}
+
+#[test]
 fn a_read_of_seconds_reads_each_second_whatever_the_width_of_a_chart() {
     // Goal: a readout of the seconds of a span, such as a summary card of the newest second, reads
     // each second, where a chart of the same range one pixel wide would read summaries.

@@ -1513,8 +1513,14 @@ control, `collector/src/recording`, until the switch deletes that module.
    App's seconds with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). A
    recording the collector wrote reads the same way, under Reading costs. Settled for threads, by
    those measurements (`backlog/docs/doc-154 - Shape-draw-every-page-from-the-files.md`, unknown 6):
-   the app's reader takes a range's files on several threads, split at the bounds of the files its
-   level reads. Open: whether a day and 30 days on a recording the collector wrote read cold within
+   the app's reader decodes a range's minute files at the second level on up to eight threads,
+   each taking the next file none has taken rather than an equal share, since a minute of a heavy
+   build takes several times as long to decode as a quiet one. *Measured* on 2026-12-10 on an hour
+   of 25 minute files the collector wrote on this Mac, three of them of heavy builds, each read
+   cold to the reader, from the page cache: the Apps page's App columns, footprint and process
+   groups took 143 ms on one thread, 51 ms on eight in equal shares, and 40 ms on eight taking the
+   next file, and the App columns alone 29 and 5 ms. A read at a level of summaries still reads on
+   one thread. Open: whether a day and 30 days on a recording the collector wrote read cold within
    100 and 500 ms, which waits for a recording that holds them.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). A window of 15 minutes reads them

@@ -9,7 +9,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Reader, ReadingName, SECOND_NS, minute_seconds};
+use super::{FileDecoder, Reader, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
     f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
@@ -605,7 +605,7 @@ pub(super) fn owners_kept(
     }
 }
 
-impl Reader {
+impl FileDecoder {
     /// The owners under measure `measure` of the file `self.decoded` holds whole, an open file or
     /// a minute file, each second a point, grouped from its rows by the seal's rule: the owners
     /// `owners`.
@@ -681,19 +681,21 @@ impl Reader {
         let file = ((tables.run, part), start, tables.ticks.as_slice());
         FileOwners::seconds((measure, Owners::Apps), apps, file, readings)
     }
+}
 
-    /// The owners under measure `measure` of the minute file `file`, which `self.minute` last
-    /// read, each of its ten-second spans that holds a second a point: the owners `asked`.
+impl Reader {
+    /// The owners under measure `measure` of the minute file `file`, which `self.decoder.minute`
+    /// last read, each of its ten-second spans that holds a second a point: the owners `asked`.
     pub(super) fn read_apps_spans_minute(
         &mut self,
         file: &File,
         (measure, asked): OwnerMeasure<'_>,
     ) -> Result<FileOwners, ReadError> {
-        let apps = self.minute.apps(file)?;
-        let minute = &mut self.minute;
+        let minute = &mut self.decoder.minute;
+        let apps = minute.apps(file)?;
         let AskedRows { keys, rows, kept } =
             owners_asked(apps, asked, |count| minute.groups(file, count))?;
-        let header = self.minute.header();
+        let header = minute.header();
         let start = minute_seconds(header.wall_minute).start;
         let spans = header.spans;
         read_apps_spans(
@@ -702,8 +704,7 @@ impl Reader {
             (start, Level::TenSeconds, &spans[..SPANS]),
             |each| {
                 let groups = asked != Owners::Apps;
-                self.minute
-                    .app_summaries_rows(file, (measure, groups), kept, rows.clone(), each)
+                minute.app_summaries_rows(file, (measure, groups), kept, rows.clone(), each)
             },
         )
     }

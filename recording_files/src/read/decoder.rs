@@ -1,0 +1,96 @@
+//! What a reader decodes one file through: the buffers a file's columns and seconds decode into,
+//! kept from one file to the next.
+use std::fs::File;
+use std::sync::Arc;
+
+use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
+use super::{Points, owners_read};
+use crate::ReadError;
+use crate::apps::AppGrouping;
+use crate::minute::{MinuteFile, SECOND_MEASURES};
+use crate::names::FileName;
+use crate::open_file::DecodedFile;
+
+/// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
+/// and rows of a minute file or an open file, and the grouping of its processes into Apps.
+pub(super) struct FileDecoder {
+    pub(super) minute: MinuteFile,
+    pub(super) decoded: DecodedFile,
+    /// The grouping of a file's processes into Apps, made at the first read of Apps from rows,
+    /// since most readers read none.
+    pub(super) grouping: Option<AppGrouping>,
+}
+
+impl FileDecoder {
+    pub(super) fn new() -> Self {
+        Self {
+            minute: MinuteFile::with_room(),
+            decoded: DecodedFile::new(),
+            grouping: None,
+        }
+    }
+
+    /// The points of each second of the minute file `file`, named `name`, of the lines of
+    /// `points` and their readings `readings`.
+    pub(super) fn read_sealed_minute(
+        &mut self,
+        file: &File,
+        name: &FileName,
+        points: &Points,
+        readings: &[u16],
+    ) -> Result<Points, ReadError> {
+        self.minute.reread(file)?;
+        name.minute_check(self.minute.header())?;
+        let mut refused = self
+            .minute
+            .decode_machine(file, &mut self.decoded, readings)?;
+        let labelled = points.labelled();
+        if !labelled.is_empty() {
+            match self.minute.decode_labels(file, &mut self.decoded) {
+                Ok(()) => {}
+                // A line that reads a label it lacks reads no value, so a failed labels column
+                // costs the lines that read labels, as a failed column of their readings would.
+                Err(ReadError::Refused) => refused.extend(labelled),
+                Err(error) => return Err(error),
+            }
+        }
+        let mut minute = points.of_file(&self.decoded, &refused)?;
+        // A minute file keeps each App's seconds only of the Overview's measures, and no process
+        // group's, so a read of the others groups the file's rows, decoded once for all of them.
+        let (columns, rows): (Vec<_>, Vec<_>) =
+            owners_read(points.asked()).partition(|&(measure, owners)| {
+                owners == Owners::Apps && SECOND_MEASURES.contains(&measure)
+            });
+        for (measure, _) in columns {
+            minute
+                .owners
+                .extend(owners_kept(self.read_apps_minute(file, measure))?);
+        }
+        if !rows.is_empty() {
+            minute
+                .owners
+                .extend(self.read_sealed_minute_rows(file, &rows)?);
+        }
+        Ok(minute)
+    }
+
+    /// The owners each of `asked` names of the minute file `file`, which `self.minute` last read,
+    /// grouped from its rows, which it decodes whole into `self.decoded`, and none where the file
+    /// fails the checks of a column it decodes.
+    fn read_sealed_minute_rows(
+        &mut self,
+        file: &File,
+        asked: &[OwnerMeasure<'_>],
+    ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
+        match self.minute.decode_whole(file, &mut self.decoded) {
+            Ok(()) => {}
+            Err(ReadError::Refused) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let mut owners = Vec::new();
+        for &owner in asked {
+            owners.extend(owners_kept(self.read_apps_rows(owner))?);
+        }
+        Ok(owners)
+    }
+}
