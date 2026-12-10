@@ -384,6 +384,39 @@ fn an_app_ranked_from_the_summaries_of_spans_knows_no_count_of_its_processes() {
 }
 
 #[test]
+fn an_app_ranked_over_a_whole_minute_file_knows_its_processes_of_every_second() {
+    // Goal: an App ranked at the second level over a range that holds a minute file whole, which
+    // ranks it from the file's summary of the App, reads the count of its processes over the
+    // minute, as a range that holds part of the file reads it over that part.
+    // Method: record Steady's CPU time, one process, for 130 seconds, seal the ended minutes, and
+    // rank the whole of the second minute at the second level.
+    let scratch = Scratch::new("read-apps-whole-known");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..130), |_| {
+        [Ran::Using(300_000_000), Ran::Not]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + MINUTE..first + 2 * MINUTE,
+        Level::Second,
+        CPU,
+    );
+
+    let known: Vec<Option<u64>> = apps
+        .ranked()
+        .iter()
+        .map(|app| apps.reading(app).known)
+        .collect();
+    assert_eq!(known, [Some(MINUTE)]);
+}
+
+#[test]
 fn a_minute_whose_app_was_withheld_past_its_span_s_time_adds_no_app() {
     // Goal: a minute file whose App was withheld for longer than its span's elapsed time, which
     // only a hand or a fault makes, adds no App to the read, as a file whose App columns failed
