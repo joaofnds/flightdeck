@@ -3,8 +3,8 @@ use std::sync::mpsc;
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 
 use super::{
-    Command, HOLD_UNCHARTED, MEASUREMENTS_OFF, POLL, failure, install, profile_cycle_show,
-    range_word,
+    Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, command_channel, failure, install,
+    profile_cycle_show, range_word,
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::Worker;
@@ -43,6 +43,21 @@ measured_command_case!(
     profile_hold_answers_that_measurements_are_off,
     "profile-hold 100"
 );
+
+#[gpui::test]
+fn a_window_answers_a_command_as_it_arrives(cx: &mut TestAppContext) {
+    // Goal: a controlled window takes a command the moment the socket sends it, rather than at
+    // a timer it wakes for between commands, so the app's CPU measured through the socket is
+    // the app's own.
+    // Method: open a controlled window, send `state` without moving the clock, and read the
+    // reply.
+    let mut harness = ControlHarness::setup(cx);
+
+    let reply = harness.driver.send("state");
+
+    assert!(reply.is_some());
+    harness.teardown();
+}
 
 #[gpui::test]
 fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
@@ -199,7 +214,7 @@ impl ControlHarness {
     fn setup(cx: &mut TestAppContext) -> Self {
         let root = scratch::directory().join(format!("flightdeck-control-{}", std::process::id()));
         let worker = Worker::start(root).unwrap();
-        let (commands, receiver) = mpsc::channel();
+        let (commands, receiver) = command_channel();
         let window = cx.update(|cx| {
             cx.open_window(WindowOptions::default(), |window, cx| {
                 let dashboard =
@@ -235,7 +250,7 @@ impl Drop for ControlHarness {
 }
 
 struct ControlDriver {
-    commands: mpsc::Sender<Command>,
+    commands: CommandSender,
     view: Entity<LiveDashboard>,
     context: VisualTestContext,
 }
@@ -266,7 +281,6 @@ impl ControlDriver {
             })
             .unwrap();
 
-        self.context.executor().advance_clock(POLL);
         self.context.run_until_parked();
         match replies.try_recv() {
             Ok(answer) => Some(answer),

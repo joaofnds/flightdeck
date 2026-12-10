@@ -366,7 +366,7 @@ fn open_window(opening: Opening, cx: &mut App) -> Result<(), String> {
 }
 
 #[cfg(feature = "automation")]
-type Control = std::sync::mpsc::Receiver<crate::control::Command>;
+type Control = crate::control::Commands;
 #[cfg(not(feature = "automation"))]
 type Control = std::convert::Infallible;
 

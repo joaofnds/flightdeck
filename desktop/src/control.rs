@@ -7,7 +7,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use gpui::{App, Entity, Modifiers, MouseButton, PlatformInput, Window, point, px, size};
@@ -27,10 +28,6 @@ const LINE_LIMIT: u64 = 4096;
 const WORDS_MAX: usize = 8;
 /// How long a connection waits for the window to answer one command.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-/// How often the window looks for commands. Only automation builds pay for the wake-ups.
-const POLL: Duration = Duration::from_millis(16);
-/// The commands the window takes in one poll, which bounds one poll's work.
-const BATCH: usize = 16;
 /// How long a screenshot waits for the window to draw the commands before it.
 const SETTLE: Duration = Duration::from_millis(250);
 /// How often, and how many times, a screenshot looks for the page's readings to arrive, so
@@ -53,9 +50,71 @@ pub struct Command {
     reply: mpsc::Sender<String>,
 }
 
+/// The window's end of the socket's commands, whose task sleeps until a command arrives, so a
+/// controlled window wakes for nothing between commands and its CPU is the app's own.
+pub struct Commands {
+    receiver: mpsc::Receiver<Command>,
+    waiting: Arc<Mutex<Option<Waker>>>,
+}
+
+/// The socket's end of the window's commands, which wakes the window's task with each.
+pub struct CommandSender {
+    sender: mpsc::Sender<Command>,
+    waiting: Arc<Mutex<Option<Waker>>>,
+}
+
+/// The two ends of the commands the socket hands the window.
+pub fn command_channel() -> (CommandSender, Commands) {
+    let (sender, receiver) = mpsc::channel();
+    let waiting = Arc::new(Mutex::new(None));
+    let commands = Commands {
+        receiver,
+        waiting: Arc::clone(&waiting),
+    };
+
+    (CommandSender { sender, waiting }, commands)
+}
+
+impl CommandSender {
+    /// Hands the window `command` and wakes its task, or fails once the window has closed.
+    pub fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
+        self.sender.send(command)?;
+        // The slot holds only a waker, which no panic leaves half written.
+        let waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(waker) = waiting {
+            waker.wake();
+        }
+        Ok(())
+    }
+}
+
+impl Commands {
+    /// The next command the socket sends, once it arrives, or none once the socket is gone.
+    async fn next(&self) -> Option<Command> {
+        std::future::poll_fn(|context| {
+            // The waker is left under the lock the sender takes after its send, so a command
+            // sent between the look and the wait still wakes the task.
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            match self.receiver.try_recv() {
+                Ok(command) => Poll::Ready(Some(command)),
+                Err(mpsc::TryRecvError::Disconnected) => Poll::Ready(None),
+                Err(mpsc::TryRecvError::Empty) => {
+                    *waiting = Some(context.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+    }
+}
+
 /// Binds the socket and answers its connections on a thread of their own. A file already at
 /// the path is replaced only when it is a socket, which a previous run left behind.
-pub fn serve(path: &Path) -> Result<mpsc::Receiver<Command>, String> {
+pub fn serve(path: &Path) -> Result<Commands, String> {
     if let Ok(metadata) = std::fs::symlink_metadata(path) {
         if !metadata.file_type().is_socket() {
             return Err(format!("{} exists and is not a socket", path.display()));
@@ -65,17 +124,17 @@ pub fn serve(path: &Path) -> Result<mpsc::Receiver<Command>, String> {
 
     let listener =
         UnixListener::bind(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let (sender, receiver) = mpsc::channel();
+    let (sender, commands) = command_channel();
     std::thread::Builder::new()
         .name("flightdeck-control".into())
         .spawn(move || accept(&listener, &sender))
         .map_err(|error| format!("control thread: {error}"))?;
     eprintln!("Control socket listening at {}", path.display());
-    Ok(receiver)
+    Ok(commands)
 }
 
 /// Answers one connection at a time for as long as the app runs.
-fn accept(listener: &UnixListener, commands: &mpsc::Sender<Command>) {
+fn accept(listener: &UnixListener, commands: &CommandSender) {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -88,7 +147,7 @@ fn accept(listener: &UnixListener, commands: &mpsc::Sender<Command>) {
     }
 }
 
-fn converse(stream: UnixStream, commands: &mpsc::Sender<Command>) -> Result<(), String> {
+fn converse(stream: UnixStream, commands: &CommandSender) -> Result<(), String> {
     let mut writer = stream.try_clone().map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(stream);
     loop {
@@ -118,7 +177,7 @@ fn converse(stream: UnixStream, commands: &mpsc::Sender<Command>) -> Result<(), 
 
 /// Runs the socket's commands on the window's foreground for as long as the window lives.
 pub fn install(
-    commands: mpsc::Receiver<Command>,
+    commands: Commands,
     dashboard: Entity<LiveDashboard>,
     window: &mut Window,
     cx: &mut App,
@@ -142,20 +201,12 @@ pub fn install(
                 return;
             }
 
-            loop {
-                cx.background_executor().timer(POLL).await;
-                for _ in 0..BATCH {
-                    let command = match commands.try_recv() {
-                        Ok(command) => command,
-                        Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => return,
-                    };
-                    let Some(answer) = respond(&command.line, &dashboard, cx).await else {
-                        return;
-                    };
-                    if command.reply.send(answer).is_err() {
-                        eprintln!("Control: the connection closed before its reply");
-                    }
+            while let Some(command) = commands.next().await {
+                let Some(answer) = respond(&command.line, &dashboard, cx).await else {
+                    return;
+                };
+                if command.reply.send(answer).is_err() {
+                    eprintln!("Control: the connection closed before its reply");
                 }
             }
         })
