@@ -735,6 +735,38 @@ fn a_window_opened_again_draws_its_first_frame_from_the_files_as_they_stand_at_t
 }
 
 #[gpui::test]
+fn a_window_opened_again_reads_none_of_the_sealed_minutes_the_closed_window_read(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window the user closed and opened again draws the sealed minutes the closed window
+    // read without reading them again, as a window macOS hid and showed again does, so opening it
+    // again costs no more than a show (TASK-224 AC #13).
+    // Method: draw the Overview of three sealed minutes in a window, keep what the window keeps
+    // when the user closes it and close it, take away the read permission of every minute file,
+    // open a window again from what the closed one kept at the same clock, and read why its
+    // charts may not be current and the newest second they draw.
+    let recording = recording_each_minute_sealed("files-chart-opened-again-sealed", 3);
+    let newest = MORNING + 2 * 60;
+    let (page, mut context) = window_from_files(cx, recording.clone(), newest + 60);
+    let state = page.update(&mut context, |page, _| page.window_state());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+    assert_eq!(minute_files_set_mode(&recording, 0o000), 3);
+
+    let (page, mut context) = window_opened_again(cx, state, newest + 60);
+    context.run_until_parked();
+
+    minute_files_set_mode(&recording, 0o600);
+    let drawn = page.read_with(&context, |page, _| {
+        (
+            page.files_chart_error().cloned(),
+            page.files_newest_second(),
+        )
+    });
+    assert_eq!(drawn, (None, Some(newest)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     // Goal: a second appended to the files wakes the page that draws its chart from them, so
     // the chart draws the second as it lands (TASK-224 AC #3).
@@ -1692,6 +1724,51 @@ pub(super) fn window_from_files_on(
     clock_second: u64,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     window_from_files_after(cx, route, recording, clock_second, |_| {})
+}
+
+/// The window opened again from `state`, what a window the user closed kept, once it drew its
+/// first frame. Its clock stays at wall second `clock_second`, as `window_from_files_on` keeps it.
+pub(super) fn window_opened_again(
+    cx: &mut TestAppContext,
+    state: crate::live_dashboard::WindowState,
+    clock_second: u64,
+) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
+    let opened = wall_second(clock_second);
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut page = LiveDashboard::restore(Worker::live_unstarted(), state, cx);
+                let Some(chart) = &mut page.files_chart else {
+                    unreachable!("the closed window drew its pages from the files");
+                };
+                chart.window.clock = Box::new(move || opened);
+                page
+            })
+        })
+        .unwrap()
+    });
+    let page = window.root(cx).unwrap();
+    let context = gpui::VisualTestContext::from_window(window.into(), cx);
+    (page, context)
+}
+
+/// Sets the permissions of every minute file of `recording` to `mode`. How many it set.
+fn minute_files_set_mode(recording: &std::path::Path, mode: u32) -> usize {
+    let mut count = 0;
+    for day in std::fs::read_dir(recording).unwrap() {
+        let day = day.unwrap().path();
+        if !day.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&day).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension() == Some("minute".as_ref()) {
+                set_mode(&file, mode);
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// Holds every page of `page` to wall second `second` itself, as a pick of that second on a

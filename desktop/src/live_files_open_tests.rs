@@ -353,7 +353,8 @@ fn a_window_that_showed_an_opened_recording_opens_again_on_the_live_recording(
 
     let kept = page.update(&mut context, |page, _| {
         let state = page.window_state();
-        (state.files, state.request.second, state.hold.is_none())
+        let recording = state.files.map(|chart| chart.recording);
+        (recording, state.request.second, state.hold.is_none())
     });
 
     assert_eq!(kept, (Some(shown), None, true));

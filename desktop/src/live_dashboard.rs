@@ -208,10 +208,10 @@ pub(crate) struct WindowState {
     /// The charts the page drew from the store's View, which the window opened again shows for
     /// a reading that left its chart by App to the View.
     store_panels: store_view::StorePanels,
-    /// In a test build given `--files`, the recording whose files draw the pages they draw,
-    /// which the window opened again draws them from before its first request.
+    /// In a test build given `--files`, what the files drew the pages with, which the window
+    /// opened again draws them with before its first request.
     #[cfg(debug_assertions)]
-    files: Option<std::path::PathBuf>,
+    files: Option<files_chart::FilesChart>,
 }
 
 impl WindowState {
@@ -490,7 +490,7 @@ impl LiveDashboard {
             store_view,
             store_panels,
             #[cfg(debug_assertions)]
-            files: self.files_recording(),
+            files: self.files_window_state(),
         }
     }
 

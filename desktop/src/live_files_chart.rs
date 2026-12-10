@@ -123,10 +123,10 @@ impl LiveDashboard {
         dashboard
     }
 
-    /// The recording whose files draw the pages they draw, which the window opened again draws
-    /// them from: none where the page draws none from the files.
-    pub(super) fn files_recording(&self) -> Option<PathBuf> {
-        self.files_shown_recording().map(Path::to_path_buf)
+    /// What the files drew the pages with, which a window the user closes keeps for the window
+    /// opened again: none where the page draws none from the files.
+    pub(super) fn files_window_state(&mut self) -> Option<FilesChart> {
+        self.files_chart.take().map(FilesChart::closed)
     }
 
     /// The recording whose files draw the pages they draw, the live one or one the user opened:
@@ -172,11 +172,11 @@ impl LiveDashboard {
         chart.reopen(chart.window.live.clone());
     }
 
-    /// Draws the pages the files draw from the files of `recording`, the recording the closed
-    /// window drew them from, before the window opened again makes its first request.
-    pub(super) fn files_restore(&mut self, recording: Option<PathBuf>) {
+    /// Draws the pages the files draw with `chart`, what the closed window drew them with, before
+    /// the window opened again makes its first request.
+    pub(super) fn files_restore(&mut self, chart: Option<FilesChart>) {
         assert!(self.files_chart.is_none());
-        self.files_chart = recording.map(FilesChart::new);
+        self.files_chart = chart;
     }
 
     /// Whether the files draw the page the request names, one of `FILES_ROUTES`, whether it
@@ -895,6 +895,17 @@ impl FilesChart {
         std::mem::swap(&mut reopened.window, &mut self.window);
 
         *self = reopened;
+    }
+
+    /// What a window the user closes keeps for the window opened again, which draws the charts
+    /// from it at once and reads in its first frame only what a window macOS shows again reads,
+    /// since the readers keep the files they decoded. It keeps neither what wakes the closed page
+    /// nor the watch that wakes it, and the window opened again gives the page its own.
+    fn closed(mut self) -> Self {
+        self.window.signal = None;
+        self.watch = None;
+        self.read_since_hidden = false;
+        self
     }
 
     /// Takes what wakes the page when the files change.
