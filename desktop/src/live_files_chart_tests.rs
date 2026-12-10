@@ -660,6 +660,44 @@ fn a_window_shown_again_draws_its_first_frame_from_the_files_as_they_stand_at_th
 }
 
 #[gpui::test]
+fn a_window_shown_again_on_settings_reads_no_file_in_its_first_frame(cx: &mut TestAppContext) {
+    // Goal: the first frame of a window shown again with Settings open, which draws no chart,
+    // reads none of the files, so their read does not hold up the frame, and the page's next tick
+    // reads them (TASK-224 AC #13).
+    // Method: draw the Overview of a run of two seconds in a window, open Settings, report the
+    // window hidden as macOS does, append a third second and move the clock past it, then draw a
+    // frame with no report of the show and count the files read.
+    let path = recording_path("files-chart-shown-again-on-settings");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files(cx, path, MORNING + 1 + NEWEST_TRAIL_SECONDS);
+    page.update(&mut context, LiveDashboard::open_settings);
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+    });
+    append_at(&mut appender, MORNING + 2, 2);
+    page.update(&mut context, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS));
+    });
+    let read = page.read_with(&context, |page, _| {
+        page_files_read(page.files_chart.as_ref().unwrap())
+    });
+
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let read_after = page.read_with(&context, |page, _| {
+        page_files_read(page.files_chart.as_ref().unwrap())
+    });
+    assert_eq!(read_after, read);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_window_opened_again_draws_its_first_frame_from_the_files_as_they_stand_at_the_open(
     cx: &mut TestAppContext,
 ) {

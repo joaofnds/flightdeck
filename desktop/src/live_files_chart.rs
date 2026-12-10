@@ -350,10 +350,11 @@ impl LiveDashboard {
     /// last hid, or never read, as in a window opened again, read before this frame draws them,
     /// so no frame of a window that shows draws seconds older than those the files held when it
     /// showed. A frame is drawn only while macOS presents the window, which may be before its
-    /// report of the show arrives.
+    /// report of the show arrives. A frame of the settings draws no chart, so it reads none, and
+    /// the page's next tick reads them.
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(route) = self.files_page_route() {
-            if !self.files_chart_read_since_hidden() {
+            if !self.settings.open && !self.files_chart_read_since_hidden() {
                 self.files_chart_read_page(route);
             }
         }
