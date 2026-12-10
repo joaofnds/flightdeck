@@ -5,6 +5,7 @@ use model::programs::Program;
 
 use super::gaps_tests::{column_damaged, minute_file_of};
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
+use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
@@ -1078,6 +1079,68 @@ fn a_drawn_app_without_a_process_in_a_second_reads_nothing_there() {
         .map(|second| (first + second, surge(second), None))
         .collect();
     assert_eq!(drawn_and_other(&points), expected);
+}
+
+#[test]
+fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
+    // Goal: flightdeck's memory is bounded by the span of readings it holds, so a read of many
+    // Apps that each ran in few seconds keeps memory in proportion to the Apps and their
+    // readings, not to the Apps times the seconds, which over an hour of a busy Mac passed the
+    // user's budget of 1 GiB.
+    // Method: record `MANY_APPS` programs for four minutes, each its own App and running in one
+    // tick a minute, seal the ended minutes, read the Apps' CPU time of the first three, and
+    // count the bytes the read keeps against the Apps of each minute and their readings.
+    let scratch = Scratch::new("read-apps-kept");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (&[USER_NS], 0..4 * MINUTE, many_apps),
+        |tick| {
+            std::array::from_fn::<_, MANY_APPS, _>(|program| {
+                if u64::try_from(program).unwrap() % MINUTE == tick % MINUTE {
+                    Ran::Using(SECOND_NS)
+                } else {
+                    Ran::Not
+                }
+            })
+        },
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let mut points = Points::with_apps(&[], &[CPU]);
+    let mut reader = Reader::new();
+
+    let kept = bytes_kept_by(|| {
+        reader
+            .read_at(&path, first..first + 3 * MINUTE, Level::Second, &mut points)
+            .unwrap();
+    });
+
+    // Each App is one of each minute's Apps and has one reading in it.
+    let held = i64::try_from(MANY_APPS * 3 * 2).unwrap();
+    assert!(kept < held * BYTES_HELD_MAX, "{kept} bytes kept");
+}
+
+/// The programs of `many_apps`.
+const MANY_APPS: usize = 600;
+/// The most bytes a read keeps for each App of a file and for each of its readings: its key, its
+/// summary over the file, and the reading, each well under this.
+const BYTES_HELD_MAX: i64 = 256;
+
+/// Program `program` runs an executable of its own outside any bundle, so it is an App of its own.
+fn many_apps(program: u32) -> Program<'static> {
+    static NAMES: std::sync::LazyLock<Vec<Vec<u8>>> = std::sync::LazyLock::new(|| {
+        (0..MANY_APPS)
+            .map(|program| format!("many-{program}").into_bytes())
+            .collect()
+    });
+    Program {
+        executable_name: &NAMES[usize::try_from(program).unwrap()],
+        app_path: None,
+    }
 }
 
 /// The path of a recording in `scratch` of 130 seconds from `MORNING`, sealed but for its

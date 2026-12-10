@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileOwners, OwnerMeasure};
-use crate::ReadError;
+use super::{FileOwners, OwnerMeasure, Together};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::SpanTotals;
 use crate::summary::{AppSummary, MEASURES};
+use crate::{ReadError, Refusal};
 
 /// The points of a chart by owner under one measure, oldest first, each a span of the read's level
 /// that holds a second, or at the second level each wall second that holds a reading.
@@ -31,12 +31,12 @@ pub enum OwnerLine {
 }
 
 /// What one point holds: its seconds, each drawn owner's summary over them, none where the owner
-/// had no member in them, and the others' summary together, none where no other owner had one.
+/// had no member in them, and the others' sum together, none where no other owner had one. The
+/// Other line takes only the others' sum, since their withheld seconds overlap.
 struct OwnerPoint {
     totals: SpanTotals,
     drawn: Vec<Option<AppSummary>>,
-    /// Only the sum is the Other line's, since the others' withheld seconds overlap.
-    other: Option<AppSummary>,
+    other: Option<i64>,
 }
 
 impl OwnerPoints {
@@ -63,29 +63,39 @@ impl OwnerPoints {
         let kind = MEASURES[measure].kind;
         let mut points: BTreeMap<u64, OwnerPoint> = BTreeMap::new();
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
-            let lines: Vec<Option<usize>> = file
-                .keys
+            let taken = file.taken(seconds);
+            // Floors a point's second to its span's first.
+            let first = |index: usize| {
+                let second = file.points[index].second;
+                second.strict_sub(second.strict_rem(level.span_seconds()))
+            };
+            for index in taken.clone() {
+                of_point(&mut points, first(index), drawn.len())
+                    .totals
+                    .add(file.points[index].totals)?;
+            }
+            // The readings of the owners the chart does not draw, in each point taken.
+            let mut others: Vec<Together> = file.points[taken.clone()]
                 .iter()
-                .map(|key| drawn.iter().position(|owner| owner == key))
+                .map(|point| point.together)
                 .collect();
-            for (second, taken) in file.taken(seconds) {
-                // Floors the point's second to its span's first.
-                let first = second.strict_sub(second.strict_rem(level.span_seconds()));
-                let point = points.entry(first).or_insert_with(|| OwnerPoint {
-                    totals: SpanTotals::default(),
-                    drawn: vec![None; drawn.len()],
-                    other: None,
-                });
-                point.totals.add(taken.totals)?;
-                for (line, summary) in lines.iter().zip(&taken.owners) {
-                    let Some(summary) = summary else {
-                        continue;
-                    };
-                    let into = match line {
-                        Some(drawn) => &mut point.drawn[*drawn],
-                        None => &mut point.other,
-                    };
-                    into.get_or_insert_default().merge(kind, summary)?;
+            for (line, owner) in drawn.iter().enumerate() {
+                let Some(index) = file.keys.iter().position(|key| key == owner) else {
+                    continue;
+                };
+                file.owner_readings(index, taken.clone(), |index, summary, _| {
+                    others[index.strict_sub(taken.start)].remove(summary.sum);
+                    of_point(&mut points, first(index), drawn.len()).drawn[line]
+                        .get_or_insert_default()
+                        .merge(kind, summary)
+                })?;
+            }
+            for (index, others) in taken.zip(others) {
+                if others.count > 0 {
+                    let sum = i64::try_from(others.sum).map_err(|_| Refusal)?;
+                    let point = of_point(&mut points, first(index), drawn.len());
+                    let other = point.other.get_or_insert(0);
+                    *other = other.checked_add(sum).ok_or(Refusal)?;
                 }
             }
         }
@@ -126,9 +136,19 @@ impl OwnerPoints {
                 let summary = point.drawn[place].as_ref()?;
                 owner_mean(kind, point.totals, (summary.sum, summary.withheld))
             }
-            OwnerLine::Other => owner_mean(kind, point.totals, (point.other.as_ref()?.sum, 0)),
+            OwnerLine::Other => owner_mean(kind, point.totals, (point.other?, 0)),
         }
     }
+}
+
+/// The point of `points` whose first wall second is `first`, added with no reading where it holds
+/// none, of a chart that draws `drawn` owners.
+fn of_point(points: &mut BTreeMap<u64, OwnerPoint>, first: u64, drawn: usize) -> &mut OwnerPoint {
+    points.entry(first).or_insert_with(|| OwnerPoint {
+        totals: SpanTotals::default(),
+        drawn: vec![None; drawn],
+        other: None,
+    })
 }
 
 /// The mean of a sum `sum` over a point whose totals are `totals`, less `withheld`, a counter's
