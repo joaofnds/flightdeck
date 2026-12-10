@@ -46,6 +46,21 @@ pub(crate) fn observe_visibility(
 }
 
 impl LiveDashboard {
+    /// Shows the window as the app's own show, which a click on the menu bar icon makes, and
+    /// begins the show's measurement epoch.
+    #[cfg_attr(
+        not(feature = "automation"),
+        expect(
+            clippy::unused_self,
+            reason = "the automation build begins the show's measurement epoch"
+        )
+    )]
+    pub(crate) fn window_show(&mut self, window: &mut Window) {
+        #[cfg(feature = "automation")]
+        self.resume_begin_show();
+        window.activate_window();
+    }
+
     /// Takes macOS's report that the window was shown, where `visible`, or hidden, which the
     /// page's next tick acts on. A shown window draws a frame, and a hidden one asks for none,
     /// since macOS presents none.
@@ -53,6 +68,8 @@ impl LiveDashboard {
         #[cfg(feature = "automation")]
         if visible {
             self.resume_begin_reported_show();
+        } else {
+            self.resume_reported_hide();
         }
         store_view::set_store_active(self.runs_store(visible), cx);
         if !visible {

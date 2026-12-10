@@ -121,9 +121,14 @@ pub fn show(cx: &mut App) {
 pub fn shown(cx: &mut App) -> Result<(), String> {
     cx.set_activation_policy(ActivationPolicy::Regular);
     let shown = if let Some(window) = cx.windows().first() {
-        window
-            .update(cx, |_, window, _| window.activate_window())
-            .map_err(|error| format!("Show Flightdeck window: {error}"))
+        match window.downcast::<LiveDashboard>() {
+            Some(window) => window
+                .update(cx, |dashboard, window, _| {
+                    dashboard.window_show(window);
+                })
+                .map_err(|error| format!("Show Flightdeck window: {error}")),
+            None => Err("Show Flightdeck window: the window is not the live window".to_owned()),
+        }
     } else {
         reopen(cx).map_err(|error| format!("Reopen Flightdeck window: {error}"))
     };

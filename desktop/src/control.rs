@@ -314,14 +314,15 @@ fn profile_cycle(
     Ok(())
 }
 
-/// Starts a show's measurement epoch and shows the window, as a click on the menu bar icon
-/// does, and answers the epoch count before it. The epoch starts here rather than at macOS's
-/// report of the show, since a frame may draw before that report arrives.
+/// Shows the window as a click on the menu bar icon does, beginning the show's measurement
+/// epoch, and answers the epoch count before it.
 fn profile_cycle_show(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) -> u64 {
-    let before = dashboard.update(cx, |dashboard, _| dashboard.resume_begin_show());
-
+    let before = dashboard.update(cx, |dashboard, _| {
+        let before = dashboard.resume_metrics.count();
+        dashboard.window_show(window);
+        before
+    });
     cx.activate(true);
-    window.activate_window();
     before
 }
 

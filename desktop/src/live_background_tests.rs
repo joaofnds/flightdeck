@@ -221,6 +221,30 @@ fn showing_with_the_window_open_opens_no_second_window(cx: &mut TestAppContext) 
     harness.teardown();
 }
 
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_click_on_the_menu_bar_icon_times_its_show_from_the_click(cx: &mut TestAppContext) {
+    // Goal: the app's own show of its window, which a click on the menu bar icon makes, begins
+    // its measurement epoch as it shows the window, since a frame may draw before macOS reports
+    // the show, and that report begins no second epoch. Method: open the window and turn
+    // measurements on, show it as a click does and read the epoch count, then report the show as
+    // macOS does and read it again.
+    let mut harness = BackgroundHarness::setup(cx);
+    harness.show();
+    let before = harness.dashboard_update(|dashboard, _| {
+        assert!(dashboard.resume_metrics.enable());
+        dashboard.resume_metrics.count()
+    });
+
+    harness.show();
+    let shown = harness.dashboard(|dashboard| dashboard.resume_metrics.count());
+    harness.dashboard_update(|dashboard, cx| dashboard.observe_visibility_callback(true, cx));
+
+    let reported = harness.dashboard(|dashboard| dashboard.resume_metrics.count());
+    assert_eq!((shown, reported), (before + 1, before + 1));
+    harness.teardown();
+}
+
 #[gpui::test]
 fn showing_after_the_window_closed_opens_it_as_the_user_left_it(cx: &mut TestAppContext) {
     // Goal: closing the window keeps its size, its page, the range picked and the series
@@ -622,6 +646,20 @@ impl BackgroundHarness {
         self.cx.read(|cx| {
             let window = cx.windows()[0].downcast::<LiveDashboard>().unwrap();
             read(window.read(cx).unwrap())
+        })
+    }
+
+    /// Runs `update` on the open window's dashboard.
+    #[cfg(feature = "automation")]
+    fn dashboard_update<R>(
+        &mut self,
+        update: impl FnOnce(&mut LiveDashboard, &mut gpui::Context<LiveDashboard>) -> R,
+    ) -> R {
+        self.cx.update(|cx| {
+            let window = cx.windows()[0].downcast::<LiveDashboard>().unwrap();
+            window
+                .update(cx, |dashboard, _, cx| update(dashboard, cx))
+                .unwrap()
         })
     }
 

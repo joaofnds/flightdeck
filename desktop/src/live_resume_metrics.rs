@@ -15,7 +15,8 @@ pub(crate) struct ResumeMetrics {
     enabled: bool,
     started: Option<Started>,
     /// Whether the epoch pending began as the app showed the window itself, so macOS's report of
-    /// that show begins no other.
+    /// that show begins no other. A report of a hide ends the wait, since a show whose report
+    /// never came, such as the show of a window already visible, has no report to pass over.
     show_unreported: bool,
     frame_pending: bool,
     result: Value,
@@ -174,12 +175,13 @@ impl LiveDashboard {
     }
 
     /// Starts a measurement epoch as the app shows the window itself, as `resume_begin_reading`
-    /// does, and answers the epoch count before it. macOS's report of the show begins no other.
-    pub(crate) fn resume_begin_show(&mut self) -> u64 {
+    /// does, rather than at macOS's report of the show, since a frame may draw before that
+    /// report arrives. The report begins no other.
+    pub(crate) fn resume_begin_show(&mut self) {
         let before = self.resume_begin_reading();
-
-        self.resume_metrics.show_unreported = true;
-        before
+        if self.resume_metrics.count > before {
+            self.resume_metrics.show_unreported = true;
+        }
     }
 
     /// Starts a measurement epoch as macOS reports a show, unless the app's own show began it.
@@ -189,6 +191,12 @@ impl LiveDashboard {
         } else {
             self.resume_begin_reading();
         }
+    }
+
+    /// Takes macOS's report that the window hid, after which no report of an earlier show of
+    /// the app's is still to come.
+    pub(crate) fn resume_reported_hide(&mut self) {
+        self.resume_metrics.show_unreported = false;
     }
 
     /// Starts a measurement epoch for a page about to open, whose frame is fresh once the page
