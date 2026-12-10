@@ -96,7 +96,8 @@ fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
     // Goal: profile-cycle's epoch begins as it shows the window, so its sample covers the wait
     // for macOS's report of the show, before which a frame may already draw, and that report
     // begins no second epoch. Method: send profile-resume, show the window as profile-cycle does
-    // once the window hid, report the show as macOS does, then read the epoch count.
+    // once the window hid and read the epoch count, then report the show as macOS does and read
+    // it again.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.send("profile-resume");
     let view = harness.driver.view.clone();
@@ -104,15 +105,18 @@ fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
         .driver
         .context
         .update(|window, cx| profile_cycle_show(&view, window, cx));
+    let shown = view.read_with(&harness.driver.context, |dashboard, _| {
+        dashboard.resume_metrics.count()
+    });
 
     view.update(&mut harness.driver.context, |dashboard, cx| {
         dashboard.observe_visibility_callback(true, cx);
     });
 
-    let count = view.read_with(&harness.driver.context, |dashboard, _| {
+    let reported = view.read_with(&harness.driver.context, |dashboard, _| {
         dashboard.resume_metrics.count()
     });
-    assert_eq!(count, before + 1);
+    assert_eq!((shown, reported), (before + 1, before + 1));
     harness.teardown();
 }
 
