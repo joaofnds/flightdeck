@@ -80,7 +80,9 @@ in turn and preserve the release executables to compare them against one fixture
 Native latency runs from the production visibility callback through the next CPU
 frame callback after a fresh, drawable Store View reaches Overview. It includes UI
 scheduling and projection. It is an upper bound on CPU frame completion, excluding
-GPU display latency. CPU time sums all process threads. Seven warm restores follow
+GPU display latency. The samples below began at that callback. `profile-cycle` starts
+its epoch as it shows the window, so a sample it takes also covers the wait for macOS's
+report of the show. CPU time sums all process threads. Seven warm restores follow
 one discarded warmup for each range. The harness verifies ingestion has parked before
 each show; it never forces a draw while awaiting the measured frame.
 
@@ -373,7 +375,11 @@ flightdeck-control --socket SOCKET --command show --command profile-resume \
 
 `--attach-live` exists only in automation builds and attaches the actual live readers
 without starting a collector. `profile-cycle` waits for the hidden Store to park,
-shows the real window and returns after a new measurement epoch completes. For a long
+shows the real window and returns after a new measurement epoch completes. The epoch
+starts as it shows the window, since a frame may draw before macOS reports the show, and
+that report starts no second epoch. A show the command did not make, such as a click on
+the menu bar icon, starts its epoch at the report. On a page the files draw, the
+measured frame is the first that draws the files as read since the window hid. For a long
 gap, finish initial histories, minimize, and inspect `state` until the window is hidden
 and the Store is inactive and paused. Advance the fixture only then, and issue
 `profile-cycle`. Check the returned endpoint and request count. Polling `state` while

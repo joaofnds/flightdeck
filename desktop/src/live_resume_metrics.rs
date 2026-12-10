@@ -14,6 +14,9 @@ use crate::live_dashboard::LiveDashboard;
 pub(crate) struct ResumeMetrics {
     enabled: bool,
     started: Option<Started>,
+    /// Whether the epoch pending began as the app showed the window itself, so macOS's report of
+    /// that show begins no other.
+    show_unreported: bool,
     frame_pending: bool,
     result: Value,
     count: u64,
@@ -72,6 +75,7 @@ impl ResumeMetrics {
         match Self::begin_read(checkpoint) {
             Ok(started) => {
                 self.started = Some(started);
+                self.show_unreported = false;
                 self.frame_pending = false;
                 self.result = Value::Null;
                 self.count += 1;
@@ -165,6 +169,24 @@ impl LiveDashboard {
         self.resume_begin(store_version, FreshCause::Reading)
     }
 
+    /// Starts a measurement epoch as the app shows the window itself, as `resume_begin_reading`
+    /// does, and answers the epoch count before it. macOS's report of the show begins no other.
+    pub(crate) fn resume_begin_show(&mut self) -> u64 {
+        let before = self.resume_begin_reading();
+
+        self.resume_metrics.show_unreported = true;
+        before
+    }
+
+    /// Starts a measurement epoch as macOS reports a show, unless the app's own show began it.
+    pub(crate) fn resume_begin_reported_show(&mut self) {
+        if self.resume_metrics.show_unreported {
+            self.resume_metrics.show_unreported = false;
+        } else {
+            self.resume_begin_reading();
+        }
+    }
+
     /// Starts a measurement epoch for a page about to open, whose frame is fresh once the page
     /// draws the store's View it held at the start or a newer one, or once its worker answers,
     /// and answers the epoch count before it.
@@ -247,6 +269,12 @@ impl LiveDashboard {
         }
         if started.fresh_cause == FreshCause::Hold {
             return self.held_reading().is_some_and(|reading| reading.complete);
+        }
+        // A page the files draw reads them in the first frame after a show, rather than wait for
+        // a reader or the Store.
+        #[cfg(debug_assertions)]
+        if started.fresh_cause == FreshCause::Reading && self.files_draw_request() {
+            return self.files_chart_read_since_hidden();
         }
         if self.request.second.is_none() {
             // A CPU page whose View holds no logical CPUs of its newest second draws them from

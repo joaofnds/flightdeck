@@ -2,7 +2,10 @@ use std::sync::mpsc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 
-use super::{Command, HOLD_UNCHARTED, MEASUREMENTS_OFF, POLL, failure, install, range_word};
+use super::{
+    Command, HOLD_UNCHARTED, MEASUREMENTS_OFF, POLL, failure, install, profile_cycle_show,
+    range_word,
+};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::Worker;
 
@@ -40,6 +43,59 @@ measured_command_case!(
     profile_hold_answers_that_measurements_are_off,
     "profile-hold 100"
 );
+
+#[gpui::test]
+fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
+    // Goal: profile-cycle's epoch begins as it shows the window, so its sample covers the wait
+    // for macOS's report of the show, before which a frame may already draw, and that report
+    // begins no second epoch. Method: send profile-resume, show the window as profile-cycle does
+    // once the window hid, report the show as macOS does, then read the epoch count.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+    let view = harness.driver.view.clone();
+    let before = harness
+        .driver
+        .context
+        .update(|window, cx| profile_cycle_show(&view, window, cx));
+
+    view.update(&mut harness.driver.context, |dashboard, cx| {
+        dashboard.observe_visibility_callback(true, cx);
+    });
+
+    let count = view.read_with(&harness.driver.context, |dashboard, _| {
+        dashboard.resume_metrics.count()
+    });
+    assert_eq!(count, before + 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_show_macos_reports_after_profile_cycles_show_begins_its_own_epoch(cx: &mut TestAppContext) {
+    // Goal: only the report of profile-cycle's own show is passed over, so a later show, such as
+    // a click on the menu bar icon, is timed from macOS's report of it. Method: send
+    // profile-resume, show the window as profile-cycle does, report that show, report a second
+    // show, then read the epoch count.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+    let view = harness.driver.view.clone();
+    let before = harness
+        .driver
+        .context
+        .update(|window, cx| profile_cycle_show(&view, window, cx));
+    view.update(&mut harness.driver.context, |dashboard, cx| {
+        dashboard.observe_visibility_callback(true, cx);
+    });
+
+    view.update(&mut harness.driver.context, |dashboard, cx| {
+        dashboard.observe_visibility_callback(true, cx);
+    });
+
+    let count = view.read_with(&harness.driver.context, |dashboard, _| {
+        dashboard.resume_metrics.count()
+    });
+    assert_eq!(count, before + 2);
+    harness.teardown();
+}
 
 #[gpui::test]
 fn a_measured_command_after_profile_resume_waits_for_its_frame(cx: &mut TestAppContext) {

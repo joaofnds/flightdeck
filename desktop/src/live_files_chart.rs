@@ -85,6 +85,9 @@ mod readings;
 #[cfg(test)]
 #[path = "live_files_readings_tests.rs"]
 mod readings_tests;
+#[cfg(all(test, feature = "automation"))]
+#[path = "live_files_resume_tests.rs"]
+mod resume_tests;
 #[cfg(test)]
 #[path = "live_files_retention_tests.rs"]
 mod retention_tests;

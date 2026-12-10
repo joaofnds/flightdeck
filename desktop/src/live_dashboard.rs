@@ -52,7 +52,7 @@ impl LiveDashboard {
     pub(crate) fn observe_visibility_callback(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "automation")]
         if visible {
-            self.resume_begin_reading();
+            self.resume_begin_reported_show();
         }
         store_view::set_store_active(self.runs_store(visible), cx);
         if !visible {
@@ -2126,8 +2126,6 @@ impl LiveDashboard {
 
 impl Render for LiveDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(feature = "automation")]
-        self.measure_resume_frame(window, cx);
         let source = self.source();
         if self.rendered_source != Some(source) {
             window.set_window_title(source.title());
@@ -2145,6 +2143,10 @@ impl Render for LiveDashboard {
         );
         #[cfg(debug_assertions)]
         self.files_chart_measure(window, cx);
+        // After the files are read, so a frame that reads them is timed as the one that draws
+        // them.
+        #[cfg(feature = "automation")]
+        self.measure_resume_frame(window, cx);
         self.plots.begin_frame();
         self.renders += 1;
         #[cfg(debug_assertions)]

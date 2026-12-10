@@ -170,21 +170,18 @@ async fn respond(
 ) -> Option<String> {
     let words: Vec<&str> = line.split_whitespace().take(WORDS_MAX).collect();
     if words.first() == Some(&"profile-cycle") {
-        let begun = cx
+        let hidden = cx
             .update(|window, cx| profile_cycle(dashboard, window, cx))
             .ok()?;
-        let before = match begun {
-            Ok(before) => before,
-            Err(error) => return Some(failure(&error)),
-        };
+        if let Err(error) = hidden {
+            return Some(failure(&error));
+        }
         if !settle(dashboard, cx, Settled::Hidden).await? {
             return Some(failure("ingestion did not park while hidden"));
         }
-        cx.update(|window, cx| {
-            cx.activate(true);
-            window.activate_window();
-        })
-        .ok()?;
+        let before = cx
+            .update(|window, cx| profile_cycle_show(dashboard, window, cx))
+            .ok()?;
         return resume_frame(before, dashboard, cx).await;
     }
     if let Some(begin) = respond_measured(&words) {
@@ -238,17 +235,27 @@ fn respond_measured(words: &[&str]) -> Option<MeasuredBegin> {
     }
 }
 
-/// Minimizes the window, whose next show starts a measurement epoch, and answers the epoch
-/// count before it.
+/// Minimizes the window, which profile-cycle shows again once it hid.
 fn profile_cycle(
     dashboard: &Entity<LiveDashboard>,
     window: &mut Window,
     cx: &mut App,
-) -> Result<u64, String> {
+) -> Result<(), String> {
     profile_enabled(dashboard.read(cx))?;
 
     window.minimize_window();
-    Ok(dashboard.read(cx).resume_metrics.count())
+    Ok(())
+}
+
+/// Starts a show's measurement epoch and shows the window, as a click on the menu bar icon
+/// does, and answers the epoch count before it. The epoch starts here rather than at macOS's
+/// report of the show, since a frame may draw before that report arrives.
+fn profile_cycle_show(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) -> u64 {
+    let before = dashboard.update(cx, |dashboard, _| dashboard.resume_begin_show());
+
+    cx.activate(true);
+    window.activate_window();
+    before
 }
 
 /// Starts a measurement epoch and opens the route, as a click in the sidebar does, and
