@@ -126,18 +126,18 @@ impl Together {
 
 /// The readings of a file's owners, each owner's oldest first.
 enum FileReadings {
-    /// A file whose points are seconds: each of its ticks, and each reading's tick, as an index
-    /// into `ticks`, and the owner's second in it, which the summary of the reading is made from
+    /// A file whose points are seconds: each of its ticks, and the index into `ticks` of each
+    /// reading's tick, and the owner's second in it, which the summary of the reading is made from
     /// as it is read, since a second takes under a quarter of the memory a summary does.
     Seconds {
         ticks: Vec<FileTick>,
-        tick: Vec<u32>,
+        tick_indexes: Vec<u32>,
         seconds: Vec<AppSecond>,
     },
-    /// A file whose points are spans: each reading's point, as an index into the file's points,
+    /// A file whose points are spans: the index into the file's points of each reading's point,
     /// and the owner's summary over it.
     Spans {
-        point: Vec<u32>,
+        point_indexes: Vec<u32>,
         summaries: Vec<AppSummary>,
     },
 }
@@ -147,7 +147,7 @@ const _: () = assert!(size_of::<AppSecond>().strict_mul(4) < size_of::<AppSummar
 /// One tick of a file of seconds.
 struct FileTick {
     /// The index of its second in the file's points.
-    point: u32,
+    point_index: u32,
     /// The continuous nanoseconds since the previous tick of its run, none for a run's first tick
     /// and after a missed tick.
     elapsed_ns: Option<u64>,
@@ -195,17 +195,24 @@ impl FileOwners {
         let file_ticks: Vec<FileTick> = ticks
             .iter()
             .map(|tick| FileTick {
-                point: u32_from_usize(file_point_index(&points, tick.wall_ns / SECOND_NS)),
+                point_index: u32_from_usize(file_point_index(&points, tick.wall_ns / SECOND_NS)),
                 elapsed_ns: tick.elapsed_ns,
                 name: read_apps_name(start, part, tick),
             })
             .collect();
-        readings.sort_unstable_by_key(|&(owner, tick, _)| {
-            (owner, file_ticks[usize_from_u32(tick)].point, tick)
+        readings.sort_unstable_by_key(|&(owner, tick_index, _)| {
+            (
+                owner,
+                file_ticks[usize_from_u32(tick_index)].point_index,
+                tick_index,
+            )
         });
         let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
         let readings = FileReadings::Seconds {
-            tick: readings.iter().map(|&(_, tick, _)| tick).collect(),
+            tick_indexes: readings
+                .iter()
+                .map(|&(_, tick_index, _)| tick_index)
+                .collect(),
             seconds: readings.iter().map(|&(.., second)| second).collect(),
             ticks: file_ticks,
         };
@@ -240,22 +247,24 @@ impl FileOwners {
         let mut readings: Vec<(u32, u32, AppSummary)> = readings
             .into_iter()
             .map(|(owner, second, summary)| {
-                let point = u32_from_usize(file_point_index(&points, second));
-                (owner, point, summary)
+                let point_index = u32_from_usize(file_point_index(&points, second));
+                (owner, point_index, summary)
             })
             .collect();
         // A stable sort, so two summaries of one owner and span merge in the order the file gave
         // them.
-        readings.sort_by_key(|&(owner, point, _)| (owner, point));
+        readings.sort_by_key(|&(owner, point_index, _)| (owner, point_index));
         let mut merged: Vec<(u32, u32, AppSummary)> = Vec::with_capacity(readings.len());
-        for (owner, point, summary) in readings {
+        for (owner, point_index, summary) in readings {
             match merged.last_mut() {
-                Some(last) if (last.0, last.1) == (owner, point) => last.2.merge(kind, &summary)?,
-                Some(_) | None => merged.push((owner, point, summary)),
+                Some(last) if (last.0, last.1) == (owner, point_index) => {
+                    last.2.merge(kind, &summary)?;
+                }
+                Some(_) | None => merged.push((owner, point_index, summary)),
             }
         }
-        for &(_, point, summary) in &merged {
-            let totals = points[usize_from_u32(point)].totals;
+        for &(_, point_index, summary) in &merged {
+            let totals = points[usize_from_u32(point_index)].totals;
             let held = match kind {
                 Kind::Counter => totals.elapsed_ns,
                 Kind::Gauge | Kind::Float => totals.seconds,
@@ -266,7 +275,10 @@ impl FileOwners {
         }
         let starts = owner_starts(merged.iter().map(|&(owner, ..)| owner), keys.len());
         let readings = FileReadings::Spans {
-            point: merged.iter().map(|&(_, point, _)| point).collect(),
+            point_indexes: merged
+                .iter()
+                .map(|&(_, point_index, _)| point_index)
+                .collect(),
             summaries: merged.iter().map(|&(.., summary)| summary).collect(),
         };
         Self::of(owner_measure, keys, (points, starts, readings), None)
@@ -304,8 +316,8 @@ impl FileOwners {
         let mut whole = Vec::with_capacity(file.keys.len());
         for owner in 0..file.keys.len() {
             let mut summary: Option<OwnerSummary> = None;
-            file.owner_readings(owner, all.clone(), |point, reading, known| {
-                together[point].add(reading.sum);
+            file.owner_readings(owner, all.clone(), |point_index, reading, known| {
+                together[point_index].add(reading.sum);
                 let into = summary.get_or_insert(OwnerSummary {
                     summary: AppSummary::default(),
                     known: Some(0),
@@ -313,7 +325,7 @@ impl FileOwners {
                 into.known = into
                     .known
                     .zip(known)
-                    .map(|(into, known)| into.strict_add(known));
+                    .map(|(summed, added)| summed.strict_add(added));
                 into.summary.merge(kind, reading)
             })?;
             whole.push(summary);
@@ -334,7 +346,7 @@ impl FileOwners {
             points: Vec::new(),
             starts: vec![0],
             readings: FileReadings::Spans {
-                point: Vec::new(),
+                point_indexes: Vec::new(),
                 summaries: Vec::new(),
             },
             whole: Vec::new(),
@@ -376,14 +388,14 @@ impl FileOwners {
             .map(|point| point.second)
     }
 
-    /// Hands `each` each reading of owner `owner` in the points of indexes `points`, oldest
+    /// Hands `each` each reading of owner `owner` in the points of indexes `taken`, oldest
     /// first: its point's index, the owner's summary over it, and the owner's processes whose
     /// value was known in it, none where the file keeps no count of them.
     /// Refuses what `each` refuses.
     fn owner_readings(
         &self,
         owner: usize,
-        points: Range<usize>,
+        taken: Range<usize>,
         mut each: impl FnMut(usize, &AppSummary, Option<u64>) -> Result<(), Refusal>,
     ) -> Result<(), ReadError> {
         let kind = MEASURES[self.measure].kind;
@@ -392,29 +404,42 @@ impl FileOwners {
         match &self.readings {
             FileReadings::Seconds {
                 ticks,
-                tick,
+                tick_indexes,
                 seconds,
             } => {
-                let point_of = |index: &u32| usize_from_u32(ticks[usize_from_u32(*index)].point);
-                let ticks_read = &tick[readings.clone()];
-                let first = ticks_read.partition_point(|index| point_of(index) < points.start);
-                let end = ticks_read.partition_point(|index| point_of(index) < points.end);
-                for index in readings.start.strict_add(first)..readings.start.strict_add(end) {
-                    let file_tick = &ticks[usize_from_u32(tick[index])];
-                    let second = seconds[index];
+                let point_index_of = |tick_index: &u32| {
+                    usize_from_u32(ticks[usize_from_u32(*tick_index)].point_index)
+                };
+                let tick_indexes_read = &tick_indexes[readings.clone()];
+                let first = tick_indexes_read
+                    .partition_point(|tick_index| point_index_of(tick_index) < taken.start);
+                let end = tick_indexes_read
+                    .partition_point(|tick_index| point_index_of(tick_index) < taken.end);
+                for reading_index in
+                    readings.start.strict_add(first)..readings.start.strict_add(end)
+                {
+                    let file_tick = &ticks[usize_from_u32(tick_indexes[reading_index])];
+                    let second = seconds[reading_index];
                     let mut summary = AppSummary::default();
                     summary.add(kind, second, file_tick.elapsed_ns, file_tick.name)?;
-                    let point = usize_from_u32(file_tick.point);
-                    each(point, &summary, Some(u64::from(second.known)))?;
+                    let point_index = usize_from_u32(file_tick.point_index);
+                    each(point_index, &summary, Some(u64::from(second.known)))?;
                 }
             }
-            FileReadings::Spans { point, summaries } => {
-                let points_read = &point[readings.clone()];
-                let first =
-                    points_read.partition_point(|&index| usize_from_u32(index) < points.start);
-                let end = points_read.partition_point(|&index| usize_from_u32(index) < points.end);
-                for index in readings.start.strict_add(first)..readings.start.strict_add(end) {
-                    each(usize_from_u32(point[index]), &summaries[index], None)?;
+            FileReadings::Spans {
+                point_indexes,
+                summaries,
+            } => {
+                let point_indexes_read = &point_indexes[readings.clone()];
+                let first = point_indexes_read
+                    .partition_point(|&point_index| usize_from_u32(point_index) < taken.start);
+                let end = point_indexes_read
+                    .partition_point(|&point_index| usize_from_u32(point_index) < taken.end);
+                for reading_index in
+                    readings.start.strict_add(first)..readings.start.strict_add(end)
+                {
+                    let point_index = usize_from_u32(point_indexes[reading_index]);
+                    each(point_index, &summaries[reading_index], None)?;
                 }
             }
         }
@@ -490,7 +515,7 @@ impl RankedOwners {
                     owner.known = owner
                         .known
                         .zip(known)
-                        .map(|(owner, known)| owner.strict_add(known));
+                        .map(|(summed, added)| summed.strict_add(added));
                     owner.summary.merge(kind, summary)
                 };
                 if whole {
@@ -631,7 +656,7 @@ impl FileDecoder {
         };
         let mut owner_seconds = vec![AppSecond::default(); keys.len()];
         let mut readings = Vec::new();
-        for (tick, second) in (0_u32..).zip(&decoded.seconds) {
+        for (tick_index, second) in (0_u32..).zip(&decoded.seconds) {
             owner_seconds.fill(AppSecond::default());
             let process_rows =
                 usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
@@ -644,15 +669,15 @@ impl FileDecoder {
             }
             for (owner, one) in (0_u32..).zip(&owner_seconds) {
                 if one.known.strict_add(one.unknown) > 0 {
-                    readings.push((owner, tick, *one));
+                    readings.push((owner, tick_index, *one));
                 }
             }
         }
         let tables = &decoded.tables;
         assert_eq!(decoded.seconds.len(), tables.ticks.len());
         let start = minute_seconds(tables.wall_minute).start;
-        let file = ((tables.run, tables.part), start, tables.ticks.as_slice());
-        FileOwners::seconds((measure, owners), keys, file, readings)
+        let minute_ticks = ((tables.run, tables.part), start, tables.ticks.as_slice());
+        FileOwners::seconds((measure, owners), keys, minute_ticks, readings)
     }
 
     /// The Apps under measure `measure`, one of `SECOND_MEASURES`, of the minute file `file`,
@@ -670,18 +695,18 @@ impl FileDecoder {
         let tables = &self.decoded.tables;
         assert_eq!(part, tables.part);
         let mut readings = Vec::new();
-        let held = self
-            .minute
-            .app_seconds_each(file, measure, apps.len(), |app, tick, one| {
-                readings.push((u32_from_usize(app), u32_from_usize(tick), one));
-            })?;
+        let held =
+            self.minute
+                .app_seconds_each(file, measure, apps.len(), |app, tick_index, one| {
+                    readings.push((u32_from_usize(app), u32_from_usize(tick_index), one));
+                })?;
         if !held {
             // A file sealed before the seal wrote the App seconds holds none, which reads as a
             // gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
-        let file = ((tables.run, part), start, tables.ticks.as_slice());
-        FileOwners::seconds((measure, Owners::Apps), apps, file, readings)
+        let minute_ticks = ((tables.run, part), start, tables.ticks.as_slice());
+        FileOwners::seconds((measure, Owners::Apps), apps, minute_ticks, readings)
     }
 }
 

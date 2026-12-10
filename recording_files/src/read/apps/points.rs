@@ -65,14 +65,14 @@ impl OwnerPoints {
         for file in files.iter().filter(|file| file.holds((measure, owners))) {
             let taken = file.taken(seconds);
             // Floors a point's second to its span's first.
-            let first = |index: usize| {
-                let second = file.points[index].second;
+            let first = |point_index: usize| {
+                let second = file.points[point_index].second;
                 second.strict_sub(second.strict_rem(level.span_seconds()))
             };
-            for index in taken.clone() {
-                of_point(&mut points, first(index), drawn.len())
+            for point_index in taken.clone() {
+                of_point(&mut points, first(point_index), drawn.len())
                     .totals
-                    .add(file.points[index].totals)?;
+                    .add(file.points[point_index].totals)?;
             }
             // The readings of the owners the chart does not draw, in each point taken.
             let mut others: Vec<Together> = file.points[taken.clone()]
@@ -80,20 +80,20 @@ impl OwnerPoints {
                 .map(|point| point.together)
                 .collect();
             for (line, owner) in drawn.iter().enumerate() {
-                let Some(index) = file.keys.iter().position(|key| key == owner) else {
+                let Some(key_index) = file.keys.iter().position(|key| key == owner) else {
                     continue;
                 };
-                file.owner_readings(index, taken.clone(), |index, summary, _| {
-                    others[index.strict_sub(taken.start)].remove(summary.sum);
-                    of_point(&mut points, first(index), drawn.len()).drawn[line]
+                file.owner_readings(key_index, taken.clone(), |point_index, summary, _| {
+                    others[point_index.strict_sub(taken.start)].remove(summary.sum);
+                    of_point(&mut points, first(point_index), drawn.len()).drawn[line]
                         .get_or_insert_default()
                         .merge(kind, summary)
                 })?;
             }
-            for (index, others) in taken.zip(others) {
-                if others.count > 0 {
-                    let sum = i64::try_from(others.sum).map_err(|_| Refusal)?;
-                    let point = of_point(&mut points, first(index), drawn.len());
+            for (point_index, point_others) in taken.zip(others) {
+                if point_others.count > 0 {
+                    let sum = i64::try_from(point_others.sum).map_err(|_| Refusal)?;
+                    let point = of_point(&mut points, first(point_index), drawn.len());
                     let other = point.other.get_or_insert(0);
                     *other = other.checked_add(sum).ok_or(Refusal)?;
                 }
