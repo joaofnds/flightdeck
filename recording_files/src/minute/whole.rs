@@ -1,5 +1,7 @@
 //! Reads a whole minute file back into the shape an open file's reader gives, for a hold of any
 //! of its seconds and for tests that compare a seal with what it sealed.
+use std::ops::Range;
+
 use super::{EVENT_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
 use crate::bounds::{
     COALITION_ROWS_MAX, EVENTS_MAX, LABEL_TEXT_BYTES_MAX, LABELS_MAX,
@@ -37,10 +39,9 @@ impl MinuteFile {
         if !self.machine_read(source, file, |_| true)?.is_empty() {
             return Err(ReadError::Refused);
         }
-        let process_rows = self.owner_rows::<PROCESS_READINGS>(source, file, false)?;
-        let coalition_rows = self.owner_rows::<COALITION_READINGS>(source, file, true)?;
-        let events = self.events_read(source, file)?;
-        rows_into_seconds(file, process_rows, coalition_rows, &events).map_err(ReadError::from)
+        self.process_rows_read(source, file)?;
+        self.coalition_rows_read(source, file)?;
+        self.events_read(source, file)
     }
 
     /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each
@@ -290,7 +291,7 @@ fn name_read(
     cursor: &mut Cursor<'_>,
     text: &mut Vec<u8>,
     text_max: usize,
-) -> Result<std::ops::Range<u32>, Refusal> {
+) -> Result<Range<u32>, Refusal> {
     let length = cursor.index(NAME_BYTES_MAX + 1)?;
     let start = text.len();
     if start.strict_add(length) > text_max {
@@ -300,13 +301,116 @@ fn name_read(
     Ok(u32_from_usize(start)..u32_from_usize(text.len()))
 }
 
-/// A row read from an owner's columns: its second, its owner, its readings and, for a process,
-/// its attribution.
-struct OwnerRow<const READINGS: usize> {
-    second: u32,
-    owner: u32,
-    usage: Usage<READINGS>,
-    attribution: Attribution,
+/// A decoded file's row of one kind of owner, so one reader of the owner columns fills the rows
+/// of either kind.
+trait OwnerRow<const READINGS: usize>: Copy {
+    const COALITIONS: bool;
+
+    /// A row of `owner` with every reading present, before the columns give it its readings.
+    fn placed(owner: u32) -> Self;
+
+    fn owner(&self) -> u32;
+
+    fn usage(&self) -> &Usage<READINGS>;
+
+    fn usage_mut(&mut self) -> &mut Usage<READINGS>;
+
+    /// The file's rows of this kind, its seconds and its count of owners of this kind.
+    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize);
+
+    /// A second's range of the rows of this kind.
+    fn range(second: &mut DecodedSecond) -> &mut Range<u32>;
+}
+
+impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
+    const COALITIONS: bool = false;
+
+    fn placed(owner: u32) -> Self {
+        Self {
+            process: owner,
+            usage: Usage::read([0; PROCESS_READINGS]),
+            attribution: Attribution::App,
+        }
+    }
+
+    fn owner(&self) -> u32 {
+        self.process
+    }
+
+    fn usage(&self) -> &Usage<PROCESS_READINGS> {
+        &self.usage
+    }
+
+    fn usage_mut(&mut self) -> &mut Usage<PROCESS_READINGS> {
+        &mut self.usage
+    }
+
+    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize) {
+        let owners = file.tables.processes.len();
+        (&mut file.process_rows, &mut file.seconds, owners)
+    }
+
+    fn range(second: &mut DecodedSecond) -> &mut Range<u32> {
+        &mut second.processes
+    }
+}
+
+impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
+    const COALITIONS: bool = true;
+
+    fn placed(owner: u32) -> Self {
+        Self {
+            coalition: owner,
+            usage: Usage::read([0; COALITION_READINGS]),
+        }
+    }
+
+    fn owner(&self) -> u32 {
+        self.coalition
+    }
+
+    fn usage(&self) -> &Usage<COALITION_READINGS> {
+        &self.usage
+    }
+
+    fn usage_mut(&mut self) -> &mut Usage<COALITION_READINGS> {
+        &mut self.usage
+    }
+
+    fn of(file: &mut DecodedFile) -> (&mut Vec<Self>, &mut [DecodedSecond], usize) {
+        let owners = file.tables.coalitions.len();
+        (&mut file.coalition_rows, &mut file.seconds, owners)
+    }
+
+    fn range(second: &mut DecodedSecond) -> &mut Range<u32> {
+        &mut second.coalitions
+    }
+}
+
+/// Gives each of `seconds` its range of `counts[second]` items of a list whose items before them
+/// number `first`, through `range`, and leaves in `counts` each second's first place, so a pass
+/// over items in any order of seconds places each second's items in the order it meets them.
+fn by_second_placed(
+    seconds: &mut [DecodedSecond],
+    counts: &mut [usize; SECONDS_MAX],
+    first: usize,
+    range: fn(&mut DecodedSecond) -> &mut Range<u32>,
+) {
+    assert!(seconds.len() <= SECONDS_MAX);
+    let mut start = first;
+    for (second, decoded) in seconds.iter_mut().enumerate() {
+        let end = start.strict_add(counts[second]);
+        *range(decoded) = u32_from_usize(start)..u32_from_usize(end);
+        counts[second] = start;
+        start = end;
+    }
+}
+
+/// The place of the next item of `second`, which it then moves past.
+fn by_second_next(places: &mut [usize; SECONDS_MAX], second: usize) -> usize {
+    let place = places[second];
+    places[second] = place.strict_add(1);
+    place
 }
 
 impl MinuteFile {
@@ -318,24 +422,43 @@ impl MinuteFile {
         file: &mut DecodedFile,
         wanted: impl Fn(u16) -> bool,
     ) -> Result<Vec<u16>, ReadError> {
+        let mut series = std::mem::take(&mut self.placing.series);
+        let mut values = std::mem::take(&mut self.placing.machine);
+        let read = self.machine_read_values(source, file, &wanted, &mut series, &mut values);
+        self.placing.series = series;
+        self.placing.machine = values;
+        read
+    }
+
+    /// Reads the values of `machine_read` through the reader's buffers `series` and `values`, and
+    /// places them in `file` in second order, then series order.
+    fn machine_read_values(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        wanted: impl Fn(u16) -> bool,
+        series: &mut Vec<Series>,
+        values: &mut Vec<(u32, MachineValue)>,
+    ) -> Result<Vec<u16>, ReadError> {
         let seconds = file.seconds.len();
         // Only the ids this build makes name a series, so two ids never name the same one.
-        let entries: Vec<Series> = self
-            .columns
-            .entries()
-            .iter()
-            .filter_map(|entry| match ids::column_of(entry.id)? {
+        series.clear();
+        series.extend(self.columns.entries().iter().filter_map(|entry| {
+            match ids::column_of(entry.id)? {
                 ids::Column::Machine(series) => Some(series),
                 _ => None,
-            })
-            .collect();
-        let mut values = Vec::new();
+            }
+        }));
+        // The directory is in order of id, and a series' id orders as the series does, so the
+        // values below come series by series in series order.
+        assert!(series.is_sorted());
+        values.clear();
         let mut refused = Vec::new();
-        for series in entries {
+        for &series in series.iter() {
             if !wanted(series.reading) || refused.contains(&series.reading) {
                 continue;
             }
-            match self.machine_read_series(source, series, seconds, &mut values) {
+            match self.machine_read_series(source, series, seconds, values) {
                 Ok(()) => {}
                 Err(ReadError::Refused) => refused.push(series.reading),
                 Err(error) => return Err(error),
@@ -345,15 +468,21 @@ impl MinuteFile {
             }
         }
         values.retain(|(_, value)| !refused.contains(&value.series.reading));
-        values.sort_by_key(|(second, value)| (*second, value.series));
-        let mut next = 0;
-        for (second, decoded) in file.seconds.iter_mut().enumerate() {
-            let start = file.machine.len();
-            while next < values.len() && usize_from_u32(values[next].0) == second {
-                file.machine.push(values[next].1);
-                next = next.strict_add(1);
-            }
-            decoded.machine = u32_from_usize(start)..u32_from_usize(file.machine.len());
+        let mut places = [0_usize; SECONDS_MAX];
+        for &(second, _) in values.iter() {
+            let count = &mut places[usize_from_u32(second)];
+            *count = count.strict_add(1);
+        }
+        let first = file.machine.len();
+        by_second_placed(&mut file.seconds, &mut places, first, |second| {
+            &mut second.machine
+        });
+        let Some(&(_, any)) = values.first() else {
+            return Ok(refused);
+        };
+        file.machine.resize(first.strict_add(values.len()), any);
+        for &(second, value) in values.iter() {
+            file.machine[by_second_next(&mut places, usize_from_u32(second))] = value;
         }
         Ok(refused)
     }
@@ -387,95 +516,126 @@ impl MinuteFile {
         }
     }
 
-    /// Reads one kind of owner's rows: the bitmaps that place them, each reading's absences and
-    /// values, and the attributions, with every count checked against the others.
-    fn owner_rows<const READINGS: usize>(
+    /// Reads the process rows into `file`, in second order, then process order, with their
+    /// attributions.
+    fn process_rows_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &DecodedFile,
-        coalitions: bool,
-    ) -> Result<Vec<OwnerRow<READINGS>>, ReadError> {
-        let seconds = file.seconds.len();
-        let (owners, presence, bound) = if coalitions {
-            (
-                file.tables.coalitions.len(),
-                ids::COALITION_PRESENCE,
-                COALITION_ROWS_MAX,
-            )
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        let mut in_file_order = std::mem::take(&mut self.placing.rows);
+        let read = self
+            .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
+            .and_then(|()| self.attribution_read(source, &mut file.process_rows, &in_file_order));
+        self.placing.rows = in_file_order;
+        read
+    }
+
+    /// Reads the coalition rows into `file`, in second order, then coalition order.
+    fn coalition_rows_read(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
+        let mut in_file_order = std::mem::take(&mut self.placing.rows);
+        let read = self.owner_rows::<COALITION_READINGS, DecodedCoalition>(
+            source,
+            file,
+            &mut in_file_order,
+        );
+        self.placing.rows = in_file_order;
+        read
+    }
+
+    /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
+    /// that place them, and each reading's absences and values, with every count checked against
+    /// the others. Leaves in `in_file_order`, the reader's buffer, each row's place in `file` in
+    /// the order the file stores the rows, owner by owner.
+    fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        in_file_order: &mut Vec<u32>,
+    ) -> Result<(), ReadError> {
+        let (presence, bound) = if Row::COALITIONS {
+            (ids::COALITION_PRESENCE, COALITION_ROWS_MAX)
         } else {
-            (
-                file.tables.processes.len(),
-                ids::PROCESS_PRESENCE,
-                PROCESS_ROWS_MAX,
-            )
+            (ids::PROCESS_PRESENCE, PROCESS_ROWS_MAX)
         };
+        let (rows, seconds, owners) = Row::of(file);
         let (entry, bytes) = self.column(source, presence)?;
         if usize::try_from(entry.value_count) != Ok(owners.strict_mul(2)) {
             return Err(ReadError::Refused);
         }
+        let mut places = [0_usize; SECONDS_MAX];
         let mut cursor = Cursor::new(bytes);
-        let mut rows = Vec::new();
-        for owner in 0..owners {
-            let bitmap = bitmap_read(&mut cursor, seconds)?;
-            for second in 0..seconds {
-                if bitmap & (1 << second) != 0 {
-                    if rows.len() == bound {
-                        return Err(ReadError::Refused);
-                    }
-                    rows.push(OwnerRow {
-                        second: u32::try_from(second).map_err(|_| Refusal)?,
-                        owner: u32::try_from(owner).map_err(|_| Refusal)?,
-                        usage: Usage::read([0; READINGS]),
-                        attribution: Attribution::App,
-                    });
-                }
+        let mut count = 0_usize;
+        for _owner in 0..owners {
+            let bitmap = bitmap_read(&mut cursor, seconds.len())?;
+            for second in seconds_of(bitmap) {
+                places[second] = places[second].strict_add(1);
+            }
+            count = count.strict_add(bits(bitmap));
+            if count > bound {
+                return Err(ReadError::Refused);
             }
         }
-        self.absences_read(source, &mut rows, coalitions)?;
+        let first = rows.len();
+        by_second_placed(seconds, &mut places, first, Row::range);
+        rows.resize(first.strict_add(count), Row::placed(0));
+        in_file_order.clear();
+        let mut cursor = Cursor::new(bytes);
+        for owner in 0..owners {
+            let bitmap = bitmap_read(&mut cursor, seconds.len())?;
+            for second in seconds_of(bitmap) {
+                let place = by_second_next(&mut places, second);
+                rows[place] = Row::placed(u32_from_usize(owner));
+                in_file_order.push(u32_from_usize(place));
+            }
+        }
+        self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
         for reading in 0..READINGS {
-            self.reading_read(source, &mut rows, reading, coalitions)?;
+            self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading)?;
         }
-        if !coalitions {
-            self.attribution_read(source, &mut rows)?;
-        }
-        Ok(rows)
+        Ok(())
     }
 
     /// Reads the absences of one kind of owner's rows: each row with an absent reading, its place
     /// as its gap from the place after the row before, a bitmap of its absent readings and their
     /// reasons, with every place inside the rows and every count checked.
-    fn absences_read<const READINGS: usize>(
+    fn absences_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        rows: &mut [OwnerRow<READINGS>],
-        coalitions: bool,
+        rows: &mut [Row],
+        in_file_order: &[u32],
     ) -> Result<(), ReadError> {
-        let id = if coalitions {
+        let id = if Row::COALITIONS {
             ids::COALITION_ABSENCES
         } else {
             ids::PROCESS_ABSENCES
         };
         let (entry, bytes) = self.column(source, id)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if values > rows.len().strict_mul(READINGS.strict_add(2)) {
+        if values > in_file_order.len().strict_mul(READINGS.strict_add(2)) {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
         let mut next = 0_usize;
         let mut read = 0_usize;
-        for _row in 0..rows.len() {
+        for _row in 0..in_file_order.len() {
             if cursor.is_empty() {
                 break;
             }
-            let place = next.strict_add(cursor.index(rows.len().strict_sub(next))?);
+            let place = next.strict_add(cursor.index(in_file_order.len().strict_sub(next))?);
             let absent = cursor.unsigned()?;
             if absent == 0 || absent >> READINGS != 0 {
                 return Err(ReadError::Refused);
             }
+            let row = &mut rows[usize_from_u32(in_file_order[place])];
             for reading in (0..READINGS).filter(|&reading| absent & (1 << reading) != 0) {
                 let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
                 let absence = Absence::from_code(code).ok_or(Refusal)?;
-                rows[place].usage.withhold(reading, absence);
+                row.usage_mut().withhold(reading, absence);
             }
             read = read
                 .strict_add(2)
@@ -489,30 +649,35 @@ impl MinuteFile {
         }
     }
 
-    fn reading_read<const READINGS: usize>(
+    fn reading_read<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        rows: &mut [OwnerRow<READINGS>],
+        rows: &mut [Row],
+        in_file_order: &[u32],
         reading: usize,
-        coalitions: bool,
     ) -> Result<(), ReadError> {
-        let values = if coalitions {
+        let values = if Row::COALITIONS {
             ids::coalition_values(reading)
         } else {
             ids::process_values(reading)
         };
-        let gauge = !coalitions && reading >= PROCESS_GAUGE_FIRST;
+        let gauge = !Row::COALITIONS && reading >= PROCESS_GAUGE_FIRST;
         let (entry, bytes) = self.column(source, values)?;
-        let present = rows.iter().filter(|row| row.usage.has(reading)).count();
+        let present = rows.iter().filter(|row| row.usage().has(reading)).count();
         if usize::try_from(entry.value_count) != Ok(present) {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
         let mut before = (u32::MAX, 0_i64);
-        for row in rows.iter_mut().filter(|row| row.usage.has(reading)) {
-            row.usage.values[reading] = if gauge {
-                if before.0 != row.owner {
-                    before = (row.owner, 0);
+        for &place in in_file_order {
+            let row = &mut rows[usize_from_u32(place)];
+            if !row.usage().has(reading) {
+                continue;
+            }
+            let owner = row.owner();
+            row.usage_mut().values[reading] = if gauge {
+                if before.0 != owner {
+                    before = (owner, 0);
                 }
                 let value = before.1.checked_add(cursor.signed()?).ok_or(Refusal)?;
                 before.1 = value;
@@ -528,27 +693,30 @@ impl MinuteFile {
         }
     }
 
-    fn attribution_read<const READINGS: usize>(
+    /// Reads the attributions of the process rows `owner_rows` read into `rows`, with
+    /// `in_file_order` each row's place in `rows` in the order the file stores the rows.
+    fn attribution_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        rows: &mut [OwnerRow<READINGS>],
+        rows: &mut [DecodedProcess],
+        in_file_order: &[u32],
     ) -> Result<(), ReadError> {
         let (entry, bytes) = self.column(source, ids::PROCESS_ATTRIBUTION)?;
         let pairs = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
-        if pairs % 2 != 0 || pairs / 2 > rows.len() {
+        if pairs % 2 != 0 || pairs / 2 > in_file_order.len() {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
         let mut next = 0_usize;
         for _row in 0..pairs / 2 {
-            let place = next.strict_add(cursor.index(rows.len().strict_sub(next))?);
+            let place = next.strict_add(cursor.index(in_file_order.len().strict_sub(next))?);
             next = place.strict_add(1);
             let code = u8::try_from(cursor.unsigned()?).map_err(|_| Refusal)?;
             let attribution = Attribution::from_code(code).ok_or(Refusal)?;
             if attribution == Attribution::App {
                 return Err(ReadError::Refused);
             }
-            rows[place].attribution = attribution;
+            rows[usize_from_u32(in_file_order[place])].attribution = attribution;
         }
         if cursor.is_empty() {
             Ok(())
@@ -557,11 +725,12 @@ impl MinuteFile {
         }
     }
 
+    /// Reads the events into `file`, which the file stores in second order.
     fn events_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
-        file: &DecodedFile,
-    ) -> Result<Vec<(u32, DecodedEvent)>, ReadError> {
+        file: &mut DecodedFile,
+    ) -> Result<(), ReadError> {
         let (seconds, processes) = (file.seconds.len(), file.tables.processes.len());
         let (entry, bytes) = self.column(source, ids::EVENTS)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
@@ -569,7 +738,8 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         let mut cursor = Cursor::new(bytes);
-        let mut events: Vec<(u32, DecodedEvent)> = Vec::with_capacity(values / EVENT_FIELDS);
+        let mut counts = [0_usize; SECONDS_MAX];
+        let first = file.events.len();
         let (mut second, mut number, mut process) = (0_i64, 0_u64, 0_i64);
         for _event in 0..values / EVENT_FIELDS {
             // A second never goes back, and stays among the file's seconds.
@@ -587,13 +757,17 @@ impl MinuteFile {
                 coalition: cursor.signed()?.cast_unsigned(),
                 noticed: u8::try_from(cursor.signed()?).map_err(|_| Refusal)?,
             };
-            events.push((index_in(second, seconds)?, event));
+            let count = &mut counts[usize_from_u32(index_in(second, seconds)?)];
+            *count = count.strict_add(1);
+            file.events.push(event);
         }
-        if cursor.is_empty() {
-            Ok(events)
-        } else {
-            Err(ReadError::Refused)
+        if !cursor.is_empty() {
+            return Err(ReadError::Refused);
         }
+        by_second_placed(&mut file.seconds, &mut counts, first, |second| {
+            &mut second.events
+        });
+        Ok(())
     }
 }
 
@@ -605,46 +779,6 @@ fn index_in(value: i64, count: usize) -> Result<u32, Refusal> {
     } else {
         Err(Refusal)
     }
-}
-
-/// Puts each kind of row in second order, then owner order, and gives each second its ranges.
-fn rows_into_seconds(
-    file: &mut DecodedFile,
-    mut processes: Vec<OwnerRow<PROCESS_READINGS>>,
-    mut coalitions: Vec<OwnerRow<COALITION_READINGS>>,
-    events: &[(u32, DecodedEvent)],
-) -> Result<(), Refusal> {
-    processes.sort_by_key(|row| (row.second, row.owner));
-    coalitions.sort_by_key(|row| (row.second, row.owner));
-    for (second, decoded) in &mut file.seconds.iter_mut().enumerate() {
-        let processes_start = u32_from_usize(file.process_rows.len());
-        let coalitions_start = u32_from_usize(file.coalition_rows.len());
-        let events_start = u32_from_usize(file.events.len());
-        let second = u32::try_from(second).map_err(|_| Refusal)?;
-        for row in processes.iter().filter(|row| row.second == second) {
-            file.process_rows.push(DecodedProcess {
-                process: row.owner,
-                usage: row.usage,
-                attribution: row.attribution,
-            });
-        }
-        for row in coalitions.iter().filter(|row| row.second == second) {
-            file.coalition_rows.push(DecodedCoalition {
-                coalition: row.owner,
-                usage: row.usage,
-            });
-        }
-        for (_, event) in events
-            .iter()
-            .filter(|(event_second, _)| *event_second == second)
-        {
-            file.events.push(*event);
-        }
-        decoded.processes = processes_start..u32_from_usize(file.process_rows.len());
-        decoded.coalitions = coalitions_start..u32_from_usize(file.coalition_rows.len());
-        decoded.events = events_start..u32_from_usize(file.events.len());
-    }
-    Ok(())
 }
 
 /// Reads a bitmap of the file's seconds, refusing a bit past them.
@@ -660,4 +794,17 @@ fn bitmap_read(cursor: &mut Cursor<'_>, seconds: usize) -> Result<u128, Refusal>
 
 fn bits(bitmap: u128) -> usize {
     usize_from_u32(bitmap.count_ones())
+}
+
+/// The seconds a bitmap of seconds holds, from the first.
+fn seconds_of(bitmap: u128) -> impl Iterator<Item = usize> {
+    let mut left = bitmap;
+    std::iter::from_fn(move || {
+        if left == 0 {
+            return None;
+        }
+        let second = usize_from_u32(left.trailing_zeros());
+        left &= left.strict_sub(1);
+        Some(second)
+    })
 }

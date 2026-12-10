@@ -996,6 +996,42 @@ allocates_nothing_cases! {
     a_seal_whose_apps_seconds_take_several_passes_allocates_nothing: open_minute_of_many_apps();
 }
 
+macro_rules! reads_again_allocating_nothing_cases {
+    ($($name:ident: $open:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a page that groups an hour's Apps reads sixty minute files whole one
+                // after another, so the reader keeps its buffers across them and allocates
+                // nothing for a file no larger than one it read, since megabytes allocated and
+                // freed a file stay in the app's footprint long after the read.
+                // Method: seal the minute, read it whole once, and count the allocator's calls
+                // over a second whole read of it.
+                let open: DecodedFile = $open;
+                let bytes = sealed(&open);
+                let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+                let mut read = DecodedFile::new();
+                minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+
+                let calls = allocator_calls_in(|| {
+                    minute.decode_whole(bytes.as_slice(), &mut read).unwrap();
+                });
+
+                assert_eq!(calls, 0);
+            }
+        )*
+    };
+}
+
+reads_again_allocating_nothing_cases! {
+    a_second_whole_read_of_a_minute_of_two_thousand_processes_allocates_nothing:
+        open_minute(60, 2_000);
+    a_second_whole_read_of_a_minute_of_more_coalitions_than_processes_allocates_nothing:
+        open_minute_of_coalitions(60, 400, 700);
+    a_second_whole_read_of_a_minute_of_every_whole_mac_reading_allocates_nothing:
+        open_minute_of_lines();
+}
+
 #[test]
 fn a_seal_of_more_whole_mac_readings_than_a_file_has_series_allocates_nothing() {
     // Goal: listing a minute's whole-Mac series may not allocate however many readings its

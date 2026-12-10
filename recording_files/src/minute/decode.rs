@@ -12,13 +12,15 @@ use super::ids::{self, Column};
 use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
-    COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
+    COALITION_ROWS_MAX, COLUMN_BYTES_MAX, COLUMNS_MAX, FACTS_BYTES_MAX,
+    MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX,
     SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{ColumnFile, Entry};
 use crate::compression::Decompressor;
 use crate::convert::u64_from_usize;
 use crate::read_at::ReadAt;
+use crate::second::{MachineValue, Series};
 use crate::summary::{
     AppSecond, AppSummary, Name, SeriesSummary, Summarized, app_summary_decode,
     series_summary_check, series_summary_decode,
@@ -48,6 +50,20 @@ pub struct MinuteFile {
     decompressor: Decompressor,
     stored: Vec<u8>,
     output: Vec<u8>,
+    /// The buffers a whole read places a minute's rows through, held across files so a read of
+    /// minute after minute allocates nothing for one no larger than one it read.
+    pub(super) placing: Placing,
+}
+
+/// What a whole read of a minute file holds while it places the file's rows by second.
+#[derive(Default)]
+pub(super) struct Placing {
+    /// Each owner row's place in the decoded file, in the order the file stores the rows.
+    pub(super) rows: Vec<u32>,
+    /// The whole-Mac series the file has a column of.
+    pub(super) series: Vec<Series>,
+    /// Each whole-Mac value with its second's index, in the order the file stores them.
+    pub(super) machine: Vec<(u32, MachineValue)>,
 }
 
 impl MinuteFile {
@@ -59,6 +75,7 @@ impl MinuteFile {
             decompressor: Decompressor::new(),
             stored: Vec::new(),
             output: Vec::new(),
+            placing: Placing::default(),
         };
         file.reread(source)?;
         Ok(file)
@@ -77,6 +94,11 @@ impl MinuteFile {
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
+            placing: Placing {
+                rows: Vec::with_capacity(PROCESS_ROWS_MAX.max(COALITION_ROWS_MAX)),
+                series: Vec::with_capacity(COLUMNS_MAX),
+                machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
+            },
         }
     }
 
