@@ -144,6 +144,7 @@ impl ResumeMetrics {
             "worker_requests":dashboard.requests - started.requests,
             "store_version":dashboard.store_version, "second":dashboard.second,
             "route":dashboard.route, "hold_failure":dashboard.hold_failure,
+            "files_failure":dashboard.files_failure,
             "scope":"Visibility or navigation through CPU frame completion; excludes GPU display",
         });
         self.started = None;
@@ -159,6 +160,9 @@ struct Frame {
     route: String,
     /// Why the read of the held second failed, which leaves the frame without its reading.
     hold_failure: Option<String>,
+    /// Why the read of the files for the page failed, which leaves the frame without the
+    /// seconds they hold.
+    files_failure: Option<String>,
 }
 
 impl LiveDashboard {
@@ -250,6 +254,7 @@ impl LiveDashboard {
                     hold_failure: dashboard
                         .held_reading()
                         .and_then(|reading| reading.failure.clone()),
+                    files_failure: dashboard.files_read_failure(),
                 };
                 if let Err(error) = dashboard.resume_metrics.finish(&frame) {
                     eprintln!("Resume measurement finish: {error}");
@@ -357,6 +362,7 @@ mod tests {
             second: Some(100),
             route: "overview".into(),
             hold_failure: None,
+            files_failure: None,
         });
 
         assert!(result.is_err());
@@ -388,6 +394,7 @@ mod tests {
                 second: Some(100),
                 route: "overview".into(),
                 hold_failure: None,
+                files_failure: None,
             })
             .unwrap();
 
@@ -419,6 +426,7 @@ mod tests {
                 second: Some(100),
                 route: "cpu".into(),
                 hold_failure: Some("the second's minute is gone".into()),
+                files_failure: None,
             })
             .unwrap();
 

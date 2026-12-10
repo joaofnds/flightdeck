@@ -1926,6 +1926,13 @@ impl LiveDashboard {
         false
     }
 
+    /// A release build reads no files, so no read of them fails.
+    #[cfg(feature = "automation")]
+    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
+    pub(crate) fn files_read_failure(&self) -> Option<String> {
+        None
+    }
+
     /// A release build reads no files, so it waits on no read of them.
     #[cfg(feature = "automation")]
     #[expect(clippy::unused_self, reason = "the test build reads the page's files")]

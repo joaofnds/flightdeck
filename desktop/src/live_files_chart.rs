@@ -568,6 +568,17 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.route == route && chart.last_read == LastRead::Failed)
     }
 
+    /// Why the files' last read for the page shown failed, for a timed run's report: none where it
+    /// succeeded, or where the files draw none of the page.
+    #[cfg(feature = "automation")]
+    pub(crate) fn files_read_failure(&self) -> Option<String> {
+        if !self.files_read_failed() {
+            return None;
+        }
+
+        self.files_chart_error().map(ToString::to_string)
+    }
+
     /// Whether the files' last read for the page shown has ended, drawn or failed, so a screenshot
     /// of the page shows what the files hold or why it shows none of it.
     #[cfg(feature = "automation")]

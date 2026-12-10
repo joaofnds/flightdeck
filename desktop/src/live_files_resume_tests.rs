@@ -1,11 +1,14 @@
 //! The automation build's measurement of a show of a window the files draw, which ends at the
 //! first frame that draws the seconds the files hold at the show.
 
+use std::io;
+
 use gpui::TestAppContext;
+use recording_files::ReadError;
 use recording_files::lifecycle::Recording;
 
-use super::NEWEST_TRAIL_SECONDS;
-use super::tests::{MORNING, append_at, wall_second, window_from_files_on};
+use super::tests::{MORNING, append_at, set_mode, wall_second, window_from_files_on};
+use super::{FilesError, NEWEST_TRAIL_SECONDS};
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 
@@ -48,6 +51,48 @@ fn a_show_of_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_newes
     assert_eq!(
         sample.map(|sample| sample["sample"]["second"].clone()),
         Some((MORNING + 2).into())
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppContext) {
+    // Goal: profile-cycle's sample of a show whose read of the files failed says why, so a run
+    // counts it as a failed show and not as a frame that drew the newest second (TASK-224 AC #13).
+    // Method: draw the Overview of a run of two seconds, report the window hidden, let the page
+    // enter the recording's directory but not list it, begin the measurement a show begins, draw
+    // a frame and have macOS present it, then read the sample.
+    let path = recording_path("files-resume-failed");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files_on(
+        cx,
+        "overview",
+        path.clone(),
+        MORNING + 1 + NEWEST_TRAIL_SECONDS,
+    );
+    page.update(&mut context, |page, cx| {
+        assert!(page.resume_metrics.enable());
+        page.observe_visibility_callback(false, cx);
+    });
+    set_mode(&path, 0o300);
+
+    let before = page.update(&mut context, |page, cx| {
+        let before = page.resume_begin_reading();
+        cx.notify();
+        before
+    });
+    context.run_until_parked();
+    context.update(gpui::Window::simulate_next_frame);
+    set_mode(&path, 0o700);
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let failure = FilesError::Read(ReadError::Unreadable(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        sample.map(|sample| sample["sample"]["files_failure"].clone()),
+        Some(failure.to_string().into())
     );
     close_dashboard_window(&mut context, &page);
 }
