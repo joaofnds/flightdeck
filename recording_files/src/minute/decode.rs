@@ -12,8 +12,7 @@ use super::ids::{self, Column};
 use super::{MINUTE_MAGIC, SECONDS_BITMAP_WORDS, SPANS, SpanTotals};
 use crate::apps::KeyKind;
 use crate::bounds::{
-    COALITION_ROWS_MAX, COLUMN_BYTES_MAX, COLUMNS_MAX, FACTS_BYTES_MAX,
-    MACHINE_VALUES_PER_SECOND_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROCESS_ROWS_MAX, PROGRAMS_MAX,
+    COLUMN_BYTES_MAX, FACTS_BYTES_MAX, MINUTE_SUM_MAX, NAME_BYTES_MAX, PROGRAMS_MAX,
     SECOND_PROCESSES_MAX, SECONDS_MAX,
 };
 use crate::column::{ColumnFile, Entry};
@@ -81,8 +80,10 @@ impl MinuteFile {
         Ok(file)
     }
 
-    /// A reader whose buffers hold any minute file within the format's bounds, so a build
-    /// that reads minute file after minute file through it allocates nothing.
+    /// A reader whose header and column buffers hold any minute file within the format's
+    /// bounds, so a build that reads minute file after minute file through it allocates nothing.
+    /// Its buffers for placing a whole read's rows grow to the largest file it places, since a
+    /// build places none.
     #[must_use]
     pub fn with_room() -> Self {
         Self {
@@ -94,11 +95,7 @@ impl MinuteFile {
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
-            placement: PlacementBuffers {
-                rows: Vec::with_capacity(PROCESS_ROWS_MAX.max(COALITION_ROWS_MAX)),
-                series: Vec::with_capacity(COLUMNS_MAX),
-                machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),
-            },
+            placement: PlacementBuffers::default(),
         }
     }
 
