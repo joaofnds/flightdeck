@@ -1088,8 +1088,9 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     // readings, not to the Apps times the seconds, which over an hour of a busy Mac passed the
     // user's budget of 1 GiB.
     // Method: record `MANY_APPS` programs for four minutes, each its own App and running in one
-    // tick a minute, seal the ended minutes, read the Apps' CPU time of the first three, and
-    // count the bytes the read keeps against the Apps of each minute and their readings.
+    // tick a minute, seal the ended minutes, read the Apps' CPU time of the first three on one
+    // thread, since the allocator counts only the thread that counts, and count the bytes the
+    // read keeps against the Apps of each minute and their readings.
     let scratch = Scratch::new("read-apps-kept");
     let path = recording_path(&scratch.0);
     let mut mac = Mac::booted_at(MORNING);
@@ -1111,7 +1112,7 @@ fn a_read_keeps_memory_in_proportion_to_its_apps_readings() {
     );
     process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
     let mut points = Points::with_apps(&[], &[CPU]);
-    let mut reader = Reader::new();
+    let mut reader = Reader::on_one_thread();
 
     let kept = bytes_kept_by(|| {
         reader

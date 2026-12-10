@@ -6,7 +6,7 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 
 use crate::ReadError;
 use crate::apps::KeyKind;
@@ -730,6 +730,12 @@ impl Points {
 pub struct Reader {
     listing: Listing,
     decoder: FileDecoder,
+    /// What a read's other threads decode minute files through, one each, kept from one read to
+    /// the next as `decoder` is, so a read makes them only where it starts more threads than
+    /// any read before.
+    helpers: Vec<FileDecoder>,
+    /// The threads a read decodes a range's minute files on at most.
+    decode_threads: usize,
     hour: PeriodFile,
     day: PeriodFile,
     open: OpenFileReader,
@@ -772,19 +778,12 @@ struct SealedMinute {
     points: Points,
 }
 
-/// A minute file a listing takes: its name, the minute, run and part of its seconds, and what
-/// the read takes of it.
+/// A minute file a listing takes: its name, the minute, run and part of its seconds, and the
+/// points the last read kept of it, none where the read decodes it.
 struct ListedMinute {
     name: FileName,
     minute: Minute,
-    taken: Taken,
-}
-
-/// What a read takes of a minute file: its points, where the last read kept them or the file
-/// failed its checks when opened, or the file, opened for its decode.
-enum Taken {
-    Points(Box<Points>),
-    Opened(File),
+    kept: Option<Points>,
 }
 
 /// One listing of a day directory: the directory, the files of the recording it named, and
@@ -822,6 +821,8 @@ impl Reader {
         Self {
             listing: Listing::new(),
             decoder: FileDecoder::new(),
+            helpers: Vec::new(),
+            decode_threads: READ_THREADS,
             hour: PeriodFile::with_room(Period::Hour),
             day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
@@ -841,6 +842,15 @@ impl Reader {
     pub(crate) fn bounded(bounds: ListingBounds) -> Self {
         Self {
             bounds,
+            ..Self::new()
+        }
+    }
+
+    /// A reader that decodes on this thread alone, so a test counts what its reads keep.
+    #[cfg(test)]
+    pub(crate) fn on_one_thread() -> Self {
+        Self {
+            decode_threads: 1,
             ..Self::new()
         }
     }
@@ -1304,8 +1314,9 @@ impl Reader {
     /// Adds to `points` each second of `plan` that the minute files of `listing` hold and
     /// `sealed` does not, the readings `readings` of each, and adds each file to `sealed`. False
     /// where a file was gone when opened, on a listing before the day's last, so that the day is
-    /// to be listed again. It opens the files in the listing's order and decodes them on several
-    /// threads, then takes them in that order.
+    /// to be listed again, which takes the files read after it from the reader rather than
+    /// decode them again. It decodes the files on several threads, then takes them in the
+    /// listing's order.
     fn read_sealed_listed(
         &mut self,
         listing: &DayListing<'_>,
@@ -1313,57 +1324,68 @@ impl Reader {
         points: &mut Points,
         sealed: &mut Vec<SealedMinute>,
     ) -> Result<bool, ReadError> {
-        let (listed, gone) = self.read_sealed_listed_opened(listing, plan, points, sealed)?;
-        let opened: Vec<(&File, &FileName)> = listed
+        let listed = self.read_sealed_listed_kept(listing.listed, plan, points, sealed);
+        let unread: Vec<&FileName> = listed
             .iter()
-            .filter_map(|listed| match &listed.taken {
-                Taken::Opened(file) => Some((file, &listed.name)),
-                Taken::Points(_) => None,
-            })
+            .filter(|listed| listed.kept.is_none())
+            .map(|listed| &listed.name)
             .collect();
-        let mut decoded =
-            read_sealed_listed_decoded(&mut self.decoder, &opened, points, readings).into_iter();
+        let helpers = unread.len().min(self.decode_threads).saturating_sub(1);
+        while self.helpers.len() < helpers {
+            self.helpers.push(FileDecoder::new());
+        }
+        let (decoded, opened) = read_sealed_listed_decoded(
+            (&mut self.decoder, &mut self.helpers[..helpers]),
+            listing.day,
+            &unread,
+            (points, readings),
+        );
+        self.files_read = self.files_read.strict_add(opened);
 
-        for ListedMinute {
-            name,
-            minute,
-            taken,
-        } in listed
-        {
-            let file = match taken {
-                Taken::Points(file) => *file,
-                Taken::Opened(_) => match decoded.next() {
+        let mut decoded = decoded.into_iter();
+        let mut gone = false;
+        for ListedMinute { name, minute, kept } in listed {
+            let file = match kept {
+                Some(file) => file,
+                None => match decoded.next() {
                     Some(Ok(file)) => file,
                     Some(Err(error)) => match self.untaken(error, name, listing.last)? {
                         Untaken::Gap => points.refused(&minute_seconds(minute.0)),
-                        Untaken::Gone => return Ok(false),
+                        Untaken::Gone => {
+                            gone = true;
+                            continue;
+                        }
                     },
-                    None => unreachable!("each opened file is decoded once"),
+                    None => unreachable!("each file unread is decoded once"),
                 },
             };
-            points.extend(&file, plan.seconds());
-            sealed.push(SealedMinute {
+            let taken = SealedMinute {
                 name,
                 minute,
                 points: file,
-            });
+            };
+            if gone {
+                // The day's next listing takes it rather than decode it again.
+                self.sealed.push(taken);
+            } else {
+                points.extend(&taken.points, plan.seconds());
+                sealed.push(taken);
+            }
         }
         assert!(decoded.next().is_none());
         Ok(!gone)
     }
 
-    /// Each minute file of `listing` that `plan` takes and `sealed` does not, in the listing's
-    /// order, with the points of the lines of `points` the last read kept of it, its gap where
-    /// its open failed its checks, or the file opened, up to a file gone when opened on a listing
-    /// before the day's last, and whether one was.
-    fn read_sealed_listed_opened(
+    /// Each minute file of `listed` that `plan` takes and `sealed` does not, in the listing's
+    /// order, with the points of the lines of `points` the last read kept of it, none where the
+    /// read is to decode it.
+    fn read_sealed_listed_kept(
         &mut self,
-        listing: &DayListing<'_>,
+        listed: &[FileName],
         plan: &Plan,
         points: &Points,
         sealed: &[SealedMinute],
-    ) -> Result<(Vec<ListedMinute>, bool), ReadError> {
-        let DayListing { day, listed, last } = *listing;
+    ) -> Vec<ListedMinute> {
         let mut listed_minutes = Vec::new();
         for name in plan.files(listed, &[]) {
             let FileName::Minute {
@@ -1381,26 +1403,15 @@ impl Reader {
             let kept = self
                 .sealed
                 .iter()
-                .position(|kept| kept.name == name && points.reads_as(&kept.points));
-            let file = match kept {
-                Some(index) => Taken::Points(Box::new(self.sealed.swap_remove(index).points)),
-                None => match self.file_opened(day, &name) {
-                    Ok(file) => Taken::Opened(file),
-                    Err(error) => match self.untaken(error, name, last)? {
-                        Untaken::Gap => {
-                            Taken::Points(Box::new(points.refused(&minute_seconds(wall_minute))))
-                        }
-                        Untaken::Gone => return Ok((listed_minutes, true)),
-                    },
-                },
-            };
+                .position(|kept| kept.name == name && points.reads_as(&kept.points))
+                .map(|index| self.sealed.swap_remove(index).points);
             listed_minutes.push(ListedMinute {
                 name,
                 minute: (wall_minute, run, part),
-                taken: file,
+                kept,
             });
         }
-        Ok((listed_minutes, false))
+        listed_minutes
     }
 
     /// What becomes of the file `name`, listed in a day directory, whose read failed with
@@ -1422,17 +1433,10 @@ impl Reader {
         }
     }
 
-    /// Opens the file `name` of `directory` for a read, counting it read, and refuses it unless it
-    /// is a regular file, since a reader never follows a link, waits on a FIFO or reads a device
-    /// a crafted recording names (docs/recording-format.md, Every read checks its bytes and
-    /// bounds).
+    /// Opens the file `name` of `directory` for a read, as `regular_file_opened` does, counting
+    /// it read.
     fn file_opened(&mut self, directory: &Directory, name: &FileName) -> Result<File, ReadError> {
-        let file = directory
-            .open_regular(&name.name())
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::InvalidData => ReadError::Refused,
-                _ => ReadError::of(&error),
-            })?;
+        let file = regular_file_opened(directory, name)?;
         self.files_read = self.files_read.strict_add(1);
         Ok(file)
     }
@@ -1491,52 +1495,87 @@ impl Default for Reader {
     }
 }
 
-/// The points of each of the minute files `opened`, of the lines of `points` and their readings
-/// `readings`, in their order. A range's files are independent and about half of a cold read on
-/// one thread waits for the disk, one read at a time, so up to `READ_THREADS` threads, this one
-/// through `decoder` among them, each decode the next file none has taken, which keeps them busy
-/// though a minute of many processes takes ten times as long as a quiet one
-/// (docs/recording-format.md, open question 4).
+/// Opens the file `name` of `directory` for a read, and refuses it unless it is a regular file,
+/// since a reader never follows a link, waits on a FIFO or reads a device a crafted recording
+/// names (docs/recording-format.md, Every read checks its bytes and bounds).
+fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, ReadError> {
+    directory
+        .open_regular(&name.name())
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => ReadError::Refused,
+            _ => ReadError::of(&error),
+        })
+}
+
+/// The points of each of the minute files `names` of `day`, of the lines of `points` and their
+/// readings `readings`, in their order, and the count of the files opened. A range's files are
+/// independent and about half of a cold read on one thread waits for the disk, one read at a
+/// time, so this thread through `decoder`, and a thread through each of `helpers`, each open and
+/// decode the next file none has taken, which keeps them busy though a minute of many processes
+/// takes several times as long as a quiet one (docs/recording-format.md, open question 4). Each
+/// holds one file open at a time, so a read holds no more files open than it has threads,
+/// however many the range holds. A thread macOS refuses leaves its files to the others.
 fn read_sealed_listed_decoded(
-    decoder: &mut FileDecoder,
-    opened: &[(&File, &FileName)],
-    points: &Points,
-    readings: &[u16],
-) -> Vec<Result<Points, ReadError>> {
+    (decoder, helpers): (&mut FileDecoder, &mut [FileDecoder]),
+    day: &Directory,
+    names: &[&FileName],
+    (points, readings): (&Points, &[u16]),
+) -> (Vec<Result<Points, ReadError>>, u64) {
     let next = AtomicUsize::new(0);
+    let opened = AtomicU64::new(0);
     let decode = |decoder: &mut FileDecoder| {
         let mut files = Vec::new();
-        for _file in 0..opened.len() {
+        for _file in 0..names.len() {
             let index = next.fetch_add(1, AtomicOrdering::Relaxed);
-            let Some(&(file, name)) = opened.get(index) else {
+            let Some(&name) = names.get(index) else {
                 break;
             };
-            files.push((
-                index,
-                decoder.read_sealed_minute(file, name, points, readings),
-            ));
+            let file = regular_file_opened(day, name).and_then(|file| {
+                opened.fetch_add(1, AtomicOrdering::Relaxed);
+                decoder.read_sealed_minute(&file, name, points, readings)
+            });
+            files.push((index, file));
         }
         files
     };
-    let helpers = opened.len().min(READ_THREADS).saturating_sub(1);
-    let mut files = std::thread::scope(|scope| {
-        let others: Vec<_> = (0..helpers)
-            .map(|_| scope.spawn(|| decode(&mut FileDecoder::new())))
-            .collect();
-        let mut files = decode(decoder);
+    let mut slots: Vec<Option<Result<Points, ReadError>>> =
+        (0..names.len()).map(|_| None).collect();
+    let mut place = |files: Vec<(usize, Result<Points, ReadError>)>| {
+        for (index, file) in files {
+            assert!(slots[index].is_none());
+            slots[index] = Some(file);
+        }
+    };
+    std::thread::scope(|scope| {
+        let decode = &decode;
+        let mut others = Vec::new();
+        for helper in helpers {
+            match std::thread::Builder::new().spawn_scoped(scope, move || decode(helper)) {
+                Ok(other) => others.push(other),
+                // A thread macOS refused leaves its files to the threads that started.
+                Err(_) => break,
+            }
+        }
+        place(decode(decoder));
         for other in others {
-            files.extend(
+            place(
                 other
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
             );
         }
-        files
     });
 
-    files.sort_unstable_by_key(|&(index, _)| index);
-    assert_eq!(files.len(), opened.len());
-    files.into_iter().map(|(_, points)| points).collect()
+    let files = slots
+        .into_iter()
+        .map(|slot| {
+            let Some(file) = slot else {
+                unreachable!("each file is decoded once");
+            };
+            file
+        })
+        .collect();
+    (files, opened.into_inner())
 }
 
 /// Checks that `measures` names a measure, each once, and only measures `MEASURES` holds.
