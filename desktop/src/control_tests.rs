@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::mpsc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
@@ -238,6 +240,27 @@ range_word_cases! {
     range_takes_the_longest_a_recording_keeps:
         RANGE_MINUTES_MAX => Some(crate::time_range::Range::minutes(RANGE_MINUTES_MAX));
     range_refuses_a_minute_past_the_longest_a_recording_keeps: RANGE_MINUTES_MAX + 1 => None;
+}
+
+#[gpui::test]
+fn the_window_s_wait_for_commands_ends_once_the_socket_lets_go_of_them(cx: &mut TestAppContext) {
+    // Goal: the task that waits for the socket's commands wakes and ends once the socket's end of
+    // them is gone, rather than sleeping for as long as the window lives.
+    // Method: wait for the next command on a task and run it until it sleeps, let go of the
+    // socket's end, and run the task again.
+    let (commands, receiver) = command_channel();
+    let ended = Rc::new(Cell::new(false));
+    let task_ended = Rc::clone(&ended);
+    cx.spawn(async move |_| {
+        task_ended.set(receiver.next().await.is_none());
+    })
+    .detach();
+    cx.run_until_parked();
+
+    drop(commands);
+    cx.run_until_parked();
+
+    assert!(ended.get());
 }
 
 struct ControlHarness {

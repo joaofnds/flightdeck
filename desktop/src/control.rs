@@ -79,6 +79,12 @@ impl CommandSender {
     /// Hands the window `command` and wakes its task, or fails once the window has closed.
     pub fn send(&self, command: Command) -> Result<(), mpsc::SendError<Command>> {
         self.sender.send(command)?;
+        self.wake();
+        Ok(())
+    }
+
+    /// Wakes the window's task where it waits for a command.
+    fn wake(&self) {
         // The slot holds only a waker, which no panic leaves half written.
         let waiting = self
             .waiting
@@ -88,7 +94,17 @@ impl CommandSender {
         if let Some(waker) = waiting {
             waker.wake();
         }
-        Ok(())
+    }
+}
+
+impl Drop for CommandSender {
+    /// Lets go of the commands and wakes the window's task, which finds them gone and ends rather
+    /// than waiting for as long as the window lives. The sender goes before the wake, since a task
+    /// that woke while it was still there would wait again with nothing left to wake it.
+    fn drop(&mut self) {
+        let (closed, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.sender, closed));
+        self.wake();
     }
 }
 
