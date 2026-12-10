@@ -390,7 +390,7 @@ impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
 /// Gives each of `seconds` its range of `counts[second]` items of a list whose items before them
 /// number `first`, through `range`, and leaves in `counts` each second's first place, so a pass
 /// over items in any order of seconds places each second's items in the order it meets them.
-fn by_second_placed(
+fn by_second_ranges(
     seconds: &mut [DecodedSecond],
     counts: &mut [usize; SECONDS_MAX],
     first: usize,
@@ -422,11 +422,11 @@ impl MinuteFile {
         file: &mut DecodedFile,
         wanted: impl Fn(u16) -> bool,
     ) -> Result<Vec<u16>, ReadError> {
-        let mut series = std::mem::take(&mut self.placing.series);
-        let mut values = std::mem::take(&mut self.placing.machine);
+        let mut series = std::mem::take(&mut self.placement.series);
+        let mut values = std::mem::take(&mut self.placement.machine);
         let read = self.machine_read_values(source, file, &wanted, &mut series, &mut values);
-        self.placing.series = series;
-        self.placing.machine = values;
+        self.placement.series = series;
+        self.placement.machine = values;
         read
     }
 
@@ -474,7 +474,7 @@ impl MinuteFile {
             *count = count.strict_add(1);
         }
         let first = file.machine.len();
-        by_second_placed(&mut file.seconds, &mut places, first, |second| {
+        by_second_ranges(&mut file.seconds, &mut places, first, |second| {
             &mut second.machine
         });
         let Some(&(_, any)) = values.first() else {
@@ -523,11 +523,11 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let mut in_file_order = std::mem::take(&mut self.placing.rows);
+        let mut in_file_order = std::mem::take(&mut self.placement.rows);
         let read = self
             .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
             .and_then(|()| self.attribution_read(source, &mut file.process_rows, &in_file_order));
-        self.placing.rows = in_file_order;
+        self.placement.rows = in_file_order;
         read
     }
 
@@ -537,13 +537,13 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        let mut in_file_order = std::mem::take(&mut self.placing.rows);
+        let mut in_file_order = std::mem::take(&mut self.placement.rows);
         let read = self.owner_rows::<COALITION_READINGS, DecodedCoalition>(
             source,
             file,
             &mut in_file_order,
         );
-        self.placing.rows = in_file_order;
+        self.placement.rows = in_file_order;
         read
     }
 
@@ -581,7 +581,7 @@ impl MinuteFile {
             }
         }
         let first = rows.len();
-        by_second_placed(seconds, &mut places, first, Row::range);
+        by_second_ranges(seconds, &mut places, first, Row::range);
         rows.resize(first.strict_add(count), Row::placed(0));
         in_file_order.clear();
         let mut cursor = Cursor::new(bytes);
@@ -764,7 +764,7 @@ impl MinuteFile {
         if !cursor.is_empty() {
             return Err(ReadError::Refused);
         }
-        by_second_placed(&mut file.seconds, &mut counts, first, |second| {
+        by_second_ranges(&mut file.seconds, &mut counts, first, |second| {
             &mut second.events
         });
         Ok(())

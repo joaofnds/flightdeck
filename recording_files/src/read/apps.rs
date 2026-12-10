@@ -98,19 +98,19 @@ struct FilePoint {
     totals: SpanTotals,
     /// The readings of every owner in the point together, which a chart's Other line takes less
     /// those of the owners it draws.
-    together: Together,
+    owners_total: OwnersTotal,
 }
 
 /// Readings of owners in one point together: their sum, and how many readings it adds up, which
 /// counts an owner once for each of its ticks in the point.
 #[derive(Clone, Copy, Default)]
-struct Together {
+struct OwnersTotal {
     /// Wider than any one reading's sum, so it holds the sum of every reading a file keeps.
     sum: i128,
     count: u64,
 }
 
-impl Together {
+impl OwnersTotal {
     /// Takes in a reading whose summary's sum is `sum`.
     fn add(&mut self, sum: i64) {
         self.sum = self.sum.strict_add(i128::from(sum));
@@ -312,12 +312,12 @@ impl FileOwners {
         };
         let kind = MEASURES[measure].kind;
         let all = 0..file.points.len();
-        let mut together = vec![Together::default(); file.points.len()];
+        let mut owners_totals = vec![OwnersTotal::default(); file.points.len()];
         let mut whole = Vec::with_capacity(file.keys.len());
         for owner in 0..file.keys.len() {
             let mut summary: Option<OwnerSummary> = None;
             file.owner_readings(owner, all.clone(), |point_index, reading, known| {
-                together[point_index].add(reading.sum);
+                owners_totals[point_index].add(reading.sum);
                 let into = summary.get_or_insert(OwnerSummary {
                     summary: AppSummary::default(),
                     known: Some(0),
@@ -330,8 +330,8 @@ impl FileOwners {
             })?;
             whole.push(summary);
         }
-        for (point, together) in file.points.iter_mut().zip(together) {
-            point.together = together;
+        for (point, owners_total) in file.points.iter_mut().zip(owners_totals) {
+            point.owners_total = owners_total;
         }
         file.whole = whole;
         Ok(file)
@@ -455,7 +455,7 @@ fn file_points(totals: BTreeMap<u64, SpanTotals>) -> Vec<FilePoint> {
         .map(|(second, totals)| FilePoint {
             second,
             totals,
-            together: Together::default(),
+            owners_total: OwnersTotal::default(),
         })
         .collect()
 }

@@ -52,12 +52,12 @@ pub struct MinuteFile {
     output: Vec<u8>,
     /// The buffers a whole read places a minute's rows through, held across files so a read of
     /// minute after minute allocates nothing for one no larger than one it read.
-    pub(super) placing: Placing,
+    pub(super) placement: PlacementBuffers,
 }
 
 /// What a whole read of a minute file holds while it places the file's rows by second.
 #[derive(Default)]
-pub(super) struct Placing {
+pub(super) struct PlacementBuffers {
     /// Each owner row's place in the decoded file, in the order the file stores the rows.
     pub(super) rows: Vec<u32>,
     /// The whole-Mac series the file has a column of.
@@ -75,7 +75,7 @@ impl MinuteFile {
             decompressor: Decompressor::new(),
             stored: Vec::new(),
             output: Vec::new(),
-            placing: Placing::default(),
+            placement: PlacementBuffers::default(),
         };
         file.reread(source)?;
         Ok(file)
@@ -94,7 +94,7 @@ impl MinuteFile {
             decompressor: Decompressor::new(),
             stored: Vec::with_capacity(COLUMN_BYTES_MAX),
             output: Vec::with_capacity(COLUMN_BYTES_MAX),
-            placing: Placing {
+            placement: PlacementBuffers {
                 rows: Vec::with_capacity(PROCESS_ROWS_MAX.max(COALITION_ROWS_MAX)),
                 series: Vec::with_capacity(COLUMNS_MAX),
                 machine: Vec::with_capacity(SECONDS_MAX * MACHINE_VALUES_PER_SECOND_MAX),

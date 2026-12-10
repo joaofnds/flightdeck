@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileOwners, OwnerMeasure, Together};
+use super::{FileOwners, OwnerMeasure, OwnersTotal};
 use crate::apps::KeyKind;
 use crate::convert::{f64_from_i64, f64_from_u64};
 use crate::level::Level;
@@ -75,9 +75,9 @@ impl OwnerPoints {
                     .add(file.points[point_index].totals)?;
             }
             // The readings of the owners the chart does not draw, in each point taken.
-            let mut others: Vec<Together> = file.points[taken.clone()]
+            let mut others: Vec<OwnersTotal> = file.points[taken.clone()]
                 .iter()
-                .map(|point| point.together)
+                .map(|point| point.owners_total)
                 .collect();
             for (line, owner) in drawn.iter().enumerate() {
                 let Some(key_index) = file.keys.iter().position(|key| key == owner) else {

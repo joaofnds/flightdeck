@@ -1345,10 +1345,10 @@ impl Reader {
         let mut decoded = decoded.into_iter();
         let mut gone = false;
         for ListedMinute { name, minute, kept } in listed {
-            let file = match kept {
-                Some(file) => file,
+            let minute_points = match kept {
+                Some(kept_points) => kept_points,
                 None => match decoded.next() {
-                    Some(Ok(file)) => file,
+                    Some(Ok(decoded_points)) => decoded_points,
                     Some(Err(error)) => match self.untaken(error, name, listing.last)? {
                         Untaken::Gap => points.refused(&minute_seconds(minute.0)),
                         Untaken::Gone => {
@@ -1362,7 +1362,7 @@ impl Reader {
             let taken = SealedMinute {
                 name,
                 minute,
-                points: file,
+                points: minute_points,
             };
             if gone {
                 // The day's next listing takes it rather than decode it again.
