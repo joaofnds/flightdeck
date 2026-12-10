@@ -304,7 +304,18 @@ fn name_read(
 /// A decoded file's row of one kind of owner, so one reader of the owner columns fills the rows
 /// of either kind.
 trait OwnerRow<const READINGS: usize>: Copy {
-    const COALITIONS: bool;
+    /// The column of each owner's presence bitmap.
+    const PRESENCE: u64;
+    /// The column of the rows' absent readings.
+    const ABSENCES: u64;
+    /// The most rows of this kind a file holds.
+    const ROWS_MAX: usize;
+
+    /// The column of `reading`'s values.
+    fn values(reading: usize) -> u64;
+
+    /// Whether `reading` is a gauge, stored as its change from the owner's row before.
+    fn gauge(reading: usize) -> bool;
 
     /// A row of `owner` with every reading present, before the columns give it its readings.
     fn placed(owner: u32) -> Self;
@@ -323,7 +334,17 @@ trait OwnerRow<const READINGS: usize>: Copy {
 }
 
 impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
-    const COALITIONS: bool = false;
+    const PRESENCE: u64 = ids::PROCESS_PRESENCE;
+    const ABSENCES: u64 = ids::PROCESS_ABSENCES;
+    const ROWS_MAX: usize = PROCESS_ROWS_MAX;
+
+    fn values(reading: usize) -> u64 {
+        ids::process_values(reading)
+    }
+
+    fn gauge(reading: usize) -> bool {
+        reading >= PROCESS_GAUGE_FIRST
+    }
 
     fn placed(owner: u32) -> Self {
         Self {
@@ -356,7 +377,17 @@ impl OwnerRow<PROCESS_READINGS> for DecodedProcess {
 }
 
 impl OwnerRow<COALITION_READINGS> for DecodedCoalition {
-    const COALITIONS: bool = true;
+    const PRESENCE: u64 = ids::COALITION_PRESENCE;
+    const ABSENCES: u64 = ids::COALITION_ABSENCES;
+    const ROWS_MAX: usize = COALITION_ROWS_MAX;
+
+    fn values(reading: usize) -> u64 {
+        ids::coalition_values(reading)
+    }
+
+    fn gauge(_reading: usize) -> bool {
+        false
+    }
 
     fn placed(owner: u32) -> Self {
         Self {
@@ -557,13 +588,8 @@ impl MinuteFile {
         file: &mut DecodedFile,
         in_file_order: &mut Vec<u32>,
     ) -> Result<(), ReadError> {
-        let (presence, bound) = if Row::COALITIONS {
-            (ids::COALITION_PRESENCE, COALITION_ROWS_MAX)
-        } else {
-            (ids::PROCESS_PRESENCE, PROCESS_ROWS_MAX)
-        };
         let (rows, seconds, owners) = Row::of(file);
-        let (entry, bytes) = self.column(source, presence)?;
+        let (entry, bytes) = self.column(source, Row::PRESENCE)?;
         if usize::try_from(entry.value_count) != Ok(owners.strict_mul(2)) {
             return Err(ReadError::Refused);
         }
@@ -576,7 +602,7 @@ impl MinuteFile {
                 places[second] = places[second].strict_add(1);
             }
             count = count.strict_add(bits(bitmap));
-            if count > bound {
+            if count > Row::ROWS_MAX {
                 return Err(ReadError::Refused);
             }
         }
@@ -609,12 +635,7 @@ impl MinuteFile {
         rows: &mut [Row],
         in_file_order: &[u32],
     ) -> Result<(), ReadError> {
-        let id = if Row::COALITIONS {
-            ids::COALITION_ABSENCES
-        } else {
-            ids::PROCESS_ABSENCES
-        };
-        let (entry, bytes) = self.column(source, id)?;
+        let (entry, bytes) = self.column(source, Row::ABSENCES)?;
         let values = usize::try_from(entry.value_count).map_err(|_| Refusal)?;
         if values > in_file_order.len().strict_mul(READINGS.strict_add(2)) {
             return Err(ReadError::Refused);
@@ -656,13 +677,8 @@ impl MinuteFile {
         in_file_order: &[u32],
         reading: usize,
     ) -> Result<(), ReadError> {
-        let values = if Row::COALITIONS {
-            ids::coalition_values(reading)
-        } else {
-            ids::process_values(reading)
-        };
-        let gauge = !Row::COALITIONS && reading >= PROCESS_GAUGE_FIRST;
-        let (entry, bytes) = self.column(source, values)?;
+        let gauge = Row::gauge(reading);
+        let (entry, bytes) = self.column(source, Row::values(reading))?;
         let present = rows.iter().filter(|row| row.usage().has(reading)).count();
         if usize::try_from(entry.value_count) != Ok(present) {
             return Err(ReadError::Refused);
