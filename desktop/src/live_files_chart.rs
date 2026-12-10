@@ -243,17 +243,29 @@ impl LiveDashboard {
         }
     }
 
-    /// Watches the files where the app gave the page a wake, reads them whether or not the
-    /// watch failed, and draws the charts again where they hold a new second. Keeps why the
-    /// charts may not be current, and lets go of it once the read and the watch succeed.
+    /// Reads the files where the page draws its charts from them, as `files_chart_read_page`
+    /// does, and draws the page again where that changed it.
     pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) {
-        let route = self.files_chart_route();
+        let Some(route) = self.files_chart_route() else {
+            return;
+        };
+
+        if self.files_chart_read_page(route) {
+            cx.notify();
+        }
+    }
+
+    /// Watches the files where the app gave the page a wake, reads them for page `route` whether
+    /// or not the watch failed, and draws the charts again where they hold a new second. Keeps
+    /// why the charts may not be current, and lets go of it once the read and the watch succeed.
+    /// Whether the page changed, so a frame must draw it.
+    fn files_chart_read_page(&mut self, route: &'static str) -> bool {
         let laid = self
             .held_window()
             .map_or(Laid::Newest(self.range), Laid::Held);
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let (Some(chart), Some(route)) = (&mut self.files_chart, route) else {
-            return;
+        let Some(chart) = &mut self.files_chart else {
+            return false;
         };
 
         let watched = chart.watch_keep();
@@ -272,8 +284,23 @@ impl LiveDashboard {
         if drawn_changed || remembered {
             self.rebuild();
         }
-        if drawn_changed || remembered || error_changed || shown_read {
-            cx.notify();
+
+        drawn_changed || remembered || error_changed || shown_read
+    }
+
+    /// Whether the files were read since macOS last hid the window, so the charts hold no second
+    /// older than those the files held when it showed again.
+    pub(crate) fn files_chart_read_since_hidden(&self) -> bool {
+        self.files_chart
+            .as_ref()
+            .is_some_and(|chart| chart.read_since_hidden)
+    }
+
+    /// Takes macOS's report that it hid the window, after which the charts hold the seconds of
+    /// the files before the hide until the files are read again.
+    pub(crate) fn files_chart_hidden(&mut self) {
+        if let Some(chart) = &mut self.files_chart {
+            chart.read_since_hidden = false;
         }
     }
 
@@ -316,8 +343,17 @@ impl LiveDashboard {
     /// Has the files read for the charts the last frame drew, those in view, and for the widest
     /// of their plots, in the display's pixels at the window's scale, at once where they were
     /// read for others. A frame that drew no chart, such as one of the settings, and a width no
-    /// pixel count holds leave what the files are read for.
+    /// pixel count holds leave what the files are read for. Charts not read since the window
+    /// last hid, or never read, as in a window opened again, read before this frame draws them,
+    /// so no frame of a window that shows draws seconds older than those the files held when it
+    /// showed. A frame is drawn only while macOS presents the window, which may be before its
+    /// report of the show arrives.
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(route) = self.files_page_route() {
+            if !self.files_chart_read_since_hidden() {
+                self.files_chart_read_page(route);
+            }
+        }
         let Some(chart) = &mut self.files_chart else {
             return;
         };
@@ -511,7 +547,7 @@ impl LiveDashboard {
     /// the files are read for it, and they wait for that read. So are charts whose last read
     /// failed, since it left them read in part, and they wait for a read that succeeds.
     fn files_chart_shown(&self) -> Option<&FilesChart> {
-        let route = self.files_chart_route()?;
+        let route = self.files_page_route()?;
         self.files_chart
             .as_ref()
             .filter(|chart| chart.route == route && chart.last_read == LastRead::Succeeded)
@@ -520,7 +556,7 @@ impl LiveDashboard {
     /// Whether the files' last read for the page shown failed, so the page shows nothing it read
     /// and its status says why.
     pub(crate) fn files_read_failed(&self) -> bool {
-        let Some(route) = self.files_chart_route() else {
+        let Some(route) = self.files_page_route() else {
             return false;
         };
 
@@ -545,6 +581,12 @@ impl LiveDashboard {
             return None;
         }
 
+        self.files_page_route()
+    }
+
+    /// The page the request names where the files draw its charts, one of `FILES_ROUTES`, whether
+    /// or not macOS presents the window.
+    fn files_page_route(&self) -> Option<&'static str> {
         FILES_ROUTES
             .into_iter()
             .find(|route| *route == self.request.route)
@@ -637,6 +679,11 @@ pub(super) struct FilesChart {
     /// The reading of the chosen second the hover or hold named that the last read read for, none
     /// where it named the second alone.
     read_name: Option<ReadingName>,
+    /// Whether the files were read since macOS last hid the window, so the charts hold no
+    /// second older than those the files held when it showed again: false before the first read
+    /// and once macOS hides the window, and true from the start of the next read, whether it
+    /// fails or not.
+    read_since_hidden: bool,
     /// What came of the last read. One that failed left the charts read in part, so the page
     /// shows nothing of them, and its next tick reads again whether or not the files changed,
     /// while a frame waits for that tick rather than read again at every frame the error lasts.
@@ -797,6 +844,7 @@ impl FilesChart {
             read_executable: None,
             read_second: None,
             read_name: None,
+            read_since_hidden: false,
             last_read: LastRead::Pending,
             newest_wall_ns: None,
             panels: Vec::new(),
@@ -987,6 +1035,7 @@ impl FilesChart {
         self.read_executable = chosen.executable.map(str::to_owned);
         self.read_second = chosen.second;
         self.read_name = chosen.name;
+        self.read_since_hidden = true;
         self.retention_seconds = kept_seconds(&self.recording).map_err(FilesError::Read)?;
 
         Ok(())

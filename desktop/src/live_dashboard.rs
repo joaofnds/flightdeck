@@ -47,7 +47,8 @@ pub(crate) fn observe_visibility(
 
 impl LiveDashboard {
     /// Takes macOS's report that the window was shown, where `visible`, or hidden, which the
-    /// page's next tick acts on.
+    /// page's next tick acts on. A shown window draws a frame, and a hidden one asks for none,
+    /// since macOS presents none.
     pub(crate) fn observe_visibility_callback(&mut self, visible: bool, cx: &mut Context<Self>) {
         #[cfg(feature = "automation")]
         if visible {
@@ -56,9 +57,14 @@ impl LiveDashboard {
         store_view::set_store_active(self.runs_store(visible), cx);
         if !visible {
             self.store_view_hide();
+            #[cfg(debug_assertions)]
+            self.files_chart_hidden();
         }
         self.presence = self.presence.reported(visible);
-        cx.notify();
+
+        if visible {
+            cx.notify();
+        }
     }
 }
 

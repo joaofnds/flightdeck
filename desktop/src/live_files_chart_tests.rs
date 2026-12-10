@@ -626,6 +626,77 @@ fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_window_shown_again_draws_its_first_frame_from_the_files_as_they_stand_at_the_show(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the first frame a window draws once it shows again draws the seconds the files hold
+    // at the show, so no frame shows readings from before the window hid, even one drawn before
+    // macOS's report of the show arrives (TASK-224 AC #13).
+    // Method: draw the Overview of a run of two seconds in a window, report it hidden as macOS
+    // does, append a third second and move the clock past it, then draw a frame with no report
+    // of the show.
+    let path = recording_path("files-chart-shown-again");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let shown = MORNING + 1 + NEWEST_TRAIL_SECONDS;
+    let (page, mut context) = window_from_files(cx, path, shown);
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+    });
+    append_at(&mut appender, MORNING + 2, 2);
+    page.update(&mut context, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS));
+    });
+
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let newest = page.read_with(&context, |page, _| page.files_newest_second());
+    assert_eq!(newest, Some(MORNING + 2));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_window_opened_again_draws_its_first_frame_from_the_files_as_they_stand_at_the_open(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window the user closed and opened again draws, in its first frame, the seconds the
+    // files hold when it opens, rather than an empty page until its first tick reads them
+    // (TASK-224 AC #13).
+    // Method: draw the Overview of a run of two seconds ending two seconds ago in a window, keep
+    // what the window keeps when the user closes it and close it, append a third second, and
+    // open a window again from what the closed one kept, which draws its first frame.
+    let path = recording_path("files-chart-opened-again");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    let now_second = now_second();
+    append_at(&mut appender, now_second - 3, 0);
+    append_at(&mut appender, now_second - 2, 1);
+    let (page, mut context) = window_from_files(cx, path, now_second - 2 + NEWEST_TRAIL_SECONDS);
+    let state = page.update(&mut context, |page, _| page.window_state());
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+    append_at(&mut appender, now_second - 1, 2);
+
+    let window = cx.update(|cx| {
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+            cx.new(|cx| LiveDashboard::restore(Worker::live_unstarted(), state, cx))
+        })
+        .unwrap()
+    });
+
+    let page = window.root(cx).unwrap();
+    let mut context = gpui::VisualTestContext::from_window(window.into(), cx);
+    let drawn = page.read_with(&context, |page, _| {
+        (page.renders, page.files_newest_second())
+    });
+    assert_eq!(drawn, (1, Some(now_second - 1)));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_shown_overview_given_a_wake_watches_its_files(cx: &mut TestAppContext) {
     // Goal: a second appended to the files wakes the page that draws its chart from them, so
     // the chart draws the second as it lands (TASK-224 AC #3).
@@ -1316,6 +1387,27 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
 
     assert!(read.is_err());
     assert!(chart.read_for_frame(&app_chosen(None)));
+}
+
+#[test]
+fn a_read_that_fails_is_the_read_since_the_window_hid() {
+    // Goal: a frame of a window shown again reads the files once, so a read that fails waits for
+    // the next tick or wake rather than being read again at every frame while its error lasts.
+    // Method: read a recording whose path names a file rather than a directory, with the chart
+    // read never before, as in a window opened again.
+    let path = recording_path("files-chart-failed-read-since-hidden");
+    std::fs::write(&path, b"").unwrap();
+    let mut chart = FilesChart::new(path);
+
+    let read = chart.read(
+        "overview",
+        Laid::Newest(Range::History),
+        wall_second(MORNING),
+        &app_chosen(None),
+    );
+
+    assert!(read.is_err());
+    assert!(chart.read_since_hidden);
 }
 
 macro_rules! refused_request_cases {
