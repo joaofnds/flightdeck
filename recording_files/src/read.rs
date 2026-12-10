@@ -1512,7 +1512,7 @@ fn regular_file_opened(directory: &Directory, name: &FileName) -> Result<File, R
 /// independent and about half of a cold read on one thread waits for the disk, one read at a
 /// time, so this thread through `decoder`, and a thread through each of `helpers`, each open and
 /// decode the next file none has taken, which keeps them busy though a minute of many processes
-/// takes several times as long as a quiet one (docs/recording-format.md, open question 4). Each
+/// takes longer than a quiet one (docs/recording-format.md, open question 4). Each
 /// holds one file open at a time, so a read holds no more files open than it has threads,
 /// however many the range holds. A thread macOS refuses leaves its files to the others.
 fn read_sealed_listed_decoded(
