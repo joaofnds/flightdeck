@@ -17,6 +17,7 @@ use crate::convert::{
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
+use crate::open_file::OpenTables;
 use crate::period::PeriodFile;
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
@@ -165,18 +166,20 @@ struct OwnerSummary {
 }
 
 impl FileOwners {
-    /// The owners `owners` under measure `measure`, whose keys are `keys`, of a file of seconds
-    /// of run `run` and part `part`, whose first wall second is `start` and whose ticks are
-    /// `ticks`, each wall second a point, from `readings`, each an owner's index in `keys`, a
-    /// tick's index in `ticks` and the owner's second in the tick.
+    /// The owners `owners` under measure `measure`, whose keys are `keys`, of the minute file
+    /// whose run, part, minute and ticks `tables` gives, each wall second a point, from
+    /// `readings`, each an owner's index in `keys`, a tick's index in the file's ticks and the
+    /// owner's second in the tick.
     /// Refuses seconds whose totals pass a `u64`, and an owner whose sum over the file passes an
     /// `i64`, which only files a hand or a fault made reach.
     fn seconds(
         owner_measure: OwnerMeasure<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
-        ((run, part), start, ticks): (([u8; 16], u32), u64, &[Tick]),
+        tables: &OpenTables,
         mut readings: Vec<(u32, u32, AppSecond)>,
     ) -> Result<Self, ReadError> {
+        let (run, part, ticks) = (tables.run, tables.part, &tables.ticks);
+        let start = minute_seconds(tables.wall_minute).start;
         let mut totals = BTreeMap::new();
         for tick in ticks {
             // A run's first tick, and the tick after a missed one, have no elapsed time, which
@@ -675,9 +678,7 @@ impl FileDecoder {
         }
         let tables = &decoded.tables;
         assert_eq!(decoded.seconds.len(), tables.ticks.len());
-        let start = minute_seconds(tables.wall_minute).start;
-        let minute_ticks = ((tables.run, tables.part), start, tables.ticks.as_slice());
-        FileOwners::seconds((measure, owners), keys, minute_ticks, readings)
+        FileOwners::seconds((measure, owners), keys, tables, readings)
     }
 
     /// The Apps under measure `measure`, one of `SECOND_MEASURES`, of the minute file `file`,
@@ -691,9 +692,11 @@ impl FileDecoder {
         assert!(SECOND_MEASURES.contains(&measure));
         let apps = self.minute.apps(file)?;
         let header = self.minute.header();
-        let (start, part) = (minute_seconds(header.wall_minute).start, header.part);
         let tables = &self.decoded.tables;
-        assert_eq!(part, tables.part);
+        assert_eq!(
+            (header.wall_minute, header.part),
+            (tables.wall_minute, tables.part)
+        );
         let mut readings = Vec::new();
         let held =
             self.minute
@@ -705,8 +708,7 @@ impl FileDecoder {
             // gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
-        let minute_ticks = ((tables.run, part), start, tables.ticks.as_slice());
-        FileOwners::seconds((measure, Owners::Apps), apps, minute_ticks, readings)
+        FileOwners::seconds((measure, Owners::Apps), apps, tables, readings)
     }
 }
 
