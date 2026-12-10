@@ -1513,15 +1513,24 @@ control, `collector/src/recording`, until the switch deletes that module.
    App's seconds with `purge` before each read took 22.8 ms at p95 on eight threads (question 5). A
    recording the collector wrote reads the same way, under Reading costs. Settled for threads, by
    those measurements (`backlog/docs/doc-154 - Shape-draw-every-page-from-the-files.md`, unknown 6):
-   the app's reader decodes a range's minute files at the second level on up to eight threads,
-   each taking the next file none has taken rather than an equal share, since a minute of a heavy
-   build takes several times as long to decode as a quiet one. *Measured* on 2026-12-10 on an hour
-   of 25 minute files the collector wrote on this Mac, three of them of heavy builds, each read
-   cold to the reader, from the page cache: the Apps page's App columns, footprint and process
-   groups took 143 ms on one thread, 51 ms on eight in equal shares, and 40 ms on eight taking the
-   next file, and the App columns alone 29 and 5 ms. A read at a level of summaries still reads on
-   one thread. Open: whether a day and 30 days on a recording the collector wrote read cold within
-   100 and 500 ms, which waits for a recording that holds them.
+   the app's reader decodes the minute files of each day's listing in a range at the second level
+   on up to eight threads, each taking the next file none has taken rather than an equal share,
+   since a minute of a heavy build takes longer to decode than a quiet one. A file decodes on one
+   thread, so the slowest minute of a range bounds the read. The reader keeps its helper decoders
+   between reads, each holding the rows of the last minute it decoded, which the app's footprint
+   counts. *Measured* on 2026-12-10 at commit `05ed198b`, before each file's open moved onto the
+   decoding threads, on an hour of 25 minute files the collector wrote on this Mac, three of them
+   of heavy builds, none kept by the reader and all in the page cache: the Apps page's App columns,
+   footprint and process groups read in 143 ms on one thread, 51 ms on eight threads taking equal
+   runs of files and 40 ms on eight taking the next file, and the App columns alone in 29 ms on one
+   thread and 5 ms on eight taking the next file. The runs and percentiles behind these were not
+   recorded, so they rank the three ways and settle no target, which waits for the window measurement
+   of a 60-minute range. A read at a level of summaries still reads on one thread: 84 minutes at
+   the minute level read in 11.9 ms on one thread and 10.0 ms split three ways (Reading costs), and
+   an hour at the ten-second level is not yet measured. Threads cut a day's cold read from 96 to
+   21 ms, which waits for the ranges past an hour. Open: whether a day and 30 days on a recording
+   the collector wrote read cold within 100 and 500 ms, which waits for a recording that holds
+   them.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
    under the four measures the Overview draws (The minute file). A window of 15 minutes reads them
    in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms decoding
