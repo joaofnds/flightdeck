@@ -1451,25 +1451,49 @@ fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     assert!(chart.read_for_frame(&app_chosen(None)));
 }
 
-#[test]
-fn a_read_that_fails_is_the_read_since_the_window_hid() {
-    // Goal: a frame of a window shown again reads the files once, so a read that fails waits for
-    // the next tick or wake rather than being read again at every frame while its error lasts.
-    // Method: read a recording whose path names a file rather than a directory, with the chart
-    // read never before, as in a window opened again.
-    let path = recording_path("files-chart-failed-read-since-hidden");
-    std::fs::write(&path, b"").unwrap();
-    let mut chart = FilesChart::new(path);
+#[gpui::test]
+fn a_window_shown_again_whose_first_read_fails_reads_the_files_again_at_its_tick_alone(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a window shown again reads the files in one frame, so a read that fails waits for the
+    // page's next tick or wake rather than reading them again at every frame while its error
+    // lasts.
+    // Method: draw the Overview of a run of two seconds in a window, report the window hidden as
+    // macOS does, take away the read permission of the open file the run appends to and draw a
+    // frame, whose read fails. Then give the permission back, append a third second, draw another
+    // frame with no tick, and read why the charts may not be current.
+    let path = recording_path("files-chart-shown-again-failed-read");
+    let recording = Recording::open(&path).unwrap();
+    let mut appender = appender_start(&recording, [1; 16]);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) =
+        window_from_files(cx, path.clone(), MORNING + 1 + NEWEST_TRAIL_SECONDS);
+    page.update(&mut context, |page, cx| {
+        page.observe_visibility_callback(false, cx);
+    });
+    let open_file = open_file_of(&path);
+    set_mode(&open_file, 0o000);
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+    set_mode(&open_file, 0o600);
+    append_at(&mut appender, MORNING + 2, 2);
+    page.update(&mut context, |page, _| {
+        let chart = page.files_chart.as_mut().unwrap();
+        chart.window.clock = Box::new(|| wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS));
+    });
 
-    let read = chart.read(
-        "overview",
-        Laid::Newest(Range::History),
-        wall_second(MORNING),
-        &app_chosen(None),
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let error = page.read_with(&context, |page, _| page.files_chart_error().cloned());
+    assert_eq!(
+        error,
+        Some(FilesError::Read(ReadError::Unreadable(
+            io::ErrorKind::PermissionDenied
+        )))
     );
-
-    assert!(read.is_err());
-    assert!(chart.read_since_hidden);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 macro_rules! refused_request_cases {
@@ -1742,6 +1766,14 @@ pub(super) fn window_opened_again(
     let page = window.root(cx).unwrap();
     let context = gpui::VisualTestContext::from_window(window.into(), cx);
     (page, context)
+}
+
+/// The one open file of `recording`, the one its run appends to.
+fn open_file_of(recording: &std::path::Path) -> PathBuf {
+    let open = std::fs::read_dir(recording.join("open")).unwrap();
+    let mut paths: Vec<PathBuf> = open.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(paths.len(), 1);
+    paths.remove(0)
 }
 
 /// Sets the permissions of every minute file of `recording` to `mode`. How many it set.
