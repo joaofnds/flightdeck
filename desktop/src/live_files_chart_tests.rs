@@ -650,12 +650,15 @@ fn a_window_shown_again_draws_its_first_frame_from_the_files_as_they_stand_at_th
         let chart = page.files_chart.as_mut().unwrap();
         chart.window.clock = Box::new(|| wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS));
     });
+    let renders = page.read_with(&context, |page, _| page.renders);
 
     page.update(&mut context, |_, cx| cx.notify());
     context.run_until_parked();
 
-    let newest = page.read_with(&context, |page, _| page.files_newest_second());
-    assert_eq!(newest, Some(MORNING + 2));
+    let drawn = page.read_with(&context, |page, _| {
+        (page.renders - renders, page.files_newest_second())
+    });
+    assert_eq!(drawn, (1, Some(MORNING + 2)));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
