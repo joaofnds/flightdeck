@@ -704,33 +704,25 @@ fn a_window_opened_again_draws_its_first_frame_from_the_files_as_they_stand_at_t
     // Goal: a window the user closed and opened again draws, in its first frame, the seconds the
     // files hold when it opens, rather than an empty page until its first tick reads them
     // (TASK-224 AC #13).
-    // Method: draw the Overview of a run of two seconds ending two seconds ago in a window, keep
-    // what the window keeps when the user closes it and close it, append a third second, and
-    // open a window again from what the closed one kept, which draws its first frame.
+    // Method: draw the Overview of a run of two seconds in a window, keep what the window keeps
+    // when the user closes it and close it, append a third second, and open a window again from
+    // what the closed one kept with the clock past the third second, which draws its first frame.
     let path = recording_path("files-chart-opened-again");
     let recording = Recording::open(&path).unwrap();
     let mut appender = appender_start(&recording, [1; 16]);
-    let now_second = now_second();
-    append_at(&mut appender, now_second - 3, 0);
-    append_at(&mut appender, now_second - 2, 1);
-    let (page, mut context) = window_from_files(cx, path, now_second - 2 + NEWEST_TRAIL_SECONDS);
+    append_at(&mut appender, MORNING, 0);
+    append_at(&mut appender, MORNING + 1, 1);
+    let (page, mut context) = window_from_files(cx, path, MORNING + 1 + NEWEST_TRAIL_SECONDS);
     let state = page.update(&mut context, |page, _| page.window_state());
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
-    append_at(&mut appender, now_second - 1, 2);
+    append_at(&mut appender, MORNING + 2, 2);
 
-    let window = cx.update(|cx| {
-        cx.open_window(gpui::WindowOptions::default(), |_, cx| {
-            cx.new(|cx| LiveDashboard::restore(Worker::live_unstarted(), state, cx))
-        })
-        .unwrap()
-    });
+    let (page, mut context) = window_opened_again(cx, state, MORNING + 2 + NEWEST_TRAIL_SECONDS);
 
-    let page = window.root(cx).unwrap();
-    let mut context = gpui::VisualTestContext::from_window(window.into(), cx);
     let drawn = page.read_with(&context, |page, _| {
         (page.renders, page.files_newest_second())
     });
-    assert_eq!(drawn, (1, Some(now_second - 1)));
+    assert_eq!(drawn, (1, Some(MORNING + 2)));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
