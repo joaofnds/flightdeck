@@ -23,6 +23,8 @@ use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
 use crate::{ReadError, Refusal};
 
 mod points;
+#[cfg(test)]
+mod tests;
 
 pub use points::{OwnerLine, OwnerPoints};
 
@@ -809,6 +811,11 @@ fn owners_asked(
         }
         None => 0..0,
     };
+    // The recording gives the ungrouped App one process group, so a file that gives it more is
+    // damaged, and each of them would take the one ungrouped key.
+    if app.0 == KeyKind::Ungrouped && 1 < rows.len() {
+        return Err(ReadError::Refused);
+    }
     let keys = groups[rows.clone()]
         .iter()
         .map(|(_, name)| owners_asked_group_key(app.0, name))
