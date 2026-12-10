@@ -60,6 +60,38 @@ fn a_window_answers_a_command_as_it_arrives(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_hidden_window_that_follows_macos_draws_no_frame_for_a_command(cx: &mut TestAppContext) {
+    // Goal: once profile-resume has the window follow macOS's visibility, a command draws no
+    // frame of the window while macOS hides it, since the app draws none then, and a frame would
+    // read the page's readings that the app reads only as it shows again. Method: send
+    // profile-resume, hide the window as macOS does, send `state`, and count the page's frames.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+    harness.driver.hide();
+    let before = harness.driver.renders();
+
+    harness.driver.send("state");
+
+    assert_eq!(harness.driver.renders(), before);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_hidden_window_that_ignores_macos_draws_a_frame_for_a_command(cx: &mut TestAppContext) {
+    // Goal: before profile-resume, a controlled window draws a frame for each command whether
+    // or not macOS shows it, so a command's hit areas and screenshots follow the page. Method:
+    // hide the window as macOS does, send `state`, and count the page's frames.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.hide();
+    let before = harness.driver.renders();
+
+    harness.driver.send("state");
+
+    assert_eq!(harness.driver.renders(), before + 1);
+    harness.teardown();
+}
+
+#[gpui::test]
 fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
     // Goal: profile-cycle's epoch begins as it shows the window, so its sample covers the wait
     // for macOS's report of the show, before which a frame may already draw, and that report
@@ -268,6 +300,19 @@ impl ControlDriver {
             cx.notify();
         });
         self.context.run_until_parked();
+    }
+
+    /// Hides the window as macOS does when the user minimizes it.
+    fn hide(&mut self) {
+        self.context
+            .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+        self.context.run_until_parked();
+    }
+
+    /// How many frames of the page the window has drawn.
+    fn renders(&mut self) -> u64 {
+        self.view
+            .read_with(&self.context, |dashboard, _| dashboard.renders)
     }
 
     /// Sends `line` as the socket does, then answers the window's reply once the window has

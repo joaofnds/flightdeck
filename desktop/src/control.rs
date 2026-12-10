@@ -248,11 +248,11 @@ async fn respond(
         };
         let settled = settle(dashboard, cx, Settled::Page).await?;
         // Two frames apart, so rows measured in the first frame lay out in the second.
-        cx.update(draw).ok()?;
+        cx.update(|window, cx| draw(dashboard, window, cx)).ok()?;
         cx.background_executor().timer(SETTLE).await;
         return cx
             .update(|window, cx| {
-                draw(window, cx);
+                draw(dashboard, window, cx);
                 screenshot(window, &path, settled)
             })
             .ok();
@@ -261,7 +261,7 @@ async fn respond(
     let result = cx
         .update(|window, cx| {
             let result = execute(&words, dashboard, window, cx);
-            draw(window, cx);
+            draw(dashboard, window, cx);
             result
         })
         .ok()?;
@@ -455,8 +455,14 @@ pub(crate) fn page_settled(dashboard: &LiveDashboard) -> bool {
 }
 
 /// Draws a frame now. A hidden window gets no display refresh, so without this its hit
-/// areas and its screenshots would stay at the first frame.
-fn draw(window: &mut Window, cx: &mut App) {
+/// areas and its screenshots would stay at the first frame. A window that follows macOS's
+/// visibility, as profile-resume has it, draws none while macOS hides it, since the app draws
+/// none then and a frame would read the page's readings before the show that reads them.
+fn draw(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) {
+    if dashboard.read(cx).resume_metrics.enabled() && !window.is_visible() {
+        return;
+    }
+
     window.refresh();
     window.draw(cx).clear(cx);
 }
