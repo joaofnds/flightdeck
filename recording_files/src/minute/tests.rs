@@ -439,30 +439,72 @@ fn a_whole_decode_reads_the_columns_past_the_first_read_at_once() {
     // Goal: a whole decode of a minute file the disk no longer caches waits on the disk once
     // past the file's first read, however many columns the minute holds, since such a read
     // costs about the same whatever its length.
-    // Method: seal a minute of 60 seconds, 300 processes and 200 more whole-Mac series, so it
-    // holds several columns past its first read, and count the reads a whole decode makes
+    // Method: seal a minute of 60 seconds, 1,000 processes and 200 more whole-Mac series, so
+    // it holds several columns past its first read, and count the reads a whole decode makes
     // after that first read.
     let bytes = sealed(&open_minute_of_series(60, 1_000, 200));
-    let source = ReadsCounted {
-        bytes: &bytes,
-        reads: Cell::new(0),
-    };
-    let mut minute = MinuteFile::read(&source).unwrap();
-    let first_read = u64::try_from(FIRST_READ_BYTES).unwrap();
-    let past_first_read = minute
-        .columns()
-        .entries()
-        .iter()
-        .filter(|entry| u64::from(entry.offset) >= first_read)
-        .count();
-    assert!(past_first_read > 1);
-    source.reads.set(0);
+    let (mut minute, source) = read_counted(&bytes);
+    assert!(past_first_read(&minute, |_| true) > 1);
 
     minute
         .decode_whole(&source, &mut DecodedFile::new())
         .unwrap();
 
     assert_eq!(source.reads.get(), 1);
+}
+
+#[test]
+fn a_whole_mac_read_takes_the_columns_of_its_readings_at_once() {
+    // Goal: a chart of whole-Mac readings reads a minute file the disk no longer caches in one
+    // read past the file's first, however many series its readings hold.
+    // Method: seal a minute of 60 seconds and 1,000 more series of CPU 3's reading, each
+    // reading values that change every second, so many of its columns lie past the file's
+    // first read, and count the reads a read of that reading makes after that first read.
+    use super::ids;
+    let bytes = sealed(&open_minute_with(60, 3, |offset, second| {
+        for instance in 4..1_004 {
+            second.machine.push(MachineValue {
+                series: Series {
+                    reading: CPU_USER.reading,
+                    instance,
+                },
+                value: i64::try_from((offset * 2_654_435_761 + u64::from(instance)) % 1_000_003)
+                    .unwrap(),
+            });
+        }
+    }));
+    let (mut minute, source) = read_counted(&bytes);
+    let machine = |id| matches!(ids::column_of(id), Some(ids::Column::Machine(_)));
+    assert!(past_first_read(&minute, machine) > 1);
+
+    minute
+        .decode_machine(&source, &mut DecodedFile::new(), &[CPU_USER.reading])
+        .unwrap();
+
+    assert_eq!(source.reads.get(), 1);
+}
+
+/// The minute file of `bytes`, its first read taken, and a source of `bytes` that counts the
+/// reads made after it.
+fn read_counted(bytes: &[u8]) -> (MinuteFile, ReadsCounted<'_>) {
+    let source = ReadsCounted {
+        bytes,
+        reads: Cell::new(0),
+    };
+    let minute = MinuteFile::read(&source).unwrap();
+    source.reads.set(0);
+    (minute, source)
+}
+
+/// The columns of `minute` that `wanted` takes by id and its first read does not hold.
+fn past_first_read(minute: &MinuteFile, wanted: impl Fn(u64) -> bool) -> usize {
+    let first_read = u64::try_from(FIRST_READ_BYTES).unwrap();
+    minute
+        .columns()
+        .entries()
+        .iter()
+        .filter(|entry| wanted(entry.id) && u64::from(entry.offset) >= first_read)
+        .count()
 }
 
 #[test]

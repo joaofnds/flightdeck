@@ -840,14 +840,23 @@ impl ColumnFile {
         self.load_wanted(source)
     }
 
-    /// Reads the stored bytes of every column the first read did not take the same way, for a
-    /// reader that decodes the whole file.
-    pub fn load_every(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
+    /// Reads the stored bytes of the columns whose ids `wanted` takes the same way, for a reader
+    /// that decodes every column of a kind, such as every series of a reading.
+    pub fn load_where(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        wanted: impl Fn(u64) -> bool,
+    ) -> Result<(), ReadError> {
         self.wanted.clear();
-        self.wanted.extend(self.entries.iter().map(|entry| {
-            let start = u64::from(entry.offset);
-            (start, start.strict_add(u64::from(entry.stored_bytes)))
-        }));
+        self.wanted.extend(
+            self.entries
+                .iter()
+                .filter(|entry| wanted(entry.id))
+                .map(|entry| {
+                    let start = u64::from(entry.offset);
+                    (start, start.strict_add(u64::from(entry.stored_bytes)))
+                }),
+        );
         self.load_wanted(source)
     }
 

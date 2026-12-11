@@ -31,7 +31,7 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
-        self.columns.load_every(source)?;
+        self.columns.load_where(source, |_| true)?;
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;
@@ -55,6 +55,11 @@ impl MinuteFile {
         file: &mut DecodedFile,
         readings: &[u16],
     ) -> Result<Vec<u16>, ReadError> {
+        self.columns
+            .load_where(source, |id| match ids::column_of(id) {
+                Some(ids::Column::Machine(series)) => readings.contains(&series.reading),
+                _ => id == ids::SECONDS,
+            })?;
         self.header_and_seconds_read(source, file)?;
         self.machine_read(source, file, |reading| readings.contains(&reading))
     }
