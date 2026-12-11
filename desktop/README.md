@@ -58,8 +58,9 @@ target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
 
 `state` reports the route, the selected and hovered seconds, the live status, recording
 health and retry availability as shown in the window, the
-viewport, the scroll position, Settings state and animation counters. `show` explicitly
-shows and focuses this window; `minimize` minimizes it. `rows` lists the page's rows, which
+viewport, the scroll position, Settings state and animation counters. `show` shows and
+focuses this window as a click on the menu bar icon does, so once `profile-resume` has run it
+starts a measurement epoch; `minimize` minimizes it. `rows` lists the page's rows, which
 `reveal ROW_KEY` scrolls to the top. `hovers` reports the latest 64 chart hovers, oldest
 first, each with its page, its second and `complete_ms`, the time the app measured from
 handling the pointer move to the page holding that second's complete readings. It is null

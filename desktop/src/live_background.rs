@@ -119,21 +119,21 @@ pub fn show(cx: &mut App) {
 
 /// Brings the live window forward as `show` does, and says why where it could not.
 pub fn shown(cx: &mut App) -> Result<(), String> {
-    cx.set_activation_policy(ActivationPolicy::Regular);
-    let shown = if let Some(window) = cx.windows().first() {
-        match window.downcast::<LiveDashboard>() {
-            Some(window) => window
-                .update(cx, |dashboard, window, _| {
-                    dashboard.window_show(window);
-                })
-                .map_err(|error| format!("Show Flightdeck window: {error}")),
-            None => Err("Show Flightdeck window: the window is not the live window".to_owned()),
-        }
-    } else {
-        reopen(cx).map_err(|error| format!("Reopen Flightdeck window: {error}"))
+    let Some(window) = cx.windows().first().copied() else {
+        cx.set_activation_policy(ActivationPolicy::Regular);
+        let reopened = reopen(cx).map_err(|error| format!("Reopen Flightdeck window: {error}"));
+        cx.activate(true);
+        return reopened;
     };
-    cx.activate(true);
-    shown
+
+    match window.downcast::<LiveDashboard>() {
+        Some(window) => window
+            .update(cx, |dashboard, window, cx| {
+                dashboard.window_show(window, cx);
+            })
+            .map_err(|error| format!("Show Flightdeck window: {error}")),
+        None => Err("Show Flightdeck window: the window is not the live window".to_owned()),
+    }
 }
 
 /// A reader of the app's one Store.

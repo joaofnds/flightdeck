@@ -46,8 +46,9 @@ pub(crate) fn observe_visibility(
 }
 
 impl LiveDashboard {
-    /// Shows the window as the app's own show, which a click on the menu bar icon makes, and
-    /// begins the show's measurement epoch.
+    /// Shows the window as the app's own show, which a click on the menu bar icon makes: puts
+    /// the app in the Dock, begins the show's measurement epoch, brings the window forward and
+    /// makes the app active.
     #[cfg_attr(
         not(feature = "automation"),
         expect(
@@ -55,10 +56,12 @@ impl LiveDashboard {
             reason = "the automation build begins the show's measurement epoch"
         )
     )]
-    pub(crate) fn window_show(&mut self, window: &mut Window) {
+    pub(crate) fn window_show(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        cx.set_activation_policy(gpui::ActivationPolicy::Regular);
         #[cfg(feature = "automation")]
         self.resume_begin_show();
         window.activate_window();
+        cx.activate(true);
     }
 
     /// Takes macOS's report that the window was shown, where `visible`, or hidden, which the
