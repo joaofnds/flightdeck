@@ -9,10 +9,9 @@ use std::sync::Arc;
 use super::apps::{FileOwners, owners_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
-    Asked, DayListing, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader, ReadingName,
-    Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
+    Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader,
+    ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
 };
-use crate::ReadError;
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
 use crate::level::Level;
@@ -21,6 +20,7 @@ use crate::machine::Kind;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
+use crate::{ReadAt, ReadError};
 
 /// The spans of a read and, for each, the summary of each line of its points as far as the
 /// files read so far give it.
@@ -420,23 +420,35 @@ impl Reader {
     ) -> Result<(), ReadError> {
         assert_eq!(level, Level::TenSeconds);
         let file = self.file_opened(day, name)?;
-        self.decoder.minute.reread(&file)?;
-        name.minute_check(self.decoder.minute.header())?;
-        let header = self.decoder.minute.header();
+        self.decoder.read_summaries_minute(&file, name, spans)
+    }
+}
+
+impl FileDecoder {
+    /// Takes the ten-second spans of the minute file `file`, named `name`, into `spans`.
+    pub(super) fn read_summaries_minute(
+        &mut self,
+        file: &(impl ReadAt + ?Sized),
+        name: &FileName,
+        spans: &mut Spans,
+    ) -> Result<(), ReadError> {
+        self.minute.reread(file)?;
+        name.minute_check(self.minute.header())?;
+        let header = self.minute.header();
         let minute = (header.wall_minute, header.run, header.part);
         facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
         let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
-        let minute = &mut self.decoder.minute;
+        let minute = &mut self.minute;
         // A minute file holds one run, and its decoder refuses a name of any other.
         summaries_take(
             spans,
-            (seconds, level.span_seconds()),
+            (seconds, Level::TenSeconds.span_seconds()),
             |_| run,
-            |summarized, each| minute.summaries_each(&file, summarized, each),
+            |summarized, each| minute.summaries_each(file, summarized, each),
         )?;
         let mut read = Vec::new();
         for owners in owners_read(spans.asked()) {
-            read.extend(owners_kept(self.read_apps_spans_minute(&file, owners))?);
+            read.extend(owners_kept(self.read_apps_spans_minute(file, owners))?);
         }
         spans.owners.extend(read);
         Ok(())

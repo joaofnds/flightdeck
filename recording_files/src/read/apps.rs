@@ -9,7 +9,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{FileDecoder, Reader, ReadingName, SECOND_NS, minute_seconds};
+use super::{FileDecoder, ReadingName, SECOND_NS, minute_seconds};
 use crate::apps::{AppGrouping, KeyKind, slice};
 use crate::convert::{
     f64_from_i64, f64_from_u64, u32_from_u64, u32_from_usize, u64_from_usize, usize_from_u32,
@@ -712,15 +712,15 @@ impl FileDecoder {
     }
 }
 
-impl Reader {
-    /// The owners under measure `measure` of the minute file `file`, which `self.decoder.minute`
-    /// last read, each of its ten-second spans that holds a second a point: the owners `asked`.
+impl FileDecoder {
+    /// The owners under measure `measure` of the minute file `file`, which `self.minute` last
+    /// read, each of its ten-second spans that holds a second a point: the owners `asked`.
     pub(super) fn read_apps_spans_minute(
         &mut self,
-        file: &File,
+        file: &(impl ReadAt + ?Sized),
         (measure, asked): OwnerMeasure<'_>,
     ) -> Result<FileOwners, ReadError> {
-        let minute = &mut self.decoder.minute;
+        let minute = &mut self.minute;
         let apps = minute.apps(file)?;
         let AskedRows { keys, rows, kept } =
             owners_asked(apps, asked, |count| minute.groups(file, count))?;
