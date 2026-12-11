@@ -247,7 +247,7 @@ async fn respond(
             return Some(failure("ingestion did not park while hidden"));
         }
         let before = cx
-            .update(|window, cx| profile_cycle_show(dashboard, window, cx))
+            .update(|window, cx| menu_icon_show(dashboard, window, cx))
             .ok()?;
         return resume_frame(before, dashboard, cx).await;
     }
@@ -316,7 +316,7 @@ fn profile_cycle(
 
 /// Shows the window as a click on the menu bar icon does, beginning the show's measurement
 /// epoch, and answers the epoch count before it.
-fn profile_cycle_show(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) -> u64 {
+fn menu_icon_show(dashboard: &Entity<LiveDashboard>, window: &mut Window, cx: &mut App) -> u64 {
     let before = dashboard.update(cx, |dashboard, _| {
         let before = dashboard.resume_metrics.count();
         dashboard.window_show(window);
@@ -520,8 +520,7 @@ fn execute(
         "rows" => Ok(rows(dashboard.read(cx))),
         "hovers" => Ok(dashboard.read(cx).hover_timings.report()),
         "show" => {
-            cx.activate(true);
-            window.activate_window();
+            menu_icon_show(dashboard, window, cx);
             Ok(Value::Null)
         }
         "minimize" => {

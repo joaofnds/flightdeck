@@ -377,8 +377,8 @@ flightdeck-control --socket SOCKET --command show --command profile-resume \
 `--attach-live` exists only in automation builds and attaches the actual live readers
 without starting a collector. `profile-cycle` waits for the hidden Store to park,
 shows the real window and returns after a new measurement epoch completes. Every show the
-app makes, the command's and a click on the menu bar icon's, starts its epoch as it shows
-the window, since a frame may draw before macOS reports the show, and that report starts no
+app makes, that of `show`, of `profile-cycle` or of a click on the menu bar icon, starts its
+epoch as it shows the window, since a frame may draw before macOS reports the show, and that report starts no
 second epoch. A show the app did not make starts its epoch at macOS's report of it.
 
 A page the files draw opens only in a test build launched with `--files FILES --recording

@@ -6,7 +6,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 
 use super::{
     Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, command_channel, failure, install,
-    profile_cycle_show, range_word,
+    menu_icon_show, range_word,
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::Worker;
@@ -106,7 +106,7 @@ fn profile_cycle_times_from_the_show_it_makes(cx: &mut TestAppContext) {
     let before = harness
         .driver
         .context
-        .update(|window, cx| profile_cycle_show(&view, window, cx));
+        .update(|window, cx| menu_icon_show(&view, window, cx));
     let shown = view.read_with(&harness.driver.context, |dashboard, _| {
         dashboard.resume_metrics.count()
     });
@@ -134,7 +134,7 @@ fn a_show_macos_reports_after_profile_cycles_show_begins_its_own_epoch(cx: &mut 
     let before = harness
         .driver
         .context
-        .update(|window, cx| profile_cycle_show(&view, window, cx));
+        .update(|window, cx| menu_icon_show(&view, window, cx));
     view.update(&mut harness.driver.context, |dashboard, cx| {
         dashboard.observe_visibility_callback(true, cx);
     });
@@ -162,7 +162,7 @@ fn a_show_macos_reports_after_a_hide_begins_its_own_epoch(cx: &mut TestAppContex
     let before = harness
         .driver
         .context
-        .update(|window, cx| profile_cycle_show(&view, window, cx));
+        .update(|window, cx| menu_icon_show(&view, window, cx));
     view.update(&mut harness.driver.context, |dashboard, cx| {
         dashboard.observe_visibility_callback(false, cx);
     });
@@ -185,13 +185,30 @@ fn a_show_made_before_profile_resume_passes_over_no_report(cx: &mut TestAppConte
     harness
         .driver
         .context
-        .update(|window, cx| profile_cycle_show(&view, window, cx));
+        .update(|window, cx| menu_icon_show(&view, window, cx));
     harness.driver.send("profile-resume");
     let before = epoch_count(&view, &harness.driver.context);
 
     view.update(&mut harness.driver.context, |dashboard, cx| {
         dashboard.observe_visibility_callback(true, cx);
     });
+
+    assert_eq!(epoch_count(&view, &harness.driver.context), before + 1);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn show_times_from_the_show_it_makes_as_the_menu_bar_icon_does(cx: &mut TestAppContext) {
+    // Goal: `show` shows the window as a click on the menu bar icon does, so its epoch begins as
+    // it shows the window rather than at macOS's report of the show, which may come after the
+    // frame that read the page's readings. Method: send profile-resume, then `show`, and read
+    // the epoch count.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+    let view = harness.driver.view.clone();
+    let before = epoch_count(&view, &harness.driver.context);
+
+    harness.driver.send("show");
 
     assert_eq!(epoch_count(&view, &harness.driver.context), before + 1);
     harness.teardown();
