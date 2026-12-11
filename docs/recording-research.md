@@ -1562,6 +1562,34 @@ range's days written through `F_NOCACHE`, and a warm run read the recording itse
   slower on one thread (The recording's files measured), each App's seconds and the other pages'
   lines, and a read beside a heavy build.
 
+### A minute file read cold, one column at a time
+
+*Measured* on 2026-12-11 on this Mac, on the newest 60 minute files of a recording a collector
+built from this tree wrote beside about 6,416 processes, 444 KB a file on average. A probe program
+built on the crate before 41cfe153 decoded each file through the crate's minute decoder, on one
+thread, cold from a fresh copy written through `F_NOCACHE` and warm as the best of five:
+
+| Read of one minute file | Reads | Bytes read | Cold | Warm |
+|---|---|---|---|---|
+| Every column, each read apart | 686 | 311 KB | 33 ms | 4.48 ms |
+| Every column, after one load of them all | 2 | 447 KB | 4.74 ms | |
+| The App table and the Overview's four App columns, loaded | 2 | | 1.46 ms | 1.15 ms |
+| The process columns an App's groups sum, loaded | 2 | | 1.60 ms | 1.18 ms |
+
+- Read apart, a cold file waits on the disk once per column past its first 64 KiB: 839 of a file's
+  849 columns lie there. The Overview's read at the second level, the whole-Mac readings with their
+  labels and the App columns, made 654 reads a file, and a ten-second read of every summarized
+  reading and line made 135.7 a file over 137 columns. So an hour of minute files the cache had
+  dropped took about 2.0 s on one thread, against about 0.29 s loaded, and the time grew with the
+  columns a page draws rather than with the bytes.
+- Loaded, a file costs the same few reads whatever it draws, so the reads now load each step's
+  columns at once (recording-format.md, Reads), which costs no change to the format. Keeping each
+  process group's seconds in columns of their own, so the Apps page would decode no process rows,
+  was ruled out: ten measures' group columns came to about 112.6 KB a file, a quarter of it, which
+  would take a heavy day, already 1.41 to 1.43 GB, past its 1.5 GB budget.
+- Not measured: a read after `purge` rather than from a copy through `F_NOCACHE`, and the window's
+  time to show after a long hide with the loads in place.
+
 ### The recording process's footprint
 
 *Measured* on 2026-12-02 on this Mac (Apple M5 Pro) with `/usr/bin/time -l`, whose peak memory
