@@ -503,7 +503,7 @@ impl Visit for DecodedFile {
 pub struct OpenFileReader {
     records: RecordReader,
     /// The place of each read from a file's start.
-    cursor: OpenCursor,
+    place: ReadPlace,
 }
 
 /// An open file read up to the end of its last whole second, each second's whole-Mac values in
@@ -511,21 +511,21 @@ pub struct OpenFileReader {
 /// collector appended to it goes on.
 pub(crate) struct OpenRead {
     file: DecodedFile,
-    cursor: OpenCursor,
+    place: ReadPlace,
 }
 
 impl OpenRead {
     pub(crate) fn new() -> Self {
         Self {
             file: DecodedFile::new(),
-            cursor: OpenCursor::new(),
+            place: ReadPlace::new(),
         }
     }
 
     /// Makes the next read start from a file's start, so it can read another file into the
     /// buffers this one took.
     pub(crate) fn restart(&mut self) {
-        self.cursor.restart();
+        self.place.restart();
     }
 
     /// The file up to the end of its last whole second.
@@ -544,34 +544,30 @@ struct RecordReader {
 
 /// The place of a read in an open file: past the records it read, with what it counted and each
 /// process's gauges as the file last held them, which a row's gauge changes add to.
-struct OpenCursor {
+struct ReadPlace {
     offset: u64,
     /// The records read, within the most a file holds.
-    records: usize,
-    /// Whether the header record was whole.
-    header: bool,
+    record_count: usize,
     counts: Counts,
     gauges: GaugeTable,
 }
 
-impl OpenCursor {
+impl ReadPlace {
     fn new() -> Self {
         Self {
             offset: 0,
-            records: 0,
-            header: false,
+            record_count: 0,
             counts: Counts::new(),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),
         }
     }
 
-    /// Puts the cursor where a read whose last record ended at `offset`, the end of the `records`
-    /// first records where it is the end of a whole second, stopped.
-    fn stopped(&mut self, offset: u64, records: usize, recovered: &Recovered) {
+    /// Puts the place where a read whose last record ended at `offset`, the end of the
+    /// `record_count` first records where it is the end of a whole second, stopped.
+    fn stopped(&mut self, offset: u64, record_count: usize, recovered: &Recovered) {
         if offset == recovered.whole_length {
             self.offset = offset;
-            self.records = records;
-            self.header = recovered.header;
+            self.record_count = record_count;
         } else {
             // The read took in part of a second it found no end to, whose items changed the counts
             // and the gauges, so the next read starts from the file's start.
@@ -579,12 +575,11 @@ impl OpenCursor {
         }
     }
 
-    /// Puts the cursor at a file's start. Each process the file names sets its gauges before a row
+    /// Puts the place at a file's start. Each process the file names sets its gauges before a row
     /// reads them, so the gauges of another file are never read.
     fn restart(&mut self) {
         self.offset = 0;
-        self.records = 0;
-        self.header = false;
+        self.record_count = 0;
         self.counts = Counts::new();
     }
 }
@@ -639,7 +634,7 @@ impl OpenFileReader {
                 record: vec![0; RECORD_HEAD_BYTES + RECORD_LENGTH_MAX],
                 piece: vec![0; PIECE_RAW_BYTES_MAX],
             },
-            cursor: OpenCursor::new(),
+            place: ReadPlace::new(),
         }
     }
 
@@ -661,13 +656,13 @@ impl OpenFileReader {
         source: &(impl ReadAt + ?Sized),
         open: &mut OpenRead,
     ) -> Recovered {
-        if open.cursor.offset == 0 {
+        if open.place.offset == 0 {
             open.file.clear();
         }
         let seconds_kept = open.file.seconds.len();
         let recovered = self
             .records
-            .visit(source, u64::MAX, &mut open.cursor, &mut open.file);
+            .visit(source, u64::MAX, &mut open.place, &mut open.file);
         open.file.whole_keep();
         assert!(seconds_kept <= open.file.seconds.len());
         open.file
@@ -729,8 +724,8 @@ impl OpenFileReader {
         length: u64,
         visit: &mut impl Visit,
     ) -> Recovered {
-        self.cursor.restart();
-        self.records.visit(source, length, &mut self.cursor, visit)
+        self.place.restart();
+        self.records.visit(source, length, &mut self.place, visit)
     }
 
     /// Hands each item of the first `whole_length` bytes of `source` to `visit`, bytes an
@@ -760,34 +755,32 @@ impl Default for OpenFileReader {
 }
 
 impl RecordReader {
-    /// Hands each item of `source` past `cursor` to `visit`, up to its first `length` bytes and
+    /// Hands each item of `source` past `place` to `visit`, up to its first `length` bytes and
     /// to the first record that fails a check.
     fn visit(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         length: u64,
-        cursor: &mut OpenCursor,
+        place: &mut ReadPlace,
         visit: &mut impl Visit,
     ) -> Recovered {
         let mut recovered = Recovered {
-            header: cursor.header,
-            whole_length: cursor.offset,
-            stopped_early: false,
+            header: place.record_count > 0,
+            whole_length: place.offset,
+            stopped_early: true,
             unreadable: None,
         };
         let length = match source.length() {
             Ok(file_length) => file_length.min(length),
             Err(error) => {
-                recovered.stopped_early = true;
                 recovered.unreadable = Some(error.kind());
                 return recovered;
             }
         };
         let records_max = 1 + SECONDS_MAX * PIECES_MAX;
-        let mut offset = cursor.offset;
-        let mut records_whole = cursor.records;
-        recovered.stopped_early = true;
-        for record in cursor.records..records_max {
+        let mut offset = place.offset;
+        let mut records_whole = place.record_count;
+        for record in place.record_count..records_max {
             if offset == length {
                 recovered.stopped_early = false;
                 break;
@@ -805,9 +798,9 @@ impl RecordReader {
                 RECORD_HEAD_BYTES.strict_add(self.record_length()),
             ));
             let read = if record == 0 {
-                self.header_read(kind, raw, &mut cursor.counts, visit)
+                self.header_read(kind, raw, &mut place.counts, visit)
             } else {
-                let (counts, gauges) = (&mut cursor.counts, &mut cursor.gauges);
+                let (counts, gauges) = (&mut place.counts, &mut place.gauges);
                 self.piece_read(kind, piece, raw, counts, gauges, visit)
             };
             match read {
@@ -819,13 +812,13 @@ impl RecordReader {
                 Ok(()) if piece & PIECE_LAST != 0 => {
                     recovered.whole_length = offset;
                     records_whole = record.strict_add(1);
-                    cursor.counts.second_start();
+                    place.counts.second_start();
                 }
                 Ok(()) => {}
                 Err(Refusal) => break,
             }
         }
-        cursor.stopped(offset, records_whole, &recovered);
+        place.stopped(offset, records_whole, &recovered);
         recovered
     }
 
