@@ -379,8 +379,10 @@ column of each App's seconds, which lie together.
 
 **Apps are grouped in one place.** The file stores each App's seconds only for the measures an
 Overview chart draws, so a chart of another measure's seconds groups the minute's process rows as it
-reads them. It decodes and checks only the columns of the process readings its measures add up, so a
-column of another reading that fails its checks leaves its chart as it was. One function in the
+reads them. It decodes and checks the columns that place the rows, name their processes and
+attribute them, and of the process readings only those its measures add up. A reading's column
+that fails its checks costs only the measures that add that reading up, and a failed column the
+rows themselves need costs every measure the read groups from them. One function in the
 format's crate groups a minute's process columns, for the seal's summaries and each App's seconds
 and for every reader, so the knowledge lives once.
 

@@ -657,16 +657,19 @@ pub(super) fn owners_kept(
     }
 }
 
-/// The owners under measure `measure` of the rows `decoded` holds whole, of an open file or a
-/// minute file, each second a point, grouped by `grouping` by the seal's rule: the owners
-/// `owners`.
+/// The owners under measure `measure` of the rows `decoded` holds, of an open file or a minute
+/// file, each second a point, grouped by `grouping` by the seal's rule: the owners `owners`. The
+/// rows hold every process reading `measure` adds up.
 pub(super) fn read_apps_rows(
     grouping: &mut AppGrouping,
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
 ) -> Result<FileOwners, ReadError> {
     for &reading in MEASURES[measure].readings {
-        assert!(decoded.process_reading_held(reading));
+        assert!(
+            decoded.process_reading_held(reading),
+            "rows decoded without process reading {reading} grouped under a measure of it"
+        );
     }
     grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;

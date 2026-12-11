@@ -1583,10 +1583,9 @@ struct SecondsRead {
     sums: Vec<[i64; 4]>,
 }
 
-/// Reads a minute file whole, once its header matches its name, as a chart at the second level
-/// does: sums each App's readings under the Overview's measures in each of its seconds, and adds
-/// each App's sums over the minute, which rank the Apps. Returns whether every part passed its
-/// checks.
+/// Reads a minute file whole, once its header matches its name, sums each App's readings under the
+/// Overview's measures in each of its seconds, and adds each App's sums over the minute, which
+/// rank the Apps. Returns whether every part passed its checks.
 fn minute_seconds_read(
     file: &Counted,
     name: Option<FileName>,

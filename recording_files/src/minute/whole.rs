@@ -1,5 +1,6 @@
-//! Reads a whole minute file back into the shape an open file's reader gives, for a hold of any
-//! of its seconds and for tests that compare a seal with what it sealed.
+//! Reads a minute file back into the shape an open file's reader gives: whole, for a hold of any
+//! of its seconds and for tests that compare a seal with what it sealed, or only the columns a
+//! chart draws, for a chart's read.
 use std::ops::Range;
 
 use super::{EVENT_FIELDS, PROCESS_FIELDS, SPANS, ids, minute_offset};
@@ -23,9 +24,13 @@ use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 const MINUTE_NS: u64 = 60_000_000_000;
+/// Every coalition reading, a bit for each.
+const COALITION_READINGS_ALL: u32 = (1 << COALITION_READINGS) - 1;
+const _: () = assert!(COALITION_READINGS < 32);
+const _: () = assert!(PROCESS_READINGS < 32);
 /// The columns a decode of the process rows reads whatever readings it reads: the seconds, the
 /// programs and processes, and the rows' places, absences and attributions.
-const ROWS_TABLES: [u64; 6] = [
+const ROWS_COLUMNS: [u64; 6] = [
     ids::SECONDS,
     ids::PROGRAMS,
     ids::PROCESSES,
@@ -51,6 +56,9 @@ impl MinuteFile {
             return Err(ReadError::Refused);
         }
         self.process_rows_read(source, file, |_| true)?;
+        if !file.process_readings_whole() {
+            return Err(ReadError::Refused);
+        }
         self.coalition_rows_read(source, file)?;
         self.events_read(source, file)
     }
@@ -58,15 +66,16 @@ impl MinuteFile {
     /// Reads the file's header, seconds, programs and processes, and its process rows with only
     /// the process readings `readings`, into `file`, which it clears first, for a read that groups
     /// the rows under measures of those readings. It reads and checks no other column, so one
-    /// that fails its checks costs this read nothing.
-    pub fn decode_rows(
+    /// that fails its checks costs this read nothing, and the rows hold each of `readings` whose
+    /// column passes its checks, so one that fails costs only the measures that add it up.
+    pub(crate) fn decode_process_rows(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         readings: &[usize],
     ) -> Result<(), ReadError> {
         self.columns.load_where(source, |id| {
-            ROWS_TABLES.contains(&id)
+            ROWS_COLUMNS.contains(&id)
                 || readings
                     .iter()
                     .any(|&reading| id == ids::process_values(reading))
@@ -74,7 +83,6 @@ impl MinuteFile {
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;
-        file.process_readings_only(readings);
         self.process_rows_read(source, file, |reading| readings.contains(&reading))
     }
 
@@ -587,7 +595,8 @@ impl MinuteFile {
     }
 
     /// Reads the process rows into `file`, in second order, then process order, with their
-    /// attributions and the values of each process reading `wanted` takes.
+    /// attributions and the values of each process reading `wanted` takes whose column passes its
+    /// checks, which `file` notes as the readings its rows hold.
     fn process_rows_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
@@ -602,7 +611,10 @@ impl MinuteFile {
                 &mut in_file_order,
                 wanted,
             )
-            .and_then(|()| self.attribution_read(source, &mut file.process_rows, &in_file_order));
+            .and_then(|held| {
+                file.process_readings_set(held);
+                self.attribution_read(source, &mut file.process_rows, &in_file_order)
+            });
         self.placement.rows = in_file_order;
         read
     }
@@ -621,20 +633,26 @@ impl MinuteFile {
             |_| true,
         );
         self.placement.rows = in_file_order;
-        read
+        if read? == COALITION_READINGS_ALL {
+            Ok(())
+        } else {
+            Err(ReadError::Refused)
+        }
     }
 
     /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
     /// that place them, and their absences and the values of each reading `wanted` takes, with
-    /// every count checked against the others. Leaves in `in_file_order`, the reader's buffer,
-    /// each row's place in `file` in the order the file stores the rows, owner by owner.
+    /// every count checked against the others. Returns the readings whose columns passed their
+    /// checks, a bit for each, since a reading's column that fails costs only that reading, and
+    /// leaves in `in_file_order`, the reader's buffer, each row's place in `file` in the order the
+    /// file stores the rows, owner by owner.
     fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         in_file_order: &mut Vec<u32>,
         wanted: impl Fn(usize) -> bool,
-    ) -> Result<(), ReadError> {
+    ) -> Result<u32, ReadError> {
         let (rows, seconds, owners) = Row::of(file);
         let (entry, bytes) = self.column(source, Row::PRESENCE)?;
         if usize::try_from(entry.value_count) != Ok(owners.strict_mul(2)) {
@@ -667,10 +685,15 @@ impl MinuteFile {
             }
         }
         self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
+        let mut held = 0_u32;
         for reading in (0..READINGS).filter(|&reading| wanted(reading)) {
-            self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading)?;
+            match self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading) {
+                Ok(()) => held |= 1 << reading,
+                Err(ReadError::Refused) => {}
+                Err(error) => return Err(error),
+            }
         }
-        Ok(())
+        Ok(held)
     }
 
     /// Reads the absences of one kind of owner's rows: each row with an absent reading, its place

@@ -509,6 +509,35 @@ fn decoded_valid(file: &DecodedFile) {
     }
 }
 
+/// Asserts that `rows`, a file's process rows decoded with only process readings `readings` from
+/// a file `whole` decodes whole, hold the same rows as `whole`, with the same values of
+/// `readings`, and hold `readings` and no other.
+fn process_rows_agree(whole: &DecodedFile, rows: &DecodedFile, readings: &[usize]) {
+    for reading in 0..PROCESS_READINGS {
+        assert_eq!(
+            rows.process_reading_held(reading),
+            readings.contains(&reading)
+        );
+    }
+    assert_eq!(rows.seconds.len(), whole.seconds.len());
+    for (second, whole_second) in rows.seconds.iter().zip(&whole.seconds) {
+        assert_eq!(second.processes, whole_second.processes);
+    }
+    assert_eq!(rows.process_rows.len(), whole.process_rows.len());
+    for (row, whole_row) in rows.process_rows.iter().zip(&whole.process_rows) {
+        assert_eq!(row.process, whole_row.process);
+        assert_eq!(row.attribution, whole_row.attribution);
+        for &reading in readings {
+            assert_eq!(row.usage.has(reading), whole_row.usage.has(reading));
+            assert_eq!(
+                row.usage.absences[reading],
+                whole_row.usage.absences[reading]
+            );
+            assert_eq!(row.usage.values[reading], whole_row.usage.values[reading]);
+        }
+    }
+}
+
 fn minute_readers(bytes: &[u8]) {
     let Ok(mut minute) = MinuteFile::read(bytes) else {
         return;
@@ -522,16 +551,25 @@ fn minute_readers(bytes: &[u8]) {
     if minute.load(bytes, &ids).is_err() {
         return;
     }
-    let mut file = DecodedFile::new();
-    if minute.decode_whole(bytes, &mut file).is_ok() {
-        decoded_valid(&file);
+    let mut whole = DecodedFile::new();
+    let whole_read = minute.decode_whole(bytes, &mut whole).is_ok();
+    if whole_read {
+        decoded_valid(&whole);
     }
-    for measure in &MEASURES {
-        if minute
-            .decode_rows(bytes, &mut file, measure.readings)
-            .is_ok()
-        {
-            decoded_valid(&file);
+    let every_reading: Vec<usize> = (0..PROCESS_READINGS).collect();
+    let mut rows = DecodedFile::new();
+    for readings in MEASURES
+        .iter()
+        .map(|measure| measure.readings)
+        .chain([every_reading.as_slice()])
+    {
+        let rows_read = minute.decode_process_rows(bytes, &mut rows, readings);
+        if whole_read {
+            assert!(rows_read.is_ok());
+            process_rows_agree(&whole, &rows, readings);
+        }
+        if rows_read.is_ok() {
+            decoded_valid(&rows);
         }
     }
     let summarized: Vec<Summarized> = minute.summarized().collect();

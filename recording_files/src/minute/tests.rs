@@ -216,6 +216,22 @@ fn open_minute_of_coalitions(seconds: u64, processes: u64, coalitions: u64) -> D
     })
 }
 
+#[test]
+#[should_panic(expected = "rows decoded without every process reading sealed")]
+fn rows_decoded_without_every_process_reading_stop_the_program_before_a_seal_writes_them() {
+    // Goal: a seal never writes rows decoded with only some process readings, whose others hold
+    // zeros, as a minute file whose checks pass.
+    // Method: seal a minute, decode its rows with only the user CPU time, and seal them again.
+    let bytes = sealed(&open_minute(4, 3));
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut rows = DecodedFile::new();
+    minute
+        .decode_process_rows(bytes.as_slice(), &mut rows, &[USER_NS])
+        .unwrap();
+
+    sealed(&rows);
+}
+
 macro_rules! reads_back_cases {
     ($($name:ident: $open:expr;)*) => {
         $(

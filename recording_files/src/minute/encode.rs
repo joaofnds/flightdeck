@@ -75,6 +75,10 @@ impl MinuteRows for DecodedRows<'_> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         let file = self.0;
         assert_eq!(file.seconds.len(), file.tables.ticks.len());
+        assert!(
+            file.process_readings_whole(),
+            "rows decoded without every process reading sealed"
+        );
         let of =
             |range: &std::ops::Range<u32>| usize_from_u32(range.start)..usize_from_u32(range.end);
         for (second, &tick) in file.seconds.iter().zip(&file.tables.ticks) {

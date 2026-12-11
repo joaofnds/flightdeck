@@ -118,8 +118,8 @@ pub struct DecodedFile {
     pub events: Vec<DecodedEvent>,
     /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
     whole: RowLengths,
-    /// The process readings the process rows hold, a bit for each: every one, but where a minute
-    /// file's rows were decoded for some only.
+    /// The process readings the process rows hold, a bit for each: every one, but where a decode
+    /// of a minute file's rows read some only or found some failing their checks.
     process_readings: u32,
 }
 
@@ -231,19 +231,23 @@ impl DecodedFile {
 
     /// Whether the process rows hold process reading `reading`.
     #[must_use]
-    pub fn process_reading_held(&self, reading: usize) -> bool {
+    pub(crate) fn process_reading_held(&self, reading: usize) -> bool {
         assert!(reading < PROCESS_READINGS);
         self.process_readings & (1 << reading) != 0
     }
 
-    /// Notes that the process rows hold only process readings `readings`, as a decode of some of
-    /// a minute file's columns leaves them.
-    pub(crate) fn process_readings_only(&mut self, readings: &[usize]) {
-        self.process_readings = 0;
-        for &reading in readings {
-            assert!(reading < PROCESS_READINGS);
-            self.process_readings |= 1 << reading;
-        }
+    /// Whether the process rows hold every process reading.
+    #[must_use]
+    pub(crate) fn process_readings_whole(&self) -> bool {
+        self.process_readings == PROCESS_READINGS_ALL
+    }
+
+    /// Notes that the process rows hold the process readings `readings`, a bit for each, as a
+    /// decode of a minute file's rows that read only those, and found them passing their checks,
+    /// leaves them.
+    pub(crate) fn process_readings_set(&mut self, readings: u32) {
+        assert!(readings <= PROCESS_READINGS_ALL);
+        self.process_readings = readings;
     }
 
     #[must_use]
