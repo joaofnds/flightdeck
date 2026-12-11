@@ -711,9 +711,9 @@ mod when_a_read_stopped_short {
     #[test]
     fn a_read_that_goes_on_after_a_failed_read_gives_each_second_s_values_in_series_order() {
         // Goal: a line finds a second's whole-Mac values by searching them in series order, which a
-        // file holds in the order the collector filled them, so every second a read keeps is in that
-        // order, the seconds a read took in before the disk failed it included, which the next read
-        // goes on past.
+        // file holds in the order the collector filled them, so every second a read keeps is in
+        // that order, the seconds a read took in before the disk failed it included, which the next
+        // read goes on past.
         // Method: read on over a file of one second, then over three seconds the disk fails to read
         // past the second, then over the whole file, and list each second's series.
         let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
@@ -745,11 +745,11 @@ mod when_a_read_stopped_short {
     #[test]
     fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
         // Goal: a reader that caught the collector between two pieces of a second took in that
-        // second's first piece, which changed what it counted, so its next read still ends with what
-        // a read of the whole file gives.
-        // Method: write a second of 4,000 processes, then a second that adds 6,000 processes of long
-        // names, which spans pieces, read the file cut after that second's first piece, read on over
-        // the whole file, and compare with a read of the whole file.
+        // second's first piece, which changed what it counted, so its next read still ends with
+        // what a read of the whole file gives.
+        // Method: write a second of 4,000 processes, then a second that adds 6,000 processes of
+        // long names, which spans pieces, read the file cut after that second's first piece, read
+        // on over the whole file, and compare with a read of the whole file.
         let mut writer = OpenFileWriter::new();
         let mut bytes = Vec::new();
         let mut second = Second::new();
