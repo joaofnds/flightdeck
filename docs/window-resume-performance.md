@@ -77,10 +77,13 @@ code. The commit `measure live window resume through the native frame` supplies 
 instrumented baseline; its successor contains the optimizations. Build each revision
 in turn and preserve the release executables to compare them against one fixture owner.
 
-Native latency runs from the production visibility callback through the next CPU
-frame callback after a fresh, drawable Store View reaches Overview. It includes UI
-scheduling and projection. It is an upper bound on CPU frame completion, excluding
-GPU display latency. The restore samples below began at that callback. A show the app makes
+Native latency runs from the production visibility callback to the end of the first CPU
+frame that draws a fresh, drawable Store View on Overview, as that frame is handed to the
+GPU. It includes UI scheduling and projection, and excludes GPU display latency. The
+samples below ended later, at the start of the frame after that one, so each is an upper
+bound on the frame's completion. That later frame also waits out GPUI's cap of about 30
+frames a second for a window that is not focused. The restore samples below began at
+the visibility callback. A show the app makes
 now begins its epoch as it shows the window (Profiling and reproduction), so a restore sample taken now also
 covers the wait for macOS's report of the show, which no sample here measures, and is not
 comparable with these. CPU time sums all process threads. Seven warm restores follow

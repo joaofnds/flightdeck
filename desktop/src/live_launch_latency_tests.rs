@@ -911,7 +911,7 @@ impl Samples {
                 }) {
                     Err("the frame drew another second")
                 } else {
-                    Ok(sample["fresh_cpu_frame_upper_ms"].as_f64().unwrap())
+                    Ok(sample["fresh_cpu_frame_ms"].as_f64().unwrap())
                 }
             }
         };

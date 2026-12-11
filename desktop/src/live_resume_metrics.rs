@@ -136,7 +136,7 @@ impl ResumeMetrics {
         let footprint = Footprint::read()?;
         self.result = json!({
             "fresh_render_start_ms":started.render_ms,
-            "fresh_cpu_frame_upper_ms":elapsed.as_secs_f64() * 1000.0,
+            "fresh_cpu_frame_ms":elapsed.as_secs_f64() * 1000.0,
             "cpu_ms":Duration::from_nanos(after.user_ns + after.system_ns
                 - started.usage.user_ns - started.usage.system_ns).as_secs_f64() * 1000.0,
             "disk_read_bytes":after.disk_read_bytes - started.usage.disk_read_bytes,
@@ -251,7 +251,10 @@ impl LiveDashboard {
         self.resume_metrics.frame_pending = true;
         let epoch = self.resume_metrics.count;
         let entity = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
+        // GPUI runs a deferred callback once the update that draws and presents this frame ends,
+        // so the epoch ends as this frame finishes. A next-frame callback would wait for a later
+        // frame, which GPUI holds back about 33 ms while the window is not focused.
+        window.defer(cx, move |_, cx| {
             if let Err(error) = entity.update(cx, |dashboard, _| {
                 let frame = Frame {
                     epoch,

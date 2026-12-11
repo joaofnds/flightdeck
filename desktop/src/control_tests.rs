@@ -202,6 +202,28 @@ fn a_measured_command_after_profile_resume_waits_for_its_frame(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_measured_command_s_epoch_ends_as_its_fresh_frame_finishes_drawing(cx: &mut TestAppContext) {
+    // Goal: a measured command times its fresh frame to the end of that frame's drawing, not to
+    // the start of a frame after it, which GPUI holds back about 33 ms while the window is not
+    // focused. Method: send profile-resume, then profile-range, draw one frame of the window
+    // and no frame after it, and read whether the epoch still waits.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+    harness.driver.send("profile-range 15");
+
+    harness.driver.draw_frame();
+
+    let pending = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |dashboard, _| {
+            dashboard.resume_metrics.result()["pending"].clone()
+        });
+    assert_eq!(pending, serde_json::Value::Bool(false));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn profile_hold_refuses_a_second_past_the_last_second_the_charts_draw(cx: &mut TestAppContext) {
     // Goal: profile-hold times only a second a click on a chart could pick, since a hold past
     // the charts' window is one no person makes. Method: draw the live Mac's readings up to
@@ -362,6 +384,14 @@ impl ControlDriver {
             ]));
             assert!(dashboard.error.is_none());
             cx.notify();
+        });
+        self.context.run_until_parked();
+    }
+
+    /// Draws one frame of the window, as the frame macOS asks for does, and no frame after it.
+    fn draw_frame(&mut self) {
+        self.context.update(|window, cx| {
+            window.draw(cx).clear(cx);
         });
         self.context.run_until_parked();
     }
