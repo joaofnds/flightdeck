@@ -94,11 +94,21 @@ impl FileDecoder {
             Err(ReadError::Refused) => return Ok(Vec::new()),
             Err(error) => return Err(error),
         }
-        let mut owners = Vec::new();
-        for &owner in asked {
-            let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
-            owners.extend(owners_kept(read_apps_rows(grouping, &self.decoded, owner))?);
-        }
-        Ok(owners)
+        rows_owners(&mut self.grouping, &self.decoded, asked.iter().copied())
     }
+}
+
+/// The owners each of `asked` names of the rows `decoded` holds whole, of an open file or a
+/// minute file, grouped into Apps by `grouping`, which the first read of owners makes.
+pub(super) fn rows_owners<'a>(
+    grouping: &mut Option<AppGrouping>,
+    decoded: &DecodedFile,
+    asked: impl IntoIterator<Item = OwnerMeasure<'a>>,
+) -> Result<Vec<Arc<FileOwners>>, ReadError> {
+    let mut owners = Vec::new();
+    for owner in asked {
+        let grouping = grouping.get_or_insert_with(AppGrouping::new);
+        owners.extend(owners_kept(read_apps_rows(grouping, decoded, owner))?);
+    }
+    Ok(owners)
 }

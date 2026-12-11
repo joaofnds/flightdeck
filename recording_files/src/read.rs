@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 
 use crate::ReadError;
-use crate::apps::{AppGrouping, KeyKind};
+use crate::apps::KeyKind;
 use crate::convert::usize_from_u32;
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
@@ -26,9 +26,9 @@ mod decoder;
 mod plan;
 mod summaries;
 
-use apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
+use apps::{FileOwners, OwnerMeasure, Owners};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
-use decoder::FileDecoder;
+use decoder::{FileDecoder, rows_owners};
 use plan::{Plan, Runs};
 
 #[cfg(test)]
@@ -1272,11 +1272,11 @@ impl Reader {
             return Ok(None);
         };
         let mut file = points.of_file(read.file(), &[])?;
-        for owners in owners_read(points.asked()) {
-            let grouping = self.decoder.grouping.get_or_insert_with(AppGrouping::new);
-            file.owners
-                .extend(owners_kept(read_apps_rows(grouping, read.file(), owners))?);
-        }
+        file.owners.extend(rows_owners(
+            &mut self.decoder.grouping,
+            read.file(),
+            owners_read(points.asked()),
+        )?);
         Ok(Some((minute, file)))
     }
 
