@@ -176,7 +176,7 @@ impl FileOwners {
         owner_measure: OwnerMeasure<'_>,
         keys: Vec<(KeyKind, Vec<u8>)>,
         tables: &OpenTables,
-        mut readings: Vec<(u32, u32, AppSecond)>,
+        readings: &[(u32, u32, AppSecond)],
     ) -> Result<Self, ReadError> {
         let (run, part, ticks) = (tables.run, tables.part, &tables.ticks);
         let start = minute_seconds(tables.wall_minute).start;
@@ -203,14 +203,8 @@ impl FileOwners {
                 name: read_apps_name(start, part, tick),
             })
             .collect();
-        readings.sort_unstable_by_key(|&(owner, tick_index, _)| {
-            (
-                owner,
-                file_ticks[usize_from_u32(tick_index)].point_index,
-                tick_index,
-            )
-        });
         let starts = owner_starts(readings.iter().map(|&(owner, ..)| owner), keys.len());
+        let readings = seconds_ordered(readings, &starts, &file_ticks);
         let readings = FileReadings::Seconds {
             tick_indexes: readings
                 .iter()
@@ -470,6 +464,34 @@ fn file_point_index(points: &[FilePoint], second: u64) -> usize {
     index
 }
 
+/// `readings`, each an owner's index, the index in `ticks` of a tick and the owner's second in
+/// it, in the order of their owner, then of their tick's point, then of their tick, where `starts`
+/// gives where each owner's readings start in that order. Each reading takes its owner's next
+/// place in the order they come, so readings that come in the order of their ticks, as a file's
+/// ticks name their seconds in order, leave each owner's in order of their points, which its sort
+/// then finds in one pass, rather than every reading sorted at once.
+fn seconds_ordered(
+    readings: &[(u32, u32, AppSecond)],
+    starts: &[u32],
+    ticks: &[FileTick],
+) -> Vec<(u32, u32, AppSecond)> {
+    let mut next = starts.to_vec();
+    let mut ordered = vec![(0, 0, AppSecond::default()); readings.len()];
+    for &reading in readings {
+        let place = &mut next[usize_from_u32(reading.0)];
+        ordered[usize_from_u32(*place)] = reading;
+        *place = place.strict_add(1);
+    }
+
+    for owner in starts.windows(2) {
+        let owned = &mut ordered[usize_from_u32(owner[0])..usize_from_u32(owner[1])];
+        owned.sort_by_key(|&(_, tick_index, _)| {
+            (ticks[usize_from_u32(tick_index)].point_index, tick_index)
+        });
+    }
+    ordered
+}
+
 /// Where the readings of each of `count` owners start among readings sorted by owner, whose
 /// owners are `owners`, then where the last owner's end.
 fn owner_starts(owners: impl Iterator<Item = u32>, count: usize) -> Vec<u32> {
@@ -678,7 +700,7 @@ impl FileDecoder {
         }
         let tables = &decoded.tables;
         assert_eq!(decoded.seconds.len(), tables.ticks.len());
-        FileOwners::seconds((measure, owners), keys, tables, readings)
+        FileOwners::seconds((measure, owners), keys, tables, &readings)
     }
 
     /// The Apps under measure `measure`, one of `SECOND_MEASURES`, of the minute file `file`,
@@ -708,7 +730,7 @@ impl FileDecoder {
             // gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
-        FileOwners::seconds((measure, Owners::Apps), apps, tables, readings)
+        FileOwners::seconds((measure, Owners::Apps), apps, tables, &readings)
     }
 }
 
