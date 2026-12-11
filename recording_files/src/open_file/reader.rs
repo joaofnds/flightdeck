@@ -656,19 +656,11 @@ impl OpenFileReader {
     /// each second's whole-Mac values in series order, where `source` is the file `open` holds
     /// the start of, which the collector appended to since. A read the disk fails still sorts the
     /// seconds it took in, since the next read goes on past them.
-    /// A source shorter than what `open` holds no longer holds those bytes, so it is read from its
-    /// start.
     pub(crate) fn read_on(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         open: &mut OpenRead,
     ) -> Recovered {
-        if source
-            .length()
-            .is_ok_and(|length| length < open.cursor.offset)
-        {
-            open.cursor.restart();
-        }
         if open.cursor.offset == 0 {
             open.file.clear();
         }

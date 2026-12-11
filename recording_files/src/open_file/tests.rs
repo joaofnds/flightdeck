@@ -736,23 +736,6 @@ fn a_read_that_goes_on_after_a_failed_read_gives_each_second_s_values_in_series_
 }
 
 #[test]
-fn a_read_of_a_file_shorter_than_what_was_read_reads_it_from_its_start() {
-    // Goal: a file that no longer holds the bytes a reader went past, such as one written again
-    // in its place, is read whole rather than taken to have nothing new.
-    // Method: read a file of three seconds, read on over a file of one other second, and compare
-    // with a read of that file alone.
-    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
-    let shorter = written(&[(0, 40)]);
-    let mut reader = OpenFileReader::new();
-    let mut open = OpenRead::new();
-    reader.read_on(bytes.as_slice(), &mut open);
-
-    reader.read_on(shorter.as_slice(), &mut open);
-
-    assert!(same_file(open.file(), whole_read(&shorter).file()));
-}
-
-#[test]
 fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
     // Goal: a reader that caught the collector between two pieces of a second took in that
     // second's first piece, which changed what it counted, so its next read still ends with what

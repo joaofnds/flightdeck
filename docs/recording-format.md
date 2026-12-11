@@ -770,8 +770,9 @@ earlier recordings need not be read (owner, 2026-11-02).
   appends only to its newest part, so of each other open file the reader keeps the points, as of a
   sealed minute file, rather than its rows, which hold a minute. It reads the file from its start
   where its last read stopped inside a second, whose first pieces changed the counts and gauges the
-  rest are read against, and where the file holds fewer bytes than it read, as a file written
-  again in its place would (`OpenFileReader::read_on`).
+  rest are read against (`OpenFileReader::read_on`). A collector shortens an open file only back
+  to its last whole second, after a second it failed to write, so a reader never kept a second
+  the file loses.
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
   period by the clock as the last seal saved it, so what a chart draws ends where retention does,
   though retention may not have deleted every such file yet (`Clock::kept_from`). A period that
