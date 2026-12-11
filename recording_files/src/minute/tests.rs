@@ -232,6 +232,59 @@ fn rows_decoded_without_every_process_reading_stop_the_program_before_a_seal_wri
     sealed(&rows);
 }
 
+macro_rules! rows_beside_a_failing_column_cases {
+    ($($name:ident: $column:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a chart that groups a minute's process rows reads and checks only the
+                // columns of the rows and of the readings it adds up, so a column of another
+                // reading, of the whole Mac, of the coalitions or of the events that fails its
+                // checks leaves the rows as they were (decision 4).
+                // Method: seal a minute, write it again with a byte past the values of the
+                // column, whose CRC still matches, and decode the rows of the user CPU time from
+                // both files, and the altered file whole, which the column fails.
+                use super::{MINUTE_MAGIC, ids};
+                use crate::ReadError;
+                use crate::test_files::columns_written;
+                let bytes = sealed(&open_minute(12, 3));
+                let (mut columns, fields) = columns_of(&bytes, MINUTE_MAGIC);
+                let column = columns
+                    .iter_mut()
+                    .find(|column| column.id == $column)
+                    .unwrap();
+                column.bytes.push(0);
+                let altered = columns_written(&(columns, fields), MINUTE_MAGIC).unwrap();
+                let mut expected = DecodedFile::new();
+                MinuteFile::read(bytes.as_slice())
+                    .unwrap()
+                    .decode_process_rows(bytes.as_slice(), &mut expected, &[USER_NS])
+                    .unwrap();
+                let mut minute = MinuteFile::read(altered.as_slice()).unwrap();
+                let mut read = DecodedFile::new();
+
+                let rows_read =
+                    minute.decode_process_rows(altered.as_slice(), &mut read, &[USER_NS]);
+                let whole_read = minute.decode_whole(altered.as_slice(), &mut DecodedFile::new());
+
+                assert_eq!(rows_read, Ok(()));
+                assert_eq!(read.process_rows, expected.process_rows);
+                assert_eq!(whole_read, Err(ReadError::Refused));
+            }
+        )*
+    };
+}
+
+rows_beside_a_failing_column_cases! {
+    rows_read_beside_a_failing_column_of_another_reading_are_as_they_were:
+        ids::process_values(RESIDENT_BYTES);
+    rows_read_beside_a_failing_whole_mac_column_are_as_they_were: ids::machine(CPU_USER);
+    rows_read_beside_a_failing_coalition_column_are_as_they_were: ids::coalition_values(2);
+    rows_read_beside_a_failing_column_of_coalitions_are_as_they_were: ids::COALITIONS;
+    rows_read_beside_a_failing_column_of_events_are_as_they_were: ids::EVENTS;
+    rows_read_beside_a_failing_column_of_labels_are_as_they_were: ids::LABELS;
+}
+
 macro_rules! reads_back_cases {
     ($($name:ident: $open:expr;)*) => {
         $(
