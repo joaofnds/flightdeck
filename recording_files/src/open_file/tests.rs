@@ -676,9 +676,11 @@ fn a_read_that_goes_on_reads_none_of_the_seconds_it_read() {
     let mut reader = OpenFileReader::new();
     let mut open = OpenRead::new();
     reader.read_on(two_seconds.as_slice(), &mut open);
+    let header_length = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    let header_end = 8 + u64::from(header_length);
     let source = crate::test_files::CountingSource {
         bytes: &bytes,
-        counted: vec![(1, u64::try_from(two_seconds.len()).unwrap())],
+        counted: vec![(header_end, u64::try_from(two_seconds.len()).unwrap())],
         read: std::cell::Cell::new(0),
     };
 
@@ -702,6 +704,43 @@ fn a_read_of_a_file_shorter_than_what_was_read_reads_it_from_its_start() {
     reader.read_on(shorter.as_slice(), &mut open);
 
     assert!(same_file(&open.file, &whole_read(&shorter)));
+}
+
+#[test]
+fn a_read_on_of_the_same_minute_a_day_later_reads_that_file_from_its_start() {
+    // Goal: an open file's name gives its minute of the day, so the file of that minute a day
+    // later, under the same name, is read whole rather than on from where the read of the first
+    // stopped, though it holds more bytes.
+    // Method: read a file of two seconds, write the file of the same run, part and minute a day
+    // later with three seconds of more processes, read on over it, and compare with a read of
+    // that file alone.
+    let bytes = written(&[(0, 30), (1, 30)]);
+    let mut writer = OpenFileWriter::new();
+    let mut day_later = Vec::new();
+    let mut second = Second::new();
+    let day_minutes = 1_440;
+    writer
+        .begin(
+            &OpenHeader {
+                wall_minute: MINUTE + day_minutes,
+                ..header()
+            },
+            &mut day_later,
+        )
+        .unwrap();
+    for offset in 0..3 {
+        second_at(&mut second, offset, 60);
+        second.tick.wall_ns += day_minutes * 60 * 1_000_000_000;
+        writer.append(&second, programs, &mut day_later).unwrap();
+    }
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(bytes.as_slice(), &mut open);
+
+    reader.read_on(day_later.as_slice(), &mut open);
+
+    assert!(day_later.len() > bytes.len());
+    assert!(same_file(&open.file, &whole_read(&day_later)));
 }
 
 #[test]

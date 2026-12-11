@@ -492,6 +492,16 @@ pub(crate) struct OpenRead {
     seconds_new_start: usize,
 }
 
+/// The run, part and wall minute a file's header names, which tell one open file from another.
+struct HeaderNamed(Option<([u8; 16], u32, u64)>);
+
+impl Visit for HeaderNamed {
+    fn header(&mut self, header: &OpenHeader<'_>) -> Result<(), Refusal> {
+        self.0 = Some((header.run, header.part, header.wall_minute));
+        Ok(())
+    }
+}
+
 impl OpenRead {
     pub(crate) fn new() -> Self {
         Self {
@@ -632,18 +642,14 @@ impl OpenFileReader {
     }
 
     /// Reads into `open` the seconds of `source` past those it holds, as `read` reads a file's,
-    /// where `source` is the file `open` holds the start of, which the collector appended to since.
-    /// A source shorter than what `open` holds no longer holds those bytes, so it is read from its
-    /// start.
+    /// where `source` is the file `open` holds the start of, which the collector appended to
+    /// since, and reads any other source from its start.
     pub(crate) fn read_on(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         open: &mut OpenRead,
     ) -> Recovered {
-        if source
-            .length()
-            .is_ok_and(|length| length < open.cursor.offset)
-        {
+        if open.cursor.offset > 0 && !self.read_on_same_file(source, open) {
             open.cursor.restart();
         }
         if open.cursor.offset == 0 {
@@ -655,6 +661,29 @@ impl OpenFileReader {
             .visit(source, u64::MAX, &mut open.cursor, &mut open.file);
         open.file.whole_keep();
         recovered
+    }
+
+    /// Whether `source` is the file `open` holds the start of: its header names the run, part and
+    /// wall minute `open` read, which a file's name gives only the minute of the day of, and it
+    /// holds every byte `open` read, as a file the collector only appended to does. A source whose
+    /// length or header does not read is not, so the read from its start meets and reports the
+    /// failure.
+    fn read_on_same_file(&mut self, source: &(impl ReadAt + ?Sized), open: &OpenRead) -> bool {
+        let Ok(length) = source.length() else {
+            return false;
+        };
+        if length < open.cursor.offset {
+            return false;
+        }
+        let Ok((kind, _, raw)) = self.records.record_read(source, 0, length) else {
+            return false;
+        };
+        let mut named = HeaderNamed(None);
+        let read = self
+            .records
+            .header_read(kind, raw, &mut Counts::new(), &mut named);
+        let tables = &open.file.tables;
+        read.is_ok() && named.0 == Some((tables.run, tables.part, tables.wall_minute))
     }
 
     /// Reads `source`'s header, tables and ticks into `tables`, which it clears first, as
