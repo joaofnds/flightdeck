@@ -31,6 +31,7 @@ impl MinuteFile {
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
     ) -> Result<(), ReadError> {
+        self.columns.load_every(source)?;
         self.header_and_seconds_read(source, file)?;
         self.programs_read(source, file)?;
         self.processes_read(source, file)?;

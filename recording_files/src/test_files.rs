@@ -303,3 +303,20 @@ impl crate::read_at::ReadAt for CountingSource<'_> {
         Ok(count)
     }
 }
+
+/// Bytes that count the reads made of them, as a disk a cold read waits on once a read.
+pub(crate) struct ReadsCounted<'bytes> {
+    pub bytes: &'bytes [u8],
+    pub reads: std::cell::Cell<u32>,
+}
+
+impl crate::read_at::ReadAt for ReadsCounted<'_> {
+    fn length(&self) -> std::io::Result<u64> {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.bytes.read_at(buffer, offset)
+    }
+}

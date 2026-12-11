@@ -840,6 +840,17 @@ impl ColumnFile {
         self.load_wanted(source)
     }
 
+    /// Reads the stored bytes of every column the first read did not take the same way, for a
+    /// reader that decodes the whole file.
+    pub fn load_every(&mut self, source: &(impl ReadAt + ?Sized)) -> Result<(), ReadError> {
+        self.wanted.clear();
+        self.wanted.extend(self.entries.iter().map(|entry| {
+            let start = u64::from(entry.offset);
+            (start, start.strict_add(u64::from(entry.stored_bytes)))
+        }));
+        self.load_wanted(source)
+    }
+
     /// Reads the ranges of the file `ranges` names, each a start and an end, the same way.
     pub fn load_ranges(
         &mut self,

@@ -1,9 +1,11 @@
+use std::cell::Cell;
 use std::sync::LazyLock;
 
 use model::programs::Program;
 
 use super::{MinuteEncoder, MinuteFile, SECOND_MEASURES, SPANS, minute_offset};
 use crate::allocator_count::allocator_calls_in;
+use crate::bounds::FIRST_READ_BYTES;
 use crate::facts::facts_decode;
 use crate::lines::{Line, SecondReadings, line_each, line_value};
 use crate::machine::{Kind, code};
@@ -14,7 +16,7 @@ use crate::second::{
     USER_NS, Usage,
 };
 use crate::summary::{AppSecond, Name, Named, Reading, SeriesSummary, Summarized};
-use crate::test_files::{FACTS_TWO_LEVELS, columns_of, span_summary};
+use crate::test_files::{FACTS_TWO_LEVELS, ReadsCounted, columns_of, span_summary};
 
 const MINUTE: u64 = 29_000_000;
 const MINUTE_NS: u64 = MINUTE * 60_000_000_000;
@@ -430,6 +432,37 @@ fn a_whole_mac_read_takes_only_the_readings_it_is_asked_for() {
         (refused, series, read.machine.len()),
         (vec![], std::collections::BTreeSet::from([power]), 4)
     );
+}
+
+#[test]
+fn a_whole_decode_reads_the_columns_past_the_first_read_at_once() {
+    // Goal: a whole decode of a minute file the disk no longer caches waits on the disk once
+    // past the file's first read, however many columns the minute holds, since such a read
+    // costs about the same whatever its length.
+    // Method: seal a minute of 60 seconds, 300 processes and 200 more whole-Mac series, so it
+    // holds several columns past its first read, and count the reads a whole decode makes
+    // after that first read.
+    let bytes = sealed(&open_minute_of_series(60, 1_000, 200));
+    let source = ReadsCounted {
+        bytes: &bytes,
+        reads: Cell::new(0),
+    };
+    let mut minute = MinuteFile::read(&source).unwrap();
+    let first_read = u64::try_from(FIRST_READ_BYTES).unwrap();
+    let past_first_read = minute
+        .columns()
+        .entries()
+        .iter()
+        .filter(|entry| u64::from(entry.offset) >= first_read)
+        .count();
+    assert!(past_first_read > 1);
+    source.reads.set(0);
+
+    minute
+        .decode_whole(&source, &mut DecodedFile::new())
+        .unwrap();
+
+    assert_eq!(source.reads.get(), 1);
 }
 
 #[test]
