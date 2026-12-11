@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 
 use crate::ReadError;
 use crate::apps::{AppGrouping, KeyKind};
-use crate::convert::{u32_from_usize, usize_from_u32};
+use crate::convert::usize_from_u32;
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
 use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
@@ -1221,18 +1221,17 @@ impl Reader {
         let Some(minute) = self.read_opens_file_decode(open, name, read)? else {
             return Ok(None);
         };
-        let mut file = points.of_file(&read.file, &[])?;
+        let mut file = points.of_file(read.file(), &[])?;
         for owners in owners_read(points.asked()) {
             let grouping = self.decoder.grouping.get_or_insert_with(AppGrouping::new);
             file.owners
-                .extend(owners_kept(read_apps_rows(grouping, &read.file, owners))?);
+                .extend(owners_kept(read_apps_rows(grouping, read.file(), owners))?);
         }
         Ok(Some((minute, file)))
     }
 
-    /// Reads on the open file `name` in `open` into `read`, the whole-Mac values of each second
-    /// it took in sorted as a minute file's columns give them, and returns its minute, none where
-    /// it holds nothing.
+    /// Reads on the open file `name` in `open` into `read` and returns its minute, none where it
+    /// holds nothing.
     fn read_opens_file_decode(
         &mut self,
         open: &Directory,
@@ -1256,10 +1255,8 @@ impl Reader {
             return Ok(None);
         }
 
-        name.open_check(&read.file.tables)?;
-        let seconds_new = read.seconds_new();
-        read_opens_file_sort(&mut read.file, seconds_new);
-        Ok(Some(read_opens_file_minute(&read.file)))
+        name.open_check(&read.file().tables)?;
+        Ok(Some(read_opens_file_minute(read.file())))
     }
 
     /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of
@@ -1747,29 +1744,6 @@ fn read_opens_kept(kept: &mut Vec<(FileName, OpenRead)>, names: &[FileName]) -> 
         .collect();
     kept.clear();
     reads
-}
-
-/// Sorts the whole-Mac values of each second `seconds` of `file` by series, the order a line
-/// reads them in, and keeps the first of a series a second holds twice, as a minute file's
-/// columns give them. An open file holds them in the order the collector filled them. Each
-/// second keeps its values where the file put them, so the seconds sorted before stay as they
-/// were and the file's lengths stay those of what it read.
-fn read_opens_file_sort(file: &mut DecodedFile, seconds: Range<usize>) {
-    for second in &mut file.seconds[seconds] {
-        let start = usize_from_u32(second.machine.start);
-        let values = &mut file.machine[start..usize_from_u32(second.machine.end)];
-        // A stable sort keeps a series' values in the file's order, so the first stays first.
-        values.sort_by_key(|value| value.series);
-        let mut kept = 0_usize;
-        for index in 0..values.len() {
-            if kept > 0 && values[kept.strict_sub(1)].series == values[index].series {
-                continue;
-            }
-            values[kept] = values[index];
-            kept = kept.strict_add(1);
-        }
-        second.machine.end = u32_from_usize(start.strict_add(kept));
-    }
 }
 
 /// The minute, run and part of the seconds of `file`.

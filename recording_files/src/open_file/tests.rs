@@ -627,8 +627,10 @@ replay_no_longer_whole_cases! {
 }
 
 /// The file `bytes` holds, read whole from its start, for comparing with a read that went on.
-fn whole_read(bytes: &[u8]) -> DecodedFile {
-    read(bytes).0
+fn whole_read(bytes: &[u8]) -> OpenRead {
+    let mut open = OpenRead::new();
+    OpenFileReader::new().read_on(bytes, &mut open);
+    open
 }
 
 /// Whether `left` and `right` hold the same header, tables, seconds and rows.
@@ -662,7 +664,7 @@ fn a_read_that_goes_on_gives_what_a_read_of_the_whole_file_gives() {
     let recovered = reader.read_on(bytes.as_slice(), &mut open);
 
     assert_eq!(recovered.whole_length, u64::try_from(bytes.len()).unwrap());
-    assert!(same_file(&open.file, &whole_read(&bytes)));
+    assert!(same_file(open.file(), whole_read(&bytes).file()));
 }
 
 #[test]
@@ -687,6 +689,52 @@ fn a_read_that_goes_on_reads_none_of_the_seconds_it_read() {
     assert_eq!(source.read.get(), 0);
 }
 
+/// The series of the whole-Mac values of each second of `file`, in the order it holds them.
+fn machine_series(file: &DecodedFile) -> Vec<Vec<Series>> {
+    file.seconds
+        .iter()
+        .map(|second| {
+            let start = crate::convert::usize_from_u32(second.machine.start);
+            let values = &file.machine[start..crate::convert::usize_from_u32(second.machine.end)];
+            values.iter().map(|value| value.series).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_read_that_goes_on_after_a_failed_read_gives_each_second_s_values_in_series_order() {
+    // Goal: a line finds a second's whole-Mac values by searching them in series order, which a
+    // file holds in the order the collector filled them, so every second a read keeps is in that
+    // order, the seconds a read took in before the disk failed it included, which the next read
+    // goes on past.
+    // Method: read on over a file of one second, then over three seconds the disk fails to read
+    // past the second, then over the whole file, and list each second's series.
+    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(&bytes[..written(&[(0, 30)]).len()], &mut open);
+    let failing = crate::test_files::FailingSource {
+        bytes: &bytes,
+        fails_from: u64::try_from(written(&[(0, 30), (1, 30)]).len()).unwrap() + 1,
+    };
+    let failed = reader.read_on(&failing, &mut open);
+    assert!(failed.unreadable.is_some());
+
+    reader.read_on(bytes.as_slice(), &mut open);
+
+    let in_order = vec![
+        Series {
+            reading: 2,
+            instance: 0,
+        },
+        Series {
+            reading: 30,
+            instance: 2,
+        },
+    ];
+    assert_eq!(machine_series(open.file()), vec![in_order; 3]);
+}
+
 #[test]
 fn a_read_of_a_file_shorter_than_what_was_read_reads_it_from_its_start() {
     // Goal: a file that no longer holds the bytes a reader went past, such as one written again
@@ -701,7 +749,7 @@ fn a_read_of_a_file_shorter_than_what_was_read_reads_it_from_its_start() {
 
     reader.read_on(shorter.as_slice(), &mut open);
 
-    assert!(same_file(&open.file, &whole_read(&shorter)));
+    assert!(same_file(open.file(), whole_read(&shorter).file()));
 }
 
 #[test]
@@ -741,5 +789,5 @@ fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
 
     reader.read_on(bytes.as_slice(), &mut open);
 
-    assert!(same_file(&open.file, &whole_read(&bytes)));
+    assert!(same_file(open.file(), whole_read(&bytes).file()));
 }

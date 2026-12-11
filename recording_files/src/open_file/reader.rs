@@ -245,6 +245,29 @@ impl DecodedFile {
         self.coalition_rows.truncate(lengths.coalition_rows);
         self.events.truncate(lengths.events);
     }
+
+    /// Sorts the whole-Mac values of each second `seconds` by series, the order a line reads them
+    /// in, and keeps the first of a series a second holds twice, as a minute file's columns give
+    /// them. An open file holds them in the order the collector filled them. Each second keeps
+    /// its values where the file put them, so the seconds sorted before stay as they were and the
+    /// lengths stay those of what the read counted.
+    fn machine_sort(&mut self, seconds: Range<usize>) {
+        for second in &mut self.seconds[seconds] {
+            let start = usize_from_u32(second.machine.start);
+            let values = &mut self.machine[start..usize_from_u32(second.machine.end)];
+            // A stable sort keeps a series' values in the file's order, so the first stays first.
+            values.sort_by_key(|value| value.series);
+            let mut kept = 0_usize;
+            for index in 0..values.len() {
+                if kept > 0 && values[kept.strict_sub(1)].series == values[index].series {
+                    continue;
+                }
+                values[kept] = values[index];
+                kept = kept.strict_add(1);
+            }
+            second.machine.end = u32_from_usize(start.strict_add(kept));
+        }
+    }
 }
 
 impl Default for DecodedFile {
@@ -483,13 +506,12 @@ pub struct OpenFileReader {
     cursor: OpenCursor,
 }
 
-/// An open file read up to the end of its last whole second, and the place its read stopped,
-/// from which a read of the file once the collector appended to it goes on.
+/// An open file read up to the end of its last whole second, each second's whole-Mac values in
+/// series order, and the place its read stopped, from which a read of the file once the
+/// collector appended to it goes on.
 pub(crate) struct OpenRead {
-    pub(crate) file: DecodedFile,
+    file: DecodedFile,
     cursor: OpenCursor,
-    /// The index in `file.seconds` of the first second the last read took in.
-    seconds_new_start: usize,
 }
 
 impl OpenRead {
@@ -497,7 +519,6 @@ impl OpenRead {
         Self {
             file: DecodedFile::new(),
             cursor: OpenCursor::new(),
-            seconds_new_start: 0,
         }
     }
 
@@ -507,9 +528,9 @@ impl OpenRead {
         self.cursor.restart();
     }
 
-    /// The seconds the last read took in, which the reads before it had not.
-    pub(crate) fn seconds_new(&self) -> Range<usize> {
-        self.seconds_new_start..self.file.seconds.len()
+    /// The file up to the end of its last whole second.
+    pub(crate) fn file(&self) -> &DecodedFile {
+        &self.file
     }
 }
 
@@ -632,7 +653,9 @@ impl OpenFileReader {
     }
 
     /// Reads into `open` the seconds of `source` past those it holds, as `read` reads a file's,
-    /// where `source` is the file `open` holds the start of, which the collector appended to since.
+    /// each second's whole-Mac values in series order, where `source` is the file `open` holds
+    /// the start of, which the collector appended to since. A read the disk fails still sorts the
+    /// seconds it took in, since the next read goes on past them.
     /// A source shorter than what `open` holds no longer holds those bytes, so it is read from its
     /// start.
     pub(crate) fn read_on(
@@ -649,11 +672,14 @@ impl OpenFileReader {
         if open.cursor.offset == 0 {
             open.file.clear();
         }
-        open.seconds_new_start = open.file.seconds.len();
+        let seconds_kept = open.file.seconds.len();
         let recovered = self
             .records
             .visit(source, u64::MAX, &mut open.cursor, &mut open.file);
         open.file.whole_keep();
+        assert!(seconds_kept <= open.file.seconds.len());
+        open.file
+            .machine_sort(seconds_kept..open.file.seconds.len());
         recovered
     }
 
