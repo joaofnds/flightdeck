@@ -935,8 +935,12 @@ impl LiveDashboard {
     /// Rests the reader of a window macOS hides, as a closed window's reader rests. A reader of
     /// a recording opened read-only reads nothing once its page is read, so it is left alone.
     /// The live reader leaves its session unchanged until the window asks for a page again.
+    /// A window macOS hid from the start hides here, with no report of a hide, so the charts
+    /// the files drew take the hide here as well.
     fn tick_hidden(&mut self) {
         self.store_view_hide();
+        #[cfg(debug_assertions)]
+        self.files_chart_hidden();
 
         match self.worker.hand_over() {
             Ok(Some(resting)) => {
