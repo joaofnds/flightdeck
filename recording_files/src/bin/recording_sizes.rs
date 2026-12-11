@@ -137,7 +137,7 @@ fn minute_group(id: u64) -> String {
         Column::MachineSummary { .. } => "summaries: whole Mac".to_owned(),
         Column::LineSummary { .. } => "summaries: whole-Mac lines".to_owned(),
         Column::Seconds => "seconds".to_owned(),
-        Column::AppSeconds(measure) => format!("seconds: app {}", measure_name(measure)),
+        Column::GroupSeconds(measure) => format!("seconds: group {}", measure_name(measure)),
         Column::Programs => "identity: programs".to_owned(),
         Column::Processes => "identity: processes".to_owned(),
         Column::Coalitions => "identity: coalitions".to_owned(),

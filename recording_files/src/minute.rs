@@ -25,11 +25,8 @@ pub const PROCESS_FIELDS: usize = 5;
 pub const EVENT_FIELDS: usize = 6;
 /// The ten-second spans of a minute.
 pub const SPANS: usize = 6;
-/// The App measures a minute file also keeps each second of, those the Overview draws an App's
-/// newest sixteen minutes of: CPU, resident memory, disk and power, as indexes into `MEASURES`.
-pub const SECOND_MEASURES: [usize; 4] = [0, 1, 2, 3];
-/// The 64-bit words of the bitmap of a file's seconds that each App's seconds start with, each a
-/// varint, the low bits first.
+/// The 64-bit words of the bitmap of a file's seconds that each process group's seconds start
+/// with, each a varint, the low bits first.
 pub(crate) const SECONDS_BITMAP_WORDS: usize = 2;
 const _: () = assert!(crate::bounds::SECONDS_MAX <= SECONDS_BITMAP_WORDS * 64);
 const SECOND_NS: u64 = 1_000_000_000;
@@ -68,12 +65,11 @@ pub mod ids {
         (2 << 56) | (resolution << 32) | u64_from_usize(measure)
     }
 
-    /// The column of each App's seconds under measure `measure`, one of `SECOND_MEASURES`, which
-    /// lies right after the seconds column, so a page of an App's newest sixteen minutes reads
-    /// both in one read.
+    /// The column of each process group's seconds under measure `measure`, which lies right
+    /// after the seconds column, so a chart by App or by process reads both in one read.
     #[must_use]
-    pub fn app_seconds(measure: usize) -> u64 {
-        assert!(super::SECOND_MEASURES.contains(&measure));
+    pub fn group_seconds(measure: usize) -> u64 {
+        assert!(measure < MEASURES.len());
         SECONDS | (1 << 16) | u64_from_usize(measure)
     }
 
@@ -122,7 +118,7 @@ pub mod ids {
         MachineSummary { resolution: u64, reading: u16 },
         LineSummary { resolution: u64, code: u16 },
         Seconds,
-        AppSeconds(usize),
+        GroupSeconds(usize),
         Programs,
         Processes,
         Coalitions,
@@ -162,13 +158,11 @@ pub mod ids {
         }
         let process = (0..PROCESS_READINGS).find(|&reading| process_values(reading) == id);
         let coalition = (0..COALITION_READINGS).find(|&reading| coalition_values(reading) == id);
-        let app = super::SECOND_MEASURES
-            .into_iter()
-            .find(|&measure| app_seconds(measure) == id);
+        let group = (0..MEASURES.len()).find(|&measure| group_seconds(measure) == id);
         process
             .map(Column::ProcessValues)
             .or_else(|| coalition.map(Column::CoalitionValues))
-            .or_else(|| app.map(Column::AppSeconds))
+            .or_else(|| group.map(Column::GroupSeconds))
             .or_else(|| summary_of(id))
             .or_else(|| machine_of(id))
     }
@@ -245,8 +239,8 @@ pub fn minute_offset(wall_ns: u64) -> u32 {
 /// the minute holds: the seconds; the programs, processes, coalitions, labels, Apps and process
 /// groups; each process reading's values and absences, the presence bitmaps and the
 /// attributions; each coalition reading's values and absences and their bitmaps; the events; a
-/// column of each measure over the Apps and over the groups; and a column of each App's seconds
-/// of each of `SECOND_MEASURES`.
+/// column of each measure over the Apps and over the groups; and a column of each process
+/// group's seconds of every measure.
 const SECONDS_COLUMNS: usize = 1;
 const TABLE_COLUMNS: usize = 6;
 const PROCESS_COLUMNS: usize = PROCESS_READINGS + 3;
@@ -254,14 +248,14 @@ const COALITION_COLUMNS: usize = COALITION_READINGS + 2;
 const EVENT_COLUMNS: usize = 1;
 /// The App and process group summary columns, Apps' measures then groups'.
 const APP_SUMMARY_COLUMNS: usize = 2 * MEASURES.len();
-const APP_SECONDS_COLUMNS: usize = SECOND_MEASURES.len();
+const GROUP_SECONDS_COLUMNS: usize = MEASURES.len();
 const FIXED_COLUMNS: usize = SECONDS_COLUMNS
     + TABLE_COLUMNS
     + PROCESS_COLUMNS
     + COALITION_COLUMNS
     + EVENT_COLUMNS
     + APP_SUMMARY_COLUMNS
-    + APP_SECONDS_COLUMNS;
+    + GROUP_SECONDS_COLUMNS;
 
 /// Adds one member's value under `measure` to its App's second: known where every reading the
 /// measure sums is present and, for a rate, where the App takes the member's changes. Refuses a

@@ -102,10 +102,6 @@ pub struct OpenTables {
     whole: TableLengths,
 }
 
-/// Every process reading, a bit for each.
-const PROCESS_READINGS_ALL: u32 = (1 << PROCESS_READINGS) - 1;
-const _: () = assert!(PROCESS_READINGS < 32);
-
 /// Everything an open file holds: its tables, and each whole second's rows, in lists with room
 /// for the format's bounds, so a read into it again and again allocates nothing after the first.
 /// The seconds are the tables' ticks, one for one.
@@ -118,9 +114,6 @@ pub struct DecodedFile {
     pub events: Vec<DecodedEvent>,
     /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
     whole: RowLengths,
-    /// The process readings the process rows hold, a bit for each: every one, but where a decode
-    /// of a minute file's rows read some only or found some failing their checks.
-    process_readings: u32,
 }
 
 /// What a read of an open file found.
@@ -214,7 +207,6 @@ impl DecodedFile {
             coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
             events: Vec::with_capacity(EVENTS_MAX),
             whole: RowLengths::default(),
-            process_readings: PROCESS_READINGS_ALL,
         }
     }
 
@@ -226,28 +218,6 @@ impl DecodedFile {
         self.coalition_rows.clear();
         self.events.clear();
         self.whole = RowLengths::default();
-        self.process_readings = PROCESS_READINGS_ALL;
-    }
-
-    /// Whether the process rows hold process reading `reading`.
-    #[must_use]
-    pub(crate) fn process_reading_held(&self, reading: usize) -> bool {
-        assert!(reading < PROCESS_READINGS);
-        self.process_readings & (1 << reading) != 0
-    }
-
-    /// Whether the process rows hold every process reading.
-    #[must_use]
-    pub(crate) fn process_readings_whole(&self) -> bool {
-        self.process_readings == PROCESS_READINGS_ALL
-    }
-
-    /// Notes that the process rows hold the process readings `readings`, a bit for each, as a
-    /// decode of a minute file's rows that read only those, and found them passing their checks,
-    /// leaves them.
-    pub(crate) fn process_readings_set(&mut self, readings: u32) {
-        assert!(readings <= PROCESS_READINGS_ALL);
-        self.process_readings = readings;
     }
 
     #[must_use]

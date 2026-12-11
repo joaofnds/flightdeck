@@ -271,26 +271,33 @@ impl MinuteFile {
         owners_decode(bytes, &entry, read, &mut each).map_err(ReadError::from)
     }
 
-    /// Hands `each` each second of each of the file's `apps` Apps in which the App had a member,
-    /// under measure `measure`, one of `SECOND_MEASURES`, with the second's index in the file's
-    /// seconds, once the whole column has passed its checks. Returns whether the file holds the
+    /// Hands `each` each second, with its index in the file's seconds, in which a process group
+    /// of the rows `rows` of the `groups` there are had a member, under measure `measure`, once
+    /// the rows up to the last of them have passed their checks. It decodes no row past them, so
+    /// it checks only the column's CRC32C and those rows. Returns whether the file holds the
     /// column: a file sealed before the seal wrote it holds none, which reads as a gap
     /// (docs/recording-format.md, Versions).
-    pub fn app_seconds_each(
+    pub fn group_seconds_rows(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         measure: usize,
-        apps: usize,
+        groups: usize,
+        rows: Range<usize>,
         mut each: impl FnMut(usize, usize, AppSecond),
     ) -> Result<bool, ReadError> {
-        let id = ids::app_seconds(measure);
+        let id = ids::group_seconds(measure);
         if self.columns.entry(id).is_none() {
             return Ok(false);
         }
         let seconds = self.header.seconds;
         let (entry, bytes) = self.column(source, id)?;
-        app_seconds_decode(bytes, &entry, (apps, seconds), &mut |_, _, _| {})?;
-        app_seconds_decode(bytes, &entry, (apps, seconds), &mut each)?;
+        let read = OwnerRows {
+            owners: groups,
+            rows,
+            seconds,
+        };
+        group_seconds_decode(bytes, &entry, read.clone(), &mut |_, _, _| {})?;
+        group_seconds_decode(bytes, &entry, read, &mut each)?;
         Ok(true)
     }
 
@@ -419,8 +426,9 @@ fn summaries_decode(
     values_counted(read, entry)
 }
 
-/// The rows `rows` a decode of a column of `owners` App or process group summaries hands on, in a
-/// file of `seconds` seconds.
+/// The rows `rows` a decode of a column of `owners` Apps' or process groups' summaries or seconds
+/// hands on, in a file of `seconds` seconds.
+#[derive(Clone)]
 struct OwnerRows {
     owners: usize,
     rows: Range<usize>,
@@ -474,22 +482,30 @@ fn owners_decode(
     values_counted(read, entry)
 }
 
-/// Decodes a column of `apps` Apps' seconds in a file of `seconds` seconds: for each App, its
-/// bitmap of the seconds it had a member in, as two varints, then for each of those its known
-/// and unknown members and, where any is known, its known sum's change from the last such
-/// second's.
-fn app_seconds_decode(
+/// Decodes a column of the seconds of `owners` process groups in a file of `seconds` seconds, up
+/// to the last of the rows `rows`, handing `each` those rows': for each group, its
+/// bitmap of the seconds it had a member in, as two varints, then for each of those its known and
+/// unknown members and, where any is known, its known sum's change from the last such second's.
+fn group_seconds_decode(
     bytes: &[u8],
     entry: &Entry,
-    (apps, seconds): (usize, usize),
+    read: OwnerRows,
     each: &mut impl FnMut(usize, usize, AppSecond),
 ) -> Result<(), Refusal> {
-    if apps > PROGRAMS_MAX + 1 || seconds > SECONDS_MAX {
+    let OwnerRows {
+        owners,
+        rows,
+        seconds,
+    } = read;
+    if owners > PROGRAMS_MAX + 1 || rows.start > rows.end || rows.end > owners {
+        return Err(Refusal);
+    }
+    if seconds > SECONDS_MAX {
         return Err(Refusal);
     }
     let mut cursor = Cursor::new(bytes);
     let mut read = 0_usize;
-    for app in 0..apps {
+    for owner in 0..rows.end {
         let mut present = [0_u64; SECONDS_BITMAP_WORDS];
         for word in &mut present {
             *word = cursor.unsigned()?;
@@ -519,16 +535,21 @@ fn app_seconds_decode(
                 before = known_sum;
                 read = read.strict_add(1);
             }
-            each(
-                app,
-                second,
-                AppSecond {
-                    known_sum,
-                    known,
-                    unknown,
-                },
-            );
+            if owner >= rows.start {
+                each(
+                    owner,
+                    second,
+                    AppSecond {
+                        known_sum,
+                        known,
+                        unknown,
+                    },
+                );
+            }
         }
+    }
+    if rows.end < owners {
+        return Ok(());
     }
     if !cursor.is_empty() {
         return Err(Refusal);

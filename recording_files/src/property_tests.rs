@@ -15,7 +15,7 @@ use crate::compression::{Compressor, Decompressor};
 use crate::crc::crc32c;
 use crate::frames::FramesWriter;
 use crate::lines::{CpuLevel, Line};
-use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile, SECOND_MEASURES};
+use crate::minute::{MINUTE_MAGIC, MinuteEncoder, MinuteFile};
 use crate::names::{day_of_date, minute_temp_name, period_temp_name, temporary_parse};
 use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
 use crate::period::{DayBuilder, HourBuilder, Period, PeriodFile, PeriodName, Rank};
@@ -509,35 +509,6 @@ fn decoded_valid(file: &DecodedFile) {
     }
 }
 
-/// Asserts that `rows`, a file's process rows decoded with only process readings `readings` from
-/// a file `whole` decodes whole, hold the same rows as `whole`, with the same values of
-/// `readings`, and hold `readings` and no other.
-fn process_rows_agree(whole: &DecodedFile, rows: &DecodedFile, readings: &[usize]) {
-    for reading in 0..PROCESS_READINGS {
-        assert_eq!(
-            rows.process_reading_held(reading),
-            readings.contains(&reading)
-        );
-    }
-    assert_eq!(rows.seconds.len(), whole.seconds.len());
-    for (second, whole_second) in rows.seconds.iter().zip(&whole.seconds) {
-        assert_eq!(second.processes, whole_second.processes);
-    }
-    assert_eq!(rows.process_rows.len(), whole.process_rows.len());
-    for (row, whole_row) in rows.process_rows.iter().zip(&whole.process_rows) {
-        assert_eq!(row.process, whole_row.process);
-        assert_eq!(row.attribution, whole_row.attribution);
-        for &reading in readings {
-            assert_eq!(row.usage.has(reading), whole_row.usage.has(reading));
-            assert_eq!(
-                row.usage.absences[reading],
-                whole_row.usage.absences[reading]
-            );
-            assert_eq!(row.usage.values[reading], whole_row.usage.values[reading]);
-        }
-    }
-}
-
 fn minute_readers(bytes: &[u8]) {
     let Ok(mut minute) = MinuteFile::read(bytes) else {
         return;
@@ -552,25 +523,8 @@ fn minute_readers(bytes: &[u8]) {
         return;
     }
     let mut whole = DecodedFile::new();
-    let whole_read = minute.decode_whole(bytes, &mut whole).is_ok();
-    if whole_read {
+    if minute.decode_whole(bytes, &mut whole).is_ok() {
         decoded_valid(&whole);
-    }
-    let every_reading: Vec<usize> = (0..PROCESS_READINGS).collect();
-    let mut rows = DecodedFile::new();
-    for readings in MEASURES
-        .iter()
-        .map(|measure| measure.readings)
-        .chain([every_reading.as_slice()])
-    {
-        let rows_read = minute.decode_process_rows(bytes, &mut rows, readings);
-        if whole_read {
-            assert!(rows_read.is_ok());
-            process_rows_agree(&whole, &rows, readings);
-        }
-        if rows_read.is_ok() {
-            decoded_valid(&rows);
-        }
     }
     let summarized: Vec<Summarized> = minute.summarized().collect();
     for summarized in [Summarized::reading(30).unwrap()]
@@ -593,26 +547,26 @@ fn minute_readers(bytes: &[u8]) {
             }
         }
     }
-    for measure in SECOND_MEASURES {
-        app_seconds_valid(&mut minute, bytes, (measure, apps), &ids);
+    for measure in 0..MEASURES.len() {
+        group_seconds_valid(&mut minute, bytes, (measure, groups), &ids);
     }
 }
 
-/// Reads the column of the Apps' seconds under measure `measure` of a minute file of `apps`
-/// Apps whose columns are `ids`, and checks each second it hands back against what a seal writes.
-/// A refused column is an outcome the property allows, and a panic is not, but a refused column
-/// hands back no second.
-fn app_seconds_valid(
+/// Reads the column of the process groups' seconds under measure `measure` of a minute file of
+/// `groups` groups whose columns are `ids`, and checks each second it hands back against what a
+/// seal writes. A refused column is an outcome the property allows, and a panic is not, but a
+/// refused column hands back no second.
+fn group_seconds_valid(
     minute: &mut MinuteFile,
     bytes: &[u8],
-    (measure, apps): (usize, usize),
+    (measure, groups): (usize, usize),
     ids: &[u64],
 ) {
     let seconds = minute.header().seconds;
     let mut handed = 0_usize;
-    let each = |app: usize, second: usize, one: crate::summary::AppSecond| {
+    let each = |group: usize, second: usize, one: crate::summary::AppSecond| {
         let members = u64::from(one.known) + u64::from(one.unknown);
-        assert!(app < apps);
+        assert!(group < groups);
         assert!(second < seconds);
         assert!(members >= 1);
         assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
@@ -622,10 +576,10 @@ fn app_seconds_valid(
         }
         handed += 1;
     };
-    match minute.app_seconds_each(bytes, measure, apps, each) {
+    match minute.group_seconds_rows(bytes, measure, groups, 0..groups, each) {
         Ok(read) => assert_eq!(
             read,
-            ids.contains(&crate::minute::ids::app_seconds(measure))
+            ids.contains(&crate::minute::ids::group_seconds(measure))
         ),
         Err(_) => assert_eq!(handed, 0),
     }

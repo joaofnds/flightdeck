@@ -340,15 +340,17 @@ columns one page reads next to each other, so a reader merges them into one read
 - The events, each its second's index, its number and its process's table index as their change
   from the event before it, then its kind, its coalition and how it was noticed, so the events of
   a burst of forks, numbered one after another, take a few small values each.
-- **Each App's seconds**, one column for each App measure an Overview chart draws, CPU time,
-  resident memory, disk bytes and energy: for each App in the App table's order, a bitmap of the
-  file's seconds it had a member in, as two varints, low bits first, then for each of those
-  seconds its known members, its unknown members, and, where any member is known, the sum of the
-  known members' values as its change from the App's sum at its last such second. A member is
-  unknown where one of the measure's readings is absent from its row, and, under a counter
-  measure, where its App takes none of its changes, as across an exec; a gauge's level stays
-  known there. A second's sum of a counter measure is the members' changes in that second, as
-  the ten-second summaries add them.
+- **Each process group's seconds**, one column for each measure: for each group in its table's
+  order, a bitmap of the file's seconds it had a member in, as two varints, low bits first, then for
+  each of those seconds its known members, its unknown members, and, where any member is known, the
+  sum of the known members' values as its change from the group's sum at its last such second. A
+  member is unknown where one of the measure's readings is absent from its row, and, under a counter
+  measure, where its App takes none of its changes, as across an exec; a gauge's level stays known
+  there. A second's sum of a counter measure is the members' changes in that second, as the
+  ten-second summaries add them. An App's second is the sum of its groups' seconds, their known
+  sums, known members and unknown members each added, which is exact since each member of an App is
+  in exactly one of its groups. A reader sums them, and the file keeps no column of each App's
+  seconds.
 - The six ten-second summaries, under Summaries: one column for each whole-Mac reading a second
   of the minute read, holding every instance of it, since a page draws a reading's instances
   together, such as every CPU; one column for each line a page reads of the whole Mac that a
@@ -358,13 +360,12 @@ columns one page reads next to each other, so a reader merges them into one read
   summarized no lines holds no line columns, so its lines are missing from its summaries and from
   the hour and day files built from it, though its seconds still draw them.
 
-**Column order.** The App and process group tables come first, then every App measure's
-summaries, then every process group measure's, then the whole-Mac summaries, the readings' before
-the lines', and only then the
-seconds, each App's seconds, the identity tables, the whole-Mac readings, the per-process and
-per-coalition columns and the events. A page of an hour or more reads each minute file of the
-current hour for its tables and summaries, which then lie right after the header, in its first read
-or one more, and never reads past them into the seconds it does not draw.
+**Column order.** The App and process group tables come first, then every App measure's summaries,
+then every process group measure's, then the whole-Mac summaries, the readings' before the lines',
+and only then the seconds, each process group's seconds, the identity tables, the whole-Mac
+readings, the per-process and per-coalition columns and the events. A page of an hour or more reads
+each minute file of the current hour for its tables and summaries, which then lie right after the
+header, in its first read or one more, and never reads past them into the seconds it does not draw.
 
 *Measured* on 2026-12-07 on minute files the collector wrote on this Mac, of 18 CPUs and 36
 interfaces: 891 columns, 702 of them whole-Mac readings and 145 summaries, 75 of the readings, 50
@@ -373,18 +374,17 @@ of the lines and 20 of the App and process group measures, in a header of 28.7 K
 
 **Reading one series** is one read of the first 64 KiB, which holds the prefix and a directory of
 this size, a second read only where the header is longer, then one read of the columns a page
-needs, checked against their CRC32C before they are decompressed. A chart of an App over its newest
-sixteen minutes reads, from each minute file, the App table, then the seconds and that measure's
-column of each App's seconds, which lie together.
+needs, checked against their CRC32C before they are decompressed. A chart by App or by process over
+its newest sixteen minutes reads, from each minute file, the App and process group tables, then
+that measure's column of the process groups' seconds, which lie after the seconds. A chart by App
+sums each App's groups, and a chart of an App by process decodes the column only through that App's
+groups, which lie together since the group table is sorted by App. Neither reads a process row, so
+a failed process column costs neither, and a failed column of the groups' seconds costs only its
+measure.
 
-**Apps are grouped in one place.** The file stores each App's seconds only for the measures an
-Overview chart draws, so a chart of another measure's seconds groups the minute's process rows as it
-reads them. It decodes and checks the columns that place the rows, name their processes and
-attribute them, and of the process readings only those its measures add up. A reading's column
-that fails its checks costs only the measures that add that reading up, and a failed column the
-rows themselves need costs every measure the read groups from them. One function in the
-format's crate groups a minute's process columns, for the seal's summaries and each App's seconds
-and for every reader, so the knowledge lives once.
+**Apps are grouped in one place.** The seal groups a minute's process rows into Apps and process
+groups for the summaries and the groups' seconds, and the reader of an open file groups its rows by
+the same function in the format's crate, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,
@@ -704,7 +704,9 @@ A new summary series or reading, such as each process's network bytes or its GPU
 column id, and a file without the column reads as a gap for it. So adding one changes no version.
 A line keeps its code for good, so a change to what a line computes makes a new line with a new
 code, and files already written keep the old code's values. A build that does not know a line's
-code reads the line as missing, not as damage. A format version changes only when an existing
+code reads the line as missing, not as damage. A column no build writes any longer, such as each
+App's seconds once each process group's replaced them, is no longer read, so a file that holds it
+reads as a gap for what only it held. A format version changes only when an existing
 column changes meaning. It costs every earlier file,
 which readers then refuse as a gap, until those files age out of the retention period, since
 earlier recordings need not be read (owner, 2026-11-02).
@@ -758,9 +760,9 @@ earlier recordings need not be read (owner, 2026-11-02).
   reads through up to 128 KiB between two columns it wants rather than read them apart, and takes
   a column within the file's first 64 KiB from that first read (`ColumnFile::load`). Each step of
   a minute file's read loads the columns it decodes at once: the whole-Mac readings with the
-  seconds, the Apps' seconds under every measure drawn, the process rows of an App drawn by
-  process, and the ten-second summaries of every line, App and process group drawn. A minute file
-  thus takes two to four reads whatever a page draws, where reading each column apart took about
+  seconds, the App and process group tables with the groups' seconds under every measure drawn,
+  and the ten-second summaries of every line, App and process group drawn. A minute file
+  thus takes two or three reads whatever a page draws, where reading each column apart took about
   650 at the second level and 136 at ten seconds on minute files that list about 6,400 processes
   each. A read through the cache showed the app no faster for it, even after a `purge`
   (recording-research.md, A minute file read cold, one column at a time or loaded). An hour or day
@@ -870,10 +872,10 @@ It checks, before any value is used:
   readings, each reading's absences against its values, the same for coalitions, each event's
   second index against the second count and never going back, and every per-second column's
   count against the second count;
-- each App's seconds against the file: one App's segment for each App of the App table and the
-  column consumed exactly, each set bit of a bitmap under the second count, each second's members
-  at least one and at most 28,384, a second's process bound, and each sum within the minute's sum
-  bound;
+- each process group's seconds against the file: one group's segment for each group of the group
+  table and the column consumed exactly, each set bit of a bitmap under the second count, each
+  second's members at least one and at most 28,384, a second's process bound, and each sum within
+  the minute's sum bound;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
@@ -976,9 +978,9 @@ at most 131,072 rows of each kind.
    owners, every whole-Mac value, at most 491,520, and as many process and then coalition readings
    as fit 524,288 values, 4 MiB, with each row's presence, absences and attribution;
 3. further staging passes gather the summary columns and readings that did not fit, each as its
-   columns are written, and each App's seconds, two values a second of each App and measure, in
-   the room the staged readings leave where they all fit there and otherwise in the whole 4 MiB,
-   which a pass then stages again for the readings;
+   columns are written, and each process group's seconds, two values a second of each group and
+   measure, in the room the staged readings leave where they all fit there and otherwise in the
+   whole 4 MiB, which a pass then stages again for the readings;
 4. a last pass writes the events as it reads them.
 
 Every pass reads again the bytes the read of the tables found whole, and must hand out the
@@ -990,7 +992,7 @@ type.
 Each column is measured first and then written a segment at a time, through a chunk of 128 KiB
 that is compressed into the file as it fills (Encodings). A minute of the most process rows a file
 holds, 131,072, stages four readings a pass, so its eighteen readings take five passes, and
-each App's seconds at least one more.
+the groups' seconds at least one more.
 
 **What a seal costs**, *estimated* on 2026-12-03 before it was measured. Decoding takes about 3 ms
 for each megabyte of uncompressed seconds a pass.
@@ -1009,25 +1011,28 @@ for each megabyte of uncompressed seconds a pass.
   0.2%, half the estimate, and 2.09 to 2.94 ms at 1,744. On the build that ships, c7d7156c, two
   runs a load: 0.64 and 0.96 ms at rest, 1.14 and 2.23 at 1,000 forks a second and 3.01 and 3.11
   at 1,744 (*measured* on 2026-12-04, recording-research.md, On the build that ships).
-- Each App's seconds add 8 to 10 ms to a seal of 1,000 processes, a quarter changing, 48 to 49 ms
-  before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all changing in five of six pairs, 53
-  ms in the sixth, by the wall time `recording_bench seal` times of those generated minutes, about
-  0.17 and 0.5 ms a second at one seal a minute, 0.9 ms in the slow pair, a difference of wall times
-  that does not bound the difference of CPU times (*measured* on 2026-12-05, recording-research.md,
-  A chart's 15-minute and 1-hour windows). Alternated against the build before, the collector's own
-  sealing took about 0.3 ms of CPU a second more at rest, 0.12 to 0.38 against the one run before
-  under the benchmark rule, and 0.4 ms more with one process forking 1,000 times a second, upper
-  bounds beside the installed app's collector, in runs of 130 s that each sealed three times
-  (*measured* on 2026-12-05, the same section). At 1,000 processes and 223 Apps their seconds, about
-  107,000 values, do not fit the 44,000 the first staging pass leaves beside its 480,000 of
-  readings, so by the code they take the whole staging in a pass of their own and the readings it
-  held take one more, and those costs include both. Each staging pass holds about 1,090 Apps'
-  seconds of a minute of 60 seconds, half that at 120. Past that, a column is measured and then
-  written, and each run stages what the staging no longer holds, so the passes grow faster than the
-  Apps: a minute of 120 seconds took 3 passes for its Apps' seconds at 1,000 Apps, 7 at 2,000 and 13
-  at 3,000 (*counted* on 2026-12-05 on 0280a286 as calls of `AppSecondsStaging::stage`, on minutes
-  of 1,000 processes a tick, each process an App, whose processes changed partway), at a cost not
-  measured.
+- Each App's seconds, which the seal wrote under the Overview's four measures before each process
+  group's seconds under every measure replaced them, added 8 to 10 ms to a seal of 1,000 processes,
+  a quarter changing, 48 to 49 ms before and 57 to 58 after, and 20 to 31 ms to one of 2,000 all
+  changing in five of six pairs, 53 ms in the sixth, by the wall time `recording_bench seal` times
+  of those generated minutes, about 0.17 and 0.5 ms a second at one seal a minute, 0.9 ms in the
+  slow pair, a difference of wall times that does not bound the difference of CPU times (*measured*
+  on 2026-12-05, recording-research.md, A chart's 15-minute and 1-hour windows). Alternated against
+  the build before, the collector's own sealing took about 0.3 ms of CPU a second more at rest, 0.12
+  to 0.38 against the one run before under the benchmark rule, and 0.4 ms more with one process
+  forking 1,000 times a second, upper bounds beside the installed app's collector, in runs of 130 s
+  that each sealed three times (*measured* on 2026-12-05, the same section). At 1,000 processes and
+  223 Apps their seconds, about 107,000 values, do not fit the 44,000 the first staging pass leaves
+  beside its 480,000 of readings, so by the code they take the whole staging in a pass of their own
+  and the readings it held take one more, and those costs include both. Each staging pass holds
+  about 1,090 Apps' seconds of a minute of 60 seconds, half that at 120. Past that, a column is
+  measured and then written, and each run stages what the staging no longer holds, so the passes
+  grow faster than the Apps: a minute of 120 seconds took 3 passes for its Apps' seconds at 1,000
+  Apps, 7 at 2,000 and 13 at 3,000 (*counted* on 2026-12-05 on 0280a286 as calls of
+  `AppSecondsStaging::stage`, on minutes of 1,000 processes a tick, each process an App, whose
+  processes changed partway), at a cost not measured. The groups' seconds that replaced them stage
+  ten measures in place of four, about 2.6 times the values where groups number about as many as
+  Apps, so they take more passes of their own, at a cost not yet measured.
 - The lines' summaries, alternated against the build before them, b52f398e against 0fcdadfe
   (*measured* on 2026-12-07, recording-research.md, The lines' summaries): the collector's own
   sealing took 1.03 and 1.07 ms of CPU a second over an hour at rest side by side, 2.49 and 2.51 ms
@@ -1260,7 +1265,11 @@ about 4.5 KB.
 The table predates each App's seconds in the minute files. *Measured* on minute files the
 collector wrote beside other work, they take about 10% of a minute file, 73 MB a day, and on
 generated files of 1,000 processes, a quarter changing, 133 KB a minute, 0.19 GB a day
-(recording-research.md, A chart's 15-minute and 1-hour windows).
+(recording-research.md, A chart's 15-minute and 1-hour windows). Each process group's seconds
+under all ten measures replaced them. *Measured* on 2026-12-11 on a minute file of 527 KB the
+collector wrote at rest on this Mac with both: the groups' seconds took 65.1 KB, 22.1 KB of it CPU
+time and 20.4 KB energy, against 43.6 KB for each App's seconds under the Overview's four, about
+21.5 KB a minute and 31 MB a day more, *computed* (`recording_sizes`).
 
 The table also predates the lines' summaries. *Measured* on 2026-12-07 over an hour the collector
 recorded at rest on this Mac, beside the build before them (recording-research.md, The lines'
@@ -1285,18 +1294,20 @@ The upper bound compresses the uncompressed process rows only 1.5 times. The sum
 300 Apps and 450 process groups, ten measures each, with about 50 Apps active, an active App's row
 about 14 bytes compressed and an idle one's about 1.
 
-So the 1.5 GB budget holds at rest with about a third to spare, and a day of heavy builds passes
-it by this estimate. *Measured* on an hour of clean release builds run back to back, 177 forks a
-second (recording-research.md, Where a heavy day's bytes go): minute files of 564 KB on average
-and an hour file of 21.8 MB, a day of 1.34 GB, once each row's absences were stored once and the
-process table and events as changes. Over a quarter hour of clean release builds of a later
-commit, 105 forks a second, each App's seconds took 10.2% of a 508 KB minute file, *measured*, and
-with them that hour's day keeps about 1.41 to 1.43 GB, *estimated* (recording-research.md, A
-quarter hour of heavy builds with each App's seconds), and with the lines' 23 MB about 1.43 to 1.45
-GB, *estimated*, under the budget by about 45 to 65 MB. Inside the format, the lever is a
-longer sealed span: five-minute windows measured 0.19 bytes a value against 0.24, which would bring
-the heavy day's process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It
-changes the minute file, so it is the owner's decision if the measurement calls for it.
+So the 1.5 GB budget holds at rest with about a third to spare, and a day of heavy builds passes it
+by this estimate. *Measured* on an hour of clean release builds run back to back, 177 forks a second
+(recording-research.md, Where a heavy day's bytes go): minute files of 564 KB on average and an hour
+file of 21.8 MB, a day of 1.34 GB, once each row's absences were stored once and the process table
+and events as changes. Over a quarter hour of clean release builds of a later commit, 105 forks a
+second, each App's seconds took 10.2% of a 508 KB minute file, *measured*, and with them that hour's
+day keeps about 1.41 to 1.43 GB, *estimated* (recording-research.md, A quarter hour of heavy builds
+with each App's seconds), and with the lines' 23 MB about 1.43 to 1.45 GB, *estimated*. The groups'
+seconds in place of the Apps', scaled by the 1.49 times as many bytes they took at rest, add about
+37 MB to that day, about 1.47 to 1.49 GB, *estimated*, under the budget by about 10 to 30 MB, which
+a heavy day's measurement must confirm. Inside the format, the lever is a longer sealed span:
+five-minute windows measured 0.19 bytes a value against 0.24, which would bring the heavy day's
+process readings from 1.01 to about 0.80 GB and the total to about 1.44 GB. It changes the minute
+file, so it is the owner's decision if the measurement calls for it.
 
 **Writes a day**, compressing seconds an assumed three times: 0.52 GB of seconds and 1.06 GB of
 sealed files at rest, 1.58 GB; 0.98 and 1.65, 2.63 GB, under a heavy build; 1.51 and 3.40, 4.91 GB,
@@ -1552,7 +1563,11 @@ control, `collector/src/recording`, until the switch deletes that module.
    the collector wrote read cold within 100 and 500 ms, which waits for a recording that holds
    them.
 5. **A per-second App summary.** Settled (owner, 2026-12-05): the seal writes each App's seconds
-   under the four measures the Overview draws (The minute file). A window of 15 minutes reads them
+   under the four measures the Overview draws (The minute file). Replaced on 2026-12-11: the seal
+   writes each process group's seconds under every measure in their place, and a reader sums an
+   App's groups, so a chart of an App by process over an hour reads its groups' seconds rather than
+   every process row of the hour, for about 31 MB a day more (Sizes; the card's comment of
+   2026-12-11). The measurements below are of each App's seconds. A window of 15 minutes reads them
    in 32.2 to 44.2 ms at p95 on one thread with `purge` before each read, against 917 ms decoding
    every process row. On a recording the collector wrote they take about 10% of a minute file, 73 MB
    a day, and the collector's sealing takes about 0.3 ms of CPU a second more at rest and 0.4 ms

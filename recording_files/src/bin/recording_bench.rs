@@ -28,8 +28,9 @@
 //! made beside the recording before the run's timing starts, written past the page cache, so its
 //! reads find the files on the disk, as after `purge` but without root.
 //!
-//! A read of the Apps at the second level takes each App's seconds the seal wrote into each minute
-//! file with `--app-seconds yes`, and otherwise decodes every process row.
+//! A read of the Apps at the second level takes each App's seconds as the sum of its process
+//! groups' seconds the seal wrote into each minute file with `--app-seconds yes`, and otherwise
+//! decodes every process row.
 //!
 //! `seal` writes and seals minutes as the recording process does, through one writer, reader
 //! and encoder made at its start, to files in `PATH` it removes after, so its peak footprint is
@@ -54,7 +55,7 @@ use recording_files::facts::{self, Facts, facts_encode};
 use recording_files::level::{Level, PLOT_PIXELS_MAX, level_for};
 use recording_files::lines::{CpuLevel, Line};
 use recording_files::machine::{CORE_STATE_STRIDE, DisksScan, code};
-use recording_files::minute::{MinuteEncoder, MinuteFile, SECOND_MEASURES, ids as minute_ids};
+use recording_files::minute::{MinuteEncoder, MinuteFile, ids as minute_ids};
 use recording_files::names::{FileName, WALL_DAY_END, name_parse};
 use recording_files::open_file::{
     Appended, DecodedFile, DecodedProcess, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables,
@@ -141,9 +142,8 @@ const OVERVIEW_LINES: [Line; 18] = [
     Line::SocCelsius,
     Line::ThermalPressure,
 ];
-/// The App measures the Overview draws: CPU, memory, disk and power, those a minute file keeps
-/// each App's seconds of.
-const OVERVIEW_MEASURES: [usize; 4] = SECOND_MEASURES;
+/// The App measures the Overview draws: CPU, memory, disk and power.
+const OVERVIEW_MEASURES: [usize; 4] = [0, 1, 2, 3];
 /// The Apps each of the Overview's rankings draws (`RANKS_MAX` in the viewer).
 const RANKS_DRAWN: usize = 10;
 /// The Overview plot's width at the app's default window of 1320 by 900 points, 284 points, in
@@ -1200,8 +1200,8 @@ struct Run {
     runs: u64,
     cold: bool,
     threads: usize,
-    /// Whether a read at the second level takes each App's seconds the seal wrote rather than
-    /// every process row.
+    /// Whether a read at the second level takes each App's seconds from its groups' seconds the
+    /// seal wrote rather than from every process row.
     app_seconds: bool,
 }
 
@@ -1672,9 +1672,10 @@ fn seconds_sum(
 }
 
 /// Reads a minute's Apps at the second level as a chart of its newest sixteen minutes does: the
-/// minute file's header, App table, seconds and each App's seconds under the Overview's measures,
-/// loaded together. Adds each App's sums over the minute, which rank the Apps. Returns whether
-/// every part passed its checks and the file held each App's seconds.
+/// minute file's header, App and group tables, seconds and each process group's seconds under the
+/// Overview's measures, loaded together. Adds each App's sums over the minute, its groups' sums,
+/// which rank the Apps. Returns whether every part passed its checks and the file held each
+/// group's seconds.
 fn minute_app_seconds_read(
     file: &Counted,
     name: Option<FileName>,
@@ -1686,12 +1687,15 @@ fn minute_app_seconds_read(
     if name.is_none_or(|name| name.minute_check(minute.header()).is_err()) {
         return false;
     }
-    let mut wanted = vec![minute_ids::APPS, minute_ids::SECONDS];
-    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::app_seconds));
+    let mut wanted = vec![minute_ids::APPS, minute_ids::GROUPS, minute_ids::SECONDS];
+    wanted.extend(OVERVIEW_MEASURES.map(minute_ids::group_seconds));
     if minute.load(file, &wanted).is_err() {
         return false;
     }
     let Ok(apps) = minute.apps(file) else {
+        return false;
+    };
+    let Ok(groups) = minute.groups(file, apps.len()) else {
         return false;
     };
     let Ok((_, bytes)) = minute.column(file, minute_ids::SECONDS) else {
@@ -1704,14 +1708,21 @@ fn minute_app_seconds_read(
         }
         gathered.values += 1;
     }
+    let Ok(group_app) = groups
+        .iter()
+        .map(|&(app, _)| usize::try_from(app))
+        .collect::<Result<Vec<usize>, _>>()
+    else {
+        return false;
+    };
     let mut sums = vec![[0_i64; 4]; apps.len()];
     for (slot, measure) in OVERVIEW_MEASURES.into_iter().enumerate() {
-        let each = |app: usize, _second: usize, one: AppSecond| {
-            sums[app][slot] += one.known_sum;
+        let each = |group: usize, _second: usize, one: AppSecond| {
+            sums[group_app[group]][slot] += one.known_sum;
             gathered.values += 1;
         };
         if !matches!(
-            minute.app_seconds_each(file, measure, apps.len(), each),
+            minute.group_seconds_rows(file, measure, groups.len(), 0..groups.len(), each),
             Ok(true)
         ) {
             return false;

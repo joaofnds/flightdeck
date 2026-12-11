@@ -18,7 +18,7 @@ use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path};
 use crate::lifecycle::no_steps;
-use crate::minute::{MinuteFile, SECOND_MEASURES, ids};
+use crate::minute::{MinuteFile, ids};
 use crate::names::{FileName, name_parse};
 use crate::second::{RESIDENT_BYTES, USER_NS};
 use crate::summary::MEASURES;
@@ -31,16 +31,16 @@ fn a_read_of_the_apps_seconds_takes_their_columns_in_one_read() {
     // seconds, which a minute of many Apps holds past the first, and one for the Apps' columns.
     // Method: record many Apps whose CPU time and memory change every second for a minute and
     // a half, seal the ended minute, and count the reads a read of the Apps' seconds under the
-    // Overview's four measures makes of its file.
+    // Overview's four measures, summed from their groups' seconds, makes of its file.
     let scratch = Scratch::new("read-decoder-apps");
     let (bytes, name) = minute_of_many_apps(&scratch);
-    let app_seconds = |id| SECOND_MEASURES.map(ids::app_seconds).contains(&id);
-    assert!(past_first_read(&bytes, app_seconds) > 1);
+    let group_seconds = |id| OVERVIEW_MEASURES.map(ids::group_seconds).contains(&id);
+    assert!(past_first_read(&bytes, group_seconds) > 1);
     let source = ReadsCounted {
         bytes: &bytes,
         reads: Cell::new(0),
     };
-    let points = Points::with_apps(&[], &SECOND_MEASURES);
+    let points = Points::with_apps(&[], &OVERVIEW_MEASURES);
 
     FileDecoder::new()
         .read_sealed_minute(&source, &name, &points, &points.readings())
@@ -50,10 +50,10 @@ fn a_read_of_the_apps_seconds_takes_their_columns_in_one_read() {
 }
 
 #[test]
-fn a_read_of_an_app_s_process_groups_takes_the_rows_in_one_read() {
+fn a_read_of_an_app_s_process_groups_takes_their_seconds_in_one_read() {
     // Goal: the Apps page's charts of an App by process read a minute file the disk no longer
-    // caches in a fixed count of reads, however many columns they take: those of the Apps'
-    // seconds, and one more for the process rows its groups sum.
+    // caches in a fixed count of reads, however many measures they take, as the charts by App
+    // do, since both read the groups' seconds.
     // Method: record many Apps whose CPU time and memory change every second for a minute and
     // a half, seal the ended minute, and count the reads a read of the Apps' seconds and of one
     // App's process groups under every measure makes of its file.
@@ -66,13 +66,13 @@ fn a_read_of_an_app_s_process_groups_takes_the_rows_in_one_read() {
     };
     let every_measure: Vec<usize> = (0..MEASURES.len()).collect();
     let app = (KeyKind::Executable, b"app-7".to_vec());
-    let points = Points::with_apps(&[], &SECOND_MEASURES).with_groups(app, &every_measure);
+    let points = Points::with_apps(&[], &OVERVIEW_MEASURES).with_groups(app, &every_measure);
 
     FileDecoder::new()
         .read_sealed_minute(&source, &name, &points, &points.readings())
         .unwrap();
 
-    assert_eq!(source.reads.get(), 4);
+    assert_eq!(source.reads.get(), 3);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn a_ten_second_read_takes_the_summaries_in_one_read() {
     let every_measure: Vec<usize> = (0..MEASURES.len()).collect();
     let app = (KeyKind::Executable, b"app-7".to_vec());
     let points =
-        Points::with_apps(&[Line::CpuBusy], &SECOND_MEASURES).with_groups(app, &every_measure);
+        Points::with_apps(&[Line::CpuBusy], &OVERVIEW_MEASURES).with_groups(app, &every_measure);
     let seconds = wall_minute * 60..(wall_minute + 1) * 60;
     let mut spans = Spans::new(&Plan::new(&seconds, Level::TenSeconds, 0), &points);
 
@@ -113,6 +113,9 @@ fn a_ten_second_read_takes_the_summaries_in_one_read() {
 
     assert_eq!(source.reads.get(), 2);
 }
+
+/// The measures the Overview charts by App: CPU, resident memory, disk and power.
+const OVERVIEW_MEASURES: [usize; 4] = [0, 1, 2, 3];
 
 /// The programs of a recording of many Apps.
 const PROGRAMS: usize = 600;

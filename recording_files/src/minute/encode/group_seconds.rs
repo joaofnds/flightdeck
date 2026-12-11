@@ -1,6 +1,6 @@
-//! Each App's seconds under the measures a page of its newest sixteen minutes draws
-//! (docs/recording-format.md, The minute file): staged a measure of an App at a time in the
-//! seal's value staging, then written as one column a measure, each App's seconds together.
+//! Each process group's seconds (docs/recording-format.md, The minute file): staged a measure of
+//! a group at a time in the seal's value staging, then written as one column a measure, each
+//! group's seconds together.
 use std::io;
 use std::ops::Range;
 
@@ -12,41 +12,41 @@ use crate::Refusal;
 use crate::bounds::{MINUTE_SUM_MAX, SECONDS_MAX};
 use crate::column::Segments;
 use crate::convert::{u32_from_u64, usize_from_u32};
-use crate::minute::{SECOND_MEASURES, SECONDS_BITMAP_WORDS, member_add};
+use crate::minute::{SECONDS_BITMAP_WORDS, member_add};
 use crate::open_file::{DecodedProcess, Visit};
 use crate::second::Tick;
 use crate::summary::{AppSecond, MEASURES};
 use crate::varint::{VARINT_BYTES_MAX, Writer};
 
-/// The values the staging keeps of one second of one App under one measure: its known sum,
+/// The values the staging keeps of one second of one group under one measure: its known sum,
 /// then its known and unknown members as one value.
 const SECOND_VALUES: usize = 2;
 
-// Every second of one App fits the staging, so every pass stages one at least.
+// Every second of one group fits the staging, so every pass stages one at least.
 const _: () = assert!(SECOND_VALUES * SECONDS_MAX <= STAGED_VALUES_MAX);
 
-/// What a column of the Apps' seconds reads its values from: the minute's `rows`, which a pass
-/// stages into `values` where `plan` leaves room, checking each row against the census's
-/// `processes`, the Apps by `process_app`, `apps` of them, over `seconds` seconds. A unit is one
-/// measure of `SECOND_MEASURES` of one App, measure by measure, and `staged` holds the units a
-/// pass staged, each as `SECOND_VALUES` values for each second.
-pub(super) struct AppSecondsStaging<'pass, Rows: MinuteRows> {
+/// What the columns of the groups' seconds read their values from: the minute's `rows`, which a
+/// pass stages into `values` where `plan` leaves room, checking each row against the census's
+/// `processes`, the groups by `process_group`, `groups` of them, over `seconds` seconds. A unit
+/// is one measure of one group, measure by measure, and `staged` holds the units a pass staged,
+/// each as `SECOND_VALUES` values for each second.
+pub(super) struct GroupSecondsStaging<'pass, Rows: MinuteRows> {
     pub(super) rows: &'pass mut Rows,
     pub(super) plan: &'pass mut Plan,
     pub(super) staged: ReadingsStaged,
     pub(super) values: &'pass mut Vec<i64>,
     pub(super) processes: &'pass Owners,
-    pub(super) process_app: &'pass [u32],
-    pub(super) apps: usize,
+    pub(super) process_group: &'pass [u32],
+    pub(super) groups: usize,
     pub(super) seconds: usize,
 }
 
-impl<Rows: MinuteRows> AppSecondsStaging<'_, Rows> {
+impl<Rows: MinuteRows> GroupSecondsStaging<'_, Rows> {
     /// The units from `first` a pass stages: every unit left, after what the plan holds, where
     /// they fit there, and otherwise as many as fit the whole staging, which the plan then
     /// gives up.
     fn fitting(&self, first: usize) -> ReadingsStaged {
-        let units = SECOND_MEASURES.len().strict_mul(self.apps);
+        let units = MEASURES.len().strict_mul(self.groups);
         let unit_values = SECOND_VALUES.strict_mul(self.seconds);
         let after = self.plan.end_at();
         let left = units.strict_sub(first);
@@ -69,7 +69,7 @@ impl<Rows: MinuteRows> AppSecondsStaging<'_, Rows> {
         let staged = self.fitting(first);
         assert!(
             staged.end > first,
-            "every second of one App fits the staging"
+            "every second of one group fits the staging"
         );
         if staged.at == 0 {
             *self.plan = Plan::default();
@@ -81,29 +81,29 @@ impl<Rows: MinuteRows> AppSecondsStaging<'_, Rows> {
         }
         self.values[staged.at..end_at].fill(0);
         self.staged = staged;
-        let mut stage = AppSecondsStage {
+        let mut stage = GroupSecondsStage {
             second: None,
             staged,
-            apps: self.apps,
+            groups: self.groups,
             processes: self.processes,
-            process_app: self.process_app,
+            process_group: self.process_group,
             values: self.values,
         };
         self.rows.pass(&mut stage)
     }
 }
 
-/// A pass's visitor that adds each process row to its App's staged seconds.
-struct AppSecondsStage<'pass> {
+/// A pass's visitor that adds each process row to its group's staged seconds.
+struct GroupSecondsStage<'pass> {
     second: Option<usize>,
     staged: ReadingsStaged,
-    apps: usize,
+    groups: usize,
     processes: &'pass Owners,
-    process_app: &'pass [u32],
+    process_group: &'pass [u32],
     values: &'pass mut [i64],
 }
 
-impl Visit for AppSecondsStage<'_> {
+impl Visit for GroupSecondsStage<'_> {
     fn second(&mut self, _tick: Tick) -> Result<(), Refusal> {
         self.second = Some(second_next(self.second));
         Ok(())
@@ -115,9 +115,9 @@ impl Visit for AppSecondsStage<'_> {
         let second = second_of(self.second);
         self.processes.place(row.process, second)?;
         let process = usize_from_u32(row.process);
-        let app = usize_from_u32(*self.process_app.get(process).ok_or(Refusal)?);
-        for (place, &measure) in SECOND_MEASURES.iter().enumerate() {
-            let unit = place.strict_mul(self.apps).strict_add(app);
+        let group = usize_from_u32(*self.process_group.get(process).ok_or(Refusal)?);
+        for (index, measure) in MEASURES.iter().enumerate() {
+            let unit = index.strict_mul(self.groups).strict_add(group);
             if self.staged.holds(unit) {
                 let at = self
                     .staged
@@ -126,7 +126,7 @@ impl Visit for AppSecondsStage<'_> {
                     .strict_add(second.strict_mul(SECOND_VALUES));
                 let staged = &mut self.values[at..at.strict_add(SECOND_VALUES)];
                 let mut sum = unpacked(staged);
-                member_add(&mut sum, &row.usage, row.attribution, MEASURES[measure])?;
+                member_add(&mut sum, &row.usage, row.attribution, *measure)?;
                 packed(sum, staged);
             }
         }
@@ -148,15 +148,15 @@ fn unpacked(staged: &[i64]) -> AppSecond {
     }
 }
 
-/// The members an App had in its second `one`, known or not.
+/// The members a group had in its second `one`, known or not.
 fn members(one: AppSecond) -> u32 {
     one.known.strict_add(one.unknown)
 }
 
-/// The segments of the units `units`, one an App, each staged where an earlier pass did not
+/// The segments of the units `units`, one a group, each staged where an earlier pass did not
 /// stage it.
-pub(super) fn app_seconds_segments<Rows: MinuteRows>(
-    staging: &mut AppSecondsStaging<'_, Rows>,
+pub(super) fn group_seconds_segments<Rows: MinuteRows>(
+    staging: &mut GroupSecondsStaging<'_, Rows>,
     units: Range<usize>,
     segments: &mut impl Segments,
 ) -> io::Result<()> {
@@ -175,19 +175,19 @@ pub(super) fn app_seconds_segments<Rows: MinuteRows>(
         let end = staged.end.min(units.end);
         for one in unit..end {
             let values = &staging.values[staged.values_of(one)];
-            segments.segment(bytes_max, |writer| app_seconds_encode(values, writer))?;
+            segments.segment(bytes_max, |writer| group_seconds_encode(values, writer))?;
         }
         unit = end;
     }
     Ok(())
 }
 
-/// Writes an App's seconds, from its staged `values`: its bitmap of the seconds it had a member
+/// Writes a group's seconds, from its staged `values`: its bitmap of the seconds it had a member
 /// in, as two varints, low bits first, then for each of those seconds its known and unknown
 /// members and, where any is known, its known sum's change from the last such second's.
 /// Refuses a sum past what a minute's summary holds, which only an open file a hand or a fault
 /// made holds.
-fn app_seconds_encode(values: &[i64], writer: &mut Writer<'_>) -> Result<usize, Refusal> {
+fn group_seconds_encode(values: &[i64], writer: &mut Writer<'_>) -> Result<usize, Refusal> {
     let seconds = values.as_chunks::<SECOND_VALUES>().0;
     let mut present = [0_u64; SECONDS_BITMAP_WORDS];
     for (second, staged) in seconds.iter().enumerate() {

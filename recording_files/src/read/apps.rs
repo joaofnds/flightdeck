@@ -16,7 +16,7 @@ use crate::convert::{
 };
 use crate::level::Level;
 use crate::machine::Kind;
-use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
+use crate::minute::{SPANS, SpanTotals, member_add};
 use crate::open_file::{DecodedFile, OpenTables};
 use crate::period::PeriodFile;
 use crate::second::Tick;
@@ -657,20 +657,13 @@ pub(super) fn owners_kept(
     }
 }
 
-/// The owners under measure `measure` of the rows `decoded` holds, of an open file or a minute
-/// file, each second a point, grouped by `grouping` by the seal's rule: the owners `owners`. The
-/// rows hold every process reading `measure` adds up.
+/// The owners under measure `measure` of the rows `decoded` holds of an open file, each second a
+/// point, grouped by `grouping` by the seal's rule: the owners `owners`.
 pub(super) fn read_apps_rows(
     grouping: &mut AppGrouping,
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
 ) -> Result<FileOwners, ReadError> {
-    for &reading in MEASURES[measure].readings {
-        assert!(
-            decoded.process_reading_held(reading),
-            "rows decoded without process reading {reading} grouped under a measure of it"
-        );
-    }
     grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;
     let apps = grouping.apps.iter();
@@ -708,35 +701,83 @@ pub(super) fn read_apps_rows(
 }
 
 impl FileDecoder {
-    /// The Apps under measure `measure`, one of `SECOND_MEASURES`, of the minute file `file`,
-    /// which `self.minute` last read and whose ticks `self.decoded` holds, each second a point,
-    /// from its column of each App's seconds.
-    pub(super) fn read_apps_minute(
+    /// The owners `asked` under measure `measure` of the minute file `file`, which `self.minute`
+    /// last read and whose ticks `self.decoded` holds, each second a point, from its column of
+    /// each process group's seconds: an App's second is the sum of its groups' seconds, since
+    /// each member of an App is a member of exactly one of its groups, and of an App's groups
+    /// only their rows are decoded.
+    pub(super) fn read_owners_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
-        measure: usize,
+        (measure, asked): OwnerMeasure<'_>,
     ) -> Result<FileOwners, ReadError> {
-        assert!(SECOND_MEASURES.contains(&measure));
-        let apps = self.minute.apps(file)?;
-        let header = self.minute.header();
+        let minute = &mut self.minute;
+        let apps = minute.apps(file)?;
+        // An App's seconds are the sums of its groups' seconds, so both owners take the groups.
+        let groups = minute.groups(file, apps.len())?;
+        let group_app: Vec<u32> = groups.iter().map(|&(app, _)| app).collect();
+        let AskedRows { keys, rows, kept } = owners_asked(apps, asked, |_| Ok(groups))?;
+        let header = minute.header();
         let tables = &self.decoded.tables;
         assert_eq!(
             (header.wall_minute, header.part),
             (tables.wall_minute, tables.part)
         );
         let mut readings = Vec::new();
-        let held =
-            self.minute
-                .app_seconds_each(file, measure, apps.len(), |app, tick_index, one| {
-                    readings.push((u32_from_usize(app), u32_from_usize(tick_index), one));
-                })?;
+        let held = match asked {
+            Owners::GroupsOf(_) => minute.group_seconds_rows(
+                file,
+                measure,
+                kept,
+                rows.clone(),
+                |group, tick_index, one| {
+                    let row = group.strict_sub(rows.start);
+                    readings.push((u32_from_usize(row), u32_from_usize(tick_index), one));
+                },
+            )?,
+            Owners::Apps => {
+                let seconds = tables.ticks.len();
+                let mut sums = vec![AppSecond::default(); keys.len().strict_mul(seconds)];
+                let mut summed = Ok(());
+                let held = minute.group_seconds_rows(
+                    file,
+                    measure,
+                    group_app.len(),
+                    0..group_app.len(),
+                    |group, tick_index, one| {
+                        let app = usize_from_u32(group_app[group]);
+                        let sum = &mut sums[app.strict_mul(seconds).strict_add(tick_index)];
+                        summed = summed.and(app_second_add(sum, one));
+                    },
+                )?;
+                summed?;
+                for app in 0..keys.len() {
+                    for tick_index in 0..seconds {
+                        let one = sums[app.strict_mul(seconds).strict_add(tick_index)];
+                        if one.known.strict_add(one.unknown) > 0 {
+                            readings.push((u32_from_usize(app), u32_from_usize(tick_index), one));
+                        }
+                    }
+                }
+                held
+            }
+        };
         if !held {
-            // A file sealed before the seal wrote the App seconds holds none, which reads as a
-            // gap (docs/recording-format.md, Versions).
+            // A file sealed before the seal wrote the groups' seconds holds none, which reads as
+            // a gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
-        FileOwners::seconds((measure, Owners::Apps), apps, tables, &readings)
+        FileOwners::seconds((measure, asked), keys, tables, &readings)
     }
+}
+
+/// Adds the second `one` of one of an App's process groups to the App's second `sum`. Refuses a
+/// sum past an `i64`, which only a file a hand or a fault made reaches.
+fn app_second_add(sum: &mut AppSecond, one: AppSecond) -> Result<(), Refusal> {
+    sum.known_sum = sum.known_sum.checked_add(one.known_sum).ok_or(Refusal)?;
+    sum.known = sum.known.checked_add(one.known).ok_or(Refusal)?;
+    sum.unknown = sum.unknown.checked_add(one.unknown).ok_or(Refusal)?;
+    Ok(())
 }
 
 impl FileDecoder {

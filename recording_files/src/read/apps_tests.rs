@@ -3,18 +3,17 @@ use std::path::Path;
 
 use model::programs::Program;
 
-use super::apps::{Owners, read_apps_rows};
 use super::gaps_tests::{column_damaged, minute_file_of};
 use super::tests::open_header;
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
 use crate::allocator_count::bytes_kept_by;
-use crate::apps::{AppGrouping, KeyKind};
+use crate::apps::KeyKind;
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
-use crate::minute::{MINUTE_MAGIC, MinuteFile, ids};
+use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::{FileName, name_parse};
 use crate::open_file::{Appended, DecodedFile, OpenFileReader, OpenFileWriter};
 use crate::second::{
@@ -150,12 +149,12 @@ fn a_minute_whose_app_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines(
     // lines read as they would (docs/recording-format.md, The minute file).
     // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU only in
     // the second minute's first ten seconds, seal the ended minutes, flip a byte of the second
-    // minute's column of the Apps' CPU seconds, and read the CPU line and the Apps' CPU time of
+    // minute's column of the groups' CPU seconds, and read the CPU line and the Apps' CPU time of
     // the ten seconds either side of that minute's start.
     let scratch = Scratch::new("read-apps-damaged-seconds");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::app_seconds(CPU));
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
     let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
 
     Reader::new()
@@ -190,12 +189,12 @@ fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_app_seconds_fail_
     // second whose minute's App columns failed their checks though the Mac's lines hold it, so a
     // reader of one second, as the Energy page's readouts are, takes no older second's reading.
     // Method: record Steady and Surge each second, seal the ended minutes, flip a byte of the
-    // second minute's column of the Apps' CPU seconds, read the ten seconds either side of that
+    // second minute's column of the groups' CPU seconds, read the ten seconds either side of that
     // minute's start, and find the Apps' points at the last second before it and at its first.
     let scratch = Scratch::new("read-apps-index-damaged");
     let (path, first) = recording_of_a_surge(&scratch, 60..70);
     let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
-    column_damaged(&damaged, MINUTE_MAGIC, ids::app_seconds(CPU));
+    column_damaged(&damaged, MINUTE_MAGIC, ids::group_seconds(CPU));
     let mut points = Points::with_apps(&[Line::CpuBusy], &[CPU]);
     Reader::new()
         .read_at(&path, first + 50..first + 70, Level::Second, &mut points)
@@ -800,10 +799,11 @@ fn memory_of_an_ended_hour_ranks_by_the_highest_reading_its_hour_file_keeps() {
 }
 
 #[test]
-fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep() {
+fn a_range_read_at_the_second_level_ranks_apps_under_a_measure_the_overview_does_not_draw() {
     // Goal: a chart by App over sixteen minutes or less ranks its Apps under every measure from
-    // the seconds, though a minute file keeps each App's seconds only of the Overview's four
-    // measures (decision 9; docs/recording-format.md, The minute file).
+    // the seconds, not only under the Overview's four, since a minute file keeps each process
+    // group's seconds under every measure (decision 9; docs/recording-format.md, The minute
+    // file).
     // Method: record Steady reading 300 kB from disk each second and Surge 1 MB for five seconds
     // only, seal the ended minutes, and rank ten seconds that hold the surge at the second level
     // by the bytes read.
@@ -833,22 +833,22 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
     assert_eq!(keys(&apps), [SURGE, STEADY]);
 }
 
-macro_rules! rows_damaged_cases {
+macro_rules! owner_columns_damaged_cases {
     ($($name:ident: $damaged:expr => $read:expr, $written:expr;)*) => {
         $(
             #[test]
             fn $name() {
-                // Goal: a chart by App over sixteen minutes or less ranks its Apps from the
-                // process rows of a minute file wherever the columns of the readings it adds up
-                // and of the rows themselves pass their checks, whatever another column holds,
-                // and draws a gap wherever one fails, since a read checks only the series it
-                // draws (decisions 4 and 10).
+                // Goal: a chart by App over sixteen minutes or less ranks its Apps from a minute
+                // file's process groups' seconds under its measure wherever that column passes
+                // its checks, whatever another column holds, the process rows' included, and
+                // draws a gap where it fails, since a read checks only the columns it reads
+                // (docs/recording-format.md, The minute file).
                 // Method: record Steady reading and writing 300 kB and using as much CPU time
                 // each second and Surge 1 MB for five seconds only, seal the ended minutes, flip
                 // a byte of a column of the second minute, and rank ten seconds of that minute
                 // that hold the surge at the second level by the bytes read and by the bytes
                 // written in one read.
-                let scratch = Scratch::new("read-apps-rows-damaged");
+                let scratch = Scratch::new("read-apps-owner-columns-damaged");
                 let path = recording_path(&scratch.0);
                 let mut mac = Mac::booted_at(MORNING);
                 let first = mac.wall_ns / SECOND_NS;
@@ -881,43 +881,19 @@ macro_rules! rows_damaged_cases {
     };
 }
 
-rows_damaged_cases! {
-    a_read_from_rows_ranks_every_measure_where_a_column_of_a_reading_none_adds_up_fails:
-        ids::process_values(USER_NS) => &[SURGE, STEADY], &[SURGE, STEADY];
-    a_read_from_rows_ranks_the_bytes_read_where_the_column_of_the_bytes_written_fails:
-        ids::process_values(DISK_WRITTEN_BYTES) => &[SURGE, STEADY], &[];
-    a_read_from_rows_ranks_the_bytes_written_where_the_column_of_the_bytes_read_fails:
-        ids::process_values(DISK_READ_BYTES) => &[], &[SURGE, STEADY];
-    a_read_from_rows_ranks_no_measure_where_the_column_placing_the_rows_fails:
-        ids::PROCESS_PRESENCE => &[], &[];
-    a_read_from_rows_ranks_no_measure_where_the_column_of_the_processes_fails:
-        ids::PROCESSES => &[], &[];
-}
-
-#[test]
-#[should_panic(expected = "rows decoded without process reading")]
-fn rows_decoded_without_a_measure_s_readings_stop_the_program_before_grouping_under_it() {
-    // Goal: rows decoded with only some process readings never add up a measure of another, which
-    // would read its values as zeros.
-    // Method: record Steady and Surge reading from disk, seal the ended minutes, decode the first
-    // minute's rows with only the user CPU time, and group them by the bytes read.
-    let scratch = Scratch::new("read-apps-rows-unread");
-    let path = recording_path(&scratch.0);
-    let mut mac = Mac::booted_at(MORNING);
-    let first = mac.wall_ns / SECOND_NS;
-    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
-    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..70), |_| {
-        [Ran::Using(300_000), Ran::Using(1_000_000)]
-    });
-    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
-    let bytes = std::fs::read(minute_file_of(&path, first / MINUTE)).unwrap();
-    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
-    let mut decoded = DecodedFile::new();
-    minute
-        .decode_process_rows(bytes.as_slice(), &mut decoded, &[USER_NS])
-        .unwrap();
-
-    read_apps_rows(&mut AppGrouping::new(), &decoded, (DISK_READ, Owners::Apps)).unwrap();
+owner_columns_damaged_cases! {
+    a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_of_another_fails:
+        ids::group_seconds(CPU) => &[SURGE, STEADY], &[SURGE, STEADY];
+    a_read_of_the_apps_seconds_ranks_the_bytes_read_where_the_column_of_the_bytes_written_fails:
+        ids::group_seconds(DISK_WRITTEN) => &[SURGE, STEADY], &[];
+    a_read_of_the_apps_seconds_ranks_the_bytes_written_where_the_column_of_the_bytes_read_fails:
+        ids::group_seconds(DISK_READ) => &[], &[SURGE, STEADY];
+    a_read_of_the_apps_seconds_ranks_every_measure_where_a_column_of_the_process_readings_fails:
+        ids::process_values(DISK_READ_BYTES) => &[SURGE, STEADY], &[SURGE, STEADY];
+    a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_placing_the_rows_fails:
+        ids::PROCESS_PRESENCE => &[SURGE, STEADY], &[SURGE, STEADY];
+    a_read_of_the_apps_seconds_ranks_every_measure_where_the_column_of_the_processes_fails:
+        ids::PROCESSES => &[SURGE, STEADY], &[SURGE, STEADY];
 }
 
 #[test]

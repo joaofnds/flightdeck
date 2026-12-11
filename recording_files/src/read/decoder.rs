@@ -2,15 +2,14 @@
 //! kept from one file to the next.
 use std::sync::Arc;
 
-use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
+use super::apps::{FileOwners, OwnerMeasure, owners_kept, read_apps_rows};
 use super::{Points, owners_read};
 use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::AppGrouping;
-use crate::minute::{MinuteFile, SECOND_MEASURES, ids};
+use crate::minute::{MinuteFile, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
-use crate::summary::MEASURES;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
 /// and rows of a minute file, the header of an open file, and the grouping of a file's processes
@@ -57,68 +56,25 @@ impl FileDecoder {
             }
         }
         let mut minute = points.of_file(&self.decoded, &refused)?;
-        // A minute file keeps each App's seconds only of the Overview's measures, and no process
-        // group's, so a read of the others groups the file's rows, decoded once for all of them.
-        let (columns, rows): (Vec<_>, Vec<_>) =
-            owners_read(points.asked()).partition(|&(measure, owners)| {
-                owners == Owners::Apps && SECOND_MEASURES.contains(&measure)
-            });
-        let mut app_seconds = vec![ids::APPS];
-        app_seconds.extend(
-            columns
+        let asked: Vec<_> = owners_read(points.asked()).collect();
+        let mut columns = vec![ids::APPS, ids::GROUPS];
+        columns.extend(
+            asked
                 .iter()
-                .map(|&(measure, _)| ids::app_seconds(measure)),
+                .map(|&(measure, _)| ids::group_seconds(measure)),
         );
-        self.minute.load(file, &app_seconds)?;
-        for (measure, _) in columns {
+        self.minute.load(file, &columns)?;
+        for owner in asked {
             minute
                 .owners
-                .extend(owners_kept(self.read_apps_minute(file, measure))?);
-        }
-        if !rows.is_empty() {
-            minute
-                .owners
-                .extend(self.read_sealed_minute_rows(file, &rows)?);
+                .extend(owners_kept(self.read_owners_minute(file, owner))?);
         }
         Ok(minute)
     }
-
-    /// The owners each of `asked` names of the minute file `file`, which `self.minute` last read,
-    /// grouped from its rows, which it decodes into `self.decoded` with only the process readings
-    /// the measures of `asked` add up. A measure one of whose readings fails its column's checks
-    /// names none, and every measure names none where the file fails the checks of a column the
-    /// rows themselves need.
-    fn read_sealed_minute_rows(
-        &mut self,
-        file: &(impl ReadAt + ?Sized),
-        asked: &[OwnerMeasure<'_>],
-    ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
-        let readings: Vec<usize> = asked
-            .iter()
-            .flat_map(|&(measure, _)| MEASURES[measure].readings.iter().copied())
-            .collect();
-        match self
-            .minute
-            .decode_process_rows(file, &mut self.decoded, &readings)
-        {
-            Ok(()) => {}
-            Err(ReadError::Refused) => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        }
-        let decoded = &self.decoded;
-        let held = asked.iter().copied().filter(|&(measure, _)| {
-            MEASURES[measure]
-                .readings
-                .iter()
-                .all(|&reading| decoded.process_reading_held(reading))
-        });
-        rows_owners(&mut self.grouping, decoded, held)
-    }
 }
 
-/// The owners each of `asked` names of the rows `decoded` holds, of an open file or a minute file,
-/// grouped into Apps by `grouping`, which the first read of owners makes. The rows hold every
-/// process reading the measures of `asked` add up.
+/// The owners each of `asked` names of the rows `decoded` holds of an open file, grouped into Apps
+/// by `grouping`, which the first read of owners makes.
 pub(super) fn rows_owners<'a>(
     grouping: &mut Option<AppGrouping>,
     decoded: &DecodedFile,

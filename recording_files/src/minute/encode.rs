@@ -8,8 +8,8 @@
 use std::io;
 
 use super::{
-    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS,
-    SECOND_MEASURES, SPANS, SpanTotals, ids, member_add, minute_offset,
+    APP_SUMMARY_COLUMNS, EVENT_FIELDS, FIXED_COLUMNS, MINUTE_MAGIC, PROCESS_FIELDS, SPANS,
+    SpanTotals, ids, member_add, minute_offset,
 };
 use crate::Refusal;
 use crate::apps::{AppGrouping, slice};
@@ -37,10 +37,10 @@ use crate::summary::{
     SERIES_SUMMARY_VALUES_MAX, SeriesSummary, app_summary_encode, series_summary_encode,
 };
 use crate::varint::{VARINT_BYTES_MAX, Writer};
-use app_seconds::{AppSecondsStaging, app_seconds_segments};
+use group_seconds::{GroupSecondsStaging, group_seconds_segments};
 use lines::{LinesRoom, line_columns, line_summaries_segments};
 
-mod app_seconds;
+mod group_seconds;
 mod lines;
 
 /// The values a seal stages in one pass for the process and coalition readings' columns: 4 MiB,
@@ -75,10 +75,6 @@ impl MinuteRows for DecodedRows<'_> {
     fn pass(&mut self, visit: &mut impl Visit) -> io::Result<()> {
         let file = self.0;
         assert_eq!(file.seconds.len(), file.tables.ticks.len());
-        assert!(
-            file.process_readings_whole(),
-            "rows decoded without every process reading sealed"
-        );
         let of =
             |range: &std::ops::Range<u32>| usize_from_u32(range.start)..usize_from_u32(range.end);
         for (second, &tick) in file.seconds.iter().zip(&file.tables.ticks) {
@@ -1049,7 +1045,7 @@ impl MinuteEncoder {
         Ok(())
     }
 
-    /// The seconds, then a column of each App's seconds under each of `SECOND_MEASURES`, staged
+    /// The seconds, then a column of each process group's seconds under each measure, staged
     /// after what `plan` holds where they fit there.
     fn encode_passes_columns_seconds(
         &mut self,
@@ -1065,25 +1061,25 @@ impl MinuteEncoder {
             }
             Ok(())
         });
-        let apps = self.grouping.apps.len();
-        let mut staging = AppSecondsStaging {
+        let groups = self.grouping.groups.len();
+        let mut staging = GroupSecondsStaging {
             rows,
             plan,
             staged: ReadingsStaged::default(),
             values: &mut self.values,
             processes: &self.processes,
-            process_app: &self.grouping.process_app,
-            apps,
+            process_group: &self.grouping.process_group,
+            groups,
             seconds: tables.ticks.len(),
         };
-        for (place, &measure) in SECOND_MEASURES.iter().enumerate() {
-            let units = place.strict_mul(apps)..place.strict_add(1).strict_mul(apps);
+        for measure in 0..MEASURES.len() {
+            let units = measure.strict_mul(groups)..measure.strict_add(1).strict_mul(groups);
             column_streamed!(
                 writer,
                 out,
-                ids::app_seconds(measure),
+                ids::group_seconds(measure),
                 FORM_SIGNED,
-                |segments| { app_seconds_segments(&mut staging, units.clone(), segments) }
+                |segments| { group_seconds_segments(&mut staging, units.clone(), segments) }
             );
         }
         Ok(())
