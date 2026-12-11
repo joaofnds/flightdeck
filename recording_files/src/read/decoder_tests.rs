@@ -6,13 +6,16 @@ use std::sync::LazyLock;
 
 use model::programs::Program;
 
-use super::Points;
 use super::apps_tests::{MORNING, Ran, record_programs};
 use super::decoder::FileDecoder;
 use super::gaps_tests::minute_file_of;
+use super::plan::Plan;
+use super::summaries::Spans;
+use super::{Line, Points};
 use crate::apps::KeyKind;
 use crate::bounds::FIRST_READ_BYTES;
 use crate::directory::tests::Scratch;
+use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, recording_path};
 use crate::lifecycle::no_steps;
 use crate::minute::{MinuteFile, SECOND_MEASURES, ids};
@@ -70,6 +73,45 @@ fn a_read_of_an_app_s_process_groups_takes_the_rows_in_one_read() {
         .unwrap();
 
     assert_eq!(source.reads.get(), 4);
+}
+
+#[test]
+fn a_ten_second_read_takes_the_summaries_in_one_read() {
+    // Goal: a chart reaching back past sixteen minutes reads a minute file the disk no longer
+    // caches in a fixed count of reads, however many lines, Apps and process groups it draws:
+    // the file's first, and one for the summaries of the ten-second spans it draws.
+    // Method: record many Apps whose CPU time and memory change every second for a minute and
+    // a half, seal the ended minute, and count the reads a ten-second read of the Mac's CPU, the
+    // Apps under the Overview's four measures and one App's process groups under every measure
+    // makes of its file.
+    let scratch = Scratch::new("read-decoder-summaries");
+    let (bytes, name) = minute_of_many_apps(&scratch);
+    let FileName::Minute { wall_minute, .. } = name else {
+        unreachable!("the recording's first file is a minute file");
+    };
+    let summaries = |id| {
+        matches!(
+            ids::column_of(id),
+            Some(ids::Column::GroupSummary { .. } | ids::Column::LineSummary { .. })
+        )
+    };
+    assert!(past_first_read(&bytes, summaries) > 1);
+    let source = ReadsCounted {
+        bytes: &bytes,
+        reads: Cell::new(0),
+    };
+    let every_measure: Vec<usize> = (0..MEASURES.len()).collect();
+    let app = (KeyKind::Executable, b"app-7".to_vec());
+    let points =
+        Points::with_apps(&[Line::CpuBusy], &SECOND_MEASURES).with_groups(app, &every_measure);
+    let seconds = wall_minute * 60..(wall_minute + 1) * 60;
+    let mut spans = Spans::new(&Plan::new(&seconds, Level::TenSeconds, 0), &points);
+
+    FileDecoder::new()
+        .read_summaries_minute(&source, &name, &mut spans)
+        .unwrap();
+
+    assert_eq!(source.reads.get(), 2);
 }
 
 /// The programs of a recording of many Apps.

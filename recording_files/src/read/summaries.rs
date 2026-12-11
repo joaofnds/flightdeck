@@ -6,7 +6,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::apps::{FileOwners, owners_kept, read_apps_spans_period};
+use super::apps::{FileOwners, Owners, owners_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
     Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader,
@@ -17,6 +17,7 @@ use crate::directory::Directory;
 use crate::level::Level;
 use crate::lines::Line;
 use crate::machine::Kind;
+use crate::minute::ids;
 use crate::names::FileName;
 use crate::period::{Period, PeriodFile};
 use crate::summary::{Name, Named, Reading, SeriesSummary, Summarized};
@@ -439,6 +440,7 @@ impl FileDecoder {
         facts_newer(&mut spans.facts, &(minute, of_file_facts(&header.facts)?));
         let (seconds, run) = (minute_seconds(header.wall_minute), header.run);
         let minute = &mut self.minute;
+        minute.load(file, &summaries_minute_columns(spans.asked()))?;
         // A minute file holds one run, and its decoder refuses a name of any other.
         summaries_take(
             spans,
@@ -453,6 +455,28 @@ impl FileDecoder {
         spans.owners.extend(read);
         Ok(())
     }
+}
+
+/// The ids of the columns of a minute file that a ten-second read of `asked` decodes: the
+/// summaries of its lines, and the owners and their summaries under each measure it ranks owners
+/// under. They all lie before the file's seconds, so one load reads them at once.
+fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
+    let (lines, ..) = asked;
+    let mut columns: Vec<u64> = lines
+        .iter()
+        .map(|line| ids::line_summary(ids::TEN_SECONDS, line.code()))
+        .collect();
+    for (measure, owners) in owners_read(asked) {
+        // A read of an App's process groups finds the App among the Apps first.
+        columns.push(ids::APPS);
+        match owners {
+            Owners::Apps => columns.push(ids::app_summary(ids::TEN_SECONDS, measure)),
+            Owners::GroupsOf(_) => {
+                columns.extend([ids::GROUPS, ids::group_summary(ids::TEN_SECONDS, measure)]);
+            }
+        }
+    }
+    columns
 }
 
 /// Takes the spans of `level` of the hour or day file `reader` last read, `file`, whose runs are
