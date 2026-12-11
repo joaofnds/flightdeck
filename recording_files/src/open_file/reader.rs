@@ -102,6 +102,10 @@ pub struct OpenTables {
     whole: TableLengths,
 }
 
+/// Every process reading, a bit for each.
+const PROCESS_READINGS_ALL: u32 = (1 << PROCESS_READINGS) - 1;
+const _: () = assert!(PROCESS_READINGS < 32);
+
 /// Everything an open file holds: its tables, and each whole second's rows, in lists with room
 /// for the format's bounds, so a read into it again and again allocates nothing after the first.
 /// The seconds are the tables' ticks, one for one.
@@ -114,6 +118,9 @@ pub struct DecodedFile {
     pub events: Vec<DecodedEvent>,
     /// The lengths of the row lists where the last whole second ended, as the tables keep theirs.
     whole: RowLengths,
+    /// The process readings the process rows hold, a bit for each: every one, but where a minute
+    /// file's rows were decoded for some only.
+    process_readings: u32,
 }
 
 /// What a read of an open file found.
@@ -207,6 +214,7 @@ impl DecodedFile {
             coalition_rows: Vec::with_capacity(COALITION_ROWS_MAX),
             events: Vec::with_capacity(EVENTS_MAX),
             whole: RowLengths::default(),
+            process_readings: PROCESS_READINGS_ALL,
         }
     }
 
@@ -218,6 +226,24 @@ impl DecodedFile {
         self.coalition_rows.clear();
         self.events.clear();
         self.whole = RowLengths::default();
+        self.process_readings = PROCESS_READINGS_ALL;
+    }
+
+    /// Whether the process rows hold process reading `reading`.
+    #[must_use]
+    pub fn process_reading_held(&self, reading: usize) -> bool {
+        assert!(reading < PROCESS_READINGS);
+        self.process_readings & (1 << reading) != 0
+    }
+
+    /// Notes that the process rows hold only process readings `readings`, as a decode of some of
+    /// a minute file's columns leaves them.
+    pub(crate) fn process_readings_only(&mut self, readings: &[usize]) {
+        self.process_readings = 0;
+        for &reading in readings {
+            assert!(reading < PROCESS_READINGS);
+            self.process_readings |= 1 << reading;
+        }
     }
 
     #[must_use]

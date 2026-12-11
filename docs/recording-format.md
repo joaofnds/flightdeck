@@ -378,9 +378,11 @@ sixteen minutes reads, from each minute file, the App table, then the seconds an
 column of each App's seconds, which lie together.
 
 **Apps are grouped in one place.** The file stores each App's seconds only for the measures an
-Overview chart draws, so a chart of another measure's seconds groups the minute's process rows as
-it reads them. One function in the format's crate groups a minute's process columns, for the
-seal's summaries and each App's seconds and for every reader, so the knowledge lives once.
+Overview chart draws, so a chart of another measure's seconds groups the minute's process rows as it
+reads them. It decodes and checks only the columns of the process readings its measures add up, so a
+column of another reading that fails its checks leaves its chart as it was. One function in the
+format's crate groups a minute's process columns, for the seal's summaries and each App's seconds
+and for every reader, so the knowledge lives once.
 
 **Encodings.** Integers are varints. A float reading (watts, degrees, fan speed, load average) is
 stored as its IEEE bits. Columns are zstd frames at level 3 with the content size in the frame,

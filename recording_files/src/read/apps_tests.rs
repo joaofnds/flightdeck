@@ -3,17 +3,18 @@ use std::path::Path;
 
 use model::programs::Program;
 
+use super::apps::{Owners, read_apps_rows};
 use super::gaps_tests::{column_damaged, minute_file_of};
 use super::tests::open_header;
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
 use crate::allocator_count::bytes_kept_by;
-use crate::apps::KeyKind;
+use crate::apps::{AppGrouping, KeyKind};
 use crate::directory::tests::Scratch;
 use crate::level::Level;
 use crate::lifecycle::harness::{Mac, Process, SECOND_NS, files, names, recording_path, second_at};
 use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
-use crate::minute::{MINUTE_MAGIC, ids};
+use crate::minute::{MINUTE_MAGIC, MinuteFile, ids};
 use crate::names::{FileName, name_parse};
 use crate::open_file::{Appended, DecodedFile, OpenFileReader, OpenFileWriter};
 use crate::second::{
@@ -829,6 +830,75 @@ fn a_range_read_at_the_second_level_ranks_a_measure_its_app_seconds_do_not_keep(
     );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+#[test]
+fn a_range_read_at_the_second_level_ranks_from_rows_whose_other_readings_fail_their_checks() {
+    // Goal: a chart by App over sixteen minutes or less ranks its Apps from the process rows of a
+    // minute file whose column of a reading it does not draw fails its checks, since a read
+    // checks only the series it draws (decisions 4 and 10).
+    // Method: record Steady reading 300 kB from disk and using as much CPU time each second and
+    // Surge 1 MB for five seconds only, seal the ended minutes, flip a byte of the second
+    // minute's column of the processes' user CPU time, and rank ten seconds of that minute that
+    // hold the surge at the second level by the bytes read.
+    let scratch = Scratch::new("read-apps-rows-damaged");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let readings = [DISK_READ_BYTES, USER_NS];
+    record_programs(
+        &mut process,
+        &mut mac,
+        (&readings, 0..130, two_apps),
+        |tick| {
+            let surge_bytes = if (75..80).contains(&tick) {
+                1_000_000
+            } else {
+                0
+            };
+            [Ran::Using(300_000), Ran::Using(surge_bytes)]
+        },
+    );
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let damaged = minute_file_of(&path, (first + MINUTE) / MINUTE);
+    column_damaged(&damaged, MINUTE_MAGIC, ids::process_values(USER_NS));
+
+    let apps = ranked_apps(
+        &mut Reader::new(),
+        &path,
+        first + 70..first + 80,
+        Level::Second,
+        DISK_READ,
+    );
+
+    assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+#[test]
+#[should_panic(expected = "decoded.process_reading_held(reading)")]
+fn rows_decoded_without_a_measure_s_readings_group_under_it_nowhere() {
+    // Goal: rows decoded with only some process readings never add up a measure of another, which
+    // would read its values as zeros.
+    // Method: record Steady and Surge reading from disk, seal the ended minutes, decode the first
+    // minute's rows with only the user CPU time, and group them by the bytes read.
+    let scratch = Scratch::new("read-apps-rows-unread");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (DISK_READ_BYTES, 0..70), |_| {
+        [Ran::Using(300_000), Ran::Using(1_000_000)]
+    });
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let bytes = std::fs::read(minute_file_of(&path, first / MINUTE)).unwrap();
+    let mut minute = MinuteFile::read(bytes.as_slice()).unwrap();
+    let mut decoded = DecodedFile::new();
+    minute
+        .decode_rows(bytes.as_slice(), &mut decoded, &[USER_NS])
+        .unwrap();
+
+    read_apps_rows(&mut AppGrouping::new(), &decoded, (DISK_READ, Owners::Apps)).unwrap();
 }
 
 #[test]

@@ -526,6 +526,14 @@ fn minute_readers(bytes: &[u8]) {
     if minute.decode_whole(bytes, &mut file).is_ok() {
         decoded_valid(&file);
     }
+    for measure in &MEASURES {
+        if minute
+            .decode_rows(bytes, &mut file, measure.readings)
+            .is_ok()
+        {
+            decoded_valid(&file);
+        }
+    }
     let summarized: Vec<Summarized> = minute.summarized().collect();
     for summarized in [Summarized::reading(30).unwrap()]
         .into_iter()

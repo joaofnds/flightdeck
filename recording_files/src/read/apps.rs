@@ -665,6 +665,9 @@ pub(super) fn read_apps_rows(
     decoded: &DecodedFile,
     (measure, owners): OwnerMeasure<'_>,
 ) -> Result<FileOwners, ReadError> {
+    for &reading in MEASURES[measure].readings {
+        assert!(decoded.process_reading_held(reading));
+    }
     grouping.group(&decoded.tables);
     let text = &decoded.tables.program_text;
     let apps = grouping.apps.iter();

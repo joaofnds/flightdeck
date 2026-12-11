@@ -10,6 +10,7 @@ use crate::apps::AppGrouping;
 use crate::minute::{MinuteFile, SECOND_MEASURES, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
+use crate::summary::MEASURES;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
 /// and rows of a minute file, the header of an open file, and the grouping of a file's processes
@@ -83,14 +84,19 @@ impl FileDecoder {
     }
 
     /// The owners each of `asked` names of the minute file `file`, which `self.minute` last read,
-    /// grouped from its rows, which it decodes whole into `self.decoded`, and none where the file
-    /// fails the checks of a column it decodes.
+    /// grouped from its rows, which it decodes into `self.decoded` with only the process readings
+    /// the measures of `asked` add up, and none where the file fails the checks of a column it
+    /// decodes.
     fn read_sealed_minute_rows(
         &mut self,
         file: &(impl ReadAt + ?Sized),
         asked: &[OwnerMeasure<'_>],
     ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
-        match self.minute.decode_whole(file, &mut self.decoded) {
+        let readings: Vec<usize> = asked
+            .iter()
+            .flat_map(|&(measure, _)| MEASURES[measure].readings.iter().copied())
+            .collect();
+        match self.minute.decode_rows(file, &mut self.decoded, &readings) {
             Ok(()) => {}
             Err(ReadError::Refused) => return Ok(Vec::new()),
             Err(error) => return Err(error),

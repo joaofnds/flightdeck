@@ -23,6 +23,16 @@ use crate::varint::Cursor;
 use crate::{ReadError, Refusal};
 
 const MINUTE_NS: u64 = 60_000_000_000;
+/// The columns a decode of the process rows reads whatever readings it reads: the seconds, the
+/// programs and processes, and the rows' places, absences and attributions.
+const ROWS_TABLES: [u64; 6] = [
+    ids::SECONDS,
+    ids::PROGRAMS,
+    ids::PROCESSES,
+    ids::PROCESS_PRESENCE,
+    ids::PROCESS_ABSENCES,
+    ids::PROCESS_ATTRIBUTION,
+];
 
 impl MinuteFile {
     /// Reads every column of the file into `file`, which it clears first.
@@ -40,9 +50,32 @@ impl MinuteFile {
         if !self.machine_read(source, file, |_| true)?.is_empty() {
             return Err(ReadError::Refused);
         }
-        self.process_rows_read(source, file)?;
+        self.process_rows_read(source, file, |_| true)?;
         self.coalition_rows_read(source, file)?;
         self.events_read(source, file)
+    }
+
+    /// Reads the file's header, seconds, programs and processes, and its process rows with only
+    /// the process readings `readings`, into `file`, which it clears first, for a read that groups
+    /// the rows under measures of those readings. It reads and checks no other column, so one
+    /// that fails its checks costs this read nothing.
+    pub fn decode_rows(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        file: &mut DecodedFile,
+        readings: &[usize],
+    ) -> Result<(), ReadError> {
+        self.columns.load_where(source, |id| {
+            ROWS_TABLES.contains(&id)
+                || readings
+                    .iter()
+                    .any(|&reading| id == ids::process_values(reading))
+        })?;
+        self.header_and_seconds_read(source, file)?;
+        self.programs_read(source, file)?;
+        self.processes_read(source, file)?;
+        file.process_readings_only(readings);
+        self.process_rows_read(source, file, |reading| readings.contains(&reading))
     }
 
     /// Reads the file's header and seconds, and the whole-Mac values of `readings` in each
@@ -554,15 +587,21 @@ impl MinuteFile {
     }
 
     /// Reads the process rows into `file`, in second order, then process order, with their
-    /// attributions.
+    /// attributions and the values of each process reading `wanted` takes.
     fn process_rows_read(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
+        wanted: impl Fn(usize) -> bool,
     ) -> Result<(), ReadError> {
         let mut in_file_order = std::mem::take(&mut self.placement.rows);
         let read = self
-            .owner_rows::<PROCESS_READINGS, DecodedProcess>(source, file, &mut in_file_order)
+            .owner_rows::<PROCESS_READINGS, DecodedProcess>(
+                source,
+                file,
+                &mut in_file_order,
+                wanted,
+            )
             .and_then(|()| self.attribution_read(source, &mut file.process_rows, &in_file_order));
         self.placement.rows = in_file_order;
         read
@@ -579,20 +618,22 @@ impl MinuteFile {
             source,
             file,
             &mut in_file_order,
+            |_| true,
         );
         self.placement.rows = in_file_order;
         read
     }
 
     /// Reads one kind of owner's rows into `file`, in second order, then owner order: the bitmaps
-    /// that place them, and each reading's absences and values, with every count checked against
-    /// the others. Leaves in `in_file_order`, the reader's buffer, each row's place in `file` in
-    /// the order the file stores the rows, owner by owner.
+    /// that place them, and their absences and the values of each reading `wanted` takes, with
+    /// every count checked against the others. Leaves in `in_file_order`, the reader's buffer,
+    /// each row's place in `file` in the order the file stores the rows, owner by owner.
     fn owner_rows<const READINGS: usize, Row: OwnerRow<READINGS>>(
         &mut self,
         source: &(impl ReadAt + ?Sized),
         file: &mut DecodedFile,
         in_file_order: &mut Vec<u32>,
+        wanted: impl Fn(usize) -> bool,
     ) -> Result<(), ReadError> {
         let (rows, seconds, owners) = Row::of(file);
         let (entry, bytes) = self.column(source, Row::PRESENCE)?;
@@ -626,7 +667,7 @@ impl MinuteFile {
             }
         }
         self.absences_read::<READINGS, Row>(source, rows, in_file_order)?;
-        for reading in 0..READINGS {
+        for reading in (0..READINGS).filter(|&reading| wanted(reading)) {
             self.reading_read::<READINGS, Row>(source, rows, in_file_order, reading)?;
         }
         Ok(())
