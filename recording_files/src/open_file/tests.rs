@@ -705,77 +705,81 @@ fn machine_series(file: &DecodedFile) -> Vec<Vec<Series>> {
         .collect()
 }
 
-#[test]
-fn a_read_that_goes_on_after_a_failed_read_gives_each_second_s_values_in_series_order() {
-    // Goal: a line finds a second's whole-Mac values by searching them in series order, which a
-    // file holds in the order the collector filled them, so every second a read keeps is in that
-    // order, the seconds a read took in before the disk failed it included, which the next read
-    // goes on past.
-    // Method: read on over a file of one second, then over three seconds the disk fails to read
-    // past the second, then over the whole file, and list each second's series.
-    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
-    let mut reader = OpenFileReader::new();
-    let mut open = OpenRead::new();
-    reader.read_on(&bytes[..written(&[(0, 30)]).len()], &mut open);
-    let failing = crate::test_files::FailingSource {
-        bytes: &bytes,
-        fails_from: u64::try_from(written(&[(0, 30), (1, 30)]).len()).unwrap() + 1,
-    };
-    let failed = reader.read_on(&failing, &mut open);
-    assert!(failed.unreadable.is_some());
+mod when_a_read_stopped_short {
+    use super::*;
 
-    reader.read_on(bytes.as_slice(), &mut open);
+    #[test]
+    fn a_read_that_goes_on_after_a_failed_read_gives_each_second_s_values_in_series_order() {
+        // Goal: a line finds a second's whole-Mac values by searching them in series order, which a
+        // file holds in the order the collector filled them, so every second a read keeps is in that
+        // order, the seconds a read took in before the disk failed it included, which the next read
+        // goes on past.
+        // Method: read on over a file of one second, then over three seconds the disk fails to read
+        // past the second, then over the whole file, and list each second's series.
+        let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+        let mut reader = OpenFileReader::new();
+        let mut open = OpenRead::new();
+        reader.read_on(&bytes[..written(&[(0, 30)]).len()], &mut open);
+        let failing = crate::test_files::FailingSource {
+            bytes: &bytes,
+            fails_from: u64::try_from(written(&[(0, 30), (1, 30)]).len()).unwrap() + 1,
+        };
+        let failed = reader.read_on(&failing, &mut open);
+        assert!(failed.unreadable.is_some());
 
-    let in_order = vec![
-        Series {
-            reading: 2,
-            instance: 0,
-        },
-        Series {
-            reading: 30,
-            instance: 2,
-        },
-    ];
-    assert_eq!(machine_series(open.file()), vec![in_order; 3]);
-}
+        reader.read_on(bytes.as_slice(), &mut open);
 
-#[test]
-fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
-    // Goal: a reader that caught the collector between two pieces of a second took in that
-    // second's first piece, which changed what it counted, so its next read still ends with what
-    // a read of the whole file gives.
-    // Method: write a second of 4,000 processes, then a second that adds 6,000 processes of long
-    // names, which spans pieces, read the file cut after that second's first piece, read on over
-    // the whole file, and compare with a read of the whole file.
-    let mut writer = OpenFileWriter::new();
-    let mut bytes = Vec::new();
-    let mut second = Second::new();
-    writer.begin(&header(), &mut bytes).unwrap();
-    let mut second_ends = Vec::new();
-    for (offset, processes) in [(0, 4_000), (1, 10_000)] {
-        second_at(&mut second, offset, 0);
-        for unique_id in 0..processes {
-            let program = u32::try_from(unique_id).unwrap();
-            let resident = i64::try_from(offset + 1).unwrap() << 20;
-            second
-                .processes
-                .push(process(unique_id, program, 0, resident));
-        }
-        writer.append(&second, programs, &mut bytes).unwrap();
-        second_ends.push(bytes.len());
+        let in_order = vec![
+            Series {
+                reading: 2,
+                instance: 0,
+            },
+            Series {
+                reading: 30,
+                instance: 2,
+            },
+        ];
+        assert_eq!(machine_series(open.file()), vec![in_order; 3]);
     }
-    let first_second = second_ends[0];
-    let mut reader = OpenFileReader::new();
-    let mut open = OpenRead::new();
-    reader.read_on(&bytes[..first_second], &mut open);
-    let piece = &bytes[first_second..first_second + 4];
-    let piece_end = first_second
-        + RECORD_HEAD_BYTES
-        + usize::try_from(u32::from_le_bytes(piece.try_into().unwrap())).unwrap();
-    assert!(piece_end < bytes.len(), "the second second spans pieces");
-    reader.read_on(&bytes[..piece_end], &mut open);
 
-    reader.read_on(bytes.as_slice(), &mut open);
+    #[test]
+    fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
+        // Goal: a reader that caught the collector between two pieces of a second took in that
+        // second's first piece, which changed what it counted, so its next read still ends with what
+        // a read of the whole file gives.
+        // Method: write a second of 4,000 processes, then a second that adds 6,000 processes of long
+        // names, which spans pieces, read the file cut after that second's first piece, read on over
+        // the whole file, and compare with a read of the whole file.
+        let mut writer = OpenFileWriter::new();
+        let mut bytes = Vec::new();
+        let mut second = Second::new();
+        writer.begin(&header(), &mut bytes).unwrap();
+        let mut second_ends = Vec::new();
+        for (offset, processes) in [(0, 4_000), (1, 10_000)] {
+            second_at(&mut second, offset, 0);
+            for unique_id in 0..processes {
+                let program = u32::try_from(unique_id).unwrap();
+                let resident = i64::try_from(offset + 1).unwrap() << 20;
+                second
+                    .processes
+                    .push(process(unique_id, program, 0, resident));
+            }
+            writer.append(&second, programs, &mut bytes).unwrap();
+            second_ends.push(bytes.len());
+        }
+        let first_second = second_ends[0];
+        let mut reader = OpenFileReader::new();
+        let mut open = OpenRead::new();
+        reader.read_on(&bytes[..first_second], &mut open);
+        let piece = &bytes[first_second..first_second + 4];
+        let piece_end = first_second
+            + RECORD_HEAD_BYTES
+            + usize::try_from(u32::from_le_bytes(piece.try_into().unwrap())).unwrap();
+        assert!(piece_end < bytes.len(), "the second second spans pieces");
+        reader.read_on(&bytes[..piece_end], &mut open);
 
-    assert_same_file(open.file(), whole_read(&bytes).file());
+        reader.read_on(bytes.as_slice(), &mut open);
+
+        assert_same_file(open.file(), whole_read(&bytes).file());
+    }
 }
