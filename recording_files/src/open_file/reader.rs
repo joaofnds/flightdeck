@@ -475,13 +475,53 @@ impl Visit for DecodedFile {
     }
 }
 
-/// Reads open files through buffers it takes once: a record, its piece decompressed, and each
-/// process's gauges as the file last held them, which a row's gauge changes add to.
+/// Reads open files through buffers it takes once: a record, its piece decompressed, and the
+/// place of a read in a file.
 pub struct OpenFileReader {
+    records: RecordReader,
+    /// The place of each read from a file's start.
+    cursor: OpenCursor,
+}
+
+/// Reads an open file's records through buffers it takes once: a record, and its piece
+/// decompressed.
+struct RecordReader {
     decompressor: Decompressor,
     record: Vec<u8>,
     piece: Vec<u8>,
+}
+
+/// The place of a read in an open file: past the records it read, with what it counted and each
+/// process's gauges as the file last held them, which a row's gauge changes add to.
+struct OpenCursor {
+    offset: u64,
+    /// The records read, within the most a file holds.
+    records: usize,
+    /// Whether the header record was whole.
+    header: bool,
+    counts: Counts,
     gauges: GaugeTable,
+}
+
+impl OpenCursor {
+    fn new() -> Self {
+        Self {
+            offset: 0,
+            records: 0,
+            header: false,
+            counts: Counts::new(),
+            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
+        }
+    }
+
+    /// Puts the cursor at a file's start. Each process the file names sets its gauges before a row
+    /// reads them, so the gauges of another file are never read.
+    fn restart(&mut self) {
+        self.offset = 0;
+        self.records = 0;
+        self.header = false;
+        self.counts = Counts::new();
+    }
 }
 
 /// What a read has counted, checked against the format's bounds as each item comes.
@@ -529,10 +569,12 @@ impl OpenFileReader {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            decompressor: Decompressor::new(),
-            record: vec![0; RECORD_HEAD_BYTES + RECORD_LENGTH_MAX],
-            piece: vec![0; PIECE_RAW_BYTES_MAX],
-            gauges: GaugeTable::new(PROCESS_ROWS_MAX),
+            records: RecordReader {
+                decompressor: Decompressor::new(),
+                record: vec![0; RECORD_HEAD_BYTES + RECORD_LENGTH_MAX],
+                piece: vec![0; PIECE_RAW_BYTES_MAX],
+            },
+            cursor: OpenCursor::new(),
         }
     }
 
@@ -575,13 +617,16 @@ impl OpenFileReader {
     ) -> Result<bool, std::io::ErrorKind> {
         tables.clear();
         let length = source.length().map_err(|error| error.kind())?;
-        let (kind, _, raw) = match self.record_read(source, 0, length) {
+        let (kind, _, raw) = match self.records.record_read(source, 0, length) {
             Ok(record) => record,
             Err(ReadError::Refused) => return Ok(false),
             Err(ReadError::Unreadable(kind)) => return Err(kind),
         };
 
-        match self.header_read(kind, raw, &mut Counts::new(), tables) {
+        match self
+            .records
+            .header_read(kind, raw, &mut Counts::new(), tables)
+        {
             Ok(()) => Ok(true),
             Err(Refusal) => Ok(false),
         }
@@ -596,59 +641,8 @@ impl OpenFileReader {
         length: u64,
         visit: &mut impl Visit,
     ) -> Recovered {
-        let mut recovered = Recovered {
-            header: false,
-            whole_length: 0,
-            stopped_early: false,
-            unreadable: None,
-        };
-        let length = match source.length() {
-            Ok(file_length) => file_length.min(length),
-            Err(error) => {
-                recovered.stopped_early = true;
-                recovered.unreadable = Some(error.kind());
-                return recovered;
-            }
-        };
-        let records_max = 1 + SECONDS_MAX * PIECES_MAX;
-        let mut offset = 0;
-        let mut counts = Counts::new();
-        for record in 0..records_max {
-            if offset == length {
-                return recovered;
-            }
-            let (kind, piece, raw) = match self.record_read(source, offset, length) {
-                Ok(record) => record,
-                Err(ReadError::Refused) => break,
-                Err(ReadError::Unreadable(kind)) => {
-                    recovered.unreadable = Some(kind);
-                    break;
-                }
-            };
-            // A record that read is within the file, so its end is too.
-            offset = offset.strict_add(u64_from_usize(
-                RECORD_HEAD_BYTES.strict_add(self.record_length()),
-            ));
-            let read = if record == 0 {
-                self.header_read(kind, raw, &mut counts, visit)
-            } else {
-                self.piece_read(kind, piece, raw, &mut counts, visit)
-            };
-            match read {
-                Ok(()) if record == 0 => {
-                    recovered.header = true;
-                    recovered.whole_length = offset;
-                }
-                Ok(()) if piece & PIECE_LAST != 0 => {
-                    recovered.whole_length = offset;
-                    counts.second_start();
-                }
-                Ok(()) => {}
-                Err(Refusal) => break,
-            }
-        }
-        recovered.stopped_early = true;
-        recovered
+        self.cursor.restart();
+        self.records.visit(source, length, &mut self.cursor, visit)
     }
 
     /// Hands each item of the first `whole_length` bytes of `source` to `visit`, bytes an
@@ -668,6 +662,78 @@ impl OpenFileReader {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         Ok(())
+    }
+}
+
+impl Default for OpenFileReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecordReader {
+    /// Hands each item of `source` past `cursor` to `visit`, up to its first `length` bytes and
+    /// to the first record that fails a check.
+    fn visit(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        length: u64,
+        cursor: &mut OpenCursor,
+        visit: &mut impl Visit,
+    ) -> Recovered {
+        let mut recovered = Recovered {
+            header: cursor.header,
+            whole_length: cursor.offset,
+            stopped_early: false,
+            unreadable: None,
+        };
+        let length = match source.length() {
+            Ok(file_length) => file_length.min(length),
+            Err(error) => {
+                recovered.stopped_early = true;
+                recovered.unreadable = Some(error.kind());
+                return recovered;
+            }
+        };
+        let records_max = 1 + SECONDS_MAX * PIECES_MAX;
+        let mut offset = cursor.offset;
+        for record in cursor.records..records_max {
+            if offset == length {
+                return recovered;
+            }
+            let (kind, piece, raw) = match self.record_read(source, offset, length) {
+                Ok(record) => record,
+                Err(ReadError::Refused) => break,
+                Err(ReadError::Unreadable(kind)) => {
+                    recovered.unreadable = Some(kind);
+                    break;
+                }
+            };
+            // A record that read is within the file, so its end is too.
+            offset = offset.strict_add(u64_from_usize(
+                RECORD_HEAD_BYTES.strict_add(self.record_length()),
+            ));
+            let read = if record == 0 {
+                self.header_read(kind, raw, &mut cursor.counts, visit)
+            } else {
+                let (counts, gauges) = (&mut cursor.counts, &mut cursor.gauges);
+                self.piece_read(kind, piece, raw, counts, gauges, visit)
+            };
+            match read {
+                Ok(()) if record == 0 => {
+                    recovered.header = true;
+                    recovered.whole_length = offset;
+                }
+                Ok(()) if piece & PIECE_LAST != 0 => {
+                    recovered.whole_length = offset;
+                    cursor.counts.second_start();
+                }
+                Ok(()) => {}
+                Err(Refusal) => break,
+            }
+        }
+        recovered.stopped_early = true;
+        recovered
     }
 
     /// The length field of the record in the buffer.
@@ -728,15 +794,7 @@ impl OpenFileReader {
             .decompress(frame, &mut self.piece[..raw])?;
         Ok((kind, piece, raw))
     }
-}
 
-impl Default for OpenFileReader {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl OpenFileReader {
     fn header_read(
         &self,
         kind: u8,
@@ -785,6 +843,7 @@ impl OpenFileReader {
         piece: u8,
         raw: usize,
         counts: &mut Counts,
+        gauges: &mut GaugeTable,
         visit: &mut impl Visit,
     ) -> Result<(), Refusal> {
         if kind != RECORD_PIECE || usize::from(piece & !PIECE_LAST) != counts.next_piece {
@@ -794,7 +853,7 @@ impl OpenFileReader {
         let mut cursor = Cursor::new(&self.piece[..raw]);
         let mut items = Items {
             counts,
-            gauges: &mut self.gauges,
+            gauges,
             visit,
         };
         for _item in 0..raw {
