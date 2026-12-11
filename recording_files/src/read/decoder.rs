@@ -1,13 +1,13 @@
 //! What a reader decodes one file through: the buffers a file's columns and seconds decode into,
 //! kept from one file to the next.
-use std::fs::File;
 use std::sync::Arc;
 
 use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
 use super::{Points, owners_read};
+use crate::ReadAt;
 use crate::ReadError;
 use crate::apps::AppGrouping;
-use crate::minute::{MinuteFile, SECOND_MEASURES};
+use crate::minute::{MinuteFile, SECOND_MEASURES, ids};
 use crate::names::FileName;
 use crate::open_file::DecodedFile;
 
@@ -34,7 +34,7 @@ impl FileDecoder {
     /// `points` and their readings `readings`.
     pub(super) fn read_sealed_minute(
         &mut self,
-        file: &File,
+        file: &(impl ReadAt + ?Sized),
         name: &FileName,
         points: &Points,
         readings: &[u16],
@@ -61,6 +61,13 @@ impl FileDecoder {
             owners_read(points.asked()).partition(|&(measure, owners)| {
                 owners == Owners::Apps && SECOND_MEASURES.contains(&measure)
             });
+        let mut app_seconds = vec![ids::APPS];
+        app_seconds.extend(
+            columns
+                .iter()
+                .map(|&(measure, _)| ids::app_seconds(measure)),
+        );
+        self.minute.load(file, &app_seconds)?;
         for (measure, _) in columns {
             minute
                 .owners
@@ -79,7 +86,7 @@ impl FileDecoder {
     /// fails the checks of a column it decodes.
     fn read_sealed_minute_rows(
         &mut self,
-        file: &File,
+        file: &(impl ReadAt + ?Sized),
         asked: &[OwnerMeasure<'_>],
     ) -> Result<Vec<Arc<FileOwners>>, ReadError> {
         match self.minute.decode_whole(file, &mut self.decoded) {

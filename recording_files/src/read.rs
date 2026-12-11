@@ -34,6 +34,8 @@ use plan::{Plan, Runs};
 #[cfg(test)]
 mod apps_tests;
 #[cfg(test)]
+mod decoder_tests;
+#[cfg(test)]
 mod gaps_tests;
 #[cfg(test)]
 mod groups_tests;

@@ -21,7 +21,7 @@ use crate::open_file::OpenTables;
 use crate::period::PeriodFile;
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
-use crate::{ReadError, Refusal};
+use crate::{ReadAt, ReadError, Refusal};
 
 mod points;
 #[cfg(test)]
@@ -686,7 +686,7 @@ impl FileDecoder {
     /// from its column of each App's seconds.
     pub(super) fn read_apps_minute(
         &mut self,
-        file: &File,
+        file: &(impl ReadAt + ?Sized),
         measure: usize,
     ) -> Result<FileOwners, ReadError> {
         assert!(SECOND_MEASURES.contains(&measure));
