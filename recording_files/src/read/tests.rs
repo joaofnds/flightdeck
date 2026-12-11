@@ -14,7 +14,9 @@ use crate::lifecycle::{Crash, Outcome, Recording, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::names::{FileName, date_name};
-use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead};
+use crate::open_file::{
+    DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
+};
 use crate::second::{Label, MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
@@ -388,15 +390,7 @@ pub(super) fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
     let mut decoded = DecodedFile::new();
     let recovered = OpenFileReader::new().read(bytes.as_slice(), &mut decoded);
     assert!(recovered.header);
-    let tables = &decoded.tables;
-    let header = OpenHeader {
-        run: tables.run,
-        part: tables.part,
-        wall_minute: tables.wall_minute,
-        boot: tables.boot,
-        retention_offset_ns: tables.retention_offset_ns,
-        facts: &tables.facts,
-    };
+    let header = open_header(&decoded.tables);
     let mut header_written = Vec::new();
     OpenFileWriter::new()
         .begin(&header, &mut header_written)
@@ -408,6 +402,18 @@ pub(super) fn open_file_facts_replaced(path: &Path, facts: &[u8]) {
         .unwrap();
     replaced.extend_from_slice(&bytes[header_written.len()..]);
     std::fs::write(&file, replaced).unwrap();
+}
+
+/// The header of the open file whose tables are `tables`.
+pub(super) fn open_header(tables: &OpenTables) -> OpenHeader<'_> {
+    OpenHeader {
+        run: tables.run,
+        part: tables.part,
+        wall_minute: tables.wall_minute,
+        boot: tables.boot,
+        retention_offset_ns: tables.retention_offset_ns,
+        facts: &tables.facts,
+    }
 }
 
 #[test]

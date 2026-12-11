@@ -4,6 +4,7 @@ use std::path::Path;
 use model::programs::Program;
 
 use super::gaps_tests::{column_damaged, minute_file_of};
+use super::tests::open_header;
 use super::{OwnerLine, OwnerPoints, OwnerReading, Points, RankedOwners, Reader, ReadingName};
 use crate::allocator_count::bytes_kept_by;
 use crate::apps::KeyKind;
@@ -14,6 +15,7 @@ use crate::lifecycle::{Outcome, no_steps};
 use crate::lines::Line;
 use crate::minute::{MINUTE_MAGIC, ids};
 use crate::names::{FileName, name_parse};
+use crate::open_file::{Appended, DecodedFile, OpenFileReader, OpenFileWriter};
 use crate::second::{
     Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, RESIDENT_BYTES, Second,
     SecondProcess, USER_NS, Usage,
@@ -1139,6 +1141,68 @@ fn an_hour_file_s_minutes_draw_as_the_spans_of_the_chart_s_level() {
     assert_eq!(
         drawn_and_other(&points),
         [(MORNING + 50 * MINUTE, Some(300_000.0), Some(1_000_000.0))]
+    );
+}
+
+#[test]
+fn an_open_file_whose_wall_clock_went_back_draws_each_app_reading_at_its_own_second() {
+    // Goal: the App readings of an open file whose seconds go back in wall time, which only a
+    // hand or a fault writes since the collector opens a new part there, each draw at the second
+    // their tick was taken in rather than in the order of the ticks.
+    // Method: record a second to make the open file, write the file again with Steady at 100 MB
+    // resident in its second second and then at 300 MB in its first, in that tick order, and
+    // read the memory of its first second alone with Steady drawn.
+    let scratch = Scratch::new("read-apps-wall-back");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (RESIDENT_BYTES, 0..1), |_| {
+        [Ran::Using(1 << 20), Ran::Not]
+    });
+    let open = path.join("open");
+    let (name, bytes) = open_file_of_minute(&open, first / MINUTE);
+    let mut decoded = DecodedFile::new();
+    OpenFileReader::new().read(bytes.as_slice(), &mut decoded);
+    let mut writer = OpenFileWriter::new();
+    let mut written = Vec::new();
+    writer
+        .begin(&open_header(&decoded.tables), &mut written)
+        .unwrap();
+    let mut second = Second::new();
+    for (tick, wall_second, resident) in [(1, first + 1, 100 << 20), (2, first, 300 << 20)] {
+        second_at(&mut second, &mac, tick, 0);
+        second.tick.wall_ns = wall_second * SECOND_NS;
+        let mut values = [0; PROCESS_READINGS];
+        values[RESIDENT_BYTES] = resident;
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100,
+                unique_id: 100,
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program: 0,
+            usage: Usage::read(values),
+            attribution: Attribution::App,
+        });
+        let appended = writer.append(&second, two_apps, &mut written).unwrap();
+        assert!(matches!(appended, Appended::Written));
+    }
+    std::fs::write(open.join(&name), written).unwrap();
+    let drawn = [(KeyKind::Bundle, STEADY.as_bytes().to_vec())];
+
+    let points = app_points(
+        &mut Reader::new(),
+        &path,
+        first..first + 1,
+        Level::Second,
+        (MEMORY, &drawn),
+    );
+
+    assert_eq!(
+        drawn_and_other(&points),
+        vec![(first, Some(f64::from(300 << 20)), None)]
     );
 }
 
