@@ -7,6 +7,7 @@ use super::{
     Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
 };
 use crate::allocator_count::allocator_calls_in;
+use crate::bounds::RECORD_HEAD_BYTES;
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
     ProcessIdentity, RESIDENT_BYTES, Second, SecondCoalition, SecondEvent, SecondProcess, Series,
@@ -633,19 +634,22 @@ fn whole_read(bytes: &[u8]) -> OpenRead {
     open
 }
 
-/// Whether `left` and `right` hold the same header, tables, seconds and rows.
-fn same_file(left: &DecodedFile, right: &DecodedFile) -> bool {
-    header_read(left) == header_read(right)
-        && left.tables.programs == right.tables.programs
-        && left.tables.program_text == right.tables.program_text
-        && left.tables.processes == right.tables.processes
-        && left.tables.labels == right.tables.labels
-        && left.tables.ticks == right.tables.ticks
-        && left.seconds == right.seconds
-        && left.machine == right.machine
-        && left.process_rows == right.process_rows
-        && left.coalition_rows == right.coalition_rows
-        && left.events == right.events
+/// Asserts that `left` and `right` hold the same header, tables, seconds and rows, each in an
+/// assertion of its own, so a failure names what differs.
+fn assert_same_file(left: &DecodedFile, right: &DecodedFile) {
+    assert_eq!(header_read(left), header_read(right));
+    assert_eq!(left.tables.programs, right.tables.programs);
+    assert_eq!(left.tables.program_text, right.tables.program_text);
+    assert_eq!(left.tables.processes, right.tables.processes);
+    assert_eq!(left.tables.coalitions, right.tables.coalitions);
+    assert_eq!(left.tables.labels, right.tables.labels);
+    assert_eq!(left.tables.label_text, right.tables.label_text);
+    assert_eq!(left.tables.ticks, right.tables.ticks);
+    assert_eq!(left.seconds, right.seconds);
+    assert_eq!(left.machine, right.machine);
+    assert_eq!(left.process_rows, right.process_rows);
+    assert_eq!(left.coalition_rows, right.coalition_rows);
+    assert_eq!(left.events, right.events);
 }
 
 #[test]
@@ -664,7 +668,7 @@ fn a_read_that_goes_on_gives_what_a_read_of_the_whole_file_gives() {
     let recovered = reader.read_on(bytes.as_slice(), &mut open);
 
     assert_eq!(recovered.whole_length, u64::try_from(bytes.len()).unwrap());
-    assert!(same_file(open.file(), whole_read(&bytes).file()));
+    assert_same_file(open.file(), whole_read(&bytes).file());
 }
 
 #[test]
@@ -765,12 +769,13 @@ fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
     let mut open = OpenRead::new();
     reader.read_on(&bytes[..first_second], &mut open);
     let piece = &bytes[first_second..first_second + 4];
-    let piece_end =
-        first_second + 8 + usize::try_from(u32::from_le_bytes(piece.try_into().unwrap())).unwrap();
+    let piece_end = first_second
+        + RECORD_HEAD_BYTES
+        + usize::try_from(u32::from_le_bytes(piece.try_into().unwrap())).unwrap();
     assert!(piece_end < bytes.len(), "the second second spans pieces");
     reader.read_on(&bytes[..piece_end], &mut open);
 
     reader.read_on(bytes.as_slice(), &mut open);
 
-    assert!(same_file(open.file(), whole_read(&bytes).file()));
+    assert_same_file(open.file(), whole_read(&bytes).file());
 }
