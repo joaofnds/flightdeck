@@ -1565,9 +1565,10 @@ range's days written through `F_NOCACHE`, and a warm run read the recording itse
 ### A minute file read cold, one column at a time or loaded
 
 *Measured* on 2026-12-11 on this Mac, on the newest 60 minute files of a recording a collector
-built from this tree wrote beside about 6,416 processes, 444 KB a file on average. A probe program
-built on the crate before 41cfe153 decoded each file through the crate's minute decoder, on one
-thread, cold from a fresh copy written through `F_NOCACHE` and warm as the best of five:
+built from this tree wrote, which list about 6,416 processes each, 444 KB a file on average. A
+probe program built on the crate before 41cfe153 decoded each file through the crate's minute
+decoder, on one thread, cold from a fresh copy written through `F_NOCACHE` and warm as the best
+of five:
 
 | Read of one minute file | Reads | Bytes read | Cold | Warm |
 |---|---|---|---|---|
@@ -1581,7 +1582,7 @@ thread, cold from a fresh copy written through `F_NOCACHE` and warm as the best 
   the whole-Mac readings with their labels and the App columns, made 654 reads a file, and a
   ten-second read of every summarized reading and line made 135.7 a file over 137 columns. So an
   hour of such copies took about 2.0 s on one thread, against about 0.29 s loaded.
-- That cost does not reach the app. On a recording of about 6,400 processes, a test build with the
+- That cost does not reach the app. On this Mac at about 1,100 processes, a test build with the
   loads (d56dda5c) and one with 41cfe153^..902f81bd reversed on it took turns on one recording, in
   two rounds each. Each show followed a hide during which the window opened another page, so the
   reader held no minute of the shown page's 15 minutes, and a `purge` of the file cache. The
