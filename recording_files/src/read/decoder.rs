@@ -12,7 +12,8 @@ use crate::names::FileName;
 use crate::open_file::DecodedFile;
 
 /// The buffers one file decodes through: a minute file's prefix, header and columns, the seconds
-/// and rows of a minute file or an open file, and the grouping of its processes into Apps.
+/// and rows of a minute file, the header of an open file, and the grouping of a file's processes
+/// into Apps.
 pub(super) struct FileDecoder {
     pub(super) minute: MinuteFile,
     pub(super) decoded: DecodedFile,
