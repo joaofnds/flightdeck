@@ -653,6 +653,70 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
 }
 
 #[test]
+fn a_second_read_goes_on_from_the_seconds_it_read_of_the_open_minute() {
+    // Goal: a chart that follows the newest second decodes only the seconds the collector
+    // appended since its last read, not the open minute again (TASK-224 AC #13).
+    // Method: record 30 seconds, read the range, damage the middle of each open file, which a
+    // read from the file's start stops at, read the range again on the same reader, and compare
+    // it with what was written.
+    let scratch = Scratch::new("read-on");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..30, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+    for entry in std::fs::read_dir(path.join("open")).unwrap() {
+        let open = entry.unwrap().path();
+        let mut bytes = std::fs::read(&open).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xFF;
+        std::fs::write(&open, bytes).unwrap();
+    }
+
+    reader
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
+fn a_second_read_opens_only_the_open_file_the_collector_still_appends_to() {
+    // Goal: an open file whose run has gone on to a later part never changes again, as a sealed
+    // file never does, so a read each second opens one open file though the seal has not yet
+    // taken the others, and keeps their points rather than their rows.
+    // Method: record 150 seconds without a seal, so three minutes stay open, read the range
+    // twice, and count the files the second read opens.
+    let scratch = Scratch::new("read-closed-parts");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..150, &mut written);
+    let newest = written.last().unwrap().0 / SECOND_NS + 1;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+    let before = reader.files_read();
+
+    reader
+        .read_at(&path, newest - 960..newest, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(before, 3);
+    assert_eq!(reader.files_read() - before, 1);
+    assert_eq!(drawn(&points, Line::CpuBusy), written);
+}
+
+#[test]
 fn a_later_read_draws_each_minute_it_kept_from_that_minute_s_file() {
     // Goal: a read keeps each sealed minute's points under that minute's file, though it decoded
     // the files on several threads, so a later read of part of the range draws each minute it

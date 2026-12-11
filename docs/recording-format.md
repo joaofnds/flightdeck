@@ -764,12 +764,14 @@ earlier recordings need not be read (owner, 2026-11-02).
   file as that read takes it, so the page opens each file once (`Points::with_apps`). A file whose
   App columns fail their checks adds no App to the page, and its lines read as they would.
 - **An open file read again.** A reader keeps what it read of each open file its last read
-  listed, up to the file's last whole second, and its next read of the file decodes only the
-  seconds appended since, so a chart that follows the newest second decodes each second once
-  rather than the whole open minute every second. It reads the file from its start where its last
-  read stopped inside a second, whose first pieces changed the counts and gauges the rest are read
-  against, and where the file holds fewer bytes than it read, as a file written again in its place
-  would (`OpenFileReader::read_on`).
+  listed that is its run's newest part, up to the file's last whole second, and its next read of
+  the file decodes only the seconds appended since, so each reader of a chart that follows the
+  newest second decodes each second once rather than the whole open minute every second. A run
+  appends only to its newest part, so of each other open file the reader keeps the points, as of a
+  sealed minute file, rather than its rows, which hold a minute. It reads the file from its start
+  where its last read stopped inside a second, whose first pieces changed the counts and gauges the
+  rest are read against, and where the file holds fewer bytes than it read, as a file written
+  again in its place would (`OpenFileReader::read_on`).
 - A reader leaves out each minute, hour and day file whose stamp is older than the retention
   period by the clock as the last seal saved it, so what a chart draws ends where retention does,
   though retention may not have deleted every such file yet (`Clock::kept_from`). A period that

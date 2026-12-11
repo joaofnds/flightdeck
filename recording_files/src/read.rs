@@ -741,9 +741,14 @@ pub struct Reader {
     hour: PeriodFile,
     day: PeriodFile,
     open: OpenFileReader,
-    /// What the reader read of each open file the last read listed, from which it reads on over
-    /// the seconds the collector appended since, rather than read the minute again.
+    /// What the reader read of each open file the last read listed that is its run's newest part,
+    /// the one the collector may still append to, from which it reads on over the seconds the
+    /// collector appended since, rather than read the minute again.
     opens: Vec<(FileName, OpenRead)>,
+    /// The points of each open file the last read listed that its run had gone past, which a
+    /// later read takes rather than read the file again, since the collector appends only to a
+    /// run's newest part.
+    closed: Vec<ClosedPart>,
     /// The files the reader has opened.
     files_read: u64,
     /// The points of each sealed minute file the last read used, which a later read takes
@@ -773,6 +778,14 @@ pub(crate) enum ReadStep {
     DayListed(u64),
     /// A file the reader listed was gone when it opened it.
     Gone(FileName),
+}
+
+/// An open file its run had gone past when a read listed it: its name, the minute, run and part
+/// of its seconds, and their points.
+struct ClosedPart {
+    name: FileName,
+    minute: Minute,
+    points: Points,
 }
 
 /// A sealed minute file a read used: its name, the minute, run and part of its seconds, and
@@ -832,6 +845,7 @@ impl Reader {
             day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
             opens: Vec::new(),
+            closed: Vec::new(),
             files_read: 0,
             sealed: Vec::new(),
             summarized: Vec::new(),
@@ -1159,7 +1173,12 @@ impl Reader {
             points.extend(&gap, plan.seconds());
         }
 
-        for (minute, file) in &opens {
+        let closed = self.closed.iter().map(|part| (&part.minute, &part.points));
+        for (minute, file) in opens
+            .iter()
+            .map(|(minute, file)| (minute, file))
+            .chain(closed)
+        {
             // A minute file replaces the open file of its minute, run and part.
             if !self.sealed.iter().any(|sealed| sealed.minute == *minute) {
                 points.extend(file, plan.seconds());
@@ -1182,20 +1201,51 @@ impl Reader {
             .open_directory(&Name::text("open"))
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
-        let (names, past_bound) = self.read_opens_names(&open, plan)?;
-        let reads = read_opens_kept(&mut self.opens, &names);
-        for (name, mut read) in names.into_iter().zip(reads) {
+        let (mut names, past_bound) = self.read_opens_names(&open, plan)?;
+        // Each run's parts come in order, so each but the last of a run is one the collector no
+        // longer appends to, and the reads they free serve its last.
+        names.sort_by_key(open_part);
+        let (mut reads, mut spares) = read_opens_kept(std::mem::take(&mut self.opens), &names);
+        let mut closed_kept = std::mem::take(&mut self.closed);
+        for (index, name) in names.iter().enumerate() {
             let FileName::Open {
                 minute_of_day,
                 run,
                 part,
-            } = name
+            } = *name
             else {
                 unreachable!("the open files' listing takes only open files");
             };
-            let file = self.read_opens_file(&open, &name, points, &mut read);
-            self.opens.push((name, read));
+            let newest = names
+                .get(index.strict_add(1))
+                .is_none_or(|next| open_part(next).0 != run);
+            if !newest {
+                let kept = closed_kept
+                    .iter()
+                    .position(|closed| closed.name == *name && points.reads_as(&closed.points));
+                if let Some(kept) = kept {
+                    self.closed.push(closed_kept.swap_remove(kept));
+                    continue;
+                }
+            }
+
+            let mut read = reads[index]
+                .take()
+                .or_else(|| spares.pop())
+                .unwrap_or_else(OpenRead::new);
+            let file = self.read_opens_file(&open, name, points, &mut read);
+            if newest {
+                self.opens.push((*name, read));
+            } else {
+                read.restart();
+                spares.push(read);
+            }
             match file {
+                Ok(Some((minute, part_points))) if !newest => self.closed.push(ClosedPart {
+                    name: *name,
+                    minute,
+                    points: part_points,
+                }),
                 Ok(Some(file)) => opens.push(file),
                 Ok(None) => {}
                 Err(ReadError::Refused) => {
@@ -1719,31 +1769,32 @@ fn day_seconds(wall_day: u64) -> Range<u64> {
     start..start.strict_add(Period::Day.seconds())
 }
 
-/// What `kept` holds of each of the open files `names`, in their order, and for each other name
-/// a read from the file's start, in the buffers of a file `names` no longer lists where there is
-/// one, since an open file holds a minute's rows. Empties `kept`.
-fn read_opens_kept(kept: &mut Vec<(FileName, OpenRead)>, names: &[FileName]) -> Vec<OpenRead> {
-    let listed: Vec<Option<OpenRead>> = names
-        .iter()
-        .map(|name| {
-            let index = kept.iter().position(|(kept_name, _)| kept_name == name);
-            index.map(|index| kept.swap_remove(index).1)
-        })
-        .collect();
-    let reads = listed
-        .into_iter()
-        .map(|read| {
-            read.unwrap_or_else(|| match kept.pop() {
-                Some((_, mut spare)) => {
-                    spare.restart();
-                    spare
-                }
-                None => OpenRead::new(),
-            })
-        })
-        .collect();
-    kept.clear();
-    reads
+/// The read `kept` holds of each of the open files `names`, in their order, none where it holds
+/// none, and the reads of the files `names` leaves out, each made to read another file from its
+/// start, since an open file holds a minute's rows.
+fn read_opens_kept(
+    kept: Vec<(FileName, OpenRead)>,
+    names: &[FileName],
+) -> (Vec<Option<OpenRead>>, Vec<OpenRead>) {
+    let mut reads: Vec<Option<OpenRead>> = names.iter().map(|_| None).collect();
+    let mut spares = Vec::new();
+    for (name, mut read) in kept {
+        if let Some(index) = names.iter().position(|listed| *listed == name) {
+            reads[index] = Some(read);
+        } else {
+            read.restart();
+            spares.push(read);
+        }
+    }
+    (reads, spares)
+}
+
+/// The run and part of the open file `name`.
+fn open_part(name: &FileName) -> ([u8; 16], u32) {
+    let FileName::Open { run, part, .. } = *name else {
+        unreachable!("the open files' listing takes only open files");
+    };
+    (run, part)
 }
 
 /// The minute, run and part of the seconds of `file`.
