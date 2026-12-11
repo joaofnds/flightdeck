@@ -1562,7 +1562,7 @@ range's days written through `F_NOCACHE`, and a warm run read the recording itse
   slower on one thread (The recording's files measured), each App's seconds and the other pages'
   lines, and a read beside a heavy build.
 
-### A minute file read cold, one column at a time
+### A minute file read cold, one column at a time or loaded
 
 *Measured* on 2026-12-11 on this Mac, on the newest 60 minute files of a recording a collector
 built from this tree wrote beside about 6,416 processes, 444 KB a file on average. A probe program
@@ -1576,19 +1576,35 @@ thread, cold from a fresh copy written through `F_NOCACHE` and warm as the best 
 | The App table and the Overview's four App columns, loaded | 2 | | 1.46 ms | 1.15 ms |
 | The process columns an App's groups sum, loaded | 2 | | 1.60 ms | 1.18 ms |
 
-- Read apart, a cold file waits on the disk once per column past its first 64 KiB: 839 of a file's
-  849 columns lie there. The Overview's read at the second level, the whole-Mac readings with their
-  labels and the App columns, made 654 reads a file, and a ten-second read of every summarized
-  reading and line made 135.7 a file over 137 columns. So an hour of minute files the cache had
-  dropped took about 2.0 s on one thread, against about 0.29 s loaded, and the time grew with the
-  columns a page draws rather than with the bytes.
-- Loaded, a file costs the same few reads whatever it draws, so the reads now load each step's
-  columns at once (recording-format.md, Reads), which costs no change to the format. Keeping each
-  process group's seconds in columns of their own, so the Apps page would decode no process rows,
-  was ruled out: ten measures' group columns came to about 112.6 KB a file, a quarter of it, which
-  would take a heavy day, already 1.41 to 1.43 GB, past its 1.5 GB budget.
-- Not measured: a read after `purge` rather than from a copy through `F_NOCACHE`, and the window's
-  time to show after a long hide with the loads in place.
+- Read apart from a copy through `F_NOCACHE`, a file waits on the disk once per column past its
+  first 64 KiB: 839 of a file's 849 columns lie there. The Overview's read at the second level,
+  the whole-Mac readings with their labels and the App columns, made 654 reads a file, and a
+  ten-second read of every summarized reading and line made 135.7 a file over 137 columns. So an
+  hour of such copies took about 2.0 s on one thread, against about 0.29 s loaded.
+- That cost does not reach the app. On a recording of about 6,400 processes, a test build with the
+  loads (d56dda5c) and one with 41cfe153^..902f81bd reversed on it took turns on one recording, in
+  two rounds each. Each show followed a hide during which the window opened another page, so the
+  reader held no minute of the shown page's 15 minutes, and a `purge` of the file cache. The
+  first frame's render started, in ms:
+
+  | Show at 15 minutes | Reads apart | Loaded |
+  |---|---|---|
+  | Overview, after `purge` | 42.5 to 67.6 | 36.4 to 61.5 |
+  | Overview, cache warm | 16.5 to 27.6 | 11.4 to 16.4 |
+  | Apps, Brave by process, after `purge` | 40.2 to 90.0 | 43.8 to 98.7 |
+
+  The ranges overlap, so the loads changed no show this could resolve. A show after `purge` read
+  17 to 37 MB from the disk, the app's own code with the files, and cost about 30 ms more than a
+  warm one. A likely reason, not tested, is that the kernel reads ahead of a file read through the
+  cache, so the reads after the first find the file's bytes in memory, while `F_NOCACHE` turns
+  readahead off.
+- The reads load each step's columns at once all the same (recording-format.md, Reads), as the
+  format meant them to. Keeping each process group's seconds in columns of their own, so the Apps
+  page would decode no process rows, was ruled out: ten measures' group columns came to about
+  112.6 KB a file, a quarter of it, which would take a heavy day, already 1.41 to 1.43 GB, past its
+  1.5 GB budget.
+- Not measured: a show after a real hide of an hour, in which macOS may also compress or swap the
+  app's memory, which `purge` leaves alone.
 
 ### The recording process's footprint
 

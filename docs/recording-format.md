@@ -757,9 +757,10 @@ earlier recordings need not be read (owner, 2026-11-02).
   seconds, the Apps' seconds under every measure drawn, the process rows of an App drawn by
   process, and the ten-second summaries of every line, App and process group drawn. A minute file
   thus takes two to four reads whatever a page draws, where reading each column apart took about
-  650 at the second level and 136 at ten seconds on a recording of about 6,400 processes, each a
-  wait on the disk once the cache dropped the file. An hour or day file still reads its columns
-  apart. A page reads its Apps in the
+  650 at the second level and 136 at ten seconds on a recording of about 6,400 processes. A read
+  through the cache showed the app no faster for it, even after a `purge` (recording-research.md,
+  A minute file read cold, one column at a time or loaded). An hour or day file still reads its
+  columns apart. A page reads its Apps in the
   read of its lines, from each file as that read takes it, so the page opens each file once
   (`Points::with_apps`). A file whose App columns fail their checks adds no App to the page, and
   its lines read as they would.
