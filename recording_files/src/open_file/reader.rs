@@ -483,6 +483,36 @@ pub struct OpenFileReader {
     cursor: OpenCursor,
 }
 
+/// An open file read up to the end of its last whole second, and the place its read stopped,
+/// from which a read of the file once the collector appended to it goes on.
+pub(crate) struct OpenRead {
+    pub(crate) file: DecodedFile,
+    cursor: OpenCursor,
+    /// The index in `file.seconds` of the first second the last read took in.
+    seconds_new_start: usize,
+}
+
+impl OpenRead {
+    pub(crate) fn new() -> Self {
+        Self {
+            file: DecodedFile::new(),
+            cursor: OpenCursor::new(),
+            seconds_new_start: 0,
+        }
+    }
+
+    /// Makes the next read start from a file's start, so it can read another file into the
+    /// buffers this one took.
+    pub(crate) fn restart(&mut self) {
+        self.cursor.restart();
+    }
+
+    /// The seconds the last read took in, which the reads before it had not.
+    pub(crate) fn seconds_new(&self) -> Range<usize> {
+        self.seconds_new_start..self.file.seconds.len()
+    }
+}
+
 /// Reads an open file's records through buffers it takes once: a record, and its piece
 /// decompressed.
 struct RecordReader {
@@ -511,6 +541,20 @@ impl OpenCursor {
             header: false,
             counts: Counts::new(),
             gauges: GaugeTable::new(PROCESS_ROWS_MAX),
+        }
+    }
+
+    /// Puts the cursor where a read whose last record ended at `offset`, the end of the `records`
+    /// first records where it is the end of a whole second, stopped.
+    fn stopped(&mut self, offset: u64, records: usize, recovered: &Recovered) {
+        if offset == recovered.whole_length {
+            self.offset = offset;
+            self.records = records;
+            self.header = recovered.header;
+        } else {
+            // The read took in part of a second it found no end to, whose items changed the counts
+            // and the gauges, so the next read starts from the file's start.
+            self.restart();
         }
     }
 
@@ -584,6 +628,32 @@ impl OpenFileReader {
         file.clear();
         let recovered = self.visit(source, u64::MAX, file);
         file.whole_keep();
+        recovered
+    }
+
+    /// Reads into `open` the seconds of `source` past those it holds, as `read` reads a file's,
+    /// where `source` is the file `open` holds the start of, which the collector appended to since.
+    /// A source shorter than what `open` holds no longer holds those bytes, so it is read from its
+    /// start.
+    pub(crate) fn read_on(
+        &mut self,
+        source: &(impl ReadAt + ?Sized),
+        open: &mut OpenRead,
+    ) -> Recovered {
+        if source
+            .length()
+            .is_ok_and(|length| length < open.cursor.offset)
+        {
+            open.cursor.restart();
+        }
+        if open.cursor.offset == 0 {
+            open.file.clear();
+        }
+        open.seconds_new_start = open.file.seconds.len();
+        let recovered = self
+            .records
+            .visit(source, u64::MAX, &mut open.cursor, &mut open.file);
+        open.file.whole_keep();
         recovered
     }
 
@@ -697,9 +767,12 @@ impl RecordReader {
         };
         let records_max = 1 + SECONDS_MAX * PIECES_MAX;
         let mut offset = cursor.offset;
+        let mut records_whole = cursor.records;
+        recovered.stopped_early = true;
         for record in cursor.records..records_max {
             if offset == length {
-                return recovered;
+                recovered.stopped_early = false;
+                break;
             }
             let (kind, piece, raw) = match self.record_read(source, offset, length) {
                 Ok(record) => record,
@@ -723,16 +796,18 @@ impl RecordReader {
                 Ok(()) if record == 0 => {
                     recovered.header = true;
                     recovered.whole_length = offset;
+                    records_whole = record.strict_add(1);
                 }
                 Ok(()) if piece & PIECE_LAST != 0 => {
                     recovered.whole_length = offset;
+                    records_whole = record.strict_add(1);
                     cursor.counts.second_start();
                 }
                 Ok(()) => {}
                 Err(Refusal) => break,
             }
         }
-        recovered.stopped_early = true;
+        cursor.stopped(offset, records_whole, &recovered);
         recovered
     }
 

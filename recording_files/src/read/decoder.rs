@@ -2,7 +2,7 @@
 //! kept from one file to the next.
 use std::sync::Arc;
 
-use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
+use super::apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
 use super::{Points, owners_read};
 use crate::ReadAt;
 use crate::ReadError;
@@ -96,7 +96,8 @@ impl FileDecoder {
         }
         let mut owners = Vec::new();
         for &owner in asked {
-            owners.extend(owners_kept(self.read_apps_rows(owner))?);
+            let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
+            owners.extend(owners_kept(read_apps_rows(grouping, &self.decoded, owner))?);
         }
         Ok(owners)
     }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 
 use crate::ReadError;
-use crate::apps::KeyKind;
+use crate::apps::{AppGrouping, KeyKind};
 use crate::convert::{u32_from_usize, usize_from_u32};
 use crate::directory::{Directory, Listing};
 use crate::facts::{Level as PerformanceLevel, facts_decode};
@@ -17,7 +17,7 @@ use crate::level::{Level, PLOT_PIXELS_MAX, level_for};
 use crate::lifecycle::{DAY_DIRECTORIES_MAX, DAY_ENTRIES_MAX, OPEN_ENTRIES_MAX};
 use crate::lines::{Line, SecondReadings, line_readings, line_reads_labels, line_value};
 use crate::names::{FileName, Name, WALL_DAY_END, date_name, day_of_date, name_parse};
-use crate::open_file::{DecodedFile, OpenFileReader};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenRead};
 use crate::period::{Period, PeriodFile};
 use crate::retention::{Clock, RetentionPeriod};
 
@@ -26,7 +26,7 @@ mod decoder;
 mod plan;
 mod summaries;
 
-use apps::{FileOwners, OwnerMeasure, Owners, owners_kept};
+use apps::{FileOwners, OwnerMeasure, Owners, owners_kept, read_apps_rows};
 pub use apps::{OwnerLine, OwnerPoints, OwnerReading, RankedOwner, RankedOwners};
 use decoder::FileDecoder;
 use plan::{Plan, Runs};
@@ -741,6 +741,9 @@ pub struct Reader {
     hour: PeriodFile,
     day: PeriodFile,
     open: OpenFileReader,
+    /// What the reader read of each open file the last read listed, from which it reads on over
+    /// the seconds the collector appended since, rather than read the minute again.
+    opens: Vec<(FileName, OpenRead)>,
     /// The files the reader has opened.
     files_read: u64,
     /// The points of each sealed minute file the last read used, which a later read takes
@@ -828,6 +831,7 @@ impl Reader {
             hour: PeriodFile::with_room(Period::Hour),
             day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
+            opens: Vec::new(),
             files_read: 0,
             sealed: Vec::new(),
             summarized: Vec::new(),
@@ -1179,7 +1183,8 @@ impl Reader {
             .map_err(|error| ReadError::of(&error))?;
         let mut opens = Vec::new();
         let (names, past_bound) = self.read_opens_names(&open, plan)?;
-        for name in names {
+        let reads = read_opens_kept(&mut self.opens, &names);
+        for (name, mut read) in names.into_iter().zip(reads) {
             let FileName::Open {
                 minute_of_day,
                 run,
@@ -1188,7 +1193,9 @@ impl Reader {
             else {
                 unreachable!("the open files' listing takes only open files");
             };
-            match self.read_opens_file(&open, &name, points) {
+            let file = self.read_opens_file(&open, &name, points, &mut read);
+            self.opens.push((name, read));
+            match file {
                 Ok(Some(file)) => opens.push(file),
                 Ok(None) => {}
                 Err(ReadError::Refused) => {
@@ -1203,31 +1210,34 @@ impl Reader {
     }
 
     /// The minute and the points of the open file `name` in `open`, of the lines of `points`,
-    /// none where the file holds nothing.
+    /// none where the file holds nothing, read on from what `read` holds of it.
     fn read_opens_file(
         &mut self,
         open: &Directory,
         name: &FileName,
         points: &Points,
+        read: &mut OpenRead,
     ) -> Result<Option<(Minute, Points)>, ReadError> {
-        let Some(minute) = self.read_opens_file_decode(open, name)? else {
+        let Some(minute) = self.read_opens_file_decode(open, name, read)? else {
             return Ok(None);
         };
-        let mut file = points.of_file(&self.decoder.decoded, &[])?;
+        let mut file = points.of_file(&read.file, &[])?;
         for owners in owners_read(points.asked()) {
+            let grouping = self.decoder.grouping.get_or_insert_with(AppGrouping::new);
             file.owners
-                .extend(owners_kept(self.decoder.read_apps_rows(owners))?);
+                .extend(owners_kept(read_apps_rows(grouping, &read.file, owners))?);
         }
         Ok(Some((minute, file)))
     }
 
-    /// Reads the open file `name` in `open` into `self.decoder.decoded`, its whole-Mac values
-    /// sorted as a minute file's columns give them, and returns its minute, none where it holds
-    /// nothing.
+    /// Reads on the open file `name` in `open` into `read`, the whole-Mac values of each second
+    /// it took in sorted as a minute file's columns give them, and returns its minute, none where
+    /// it holds nothing.
     fn read_opens_file_decode(
         &mut self,
         open: &Directory,
         name: &FileName,
+        read: &mut OpenRead,
     ) -> Result<Option<Minute>, ReadError> {
         let file = match self.file_opened(open, name) {
             Ok(file) => file,
@@ -1236,7 +1246,7 @@ impl Reader {
             Err(ReadError::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let recovered = self.open.read(&file, &mut self.decoder.decoded);
+        let recovered = self.open.read_on(&file, read);
         if let Some(kind) = recovered.unreadable {
             return Err(ReadError::Unreadable(kind));
         }
@@ -1246,9 +1256,10 @@ impl Reader {
             return Ok(None);
         }
 
-        name.open_check(&self.decoder.decoded.tables)?;
-        read_opens_file_sort(&mut self.decoder.decoded);
-        Ok(Some(read_opens_file_minute(&self.decoder.decoded)))
+        name.open_check(&read.file.tables)?;
+        let seconds_new = read.seconds_new();
+        read_opens_file_sort(&mut read.file, seconds_new);
+        Ok(Some(read_opens_file_minute(&read.file)))
     }
 
     /// Adds to `points` each second of `seconds` the minute files hold, and keeps the points of
@@ -1711,29 +1722,54 @@ fn day_seconds(wall_day: u64) -> Range<u64> {
     start..start.strict_add(Period::Day.seconds())
 }
 
-/// Sorts the whole-Mac values of each second of `file` by series, the order a line reads them
-/// in, and keeps the first of a series a second holds twice, as a minute file's columns give
-/// them. An open file holds them in the order the collector filled them.
-fn read_opens_file_sort(file: &mut DecodedFile) {
-    let mut kept = 0_usize;
-    for second in &mut file.seconds {
-        let values = usize_from_u32(second.machine.start)..usize_from_u32(second.machine.end);
-        // A file's seconds hold their values in turn, so none is moved over one not yet read.
-        assert!(kept <= values.start);
+/// What `kept` holds of each of the open files `names`, in their order, and for each other name
+/// a read from the file's start, in the buffers of a file `names` no longer lists where there is
+/// one, since an open file holds a minute's rows. Empties `kept`.
+fn read_opens_kept(kept: &mut Vec<(FileName, OpenRead)>, names: &[FileName]) -> Vec<OpenRead> {
+    let listed: Vec<Option<OpenRead>> = names
+        .iter()
+        .map(|name| {
+            let index = kept.iter().position(|(kept_name, _)| kept_name == name);
+            index.map(|index| kept.swap_remove(index).1)
+        })
+        .collect();
+    let reads = listed
+        .into_iter()
+        .map(|read| {
+            read.unwrap_or_else(|| match kept.pop() {
+                Some((_, mut spare)) => {
+                    spare.restart();
+                    spare
+                }
+                None => OpenRead::new(),
+            })
+        })
+        .collect();
+    kept.clear();
+    reads
+}
+
+/// Sorts the whole-Mac values of each second `seconds` of `file` by series, the order a line
+/// reads them in, and keeps the first of a series a second holds twice, as a minute file's
+/// columns give them. An open file holds them in the order the collector filled them. Each
+/// second keeps its values where the file put them, so the seconds sorted before stay as they
+/// were and the file's lengths stay those of what it read.
+fn read_opens_file_sort(file: &mut DecodedFile, seconds: Range<usize>) {
+    for second in &mut file.seconds[seconds] {
+        let start = usize_from_u32(second.machine.start);
+        let values = &mut file.machine[start..usize_from_u32(second.machine.end)];
         // A stable sort keeps a series' values in the file's order, so the first stays first.
-        file.machine[values.clone()].sort_by_key(|value| value.series);
-        let start = kept;
-        for index in values {
-            let value = file.machine[index];
-            if kept > start && file.machine[kept.strict_sub(1)].series == value.series {
+        values.sort_by_key(|value| value.series);
+        let mut kept = 0_usize;
+        for index in 0..values.len() {
+            if kept > 0 && values[kept.strict_sub(1)].series == values[index].series {
                 continue;
             }
-            file.machine[kept] = value;
+            values[kept] = values[index];
             kept = kept.strict_add(1);
         }
-        second.machine = u32_from_usize(start)..u32_from_usize(kept);
+        second.machine.end = u32_from_usize(start.strict_add(kept));
     }
-    file.machine.truncate(kept);
 }
 
 /// The minute, run and part of the seconds of `file`.

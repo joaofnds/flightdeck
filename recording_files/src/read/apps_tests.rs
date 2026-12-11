@@ -587,6 +587,114 @@ fn the_open_minute_s_seconds_rank_as_the_sealed_ones_do() {
 }
 
 #[test]
+fn a_reader_that_reads_the_open_minutes_as_they_grow_gives_what_a_new_reader_gives() {
+    // Goal: a chart that reads the open minutes each second, through a reader that keeps what it
+    // read of them, draws and ranks the Apps as a reader that reads each minute whole does, though
+    // an App that starts mid-minute ranks before one already there by key, and a minute's seal
+    // hands what the reader kept of it to the next minute.
+    // Method: record 70 seconds across a minute's end, Surge throughout and Steady from the 25th,
+    // read them through one reader after every ten, seal the first minute, record into a third
+    // minute, and compare the reader's read with a new reader's.
+    let scratch = Scratch::new("read-apps-growing");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let ran = |tick: u64| {
+        let steady = if tick >= 25 {
+            Ran::Using(300_000_000)
+        } else {
+            Ran::Not
+        };
+        [steady, Ran::Using(SECOND_NS)]
+    };
+    let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
+    let seconds = first..first + 130;
+    let mut reader = Reader::new();
+    for start in (0..70).step_by(10) {
+        record_apps(&mut process, &mut mac, (USER_NS, start..start + 10), ran);
+        app_points(
+            &mut reader,
+            &path,
+            seconds.clone(),
+            Level::Second,
+            (CPU, &drawn),
+        );
+    }
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 70..130), ran);
+
+    let kept = app_points(
+        &mut reader,
+        &path,
+        seconds.clone(),
+        Level::Second,
+        (CPU, &drawn),
+    );
+    let kept_apps = ranked_apps(&mut reader, &path, seconds.clone(), Level::Second, CPU);
+
+    let mut new_reader = Reader::new();
+    let whole = app_points(
+        &mut new_reader,
+        &path,
+        seconds.clone(),
+        Level::Second,
+        (CPU, &drawn),
+    );
+    let whole_apps = ranked_apps(&mut new_reader, &path, seconds, Level::Second, CPU);
+    assert!(holds(&path, |name| matches!(name, FileName::Minute { .. })));
+    assert_eq!(drawn_and_other(&kept), drawn_and_other(&whole));
+    assert_eq!(kept_apps.ranked(), whole_apps.ranked());
+    assert_eq!(keys(&whole_apps), [SURGE, STEADY]);
+}
+
+#[test]
+fn a_reader_reads_a_minute_it_never_read_from_its_start_though_it_read_part_of_a_sealed_one() {
+    // Goal: a reader that read part of a minute that has since sealed reads the next minute it
+    // meets from that minute's start, though it reads it into what it kept of the sealed one.
+    // Method: record ten seconds and read them, record on into a third minute and seal the
+    // first, so the second minute holds more than the reader read of the first, and compare the
+    // reader's read with a new reader's.
+    let scratch = Scratch::new("read-apps-handed-on");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    let ran = |_| [Ran::Using(300_000_000), Ran::Using(SECOND_NS)];
+    let drawn = [(KeyKind::Bundle, SURGE.as_bytes().to_vec())];
+    let seconds = first..first + 130;
+    let mut reader = Reader::new();
+    record_apps(&mut process, &mut mac, (USER_NS, 0..10), ran);
+    app_points(
+        &mut reader,
+        &path,
+        seconds.clone(),
+        Level::Second,
+        (CPU, &drawn),
+    );
+    record_apps(&mut process, &mut mac, (USER_NS, 10..70), ran);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    record_apps(&mut process, &mut mac, (USER_NS, 70..130), ran);
+
+    let kept = app_points(
+        &mut reader,
+        &path,
+        seconds.clone(),
+        Level::Second,
+        (CPU, &drawn),
+    );
+
+    let whole = app_points(
+        &mut Reader::new(),
+        &path,
+        seconds,
+        Level::Second,
+        (CPU, &drawn),
+    );
+    assert_eq!(drawn_and_other(&kept), drawn_and_other(&whole));
+}
+
+#[test]
 fn an_app_spiking_in_the_open_minute_ranks_first_over_the_last_hour_at_ten_seconds() {
     // Goal: a chart by App of the last hour, which reads ten-second spans, ranks first an App
     // whose use lies only in the open minute's last seconds, since the open minute's seconds

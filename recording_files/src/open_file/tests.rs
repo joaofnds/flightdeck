@@ -3,7 +3,9 @@ use std::sync::LazyLock;
 
 use model::programs::Program;
 
-use super::{Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenTables};
+use super::{
+    Appended, DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead, OpenTables,
+};
 use crate::allocator_count::allocator_calls_in;
 use crate::second::{
     Absence, Attribution, EventKind, ExitNoticed, Label, MachineValue, PROCESS_READINGS,
@@ -622,4 +624,122 @@ replay_no_longer_whole_cases! {
         let last = bytes.len() - 1;
         bytes[last] ^= 0xFF;
     };
+}
+
+/// The file `bytes` holds, read whole from its start, for comparing with a read that went on.
+fn whole_read(bytes: &[u8]) -> DecodedFile {
+    read(bytes).0
+}
+
+/// Whether `left` and `right` hold the same header, tables, seconds and rows.
+fn same_file(left: &DecodedFile, right: &DecodedFile) -> bool {
+    header_read(left) == header_read(right)
+        && left.tables.programs == right.tables.programs
+        && left.tables.program_text == right.tables.program_text
+        && left.tables.processes == right.tables.processes
+        && left.tables.labels == right.tables.labels
+        && left.tables.ticks == right.tables.ticks
+        && left.seconds == right.seconds
+        && left.machine == right.machine
+        && left.process_rows == right.process_rows
+        && left.coalition_rows == right.coalition_rows
+        && left.events == right.events
+}
+
+#[test]
+fn a_read_that_goes_on_gives_what_a_read_of_the_whole_file_gives() {
+    // Goal: a reader of the open minute goes on from where its last read stopped as the collector
+    // appends seconds, and ends with what a read of the whole file from its start gives, gauges
+    // added up across the two reads included.
+    // Method: read a file of two seconds, append a third, read on, and compare with a read of the
+    // three seconds from the start.
+    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+    let two_seconds = written(&[(0, 30), (1, 30)]);
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(two_seconds.as_slice(), &mut open);
+
+    let recovered = reader.read_on(bytes.as_slice(), &mut open);
+
+    assert_eq!(recovered.whole_length, u64::try_from(bytes.len()).unwrap());
+    assert!(same_file(&open.file, &whole_read(&bytes)));
+}
+
+#[test]
+fn a_read_that_goes_on_reads_none_of_the_seconds_it_read() {
+    // Goal: a read of the open minute costs the seconds appended since the last read, not the
+    // whole minute again.
+    // Method: read a file of two seconds, append a third, read on, and count the bytes it read
+    // between the header and the end of the second second.
+    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+    let two_seconds = written(&[(0, 30), (1, 30)]);
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(two_seconds.as_slice(), &mut open);
+    let source = crate::test_files::CountingSource {
+        bytes: &bytes,
+        counted: vec![(1, u64::try_from(two_seconds.len()).unwrap())],
+        read: std::cell::Cell::new(0),
+    };
+
+    reader.read_on(&source, &mut open);
+
+    assert_eq!(source.read.get(), 0);
+}
+
+#[test]
+fn a_read_of_a_file_shorter_than_what_was_read_reads_it_from_its_start() {
+    // Goal: a file that no longer holds the bytes a reader went past, such as one written again
+    // in its place, is read whole rather than taken to have nothing new.
+    // Method: read a file of three seconds, read on over a file of one other second, and compare
+    // with a read of that file alone.
+    let bytes = written(&[(0, 30), (1, 30), (2, 31)]);
+    let shorter = written(&[(0, 40)]);
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(bytes.as_slice(), &mut open);
+
+    reader.read_on(shorter.as_slice(), &mut open);
+
+    assert!(same_file(&open.file, &whole_read(&shorter)));
+}
+
+#[test]
+fn a_read_that_stopped_inside_a_second_goes_on_from_the_file_s_start() {
+    // Goal: a reader that caught the collector between two pieces of a second took in that
+    // second's first piece, which changed what it counted, so its next read still ends with what
+    // a read of the whole file gives.
+    // Method: write a second of 4,000 processes, then a second that adds 6,000 processes of long
+    // names, which spans pieces, read the file cut after that second's first piece, read on over
+    // the whole file, and compare with a read of the whole file.
+    let mut writer = OpenFileWriter::new();
+    let mut bytes = Vec::new();
+    let mut second = Second::new();
+    writer.begin(&header(), &mut bytes).unwrap();
+    let mut second_ends = Vec::new();
+    for (offset, processes) in [(0, 4_000), (1, 10_000)] {
+        second_at(&mut second, offset, 0);
+        for unique_id in 0..processes {
+            let program = u32::try_from(unique_id).unwrap();
+            let resident = i64::try_from(offset + 1).unwrap() << 20;
+            second
+                .processes
+                .push(process(unique_id, program, 0, resident));
+        }
+        writer.append(&second, programs, &mut bytes).unwrap();
+        second_ends.push(bytes.len());
+    }
+    let first_second = second_ends[0];
+    let mut reader = OpenFileReader::new();
+    let mut open = OpenRead::new();
+    reader.read_on(&bytes[..first_second], &mut open);
+    let piece = &bytes[first_second..first_second + 4];
+    let piece_end =
+        first_second + 8 + usize::try_from(u32::from_le_bytes(piece.try_into().unwrap())).unwrap();
+    assert!(piece_end < bytes.len(), "the second second spans pieces");
+    reader.read_on(&bytes[..piece_end], &mut open);
+
+    reader.read_on(bytes.as_slice(), &mut open);
+
+    assert!(same_file(&open.file, &whole_read(&bytes)));
 }

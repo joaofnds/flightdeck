@@ -14,7 +14,7 @@ use crate::lifecycle::{Crash, Outcome, Recording, Step, no_steps};
 use crate::lines::{CpuLevel, Line, SecondReadings, line_value};
 use crate::machine::{CORE_STATE_STRIDE, code};
 use crate::names::{FileName, date_name};
-use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader};
+use crate::open_file::{DecodedFile, OpenFileReader, OpenFileWriter, OpenHeader, OpenRead};
 use crate::second::{Label, MachineValue, Second, Series};
 
 /// 2026-12-01 at 10:00 UTC.
@@ -173,8 +173,9 @@ fn an_open_file_a_seal_deleted_after_the_listing_holds_no_second() {
         run: [1; 16],
         part: 0,
     };
+    let points = Points::new(&[Line::CpuBusy]);
 
-    let read = Reader::new().read_opens_file(&open, &gone, &Points::new(&[Line::CpuBusy]));
+    let read = Reader::new().read_opens_file(&open, &gone, &points, &mut OpenRead::new());
 
     assert!(matches!(read, Ok(None)), "{:?}", read.err());
 }

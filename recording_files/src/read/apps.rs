@@ -17,7 +17,7 @@ use crate::convert::{
 use crate::level::Level;
 use crate::machine::Kind;
 use crate::minute::{SECOND_MEASURES, SPANS, SpanTotals, member_add};
-use crate::open_file::OpenTables;
+use crate::open_file::{DecodedFile, OpenTables};
 use crate::period::PeriodFile;
 use crate::second::Tick;
 use crate::summary::{AppSecond, AppSummary, MEASURES, Name, Reading};
@@ -657,52 +657,51 @@ pub(super) fn owners_kept(
     }
 }
 
-impl FileDecoder {
-    /// The owners under measure `measure` of the file `self.decoded` holds whole, an open file or
-    /// a minute file, each second a point, grouped from its rows by the seal's rule: the owners
-    /// `owners`.
-    pub(super) fn read_apps_rows(
-        &mut self,
-        (measure, owners): OwnerMeasure<'_>,
-    ) -> Result<FileOwners, ReadError> {
-        let decoded = &self.decoded;
-        let grouping = self.grouping.get_or_insert_with(AppGrouping::new);
-        grouping.group(&decoded.tables);
-        let text = &decoded.tables.program_text;
-        let apps = grouping.apps.iter();
-        let apps = apps.map(|app| (app.kind, slice(text, &app.key).to_vec()));
-        let groups = grouping.groups.iter();
-        let groups = groups.map(|group| (group.app, slice(text, &group.name).to_vec()));
-        let AskedRows { keys, rows, .. } =
-            owners_asked(apps.collect(), owners, |_| Ok(groups.collect()))?;
-        let process_owner = match owners {
-            Owners::GroupsOf(_) => &grouping.process_group,
-            Owners::Apps => &grouping.process_app,
-        };
-        let mut owner_seconds = vec![AppSecond::default(); keys.len()];
-        let mut readings = Vec::new();
-        for (tick_index, second) in (0_u32..).zip(&decoded.seconds) {
-            owner_seconds.fill(AppSecond::default());
-            let process_rows =
-                usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
-            for row in &decoded.process_rows[process_rows] {
-                let owner = usize_from_u32(process_owner[usize_from_u32(row.process)]);
-                if rows.contains(&owner) {
-                    let one = &mut owner_seconds[owner.strict_sub(rows.start)];
-                    member_add(one, &row.usage, row.attribution, MEASURES[measure])?;
-                }
-            }
-            for (owner, one) in (0_u32..).zip(&owner_seconds) {
-                if one.known.strict_add(one.unknown) > 0 {
-                    readings.push((owner, tick_index, *one));
-                }
+/// The owners under measure `measure` of the rows `decoded` holds whole, of an open file or a
+/// minute file, each second a point, grouped by `grouping` by the seal's rule: the owners
+/// `owners`.
+pub(super) fn read_apps_rows(
+    grouping: &mut AppGrouping,
+    decoded: &DecodedFile,
+    (measure, owners): OwnerMeasure<'_>,
+) -> Result<FileOwners, ReadError> {
+    grouping.group(&decoded.tables);
+    let text = &decoded.tables.program_text;
+    let apps = grouping.apps.iter();
+    let apps = apps.map(|app| (app.kind, slice(text, &app.key).to_vec()));
+    let groups = grouping.groups.iter();
+    let groups = groups.map(|group| (group.app, slice(text, &group.name).to_vec()));
+    let AskedRows { keys, rows, .. } =
+        owners_asked(apps.collect(), owners, |_| Ok(groups.collect()))?;
+    let process_owner = match owners {
+        Owners::GroupsOf(_) => &grouping.process_group,
+        Owners::Apps => &grouping.process_app,
+    };
+    let mut owner_seconds = vec![AppSecond::default(); keys.len()];
+    let mut readings = Vec::new();
+    for (tick_index, second) in (0_u32..).zip(&decoded.seconds) {
+        owner_seconds.fill(AppSecond::default());
+        let process_rows =
+            usize_from_u32(second.processes.start)..usize_from_u32(second.processes.end);
+        for row in &decoded.process_rows[process_rows] {
+            let owner = usize_from_u32(process_owner[usize_from_u32(row.process)]);
+            if rows.contains(&owner) {
+                let one = &mut owner_seconds[owner.strict_sub(rows.start)];
+                member_add(one, &row.usage, row.attribution, MEASURES[measure])?;
             }
         }
-        let tables = &decoded.tables;
-        assert_eq!(decoded.seconds.len(), tables.ticks.len());
-        FileOwners::seconds((measure, owners), keys, tables, &readings)
+        for (owner, one) in (0_u32..).zip(&owner_seconds) {
+            if one.known.strict_add(one.unknown) > 0 {
+                readings.push((owner, tick_index, *one));
+            }
+        }
     }
+    let tables = &decoded.tables;
+    assert_eq!(decoded.seconds.len(), tables.ticks.len());
+    FileOwners::seconds((measure, owners), keys, tables, &readings)
+}
 
+impl FileDecoder {
     /// The Apps under measure `measure`, one of `SECOND_MEASURES`, of the minute file `file`,
     /// which `self.minute` last read and whose ticks `self.decoded` holds, each second a point,
     /// from its column of each App's seconds.

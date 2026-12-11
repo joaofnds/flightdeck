@@ -25,11 +25,11 @@ mod reader;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use reader::Visit;
 pub use reader::{
     DecodedCoalition, DecodedEvent, DecodedFile, DecodedProcess, DecodedSecond, FileProcess,
     FileProgram, OpenFileReader, OpenTables, Recovered,
 };
+pub(crate) use reader::{OpenRead, Visit};
 
 /// The magic an open file's header starts with.
 pub const OPEN_MAGIC: [u8; 8] = *b"FDOPEN03";
