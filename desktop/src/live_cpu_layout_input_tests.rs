@@ -1,14 +1,14 @@
 use gpui::{Bounds, Pixels, TestAppContext, px};
-use serde_json::json;
-use std::sync::Arc;
 
-use super::{InputDriver, InputHarness, accepted_snapshot};
+use super::{InputDriver, InputHarness};
 
 #[gpui::test]
 fn cpu_top_places_history_selected_bars_and_heatmap_beside_each_other(cx: &mut TestAppContext) {
-    // Measure the installed CPU page rather than a separate layout fixture.
+    // Goal: in a wide window the CPU page sets its CPU chart, its selected second's bars and its
+    // heatmap beside each other, in that order.
+    // Method: open the CPU page over three seconds of every reading of six Super and twelve
+    // Performance CPUs, 1400 points wide, and measure the three panels.
     let mut harness = InputHarness::setup_route(cx, "cpu");
-    harness.driver.seed_cpu_layout_readings();
     harness.driver.resize_cpu_layout(1400.0);
 
     harness.driver.assert_cpu_layout_wide();
@@ -18,9 +18,11 @@ fn cpu_top_places_history_selected_bars_and_heatmap_beside_each_other(cx: &mut T
 
 #[gpui::test]
 fn cpu_top_stacks_in_reference_order_below_the_wide_breakpoint(cx: &mut TestAppContext) {
-    // Measure each production panel after rendering the page below the prototype breakpoint.
+    // Goal: below the wide breakpoint the CPU page stacks its CPU chart, its selected second's
+    // bars and its heatmap, in that order.
+    // Method: open the CPU page over three seconds of every reading, 1099 points wide, and
+    // measure the three panels.
     let mut harness = InputHarness::setup_route(cx, "cpu");
-    harness.driver.seed_cpu_layout_readings();
     harness.driver.resize_cpu_layout(1099.0);
 
     harness.driver.assert_cpu_layout_stacked();
@@ -30,9 +32,11 @@ fn cpu_top_stacks_in_reference_order_below_the_wide_breakpoint(cx: &mut TestAppC
 
 #[gpui::test]
 fn cpu_top_reflows_across_the_breakpoint_without_losing_its_panels(cx: &mut TestAppContext) {
-    // Cross both directions at the exact window breakpoint with the accepted snapshot retained.
+    // Goal: the CPU page sets its panels side by side or stacks them each time the window
+    // crosses the breakpoint, in either direction, keeping every panel.
+    // Method: open the CPU page over three seconds of every reading and resize it from 1099
+    // points wide to 1100 and back, measuring the three panels at each width.
     let mut harness = InputHarness::setup_route(cx, "cpu");
-    harness.driver.seed_cpu_layout_readings();
     harness.driver.resize_cpu_layout(1099.0);
     harness.driver.assert_cpu_layout_stacked();
 
@@ -85,67 +89,5 @@ impl InputDriver {
         assert!(selected.bottom() < heatmap.top());
         assert_eq!(selected.left(), heatmap.left());
         assert_eq!(selected.size.width, heatmap.size.width);
-    }
-}
-
-impl InputDriver {
-    fn seed_cpu_layout_readings(&mut self) {
-        self.seed_cpu_readings();
-    }
-
-    /// Gives the CPU page readings of 18 logical CPUs, 12 performance and 6 super, each 67% busy.
-    pub(super) fn seed_cpu_readings(&mut self) {
-        let cpus = 18;
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let levels = json!([{"name": "Super", "logical_cpus": 6},
-                {"name": "Performance", "logical_cpus": 12}]);
-            let selection = snapshot.selection.legacy_mut().unwrap();
-            selection.trends_edit(|points| {
-                points[0]["performance_levels"] = levels.clone();
-                points[1]["performance_levels"] = levels.clone();
-                points[0]["run_tick"] = json!(1);
-                points[1]["run_tick"] = json!(2);
-                points[0]["cpu_percent"] = json!(13);
-                points[1]["cpu_percent"] = json!(67);
-            });
-            selection["summary"]["performance_levels"] = levels;
-            selection["context_seconds"] = json!(900);
-            let previous = snapshot.selection.trends_json()[0].clone();
-            let selected = snapshot.selection.trends_json()[1].clone();
-            snapshot.selection.legacy_mut().unwrap()["selected"] = selected.clone();
-            snapshot.cpu_detail = Some(crate::live_source::Presentation::Legacy(
-                crate::live_cpu::CPUActivity::decode(
-                    json!({"observation":selected,"previous_observation":previous,
-                    "interval_available":true,"unavailable_reason":null,
-                    "cpus":(0..cpus).map(|cpu| json!({"cpu":cpu,"busy_percent":67}))
-                        .collect::<Vec<_>>()}),
-                    &selected,
-                )
-                .unwrap(),
-            ));
-            snapshot.cpu_history = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(Arc::new(
-                    crate::live_cpu_history::CPUHistory::decode(
-                        json!({"observation":selected,"context_seconds":900,
-                    "first_ns":101_000_000_000_u64,"end_ns":1_001_000_000_000_u64,
-                    "offset":0,"total":cpus,"retention_limited":false,
-                    "observations":[
-                        {"observation":previous,"previous_observation":null,
-                            "interval_available":false,"cpu_count":cpus},
-                        {"observation":selected,"previous_observation":previous,
-                            "interval_available":true,"cpu_count":cpus}],
-                    "cpus":(0..cpus).map(|cpu| json!({"cpu":cpu,"busy_percent":[null,67]}))
-                        .collect::<Vec<_>>()}),
-                        &snapshot.selection,
-                    )
-                    .unwrap(),
-                )),
-            ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 }

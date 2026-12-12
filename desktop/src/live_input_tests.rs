@@ -8,13 +8,13 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, Wi
 use num_traits::ToPrimitive;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{Second, Tick};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     append_every_reading, appender_start, files_value, recording_path,
 };
-use crate::live_source::{Snapshot, Worker};
+use crate::live_source::Worker;
 
 /// The wall second at which the windows the harness opens over the files read their clock.
 const OPENED_SECOND: u64 = 1_796_119_200;
@@ -1273,39 +1273,4 @@ impl InputDriver {
                 .is_some_and(|focus| focus.is_focused(window))
         })
     }
-}
-
-fn accepted_snapshot(generation: u64) -> Box<Snapshot> {
-    let identity = json!({"run":"00000000000000010000000000000002",
-        "boot":"00000000000000030000000000000004", "publication":2});
-    let previous = json!({"run":identity["run"],"boot":identity["boot"],
-        "publication":1,"wall_ns":999_000_000_000_u64,
-        "segment":0,"power_watts":8.0,"gpu_watts":2.0});
-    let selected = json!({"run":identity["run"],"boot":identity["boot"],
-        "publication":2,"wall_ns":1_000_000_000_000_u64,
-        "segment":0,"power_watts":8.0,"gpu_watts":2.0});
-    Box::new(Snapshot {
-        generation,
-        catalog: json!({"first_second":900,"last_second":1100}),
-        selection: crate::live_source::Presentation::Legacy(viewer::Selection::from_json(
-            json!({"second":1000,"context_last_second":1000,"selected":identity,
-            "trends":[previous, selected]}),
-        )),
-        apps: None,
-        detail: None,
-        history: None,
-        cpu_detail: None,
-        cpu_history: None,
-        resident_history: None,
-        app_attribution_history: None,
-        overview_app_histories: None,
-        histories_pending: false,
-        points_keeping: crate::live_source::PointsKeeping::Kept,
-        app_chart_source: crate::live_source::AppChartSource::Reading,
-        process_history: None,
-        rankings: None,
-        app_ranks: None,
-        app_parts: None,
-        read_ms: 0.0,
-    })
 }
