@@ -273,7 +273,8 @@ installed app nor takes over its agent.
 **The agent's plist.** It names the bundle's executable by its absolute path with `--agent`. It
 carries the bundle's `LSEnvironment` as its `EnvironmentVariables`, since launchd applies no
 `LSEnvironment`. It sends the agent's output to `~/Library/Logs/<label>.log`, which the agent
-empties at a start once it has passed 1 MiB, so the log has a bound. It sets `RunAtLoad`,
+empties once it has passed 1 MiB, at its start and every minute while it runs, so the log holds
+at most 1 MiB and a minute's output. It sets `RunAtLoad`,
 `KeepAlive` with `SuccessfulExit` false, `LimitLoadToSessionType` Aqua, `ProcessType`
 Interactive, and `AbandonProcessGroup`, since launchd kills what is left of a job's process group
 when the job ends, which would cut short a helper still sealing what it holds. The agent ends its

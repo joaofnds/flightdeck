@@ -69,6 +69,7 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
         }
     };
     application.run(move |cx: &mut App| {
+        crate::agent::log_bound_keep(cx);
         run_install(installed, cx);
         run_start(&label, cx);
     });

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ use super::alert::{Alerting, Choice};
 use super::bundle::Bundle;
 use super::handover::{Asking, Reply};
 use super::{
-    Act, Agent, LOG_BYTES_MAX, Label, Launch, Launchd, Reach, Request, Run, act, register,
-    start_failed, unregister,
+    Act, Agent, LOG_BOUND_INTERVAL, LOG_BYTES_MAX, Label, Launch, Launchd, Reach, Request, Run,
+    act, register, start_failed, unregister,
 };
 
 /// launchd as a map of the jobs it holds, each with the plist text it read at its bootstrap and
@@ -796,6 +797,57 @@ fn a_log_past_its_bound_is_emptied_and_one_within_it_is_kept() {
 
     assert_eq!(std::fs::metadata(long).unwrap().len(), 0);
     assert_eq!(std::fs::metadata(short).unwrap().len(), LOG_BYTES_MAX);
+}
+
+#[test]
+fn a_log_opened_without_append_takes_its_next_line_at_its_start_once_emptied() {
+    // Goal: a writer of the log goes on at the start of the emptied file rather than past the
+    // end it had, which would leave the file as long as before.
+    // Method: bound a log opened to write at its offset, then write one more byte.
+    let home = Home::new("offset-log");
+    let path = home.0.join("offset.log");
+    let mut log = std::fs::File::create(&path).unwrap();
+    log_past_bound(&mut log);
+
+    super::log_bound_descriptor(log.as_raw_fd()).unwrap();
+    io::Write::write_all(&mut log, b"y").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"y");
+}
+
+#[gpui::test]
+fn a_log_that_passes_its_bound_while_the_agent_runs_is_emptied_at_each_interval(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Goal: the agent's log stays bounded however long the agent runs, since each window the
+    // user opens writes to it.
+    // Method: keep a log bounded, and grow it one byte past the bound in each of two intervals.
+    let home = Home::new("running-log");
+    let path = home.0.join("running.log");
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    cx.update(|cx| super::log_bound_keep_descriptors(cx, [log.as_raw_fd()]));
+    cx.run_until_parked();
+
+    log_past_bound(&mut log);
+    cx.executor().advance_clock(LOG_BOUND_INTERVAL);
+    cx.run_until_parked();
+    let first = std::fs::metadata(&path).unwrap().len();
+    log_past_bound(&mut log);
+    cx.executor().advance_clock(LOG_BOUND_INTERVAL);
+    cx.run_until_parked();
+
+    assert_eq!(first, 0);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+}
+
+/// Writes one byte more than the log keeps to `log`.
+fn log_past_bound(log: &mut std::fs::File) {
+    let bytes = vec![b'x'; usize::try_from(LOG_BYTES_MAX).unwrap() + 1];
+    io::Write::write_all(log, &bytes).unwrap();
 }
 
 #[test]

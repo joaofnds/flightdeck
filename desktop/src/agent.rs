@@ -478,16 +478,53 @@ pub fn start_failed(error: &str, alerting: &mut impl Alerting) -> Result<(), Str
     }
 }
 
-/// The most of its log the agent keeps from earlier runs. launchd opens the log to append, so
-/// the agent empties it at its start once it has grown past this, which bounds it whatever the
-/// number of starts.
+/// The most of its log the agent keeps. The log lasts across the agent's starts, so the agent
+/// empties it once it has grown past this, at its start and while it runs, which bounds it
+/// whatever the number of starts and however long each runs.
 pub const LOG_BYTES_MAX: u64 = 1024 * 1024;
+
+/// How often the running agent bounds its log, so the log holds at most `LOG_BYTES_MAX` and what
+/// the agent writes in one interval.
+pub const LOG_BOUND_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The descriptors launchd opens on the agent's log: its standard output and error.
+const LOG_DESCRIPTORS: [std::ffi::c_int; 2] = [libc::STDOUT_FILENO, libc::STDERR_FILENO];
 
 /// Empties the agent's standard output and error where launchd opened them on a log file longer
 /// than `LOG_BYTES_MAX`.
 pub fn log_bound() -> io::Result<()> {
-    log_bound_descriptor(libc::STDOUT_FILENO)?;
-    log_bound_descriptor(libc::STDERR_FILENO)
+    for descriptor in LOG_DESCRIPTORS {
+        log_bound_descriptor(descriptor)?;
+    }
+    Ok(())
+}
+
+/// Bounds the agent's log every `LOG_BOUND_INTERVAL` while the app runs, since each window the
+/// user opens writes to it.
+pub fn log_bound_keep(cx: &gpui::App) {
+    log_bound_keep_descriptors(cx, LOG_DESCRIPTORS);
+}
+
+/// Bounds the files `descriptors` open every `LOG_BOUND_INTERVAL` until one cannot be bounded,
+/// which it reports once rather than at every interval.
+fn log_bound_keep_descriptors<const COUNT: usize>(
+    cx: &gpui::App,
+    descriptors: [std::ffi::c_int; COUNT],
+) {
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            loop {
+                executor.timer(LOG_BOUND_INTERVAL).await;
+                for descriptor in descriptors {
+                    if let Err(error) = log_bound_descriptor(descriptor) {
+                        eprintln!("Flightdeck's agent stopped bounding its log: {error}");
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
 }
 
 /// Empties the file `descriptor` opens where it is a regular file longer than `LOG_BYTES_MAX`.
@@ -503,10 +540,27 @@ fn log_bound_descriptor(descriptor: std::ffi::c_int) -> io::Result<()> {
     let regular = status.st_mode & libc::S_IFMT == libc::S_IFREG;
     let length = u64::try_from(status.st_size).map_err(io::Error::other)?;
     if regular && length > LOG_BYTES_MAX {
+        log_bound_descriptor_append(descriptor)?;
         // SAFETY: ftruncate changes only the length of the file the descriptor opens.
         if unsafe { libc::ftruncate(descriptor, 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
+    }
+    Ok(())
+}
+
+/// Makes every write through `descriptor` land at the end of its file, so a writer goes on at
+/// the start of a file emptied under it rather than at the offset it had reached.
+fn log_bound_descriptor_append(descriptor: std::ffi::c_int) -> io::Result<()> {
+    // SAFETY: F_GETFL only reads the status flags of the file the descriptor opens.
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    // SAFETY: F_SETFL changes only the status flags of the file the descriptor opens.
+    if unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_APPEND) } < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
