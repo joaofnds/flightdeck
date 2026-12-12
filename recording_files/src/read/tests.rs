@@ -659,6 +659,45 @@ fn a_second_read_of_the_range_reads_only_the_open_files_again() {
 }
 
 #[test]
+fn a_read_of_seconds_keeps_only_the_sealed_files_it_read() {
+    // Goal: the decoded seconds a reader keeps are bounded by what its last read took, so a page
+    // that moves across the recording keeps no more than one range's minute files (TASK-224 AC
+    // #5).
+    // Method: record six minutes and seal the ended ones, read two whole sealed minutes at the
+    // second level, read the two after them, then read the first two again, and count the files
+    // the last read opens.
+    let scratch = Scratch::new("read-seconds-bound");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let mut written = Vec::new();
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record(&mut process, &mut mac, 0..360, &mut written);
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+    let minute = (written[0].0 / SECOND_NS).div_ceil(60) * 60;
+    let first_two = minute..minute + 120;
+    let mut reader = Reader::new();
+    let mut points = Points::new(&[Line::CpuBusy]);
+    reader
+        .read_at(&path, first_two.clone(), Level::Second, &mut points)
+        .unwrap();
+    reader
+        .read_at(
+            &path,
+            minute + 120..minute + 240,
+            Level::Second,
+            &mut points,
+        )
+        .unwrap();
+    let before = reader.files_read();
+
+    reader
+        .read_at(&path, first_two, Level::Second, &mut points)
+        .unwrap();
+
+    assert_eq!(reader.files_read() - before, 2);
+}
+
+#[test]
 fn a_second_read_goes_on_from_the_seconds_it_read_of_the_open_minute() {
     // Goal: a chart that follows the newest second decodes only the seconds the collector
     // appended since its last read, not the open minute again (TASK-224 AC #13).
