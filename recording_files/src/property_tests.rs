@@ -553,20 +553,44 @@ fn minute_readers(bytes: &[u8]) {
 }
 
 /// Reads the column of the process groups' seconds under measure `measure` of a minute file of
-/// `groups` groups whose columns are `ids`, and checks each second it hands back against what a
-/// seal writes. A refused column is an outcome the property allows, and a panic is not, but a
-/// refused column hands back no second.
+/// `groups` groups whose columns are `ids`, for every group and for the middle third of them, as
+/// a chart of one App reads its groups, and checks that a column read whole hands back, for the
+/// rows of the middle third, the seconds the read of those rows alone does.
 fn group_seconds_valid(
     minute: &mut MinuteFile,
     bytes: &[u8],
     (measure, groups): (usize, usize),
     ids: &[u64],
 ) {
+    let rows = groups / 3..groups * 2 / 3; // Floors.
+    let whole = group_seconds_handed(minute, bytes, (measure, groups), 0..groups, ids);
+    let alone = group_seconds_handed(minute, bytes, (measure, groups), rows.clone(), ids);
+
+    if let Some(whole) = whole {
+        let of_rows: Vec<_> = whole
+            .into_iter()
+            .filter(|(group, _, _)| rows.contains(group))
+            .collect();
+        assert_eq!(alone, Some(of_rows));
+    }
+}
+
+/// The seconds a read of the process groups' seconds under measure `measure` hands back for the
+/// rows `rows` of `groups` groups, each checked against what a seal writes, and none where the
+/// read refused the column. A refused column is an outcome the property allows, and a panic is
+/// not, but a refused column hands back no second.
+fn group_seconds_handed(
+    minute: &mut MinuteFile,
+    bytes: &[u8],
+    (measure, groups): (usize, usize),
+    rows: std::ops::Range<usize>,
+    ids: &[u64],
+) -> Option<Vec<(usize, usize, crate::summary::AppSecond)>> {
     let seconds = minute.header().seconds;
-    let mut handed = 0_usize;
+    let mut handed = Vec::new();
     let each = |group: usize, second: usize, one: crate::summary::AppSecond| {
         let members = u64::from(one.known) + u64::from(one.unknown);
-        assert!(group < groups);
+        assert!(rows.contains(&group));
         assert!(second < seconds);
         assert!(members >= 1);
         assert!(members <= u64::try_from(crate::bounds::SECOND_PROCESSES_MAX).unwrap());
@@ -574,15 +598,18 @@ fn group_seconds_valid(
         if one.known == 0 {
             assert_eq!(one.known_sum, 0);
         }
-        handed += 1;
+        handed.push((group, second, one));
     };
-    match minute.group_seconds_rows(bytes, measure, groups, 0..groups, each) {
-        Ok(read) => assert_eq!(
-            read,
-            ids.contains(&crate::minute::ids::group_seconds(measure))
-        ),
-        Err(_) => assert_eq!(handed, 0),
-    }
+    let Ok(read) = minute.group_seconds_rows(bytes, measure, groups, rows.clone(), each) else {
+        assert!(handed.is_empty());
+        return None;
+    };
+
+    assert_eq!(
+        read,
+        ids.contains(&crate::minute::ids::group_seconds(measure))
+    );
+    Some(handed)
 }
 
 /// Checks that summaries a reader hands back of `summarized` are of an instance it has, and that
