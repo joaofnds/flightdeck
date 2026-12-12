@@ -60,6 +60,16 @@ enum FreshCause {
     Scroll,
 }
 
+impl FreshCause {
+    /// Whether a page the files draw is fresh only once a frame drew every chart in view from
+    /// the files, since which charts are in view is known only once a frame drew them, as after
+    /// a scroll and on a page moved to.
+    #[cfg(debug_assertions)]
+    fn fresh_at_files_frame(self) -> bool {
+        matches!(self, FreshCause::Scroll | FreshCause::Navigation)
+    }
+}
+
 impl ResumeMetrics {
     pub(crate) fn enable(&mut self) -> bool {
         if self.enabled {
@@ -276,15 +286,14 @@ impl LiveDashboard {
         });
     }
 
-    /// Ends the epoch pending of a scroll on a page the files draw as the frame that just ended
-    /// ends, which drew every chart in view from the files, since which charts a scroll brought
-    /// into view is known only once a frame drew them.
+    /// Ends the epoch pending of a scroll or of a page moved to on a page the files draw as the
+    /// frame that just ended ends, which drew every chart in view from the files.
     #[cfg(debug_assertions)]
     pub(crate) fn measure_files_frame_drawn(&mut self) {
         let Some(started) = &self.resume_metrics.started else {
             return;
         };
-        if started.fresh_cause != FreshCause::Scroll {
+        if !started.fresh_cause.fresh_at_files_frame() {
             return;
         }
         if self.resume_metrics.frame_pending {
@@ -321,12 +330,12 @@ impl LiveDashboard {
         if started.fresh_cause == FreshCause::Switch {
             return true;
         }
+        // A page the files draw ends these epochs as a frame ends, in `measure_files_frame_drawn`.
+        #[cfg(debug_assertions)]
+        if started.fresh_cause.fresh_at_files_frame() && self.files_draw_request() {
+            return false;
+        }
         if started.fresh_cause == FreshCause::Scroll {
-            // A page the files draw ends the epoch as a frame ends, in `measure_files_frame_drawn`.
-            #[cfg(debug_assertions)]
-            if self.files_draw_request() {
-                return false;
-            }
             return true;
         }
         if started.fresh_cause == FreshCause::Hold {

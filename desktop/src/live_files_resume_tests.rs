@@ -202,6 +202,36 @@ fn a_scroll_that_shows_no_chart_unread_is_measured_to_its_first_frame(cx: &mut T
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_page_moved_to_that_the_files_draw_is_measured_to_the_frame_that_draws_its_charts(
+    cx: &mut TestAppContext,
+) {
+    // Goal: profile-navigate's sample of a page the files draw ends at the first frame that draws
+    // the charts in view of the page moved to from the files, the frame after the page's first,
+    // since the page learns which of its charts are in view only once a frame drew them
+    // (TASK-224 AC #13).
+    // Method: draw the Overview of the files in a window short enough to show only its first
+    // charts, begin the measurement a move to a page begins and move to the CPU page in one
+    // update, let the window draw what that asks for, and read how many frames the sample
+    // counted and which page it drew.
+    let (page, mut context) = overview_short_from_files(cx, "files-resume-moved");
+
+    let before = page.update(&mut context, |page, cx| {
+        let before = page.resume_begin_navigation();
+        page.navigate("cpu", cx);
+        before
+    });
+    context.run_until_parked();
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    let drawn = sample.map(|sample| {
+        let sample = &sample["sample"];
+        (sample["frames"].clone(), sample["route"].clone())
+    });
+    assert_eq!(drawn, Some((2.into(), "cpu".into())));
+    close_dashboard_window(&mut context, &page);
+}
+
 /// The Overview drawn from a morning run's files, with measurements on, in a window short
 /// enough to show only its first charts, so its thermal state is out of view.
 fn overview_short_from_files(
