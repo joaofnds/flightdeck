@@ -19,8 +19,10 @@ mod input_tests;
 pub(crate) enum PointerPlace {
     InsideWindow,
     OutsideWindow,
-    /// Still where it was when a pick in a dialog closed that dialog and held a second.
-    AtHeldPick,
+    /// Still where it was when a pick laid something new under it and chose a second: a pick in
+    /// a dialog that closed the dialog and held the second, or a rank link that opened an App's
+    /// page at the second it names.
+    AtPick,
 }
 
 impl LiveDashboard {

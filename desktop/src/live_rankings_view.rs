@@ -268,6 +268,7 @@ impl LiveDashboard {
     }
 
     fn open_ranked_app(&mut self, key: &AppKey, target: &Target, cx: &mut Context<Self>) {
+        self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.link_target(target);
         self.request.app = Some(key.clone());
         self.request.apps_offset = 0;

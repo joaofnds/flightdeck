@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gpui::{Modifiers, MouseButton, TestAppContext, px};
 use serde_json::json;
 
-use super::{InputDriver, InputHarness, PlotExit, accepted_snapshot};
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, accepted_snapshot};
 use crate::live_hover::timings::tests::TimedHover;
 use crate::live_rankings::fixture::{self, Unranked};
 use crate::live_source::tests::rankings::{kept_window_ranks, opened_window_ranks};
@@ -11,6 +11,28 @@ use crate::live_source::{Snapshot, Update};
 
 #[path = "live_overview_app_history_input_tests.rs"]
 mod overview_history;
+
+#[gpui::test]
+fn a_rank_link_shows_the_second_it_names_though_a_plot_lands_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a click on a Top apps row opens the App's page at the second the row names, though
+    // the page it opens lays a chart under the pointer, which did not move onto that chart.
+    // Method: open Overview over three seconds of every reading in a window whose Apps page lays
+    // a chart where Overview lays its CPU ranking, click the App the ranking leads with, then
+    // read the second the page asks for and the second the App's CPU chart shows.
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.resize_window(1536.0, 2600.0);
+    harness.driver.draw_next_frame();
+    let ranked = harness.driver.ranked_cpu_selector();
+
+    harness.driver.click_ranked_app(ranked);
+
+    assert_eq!(harness.driver.requested_second(), Some(OPENED_SECOND - 1));
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-app-cpu");
+    assert_eq!(shown, Some(OPENED_SECOND - 1));
+    harness.teardown();
+}
 
 #[gpui::test]
 fn memory_hover_worker_failure_keeps_the_historical_scalar_without_current_app_links(
@@ -1006,6 +1028,22 @@ impl InputDriver {
             cx.notify();
         });
         self.context.run_until_parked();
+    }
+
+    /// The selector of the CPU ranking's first row, its App's name and CPU.
+    fn ranked_cpu_selector(&mut self) -> &'static str {
+        let selector = self.view.read_with(&self.context, |dashboard, _| {
+            let (rankings, _) = dashboard.ranking_reading().unwrap();
+            let cpu = rankings
+                .metrics
+                .iter()
+                .find(|ranking| ranking.metric == crate::live_rankings::Metric::Cpu)
+                .unwrap();
+            let first = &cpu.entries[0];
+            format!("ranking:CPU:{}:{:.1}%", first.app.name, first.rate.unwrap())
+        });
+        assert!(self.context.debug_bounds(selector.clone().leak()).is_some());
+        selector.leak()
     }
 
     pub(super) fn click_ranked_app(&mut self, selector: &'static str) {

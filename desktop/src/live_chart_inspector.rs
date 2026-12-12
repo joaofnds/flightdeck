@@ -305,7 +305,7 @@ impl LiveDashboard {
             return;
         }
 
-        self.pointer = crate::live_hover::controller::PointerPlace::AtHeldPick;
+        self.pointer = crate::live_hover::controller::PointerPlace::AtPick;
         self.pin_target(crate::live_hover::Target::of_peak(&place), cx);
     }
 
