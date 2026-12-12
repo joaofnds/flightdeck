@@ -87,6 +87,28 @@ impl From<io::Error> for StartRefusal {
     }
 }
 
+impl std::error::Error for StartRefusal {}
+
+/// Opens the recording directory at `path`, making it mode 700 with no ACL entry where it is new,
+/// and checks that it is a private directory the user owns, so that whatever makes the directory
+/// makes one the recording process records into.
+pub fn root_open(path: &Path) -> Result<Directory, StartRefusal> {
+    let made = match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(StartRefusal::Io(error)),
+    };
+    let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
+    if made {
+        inherited_clear(&root)?;
+    }
+    if !owned_private(root.file())? {
+        return Err(StartRefusal::DirectoryRefused);
+    }
+
+    Ok(root)
+}
+
 /// A recording directory the process holds the lock of.
 pub struct Recording {
     root: Directory,
@@ -103,18 +125,7 @@ impl Recording {
     /// checks that it is a private directory the user owns, takes its lock, makes `open/` where
     /// it is new, and checks `open/` and each day directory.
     pub fn open(path: &Path) -> Result<Self, StartRefusal> {
-        let made = match std::fs::DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(error) => return Err(StartRefusal::Io(error)),
-        };
-        let root = Directory::open(path).map_err(|_| StartRefusal::DirectoryRefused)?;
-        if made {
-            inherited_clear(&root)?;
-        }
-        if !owned_private(root.file())? {
-            return Err(StartRefusal::DirectoryRefused);
-        }
+        let root = root_open(path)?;
         let lock = match root.lock(&Name::text("lock")) {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {

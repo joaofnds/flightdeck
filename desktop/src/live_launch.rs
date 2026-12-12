@@ -24,6 +24,9 @@ mod collection;
 mod latency_tests;
 #[path = "collector_lifecycle.rs"]
 mod lifecycle;
+#[cfg(debug_assertions)]
+#[path = "older_recording.rs"]
+mod older_recording;
 #[path = "live_preferences.rs"]
 mod preferences;
 #[path = "collector_lifecycle_readiness.rs"]
@@ -505,13 +508,21 @@ fn application_support() -> Result<PathBuf, String> {
 }
 
 /// What records for the window `run` opens: in a test build given `--files`, the recording
-/// process on those files, and otherwise the collector of the ring.
+/// process on those files, which take the period the user saved to the older recording at
+/// `root`, and otherwise the collector of the ring.
 fn session(
     root: &std::path::Path,
     options: &Options,
 ) -> Result<collection::Session, Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     if let Some(files) = &options.source.files {
+        if let Err(error) = older_recording::period_carry(root, files) {
+            eprintln!(
+                "Could not carry the retention period of {} to {}: {error}",
+                root.display(),
+                files.display()
+            );
+        }
         return Ok(collection::Session::Files(Box::new(
             recording_process::RecordingProcess::new(recording_process::Configuration {
                 binary: collector::helpers::helper("collector")?,
