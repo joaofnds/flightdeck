@@ -6,14 +6,9 @@ use serde_json::{Value, json};
 use super::{App, Entry, Metric, Ranking, Rankings, TopApps};
 use crate::live_source::{AppKey, identity_signature};
 
-/// The top Apps of `selected` when one App, Current, is all that ran: its amount and rate in
-/// CPU, resident memory, power, disk and GPU time, in that order.
-pub fn current_only(selected: &Value, readings: [(u64, Option<f64>); 5]) -> Rankings {
-    one_bundle(selected, "Current", "41", readings)
-}
-
 /// The top Apps of `selected` when one bundle, named `name` with key bytes `bytes_hex`, is all
-/// that ran, with its readings as `current_only` takes them.
+/// that ran: its amount and rate in CPU, resident memory, power, disk and GPU time, in that
+/// order.
 pub fn one_bundle(
     selected: &Value,
     name: &str,

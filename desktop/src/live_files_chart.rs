@@ -474,11 +474,14 @@ impl LiveDashboard {
     }
 
     /// The Apps the Top apps cards of a page the files draw rank, at the reading the readouts read,
-    /// and the name of that reading, at which a picked App opens: none where the files draw none
-    /// of the page's charts or the page has no such card.
-    pub(crate) fn files_top_apps(&self) -> Option<(&TopApps, Target)> {
-        let apps = self.files_chart_shown()?.rankings.as_ref()?;
-        Some((&apps.top, Target::of_name(apps.reading)))
+    /// and the name of that reading, at which a picked App opens, or why they rank none, as at a
+    /// missed second, which has no App readings. None where the files draw none of the page's
+    /// charts or have not read the page yet.
+    pub(crate) fn files_top_apps(&self) -> Option<Result<(&TopApps, Target), String>> {
+        let Some(apps) = self.files_chart_shown()?.rankings.as_ref() else {
+            return Some(Err("App totals unavailable at this observation".into()));
+        };
+        Some(Ok((&apps.top, Target::of_name(apps.reading))))
     }
 
     /// The Apps page's list of the Apps of the reading the page shows, in the shape the

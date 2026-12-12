@@ -131,7 +131,7 @@ impl LiveDashboard {
 
     pub(crate) fn ranking_reading(&self) -> Result<(&TopApps, Target), String> {
         if let Some(reading) = self.files_top_apps() {
-            return Ok(reading);
+            return reading;
         }
 
         if let Some((rankings, second)) = self.store_view_rankings() {

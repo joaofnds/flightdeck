@@ -770,9 +770,10 @@ fn a_held_reading_s_top_apps_open_an_app_at_that_reading(cx: &mut TestAppContext
     context.run_until_parked();
 
     let target = page.read_with(&context, |page, _| {
-        page.files_top_apps().map(|(_, target)| target)
+        page.files_top_apps()
+            .map(|apps| apps.map(|(_, target)| target))
     });
-    assert_eq!(target, Some(Target::of_name(name)));
+    assert_eq!(target, Some(Ok(Target::of_name(name))));
     close_dashboard_window(&mut context, &page);
 }
 

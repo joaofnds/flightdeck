@@ -1,88 +1,70 @@
-use std::sync::Arc;
-
 use gpui::{TestAppContext, px};
-use serde_json::json;
+use model::programs::Program;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{
+    Absence, Attribution, DISK_READ_BYTES, PROCESS_READINGS, ProcessIdentity, Second,
+    SecondProcess, Usage,
+};
 
-use super::{InputDriver, InputHarness, PlotExit, accepted_snapshot};
-use crate::live_rankings::Rankings;
-use crate::live_source::Snapshot;
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
+use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 
-#[test]
-fn disk_ranking_preserves_jointly_measured_interval_bytes_and_rate() {
-    // Fold a two-second interval so the combined exact byte amount differs from its rate.
-    let snapshot = accepted_snapshot(1);
+/// The bundles of the two Apps the recordings hold, Alpha's and Bravo's.
+const APPS: [&[u8]; 2] = [b"/Applications/Alpha.app", b"/Applications/Bravo.app"];
 
-    let rankings = disk_rankings(&snapshot);
-
-    let Rankings::Ready(rankings) = rankings else {
-        panic!("{rankings:?}");
-    };
-    let disk = rankings
-        .metrics
-        .iter()
-        .find(|ranking| ranking.metric.title() == "Disk I/O")
-        .expect("Disk I/O ranking missing");
-    assert_eq!(rankings.selected, snapshot.selection["selected"]);
-    assert_eq!(disk.entries.len(), 1);
-    assert_eq!(disk.entries[0].app.name, "Current");
-    assert_eq!(disk.entries[0].amount, 3_000_000);
-    assert_eq!(disk.entries[0].rate, Some(1_500_000.0));
-    assert_eq!(disk.entries[0].measured_members, 1);
-    assert_eq!(disk.entries[0].unavailable_members, 0);
-}
+/// The bytes Alpha and Bravo read in each second up to the newest, where the second before the
+/// newest is the one Bravo reads more in, and the fourth before it a missed tick.
+const TWO_APPS_READING: [Option<[Option<i64>; 2]>; 6] = [
+    Some([Some(1_000_000), Some(500_000)]),
+    Some([Some(2_000_000), Some(1_000_000)]),
+    None,
+    Some([Some(2_000_000), Some(1_000_000)]),
+    Some([Some(3_000_000), Some(4_000_000)]),
+    Some([Some(4_000_000), Some(2_000_000)]),
+];
 
 #[gpui::test]
-fn storage_disk_ranking_displays_the_selected_observation_interval(cx: &mut TestAppContext) {
-    // Render the production Storage route from one bounded App page with a two-second rate.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
+fn storage_ranks_the_apps_disk_io_of_the_newest_second(cx: &mut TestAppContext) {
+    // Goal: the Storage page ranks the Apps by the bytes they read in the newest second.
+    // Method: open Storage over Alpha reading 4 MB and Bravo 2 MB in the newest second, then
+    // read the Disk I/O ranking.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
 
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
+            .reading_is_visible("ranking:Disk I/O:Alpha:4 MB/s")
+    );
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("ranking:Disk I/O:Bravo:2 MB/s")
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn storage_hover_waits_for_exact_historical_app_details(cx: &mut TestAppContext) {
-    // Dispatch through the installed Storage graph before any exact App preview is delivered.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-
+fn a_storage_hover_ranks_the_hovered_second_and_its_exit_restores_the_newest(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a hover on the Storage throughput chart ranks the Apps of the hovered second, and
+    // leaving the chart ranks the newest second's again. Method: hover the second before the
+    // newest, in which Bravo reads 4 MB and Alpha 3 MB, read the ranking, leave for the sidebar
+    // and read it again.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
     harness
         .driver
         .hover_previous_second_on("live-storage-throughput-plot");
-
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn storage_disk_hover_uses_exact_ranks_and_restores_live_on_exit(cx: &mut TestAppContext) {
-    // Deliver a different historical disk total through the graph's actual hover request.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .hover_previous_second_on("live-storage-throughput-plot");
-
-    harness.driver.complete_ranked_preview();
 
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Historical:20 B/s")
+            .reading_is_visible("ranking:Disk I/O:Bravo:4 MB/s")
     );
     assert!(
         !harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
+            .reading_is_visible("ranking:Disk I/O:Alpha:4 MB/s")
     );
     harness
         .driver
@@ -90,93 +72,27 @@ fn storage_disk_hover_uses_exact_ranks_and_restores_live_on_exit(cx: &mut TestAp
     assert!(
         harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
+            .reading_is_visible("ranking:Disk I/O:Alpha:4 MB/s")
     );
     assert!(
         !harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Historical:20 B/s")
+            .reading_is_visible("ranking:Disk I/O:Bravo:4 MB/s")
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn storage_disk_link_keeps_its_keyboard_selected_observation(cx: &mut TestAppContext) {
-    // Pause through the installed Storage chart key handler, then open the displayed App rank.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
+fn a_missed_second_ranks_no_app(cx: &mut TestAppContext) {
+    // Goal: a second the collector missed ranks no App, rather than another second's Apps or a
+    // wait for readings that will not come. Method: hover the missed second on the Storage
+    // throughput chart, then read the ranking card.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
+    let missed = harness
         .driver
-        .inspect_ranked_history_with_keyboard_on("live-storage-throughput-plot");
-    harness.driver.complete_ranked_selection();
+        .second_position("live-storage-throughput-plot", 896.5 / 900.0);
 
-    harness
-        .driver
-        .click_ranked_app("ranking:Disk I/O:Historical:20 B/s");
-
-    harness.driver.assert_ranked_app_request(999, 1, "42");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn storage_disk_reader_failure_never_exposes_live_links(cx: &mut TestAppContext) {
-    // A failed exact historical worker read cannot substitute the current App's disk reading.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .hover_previous_second_on("live-storage-throughput-plot");
-
-    harness.driver.fail_ranked_preview();
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("App totals unavailable: Ranking read failed")
-    );
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn storage_disk_rank_failure_never_exposes_live_links(cx: &mut TestAppContext) {
-    // Scalar history can arrive successfully while only its exact App totals fail.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .hover_previous_second_on("live-storage-throughput-plot");
-
-    harness.driver.complete_unavailable_ranked_preview();
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("App totals unavailable: App response bound")
-    );
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn storage_disk_gap_has_no_current_app_link(cx: &mut TestAppContext) {
-    // A second without an observation has no App identity to use for disk attribution.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    let position = harness
-        .driver
-        .second_position("live-storage-throughput-plot", 897.5 / 900.0);
-
-    harness.driver.hover_position(position);
-    harness.driver.finish_missing_ranked_preview();
+    harness.driver.hover_position(missed);
 
     assert!(
         harness
@@ -186,80 +102,19 @@ fn storage_disk_gap_has_no_current_app_link(cx: &mut TestAppContext) {
     assert!(
         !harness
             .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
+            .reading_is_visible("ranking:Disk I/O:Alpha:4 MB/s")
     );
     harness.teardown();
-}
-
-impl InputDriver {
-    fn seed_disk_storage(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            use super::resource::{ResourceEpoch, resource_devices};
-            use crate::live_app_attribution_history::{
-                AppAttributionHistory, Metric, tests::disk_fixture,
-            };
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    points[0]["storage"] = json!({
-                "state":"complete",
-                "read_bps":3_000_000.0,"write_bps":1_500_000.0,
-                "devices":resource_devices(ResourceEpoch::Historical)});
-                });
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    points[1]["storage"] = json!({
-                "state":"complete",
-                "read_bps":8_000_000.0,"write_bps":4_000_000.0,
-                "devices":resource_devices(ResourceEpoch::Current)});
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            let history =
-                AppAttributionHistory::prepare(Metric::Disk, &disk_fixture(), &snapshot.selection);
-            assert!(history.panel().is_some(), "{}", history.coverage(None));
-            snapshot.app_attribution_history = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(Arc::new(history)),
-            ));
-            snapshot.rankings = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(Arc::new(disk_rankings(&snapshot))),
-            ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context
-            .simulate_resize(gpui::size(px(1320.0), px(3500.0)));
-        self.context.run_until_parked();
-    }
-}
-
-fn disk_rankings(snapshot: &Snapshot) -> Rankings {
-    crate::live_rankings::fixture::current_only(
-        &snapshot.selection["selected"],
-        [
-            (1_000_000, Some(0.05)),
-            (1024, None),
-            (1_000_000_000, Some(0.5)),
-            (3_000_000, Some(1_500_000.0)),
-            (250_000_000, Some(25.0)),
-        ],
-    )
 }
 
 #[gpui::test]
 fn disk_attribution_follows_the_machine_charts_and_keeps_the_responsive_ranking_pair(
     cx: &mut TestAppContext,
 ) {
-    // Read installed cards and physical-device sections across the exact shared breakpoint.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
+    // Goal: the Disk by App row sits below the machine's charts, with its ranking beside the
+    // chart down to 640 points wide and below it under that. Method: read the cards' bounds at
+    // 1320, 640 and 639 points wide.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
     harness.driver.assert_disk_attribution_layout(false);
 
     harness.driver.resize_disk_attribution(640.0);
@@ -270,112 +125,21 @@ fn disk_attribution_follows_the_machine_charts_and_keeps_the_responsive_ranking_
 }
 
 #[gpui::test]
-fn disk_attribution_hover_updates_summary_and_waits_for_exact_rankings(cx: &mut TestAppContext) {
-    // The captured App plot drives the whole Storage page while exact details arrive separately.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    let retained = harness.driver.disk_attribution_anchor();
-
-    harness
+fn a_missed_second_reads_unavailable_and_the_exit_restores_the_newest(cx: &mut TestAppContext) {
+    // Goal: the Disk by App chart reads a missed second as unavailable rather than borrowing
+    // another second's rate, and leaving the chart removes its tooltip and reads the newest
+    // second again. Method: hover the missed second, read Alpha's legend, leave for the
+    // sidebar, then read the tooltip and the legend.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
+    let missed = harness
         .driver
-        .hover_previous_second_on("live-disk-apps-plot");
+        .second_position("live-disk-apps-plot", 896.5 / 900.0);
+    harness.driver.hover_position(missed);
 
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-legend:live-disk-apps:Current:500 kB/s")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:Disk read:3 MB/s")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("Loading exact App totals")
-    );
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.driver.complete_disk_attribution_preview();
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:500 kB/s")
-    );
-    harness.driver.assert_disk_attribution_anchor(&retained);
-
-    harness
-        .driver
-        .leave_plot("live-disk-apps-plot", PlotExit::Sidebar);
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-legend:live-disk-apps:Current:1.5 MB/s")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.driver.assert_disk_attribution_anchor(&retained);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn disk_attribution_failure_keeps_the_captured_rate_without_current_rank_links(
-    cx: &mut TestAppContext,
-) {
-    // An unavailable exact worker response cannot replace the historical App interval.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .hover_previous_second_on("live-disk-apps-plot");
-
-    harness.driver.fail_ranked_preview();
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-legend:live-disk-apps:Current:500 kB/s")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("App totals unavailable: Ranking read failed")
-    );
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:1.5 MB/s")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn disk_attribution_gap_clears_the_rate_and_plot_exit_restores_it(cx: &mut TestAppContext) {
-    // An unobserved second has no App rate or device summary to borrow from another tick.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .hover_previous_second_on("live-disk-apps-plot");
-    let gap = harness
-        .driver
-        .second_position("live-disk-apps-plot", 897.5 / 900.0);
-
-    harness.driver.hover_position(gap);
-    harness.driver.finish_missing_ranked_preview();
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-legend:live-disk-apps:Current:Unavailable")
+            .reading_is_visible("chart-legend:live-disk-apps:Alpha:Unavailable")
     );
     harness
         .driver
@@ -388,7 +152,7 @@ fn disk_attribution_gap_clears_the_rate_and_plot_exit_restores_it(cx: &mut TestA
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-legend:live-disk-apps:Current:1.5 MB/s")
+            .reading_is_visible("chart-legend:live-disk-apps:Alpha:4 MB/s")
     );
     harness.teardown();
 }
@@ -397,94 +161,182 @@ fn disk_attribution_gap_clears_the_rate_and_plot_exit_restores_it(cx: &mut TestA
 fn disk_attribution_tooltip_keeps_the_legend_order_when_a_later_app_reads_higher(
     cx: &mut TestAppContext,
 ) {
-    // Hover a second where the second App reads higher, and read its row second as in the legend.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .seed_disk_attribution_with_a_higher_second_app();
+    // Goal: the tooltip lists the Apps in the legend's order, so a row stays where the reader
+    // found it. Method: hover the second before the newest, in which Bravo, second in the
+    // legend, reads more than Alpha, then read the tooltip's rows.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
 
     harness
         .driver
-        .hover_selected_second_on("live-disk-apps-plot");
+        .hover_previous_second_on("live-disk-apps-plot");
 
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-tooltip-row:live-disk-apps:1:Lower:1 MB/s")
+            .reading_is_visible("chart-tooltip-row:live-disk-apps:1:Alpha:3 MB/s")
     );
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-tooltip-row:live-disk-apps:2:Higher:2 MB/s")
+            .reading_is_visible("chart-tooltip-row:live-disk-apps:2:Bravo:4 MB/s")
     );
     harness.teardown();
 }
 
 #[gpui::test]
 fn disk_attribution_tooltip_keeps_rows_for_apps_without_a_reading(cx: &mut TestAppContext) {
-    // Hover a second where both Apps lack a reading, and read each in its own legend row.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness.driver.seed_disk_attribution_without_app_readings();
+    // Goal: the tooltip keeps a row for each App whose reading macOS refused, so the reader sees
+    // the reading is missing rather than the App gone. Method: hover the second before the
+    // newest, in which neither App's bytes were read, then read the tooltip's rows.
+    let mut harness = open_storage_over(
+        cx,
+        &[
+            Some([Some(1_000_000), Some(500_000)]),
+            Some([Some(2_000_000), Some(1_000_000)]),
+            Some([None, None]),
+            Some([Some(4_000_000), Some(2_000_000)]),
+        ],
+    );
 
     harness
         .driver
-        .hover_selected_second_on("live-disk-apps-plot");
+        .hover_previous_second_on("live-disk-apps-plot");
 
-    assert!(harness.driver.reading_is_visible(
-        "chart-tooltip-row:live-disk-apps:1:Lower:Unavailable · 1 unavailable"
-    ));
-    assert!(harness.driver.reading_is_visible(
-        "chart-tooltip-row:live-disk-apps:2:Higher:Unavailable · 1 unavailable"
-    ));
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("chart-tooltip-row:live-disk-apps:1:Alpha:Unavailable")
+    );
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("chart-tooltip-row:live-disk-apps:2:Bravo:Unavailable")
+    );
     harness.teardown();
 }
 
 #[gpui::test]
-fn disk_attribution_arrow_inspection_preserves_the_ranked_app_target(cx: &mut TestAppContext) {
-    // Activate the App reached through the actual new plot's historical keyboard inspection.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness
-        .driver
-        .inspect_ranked_history_with_keyboard_on("live-disk-apps-plot");
-    harness.driver.complete_ranked_selection();
+fn an_app_ranked_at_an_arrow_stepped_second_opens_at_that_second(cx: &mut TestAppContext) {
+    // Goal: an App picked from the ranking of a second reached by arrow keys opens on the Apps
+    // page at that second. Method: step left on the Disk by App chart, hold the second with
+    // Enter, click Alpha's ranking, then read the page, the held second and the App it shows.
+    let mut harness = open_storage_over(cx, &TWO_APPS_READING);
+    harness.driver.step_left_on_disk_apps();
+    harness.driver.press("enter");
 
     harness
         .driver
-        .click_ranked_app("ranking:Disk I/O:Historical:20 B/s");
+        .click_ranked_app("ranking:Disk I/O:Alpha:3 MB/s");
 
-    harness.driver.assert_ranked_app_request(999, 1, "42");
+    harness.driver.assert_app_opened(APPS[0], OPENED_SECOND - 2);
     harness.teardown();
 }
 
-impl InputDriver {
-    fn complete_disk_attribution_preview(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.preview_tick(cx);
-            let preview = dashboard.preview.as_ref().unwrap();
-            assert!(!preview.request.load_app_attribution_history);
-            let mut snapshot = accepted_snapshot(preview.generation.unwrap());
-            snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
-            snapshot.selection.legacy_mut().unwrap()["selected"] =
-                preview.target.identity().cloned().unwrap();
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                preview.reading.selection["summary"].clone();
-            let Rankings::Ready(mut rankings) = disk_rankings(&snapshot) else {
-                panic!("Disk fixture requires measured rankings");
-            };
-            rankings.metrics[3].entries[0].amount = 1_000_000;
-            rankings.metrics[3].entries[0].rate = Some(500_000.0);
-            snapshot.rankings = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(Arc::new(Rankings::Ready(rankings))),
-            ));
-            assert!(dashboard.preview_receive(crate::live_source::Update::Ready(snapshot)));
-            cx.notify();
+#[gpui::test]
+fn disk_attribution_data_keeps_tiny_rates_and_native_legend_switches(cx: &mut TestAppContext) {
+    // Goal: the Data table keeps a rate of a few bytes a second, and the legend's Space and Enter
+    // hide and show the App. Method: open the Data of Alpha reading 10 bytes a second, then
+    // hide and show Alpha with the legend's keys, reading the Data after each.
+    let mut harness = open_storage_over(
+        cx,
+        &[
+            Some([Some(10), Some(4_000_000)]),
+            Some([Some(10), Some(4_000_000)]),
+            Some([Some(10), Some(4_000_000)]),
+        ],
+    );
+    harness
+        .driver
+        .disk_chart_control("chart-data:live-disk-apps");
+    assert!(harness.driver.reading_is_visible("10 B/s"));
+    harness.driver.disk_chart_control("chart-data-close");
+    harness.driver.focus_disk_legend();
+
+    harness.driver.press("space");
+    harness.driver.release_disk_legend_key("space");
+    harness
+        .driver
+        .disk_chart_control("chart-data:live-disk-apps");
+
+    assert!(!harness.driver.reading_is_visible("10 B/s"));
+    harness.driver.disk_chart_control("chart-data-close");
+    harness.driver.focus_disk_legend();
+    harness.driver.press("enter");
+    harness.driver.release_disk_legend_key("enter");
+    harness
+        .driver
+        .disk_chart_control("chart-data:live-disk-apps");
+    assert!(harness.driver.reading_is_visible("10 B/s"));
+    harness.teardown();
+}
+
+/// Opens the Storage page 1320 points wide over a run whose ticks end the second before the
+/// window opens, one a second, each holding the bytes `reads` names for Alpha and Bravo.
+fn open_storage_over(cx: &mut TestAppContext, reads: &[Option<[Option<i64>; 2]>]) -> InputHarness {
+    let recording = InputHarness::recording();
+    let first = OPENED_SECOND - u64::try_from(reads.len()).unwrap();
+    append_disk_apps(&Recording::open(&recording).unwrap(), first, reads);
+
+    let mut harness = InputHarness::open_over(cx, "storage", recording);
+    harness.driver.resize_disk_attribution(1320.0);
+    harness
+}
+
+/// Appends a tick of run 1 at each wall second from `first`, where an entry of `reads` is a
+/// tick, none a missed one. Each tick reads the Mac's one disk reading 8 MB and writing 1 MB,
+/// and the one process of each of Alpha and Bravo reading the bytes the tick names for it, none
+/// where macOS refused that reading.
+fn append_disk_apps(recording: &Recording, first: u64, reads: &[Option<[Option<i64>; 2]>]) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+
+    for (tick, reads) in (0..).zip(reads) {
+        let Some(reads) = reads else {
+            continue;
+        };
+        tick_at(&mut second, first + tick, tick);
+        second.machine.extend([
+            files_value("disks_scan_state", 0, 0.0),
+            files_value("disk_failed", 0, 0.0),
+            files_value("disk_read_bytes", 0, 8_000_000.0),
+            files_value("disk_written_bytes", 0, 1_000_000.0),
+        ]);
+        second.machine.sort_by_key(|value| value.series);
+        for (program, read) in (0..).zip(reads) {
+            second.processes.push(disk_process(program, *read));
+        }
+        let outcome = appender.append(&second, |program| Program {
+            executable_name: b"app",
+            app_path: Some(APPS[usize::try_from(program).unwrap()]),
         });
-        self.context.run_until_parked();
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// The one process of program `program`, which read `read` bytes, or whose bytes macOS refused.
+fn disk_process(program: u32, read: Option<i64>) -> SecondProcess {
+    let mut readings = [0; PROCESS_READINGS];
+    readings[DISK_READ_BYTES] = read.unwrap_or(0);
+    let mut usage = Usage::read(readings);
+    if read.is_none() {
+        usage.withhold(DISK_READ_BYTES, Absence::Refused);
     }
 
+    SecondProcess {
+        identity: ProcessIdentity {
+            pid: 100 + i32::try_from(program).unwrap(),
+            unique_id: 100 + u64::from(program),
+            pid_version: 0,
+            start_awake_ns: 0,
+        },
+        program,
+        usage,
+        attribution: Attribution::App,
+    }
+}
+
+impl InputDriver {
     fn resize_disk_attribution(&mut self, width: f32) {
         self.context
             .simulate_resize(gpui::size(px(width), px(5000.0)));
@@ -505,127 +357,35 @@ impl InputDriver {
         }
     }
 
-    fn disk_attribution_anchor(
-        &self,
-    ) -> Arc<
-        crate::live_source::Presentation<
-            crate::live_app_attribution_history::AppAttributionHistory,
-        >,
-    > {
-        self.view.read_with(&self.context, |dashboard, _| {
-            Arc::clone(
-                dashboard
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .app_attribution_history
-                    .as_ref()
-                    .unwrap(),
-            )
-        })
+    /// Focuses the Disk by App chart with a right press, which holds no second, and steps it a
+    /// second left.
+    fn step_left_on_disk_apps(&mut self) {
+        let bounds = self.chart_bounds("live-disk-apps-plot");
+        self.context.simulate_mouse_down(
+            bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        self.context.simulate_mouse_up(
+            bounds.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::none(),
+        );
+        self.press("left");
     }
 
-    fn assert_disk_attribution_anchor(
-        &self,
-        retained: &Arc<
-            crate::live_source::Presentation<
-                crate::live_app_attribution_history::AppAttributionHistory,
-            >,
-        >,
-    ) {
-        assert!(Arc::ptr_eq(retained, &self.disk_attribution_anchor()));
-    }
-
-    fn seed_disk_attribution_with_a_higher_second_app(&mut self) {
-        self.seed_disk_attribution(&two_disk_apps_history());
-    }
-
-    fn seed_disk_attribution_without_app_readings(&mut self) {
-        let mut history = two_disk_apps_history();
-        for point in history["points"].as_array_mut().unwrap() {
-            for app in point["apps"].as_array_mut().unwrap() {
-                app["disk_io_bps"] = serde_json::Value::Null;
-                app["disk_io_bytes"]["measured_members"] = json!(0);
-                app["disk_io_bytes"]["unavailable_members"] = json!(1);
-            }
-        }
-        self.seed_disk_attribution(&history);
-    }
-
-    fn seed_disk_attribution(&mut self, history: &serde_json::Value) {
-        use crate::live_app_attribution_history::{AppAttributionHistory, Metric};
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot.app_attribution_history =
-                Some(std::sync::Arc::new(
-                    crate::live_source::Presentation::Shared(Arc::new(
-                        AppAttributionHistory::prepare(Metric::Disk, history, &snapshot.selection),
-                    )),
-                ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-}
-
-#[gpui::test]
-fn disk_attribution_data_keeps_tiny_rates_and_native_legend_switches(cx: &mut TestAppContext) {
-    // Inspect nonzero byte-rate statistics, then hide and restore the App through native keys.
-    let mut harness = InputHarness::setup_store_route(cx, "storage");
-    harness.driver.seed_disk_storage();
-    harness.driver.seed_small_disk_attribution();
-    harness
-        .driver
-        .disk_chart_control("chart-data:live-disk-apps");
-    assert!(harness.driver.reading_is_visible("10 B/s"));
-    assert!(harness.driver.reading_is_visible("10 B/s"));
-    harness.driver.disk_chart_control("chart-data-close");
-    harness.driver.focus_disk_legend();
-
-    harness.driver.press("space");
-    harness.driver.release_disk_legend_key("space");
-    harness
-        .driver
-        .disk_chart_control("chart-data:live-disk-apps");
-
-    assert!(!harness.driver.reading_is_visible("10 B/s"));
-    harness.driver.disk_chart_control("chart-data-close");
-    harness.driver.focus_disk_legend();
-    harness.driver.press("enter");
-    harness.driver.release_disk_legend_key("enter");
-    harness
-        .driver
-        .disk_chart_control("chart-data:live-disk-apps");
-    assert!(harness.driver.reading_is_visible("10 B/s"));
-    assert!(harness.driver.reading_is_visible("2 / 2"));
-    harness.teardown();
-}
-
-impl InputDriver {
-    fn seed_small_disk_attribution(&mut self) {
-        use crate::live_app_attribution_history::{
-            AppAttributionHistory, Metric, tests::disk_fixture,
+    /// Asserts the page shows the Apps page of the App of bundle `bundle` at `second`.
+    fn assert_app_opened(&self, bundle: &[u8], second: u64) {
+        let app = crate::live_source::AppKey {
+            kind: "bundle".into(),
+            bytes_hex: crate::live_source::app_key_bytes_hex(bundle),
         };
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let mut history = disk_fixture();
-            for point in history["points"].as_array_mut().unwrap() {
-                point["apps"][0]["disk_io_bytes"]["known"] = json!(20);
-                point["apps"][0]["disk_io_bps"] = json!(10.0);
-            }
-            snapshot.app_attribution_history =
-                Some(std::sync::Arc::new(
-                    crate::live_source::Presentation::Shared(Arc::new(
-                        AppAttributionHistory::prepare(Metric::Disk, &history, &snapshot.selection),
-                    )),
-                ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
+
+        self.view.read_with(&self.context, |dashboard, _| {
+            assert_eq!(dashboard.request.route, "apps");
+            assert_eq!(dashboard.request.second, Some(second));
+            assert_eq!(dashboard.request.app, Some(app));
         });
-        self.context.run_until_parked();
     }
 
     fn disk_chart_control(&mut self, selector: &'static str) {
@@ -638,7 +398,7 @@ impl InputDriver {
     fn focus_disk_legend(&mut self) {
         let bounds = self
             .context
-            .debug_bounds("chart-legend:live-disk-apps:Current:10 B/s")
+            .debug_bounds("chart-legend:live-disk-apps:Alpha:10 B/s")
             .unwrap();
         self.context.simulate_mouse_down(
             bounds.center(),
@@ -659,22 +419,4 @@ impl InputDriver {
         });
         self.context.run_until_parked();
     }
-}
-
-/// Two Apps, Lower reading 1 MB/s and Higher 2 MB/s at every second.
-fn two_disk_apps_history() -> serde_json::Value {
-    let mut history = crate::live_app_attribution_history::tests::disk_fixture();
-    history["cohort"] = json!([
-        {"key":{"kind":"bundle","bytes_hex":"41","display":"Lower"}},
-        {"key":{"kind":"bundle","bytes_hex":"42","display":"Higher"}}]);
-    for point in history["points"].as_array_mut().unwrap() {
-        let mut higher = point["apps"][0].clone();
-        point["apps"][0]["disk_io_bytes"]["known"] = json!(2_000_000);
-        point["apps"][0]["disk_io_bps"] = json!(1_000_000.0);
-        higher["disk_io_bytes"]["known"] = json!(4_000_000);
-        higher["disk_io_bps"] = json!(2_000_000.0);
-        point["apps"].as_array_mut().unwrap().push(higher);
-    }
-
-    history
 }

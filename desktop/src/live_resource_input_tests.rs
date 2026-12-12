@@ -1,6 +1,5 @@
 use gpui::{TestAppContext, px, size};
 use recording_files::lifecycle::Recording;
-use serde_json::{Value, json};
 
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, append_readings};
 
@@ -190,22 +189,4 @@ impl InputDriver {
 fn resource_device_pixel(value: f32) -> f32 {
     // GPUI snaps both edges with util::round_half_toward_zero before storing scene quads.
     (value.abs() - 0.5).ceil().copysign(value)
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum ResourceEpoch {
-    Historical,
-    Current,
-}
-
-pub(super) fn resource_devices(epoch: ResourceEpoch) -> Value {
-    match epoch {
-        ResourceEpoch::Historical => json!([
-            {"driver_id":30, "media_id":1, "name":"historical-disk0", "read_bps":1_000_000},
-            {"driver_id":31, "media_id":2, "name":"historical-disk1", "read_bps":2_000_000}
-        ]),
-        ResourceEpoch::Current => json!([
-            {"driver_id":40, "media_id":1, "name":"current-disk", "read_bps":8_000_000}
-        ]),
-    }
 }
