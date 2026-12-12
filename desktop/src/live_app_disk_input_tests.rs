@@ -1,4 +1,4 @@
-use gpui::{Modifiers, TestAppContext};
+use gpui::TestAppContext;
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::second::{
@@ -337,13 +337,6 @@ fn example_process(pid: i32, member: Member) -> SecondProcess {
 }
 
 impl InputDriver {
-    fn click(&mut self, selector: &'static str) {
-        let bounds = self.context.debug_bounds(selector).unwrap();
-        self.context
-            .simulate_click(bounds.center(), Modifiers::none());
-        self.context.run_until_parked();
-    }
-
     /// Asserts the App's disk chart shows `second`, and that its reading for assistive
     /// technology, its headline and its legend read `reading`, `headline` and `legend`.
     fn assert_disk_reading(&mut self, second: u64, reading: &str, headline: &str, legend: &str) {

@@ -69,6 +69,8 @@ pub(crate) fn menu_control_bounds(
     context.debug_bounds(selector).expect(selector)
 }
 
+#[path = "live_all_process_groups_input_tests.rs"]
+mod all_groups;
 #[path = "live_app_disk_input_tests.rs"]
 mod app_disk;
 #[path = "live_app_list_input_tests.rs"]
@@ -1214,6 +1216,14 @@ impl InputDriver {
     /// The second the energy chart reads out, which is the second the page shows.
     fn shown_second(&self) -> Option<u64> {
         self.chart_accessibility_reading("live-energy").0
+    }
+
+    /// Clicks the middle of the element `selector` names, as a person clicks a control.
+    pub(super) fn click(&mut self, selector: &'static str) {
+        let bounds = self.context.debug_bounds(selector).expect(selector);
+        self.context
+            .simulate_click(bounds.center(), Modifiers::none());
+        self.context.run_until_parked();
     }
 
     /// The second the page shows, whose readings its readouts give.

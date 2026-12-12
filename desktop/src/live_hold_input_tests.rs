@@ -1269,7 +1269,7 @@ impl InputDriver {
     }
 
     /// Rests the pointer on `second` of the chart whose plot is `plot`.
-    fn hover_second_on(&mut self, plot: &'static str, second: u64) {
+    pub(super) fn hover_second_on(&mut self, plot: &'static str, second: u64) {
         let position = self.held_second_position(plot, second);
         self.hover_position(position);
         self.context.run_until_parked();
@@ -1284,7 +1284,7 @@ impl InputDriver {
     }
 
     /// Where `second` lies on the chart whose plot is `plot`, in the window the page shows.
-    fn held_second_position(
+    pub(super) fn held_second_position(
         &mut self,
         plot: &'static str,
         second: u64,

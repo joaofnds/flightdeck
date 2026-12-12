@@ -226,8 +226,8 @@ fn expect_apps_grid_anchor(before: &AppsGridBounds, after: &AppsGridBounds) {
     assert_eq!(before.app, after.app);
 }
 
-/// The bundle of the App whose process groups the layout tests name.
-const EXAMPLE_APP: &str = "/Applications/Example.app";
+/// The bundle of the App whose process groups the Apps page tests draw.
+pub(super) const EXAMPLE_APP: &str = "/Applications/Example.app";
 
 /// The disk reading of the worker group's row of the process group table, which reads no disk.
 const WORKER_DISK_CELL: &str = "executable-disk:hex:776f726b6572:0.0 B/s";
@@ -260,22 +260,30 @@ fn append_example(recording: &Recording, first: u64) {
     for (tick, [worker, helper]) in (0..).zip(EXAMPLE_CPU_PERCENT) {
         tick_at(&mut second, first + tick, tick);
         for (pid, program, cpu) in [(10, 0, worker), (11, 0, worker), (12, 1, helper)] {
-            second.processes.push(example_process(pid, program, cpu));
+            let mut values = [0; PROCESS_READINGS];
+            values[USER_NS] = i64::try_from(cpu * 10_000_000).unwrap();
+            second.processes.push(example_process(pid, program, values));
         }
-        let outcome = appender.append(&second, |program| Program {
-            executable_name: if program == 0 { b"worker" } else { b"helper" },
-            app_path: Some(EXAMPLE_APP.as_bytes()),
-        });
-        assert_eq!(outcome, Outcome::Written);
+        assert_eq!(appender.append(&second, example_program), Outcome::Written);
     }
     appender.close();
 }
 
-/// The process `pid` of program `program`, attributed to its App, which took `cpu` percent of a
-/// core in the tick.
-fn example_process(pid: i32, program: u32, cpu: u64) -> SecondProcess {
-    let mut values = [0; PROCESS_READINGS];
-    values[USER_NS] = i64::try_from(cpu * 10_000_000).unwrap();
+/// Example's program `program`: its worker for 0 and its helper for any other.
+pub(super) fn example_program(program: u32) -> Program<'static> {
+    Program {
+        executable_name: if program == 0 { b"worker" } else { b"helper" },
+        app_path: Some(EXAMPLE_APP.as_bytes()),
+    }
+}
+
+/// The process `pid` of Example's program `program`, attributed to Example, which read `values`
+/// in the tick.
+pub(super) fn example_process(
+    pid: i32,
+    program: u32,
+    values: [i64; PROCESS_READINGS],
+) -> SecondProcess {
     SecondProcess {
         identity: ProcessIdentity {
             pid,
