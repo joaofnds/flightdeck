@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::TestAppContext;
+use gpui::{Entity, TestAppContext};
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
 use recording_files::read::ReadingName;
@@ -651,6 +651,42 @@ fn a_files_page_s_top_apps_open_an_app_at_the_newest_reading(cx: &mut TestAppCon
             })
         ))
     );
+}
+
+#[gpui::test]
+fn overview_s_chart_by_app_draws_the_apps_that_led_the_range_picked(cx: &mut TestAppContext) {
+    // Goal: Overview's CPU chart by App draws on a line of its own an App that ran only in the
+    // older part of the hour once the reader picks the hour, though the newest fifteen minutes
+    // leave it out, so the charts by App follow the range the reader picks.
+    // Method: append 1,000 ticks of one run, Steady's process at half a core each tick and
+    // Surge's at two cores in ticks 0 and 1 alone, open Overview over the files a second after
+    // the newest, tick it, and read the CPU chart by App's lines before and after picking the
+    // hour.
+    let recording = recording_of_apps_surging(
+        ("overview_draws_the_apps_that_led_the_range_picked", 1_000),
+        MORNING,
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+        0..2,
+    );
+    let page = page_from_files_on(cx, "overview", recording, MORNING + 1_000);
+    page.update(cx, LiveDashboard::tick);
+    let fifteen_minutes = cpu_by_app_line_names(cx, &page);
+
+    page.update(cx, |page, cx| page.set_range(Range::Last(3_600), cx));
+
+    let hour = cpu_by_app_line_names(cx, &page);
+    assert_eq!(fifteen_minutes, ["Other", "Steady", "All CPU"]);
+    assert_eq!(hour, ["Other", "Steady", "Surge", "All CPU"]);
+}
+
+/// The names of the lines of `page`'s CPU chart by App, in the order it draws them.
+fn cpu_by_app_line_names(cx: &mut TestAppContext, page: &Entity<LiveDashboard>) -> Vec<String> {
+    page.read_with(cx, |page, _| {
+        let chart = page.panels.iter().find(|panel| panel.id == "live-cpu-apps");
+        let lines = chart.expect("the CPU chart by App").lines.iter();
+        lines.map(|line| line.name.clone()).collect()
+    })
 }
 
 /// A recording of ticks 0 up to `ticks` of one run, a second apart from `MORNING`, as

@@ -3,15 +3,17 @@ use std::sync::Arc;
 use gpui::{Modifiers, MouseButton, TestAppContext};
 use viewer::store::View;
 
-use super::{InputDriver, InputHarness, PlotExit};
+use recording_files::lifecycle::Recording;
+
+use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::chart_axes::TimeWindow;
 use crate::live_app_attribution_history::Metric;
-use crate::live_store_app_fixtures::hour_led_from_its_older_part;
+use crate::live_projection::files_projection::tests::append_every_reading;
 use crate::live_store_fixtures::reading_at;
 use crate::live_store_page_fixtures::readings;
 use crate::time_range::Range;
 
-const PLOT: &str = "live-energy-plot";
+const PLOT: &str = "live-cpu-plot";
 
 impl InputDriver {
     fn drag_plot(&mut self, from: f32, to: f32) {
@@ -34,13 +36,6 @@ impl InputDriver {
     fn drag_is_over(&self) -> bool {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.drag.is_none())
-    }
-
-    fn follow_live(&mut self) {
-        self.view.update(&mut self.context, |dashboard, _| {
-            dashboard.request.second = None;
-            dashboard.request.identity = None;
-        });
     }
 
     pub(super) fn show_range(&mut self, range: Range) {
@@ -80,13 +75,16 @@ impl InputDriver {
             .read_with(&self.context, |dashboard, _| dashboard.view_window())
     }
 
-    fn energy_window(&self) -> Option<TimeWindow> {
+    /// The seconds Overview's CPU chart spans, and how many of its points hold a reading.
+    fn cpu_chart(&self) -> (Option<TimeWindow>, usize) {
         self.view.read_with(&self.context, |dashboard, _| {
-            dashboard
+            let cpu = dashboard
                 .panels
                 .iter()
-                .find(|panel| panel.id == "live-energy")?
-                .window
+                .find(|panel| panel.id == "live-cpu")
+                .expect("Overview's CPU chart");
+            let read = cpu.lines[0].values.iter().flatten().count();
+            (cpu.window, read)
         })
     }
 
@@ -99,25 +97,27 @@ impl InputDriver {
 }
 
 #[gpui::test]
-fn dragging_across_a_chart_zooms_the_charts_to_that_stretch_and_holds_it(cx: &mut TestAppContext) {
-    // Goal: a drag selects a stretch of time, the charts show only that stretch, and the view
-    // stops following the newest second so the stretch stays where it was drawn, with every
+fn dragging_across_a_chart_zooms_the_charts_to_that_stretch(cx: &mut TestAppContext) {
+    // Goal: a drag selects a stretch of time and the charts show only that stretch, with every
     // reading in it drawn.
-    // Method: follow the live second, drag from a quarter to three quarters of the plot, then
-    // read the view, the chart's own window, whether it slides, and the second the reader asks
-    // for.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.follow_live();
+    // Method: record a run of three seconds inside the stretch a drag from a quarter to three
+    // quarters of the plot covers, whose last two read a CPU rate, and a run of three seconds
+    // after it, drag across the plot, then read the view, the chart's own window, how many of
+    // its points hold a reading and whether the drag ended.
+    let recording = InputHarness::recording();
+    let opened = Recording::open(&recording).unwrap();
+    append_every_reading(&opened, [1; 16], OPENED_SECOND - 500);
+    append_every_reading(&opened, [2; 16], OPENED_SECOND - 3);
+    let mut harness = InputHarness::open_over(cx, "overview", recording);
 
     harness.driver.drag_plot(0.25, 0.75);
 
     let stretch = TimeWindow {
-        first: 326,
+        first: OPENED_SECOND - 675,
         span: 451,
     };
     assert_eq!(harness.driver.view_window(), Some(stretch));
-    assert_eq!(harness.driver.energy_window(), Some(stretch));
-    assert_eq!(harness.driver.requested_second(), Some(1000));
+    assert_eq!(harness.driver.cpu_chart(), (Some(stretch), 2));
     assert!(harness.driver.drag_is_over());
     harness.teardown();
 }
@@ -126,14 +126,14 @@ fn dragging_across_a_chart_zooms_the_charts_to_that_stretch_and_holds_it(cx: &mu
 fn dragging_right_to_left_selects_the_same_stretch(cx: &mut TestAppContext) {
     // Goal: the direction of a drag does not change what it selects.
     // Method: drag from three quarters to a quarter of the plot and read the view.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.drag_plot(0.75, 0.25);
 
     assert_eq!(
         harness.driver.view_window(),
         Some(TimeWindow {
-            first: 326,
+            first: OPENED_SECOND - 675,
             span: 451
         })
     );
@@ -144,7 +144,7 @@ fn dragging_right_to_left_selects_the_same_stretch(cx: &mut TestAppContext) {
 fn a_click_or_a_tiny_drag_leaves_the_range_alone(cx: &mut TestAppContext) {
     // Goal: only a deliberate drag changes the range, so a stray click never zooms.
     // Method: press and release on one point, then drag across a few seconds, and read the view.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup_route(cx, "overview");
     let full = harness.driver.view_window();
 
     harness.driver.drag_plot(0.5, 0.5);
@@ -157,37 +157,38 @@ fn a_click_or_a_tiny_drag_leaves_the_range_alone(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_reset_button_returns_to_the_latest_fifteen_minutes(cx: &mut TestAppContext) {
     // Goal: one press undoes a zoom and goes back to following the newest second.
-    // Method: zoom with a drag, press the reset button, and read the view, the request and
-    // whether the chart slides.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.follow_live();
+    // Method: zoom with a drag, press the reset button, let three more seconds be recorded,
+    // and read the view and the second the page shows.
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.drag_plot(0.25, 0.75);
 
     harness.driver.click_control("time-reset");
+    harness.driver.collect_three_later_seconds();
 
     assert_eq!(
         harness.driver.view_window(),
         Some(TimeWindow {
-            first: 101,
+            first: OPENED_SECOND - 897,
             span: 900
         })
     );
-    assert_eq!(harness.driver.requested_second(), None);
+    let shown = harness.driver.chart_accessibility_reading("live-cpu").0;
+    assert_eq!(shown, Some(OPENED_SECOND + 2));
     harness.teardown();
 }
 
 #[gpui::test]
-fn choosing_a_shorter_range_shows_the_last_minutes_of_history(cx: &mut TestAppContext) {
-    // Goal: the range menu offers the last few minutes, ending at the selected second.
+fn choosing_a_shorter_range_shows_the_last_minutes(cx: &mut TestAppContext) {
+    // Goal: the range menu offers the last few minutes, ending at the newest second.
     // Method: open the menu, choose the last five minutes, and read the view.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.click_control("time-range-5m");
 
     assert_eq!(
         harness.driver.view_window(),
         Some(TimeWindow {
-            first: 701,
+            first: OPENED_SECOND - 300,
             span: 300
         })
     );
@@ -195,44 +196,30 @@ fn choosing_a_shorter_range_shows_the_last_minutes_of_history(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_short_range_keeps_a_selected_second_with_later_seconds_in_view(cx: &mut TestAppContext) {
-    // Goal: a range shorter than the seconds the page holds after its selected second still
-    // shows that second, at its middle.
-    // Method: select 999 in a context that runs to 1100, show the last minute, and read the
-    // view.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_selection_before_held_seconds(1100);
+fn choosing_thirty_minutes_or_an_hour_shows_that_stretch(cx: &mut TestAppContext) {
+    // Goal: the longer ranges of the menu can be chosen.
+    // Method: choose 30 minutes and then 60 minutes, and read the view after each.
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
-    harness.driver.show_range(Range::Last(60));
-
-    assert_eq!(
-        harness.driver.view_window(),
-        Some(TimeWindow {
-            first: 970,
-            span: 60
-        })
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn choosing_thirty_minutes_or_an_hour_shows_all_the_history_there_is(cx: &mut TestAppContext) {
-    // Goal: the longer ranges of the menu can be chosen, and a recording shorter than the range
-    // shows what it has. Method: choose 30 minutes and then 60 minutes on a 1000-second
-    // recording, and read the view after each.
-    let mut harness = InputHarness::setup_store(cx);
-
+    let mut windows = Vec::new();
     for selector in ["time-range-30m", "time-range-60m"] {
         harness.driver.click_control(selector);
-
-        assert_eq!(
-            harness.driver.view_window(),
-            Some(TimeWindow {
-                first: 0,
-                span: 1001
-            })
-        );
+        windows.push(harness.driver.view_window());
     }
+
+    assert_eq!(
+        windows,
+        [
+            Some(TimeWindow {
+                first: OPENED_SECOND - 1_800,
+                span: 1_800
+            }),
+            Some(TimeWindow {
+                first: OPENED_SECOND - 3_600,
+                span: 3_600
+            }),
+        ]
+    );
     harness.teardown();
 }
 
@@ -241,7 +228,7 @@ fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) 
     // Goal: the menu ticks the choice of the seconds the charts show, so a range a minute past
     // the hour a page reaches back, as a range kept or named at launch can be, ticks the hour.
     // Method: show the last 61 minutes, open the menu, and find the tick among the choices.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.show_range(Range::Last(3660));
 
     let context = &mut harness.driver.context;
@@ -255,14 +242,14 @@ fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
     // Goal: the stepper adds a minute to the default fifteen. Method: press plus once.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.click_control("time-custom-more");
 
     assert_eq!(
         harness.driver.view_window(),
         Some(TimeWindow {
-            first: 41,
+            first: OPENED_SECOND - 960,
             span: 960
         })
     );
@@ -273,8 +260,7 @@ fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
 fn dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(cx: &mut TestAppContext) {
     // Goal: drag-to-zoom works on the longer windows. Method: widen the range to 16 minutes,
     // drag from a quarter to three quarters of the plot, and read the stretch it holds.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.follow_live();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.click_control("time-custom-more");
 
     harness.driver.drag_plot(0.25, 0.75);
@@ -282,80 +268,10 @@ fn dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(cx: &mu
     assert_eq!(
         harness.driver.view_window(),
         Some(TimeWindow {
-            first: 281,
+            first: OPENED_SECOND - 720,
             span: 481
         })
     );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn choosing_an_hour_draws_the_apps_that_led_over_the_hour(cx: &mut TestAppContext) {
-    // Goal: Overview's charts by App draw on lines of their own the Apps that led over the range
-    // the reader picked, so an App that ran only in the older part of the hour leads the CPU
-    // chart at the hour and has no line of its own over the newest fifteen minutes. Method: a
-    // View of the hour in whose two oldest stretches D used 2 s of CPU a second, and the CPU
-    // chart's lines over the newest fifteen minutes and after choosing the hour.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_range(Range::History);
-    harness
-        .driver
-        .show_store_view(hour_led_from_its_older_part());
-    let recent = harness.driver.cpu_by_app_lines().unwrap();
-
-    harness.driver.show_range(Range::Last(3_600));
-
-    let hour = harness.driver.cpu_by_app_lines().unwrap();
-    assert_eq!(recent, cpu_by_app_lines_drawing(&["A", "B", "C"]));
-    assert_eq!(hour, cpu_by_app_lines_drawing(&["D", "A", "B", "C"]));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn choosing_an_hour_on_the_cpu_page_draws_the_apps_that_led_over_the_hour(cx: &mut TestAppContext) {
-    // Goal: the CPU page's chart by App, drawn from the store's View, draws on lines of their
-    // own the Apps that led over the range picked, as Overview's does. Method: the View of the
-    // hour test on the CPU page, and its chart by App's lines over the newest fifteen minutes and
-    // after choosing the hour.
-    let mut harness = InputHarness::open_route(cx, "cpu");
-    harness.driver.show_range(Range::History);
-    harness
-        .driver
-        .show_store_view(hour_led_from_its_older_part());
-    let recent = harness.driver.cpu_by_app_lines().unwrap();
-
-    harness.driver.show_range(Range::Last(3_600));
-
-    let hour = harness.driver.cpu_by_app_lines().unwrap();
-    assert_eq!(recent, cpu_by_app_lines_drawing(&["A", "B", "C"]));
-    assert_eq!(hour, cpu_by_app_lines_drawing(&["D", "A", "B", "C"]));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_range_picked_under_a_hover_draws_its_leaders_once_the_hover_ends(cx: &mut TestAppContext) {
-    // Goal: a range picked while the pointer rests on a chart leaves the charts by App as the
-    // hover holds them, and once the hover ends they draw the Apps that led over the range
-    // picked. Method: the View of the hour test at the newest fifteen minutes, the pointer on
-    // the CPU chart while the hour is chosen, and the CPU chart's lines before and after the
-    // pointer leaves it.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_range(Range::History);
-    harness
-        .driver
-        .show_store_view(hour_led_from_its_older_part());
-    let position = harness.driver.second_position("live-cpu-plot", 0.9);
-    harness.driver.hover_position(position);
-    harness.driver.context.run_until_parked();
-    harness.driver.show_range(Range::Last(3_600));
-    let hovered = harness.driver.cpu_by_app_lines().unwrap();
-
-    harness.driver.leave_plot("live-cpu-plot", PlotExit::Top);
-    harness.driver.context.run_until_parked();
-
-    let left = harness.driver.cpu_by_app_lines().unwrap();
-    assert_eq!(hovered, cpu_by_app_lines_drawing(&["A", "B", "C"]));
-    assert_eq!(left, cpu_by_app_lines_drawing(&["D", "A", "B", "C"]));
     harness.teardown();
 }
 
