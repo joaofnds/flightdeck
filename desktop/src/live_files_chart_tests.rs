@@ -32,7 +32,7 @@ use crate::live_hover::Target;
 use crate::live_inventory::logical_cpu_name;
 use crate::live_projection::files_projection::tests::{
     BOOT_WALL_SECOND, append_every_reading, append_run, appender_start, cpu_second_at,
-    recording_path,
+    recording_path, tick_at,
 };
 use crate::live_projection::{FILES_ROUTES, THERMAL_STATE_ID, empty_panels};
 use crate::live_source::{AppKey, Worker};
@@ -392,6 +392,71 @@ fn a_range_past_an_hour_on_a_page_the_files_draw_shows_the_hour(cx: &mut TestApp
     });
     assert_eq!(span, Some(HOUR_SECONDS));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_hour_two_runs_read_draws_no_more_points_than_a_chart_paints(cx: &mut TestAppContext) {
+    // Goal: a chart draws an hour whose seconds two runs read, as after the Mac's clock was set
+    // back half an hour, with no more points than it paints, rather than a point for each
+    // reading, which would stop the app (TASK-224 AC #9).
+    // Method: append two runs that read the same 35 minutes, each its load average, open the CPU
+    // page over them in a window wide enough to read seconds over an hour, pick an hour, and read
+    // the load average chart's points once the window has painted.
+    let path = recording_path("files-chart-runs-read-twice");
+    let recording = Recording::open(&path).unwrap();
+    let first = now_second() - OVERLAP_SECONDS - NEWEST_TRAIL_SECONDS;
+    append_load_averages(&recording, [1; 16], first);
+    append_load_averages(&recording, [2; 16], first);
+    let clock = first + OVERLAP_SECONDS + NEWEST_TRAIL_SECONDS;
+    let (page, mut context) = window_from_files_on(cx, "cpu", path, clock);
+    let readings = usize::try_from(2 * OVERLAP_SECONDS).unwrap();
+    assert!(readings > crate::data::LIVE_SAMPLE_LIMIT);
+
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    context.run_until_parked();
+
+    let drawn = page.read_with(&context, |page, _| {
+        let chart = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-load-average");
+        chart.map(|chart| {
+            let points = chart.lines.iter().map(|line| line.values.len()).max();
+            let values = chart.lines.iter().flat_map(|line| &line.values);
+            let highest = values.flatten().copied().reduce(f32::max);
+            (
+                points.is_some_and(|points| points <= crate::data::LIVE_SAMPLE_LIMIT),
+                highest,
+            )
+        })
+    });
+    assert_eq!(drawn, Some((true, Some(2.25))));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+/// The seconds each run of `an_hour_two_runs_read_draws_no_more_points_than_a_chart_paints`
+/// reads, more than half of the points a chart paints, so two runs of them pass it.
+const OVERLAP_SECONDS: u64 = 2_100;
+
+/// Appends run `run`'s load average over a minute, 2.25, at each of `OVERLAP_SECONDS` seconds
+/// from wall second `first`.
+fn append_load_averages(recording: &Recording, run: [u8; 16], first: u64) {
+    let mut appender = appender_start(recording, run);
+    for offset in 0..OVERLAP_SECONDS {
+        let mut second = Second::new();
+        tick_at(&mut second, first + offset, offset);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("load_average_1"),
+                instance: 0,
+            },
+            value: 2.25_f64.to_bits().cast_signed(),
+        });
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
 }
 
 #[gpui::test]

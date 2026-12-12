@@ -451,6 +451,13 @@ A year is past the widest level, so it draws about fifteen points a pixel. At 28
 measured in points rather than device pixels, each boundary is twice as far, so an hour reads ten
 seconds and six hours read minutes, and the other ranges keep their levels.
 
+**Runs that read a second twice.** At the second level each reading is a point, so the counts above
+hold for one run. Two runs whose clocks overlap, as after the Mac's clock was set back, read the
+same second twice, and an hour of them can hold more readings than the 4,096 points a chart paints
+(`LIVE_SAMPLE_LIMIT`). Such a chart reads the ten-second level instead, whose span merges every run
+that read it, so an hour draws at most 362 points (`read_files` in
+`desktop/src/live_files_chart.rs`).
+
 **Today.** A day file exists only for an ended day, and an hour file only for an ended hour, so a
 range that reaches today reads today's ended hours from their hour files and the current hour from
 its minute files and open files, and merges them into its level's spans.

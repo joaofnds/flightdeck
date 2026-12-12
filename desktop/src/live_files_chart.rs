@@ -48,8 +48,9 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// the tick of a second lands in them during the next.
 const NEWEST_TRAIL_SECONDS: u64 = 1;
 /// The most seconds up to the newest a page the files draw reaches back, an hour, since a page
-/// shows the recent past. A range this wide read a point a second still fits a chart, which paints
-/// fewer than `LIVE_SAMPLE_LIMIT` points.
+/// shows the recent past. Where its seconds hold more readings than a chart paints, as where two
+/// runs read them, its spans of ten seconds fit, the oldest and the newest of them cut short by
+/// the reach's edges, since a span merges every run that read it.
 const REACH_SECONDS_MAX: u64 = 3600;
 #[expect(
     clippy::as_conversions,
@@ -57,7 +58,8 @@ const REACH_SECONDS_MAX: u64 = 3600;
 )]
 const _: () = {
     assert!(usize::BITS <= u64::BITS);
-    assert!(REACH_SECONDS_MAX < crate::data::LIVE_SAMPLE_LIMIT as u64);
+    let spans = REACH_SECONDS_MAX / Level::TenSeconds.span_seconds() + 2;
+    assert!(spans <= crate::data::LIVE_SAMPLE_LIMIT as u64);
 };
 
 #[path = "live_files_app_list.rs"]
@@ -1224,17 +1226,50 @@ impl FilesChart {
     /// Reads the files of the charts' range `seconds` up to `now_second` at the level the range
     /// and the plot give, and the seconds the readouts, the heatmap and the bars read: in the
     /// charts' read where it reads seconds, so the page opens each file once, and apart where it
-    /// reads spans. The read takes in the second before the range too, where the range that ends
-    /// at the newest reading begins while it trails the clock. It takes the process groups
-    /// `groups` reads too, and those the readouts read. The first second read of the charts'
-    /// range.
+    /// reads spans. Where the seconds hold more readings than a chart paints, the charts read the
+    /// spans of ten seconds. The first second read of the charts' range.
     fn read_files(
         &mut self,
         seconds: &std::ops::Range<u64>,
         now_second: u64,
         groups: &GroupsRead<'_>,
     ) -> Result<u64, FilesError> {
-        let level = level_for(seconds.end - seconds.start, self.read_pixels);
+        let mut level = level_for(seconds.end - seconds.start, self.read_pixels);
+        let mut first = self.read_files_at(level, seconds, groups)?;
+        // Each reading of a second is a point, and runs whose clocks overlap, as after the Mac's
+        // clock was set back, read a second more than once, so an hour of seconds can hold more
+        // points than a chart paints. A span merges every run that read it, so the spans of ten
+        // seconds fit, under `REACH_SECONDS_MAX`.
+        if level == Level::Second && self.points.count() > crate::data::LIVE_SAMPLE_LIMIT {
+            level = Level::TenSeconds;
+            first = self.read_files_at(level, seconds, groups)?;
+        }
+        // A point of a span names no reading within it, so where the charts read spans, the newest
+        // reading is read from the seconds of their newest point, under a hover or a hold too.
+        self.newest_wall_ns = if level == Level::Second {
+            newest_reading_wall_ns(&self.points)
+        } else if self.read_second.is_none() {
+            self.read_newest_seconds(now_second, groups.app, Self::seconds_read)?
+        } else {
+            self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
+        };
+        if let Some(chosen) = self.read_second {
+            self.read_chosen_second(chosen, groups.app)?;
+        }
+        Ok(first)
+    }
+
+    /// Reads the files of the charts' range `seconds` at `level`, with the seconds the readouts
+    /// read where the level reads seconds. The read takes in the second before the range too,
+    /// where the range that ends at the newest reading begins while it trails the clock. It takes
+    /// the process groups `groups` reads too, and those the readouts read. The first second read
+    /// of the charts' range.
+    fn read_files_at(
+        &mut self,
+        level: Level,
+        seconds: &std::ops::Range<u64>,
+        groups: &GroupsRead<'_>,
+    ) -> Result<u64, FilesError> {
         let mut lines = page_lines(self.route, self.read_charts());
         let mut group_measures = groups.measures.to_vec();
         if level == Level::Second {
@@ -1271,18 +1306,6 @@ impl FilesChart {
         self.reader
             .read_at(&self.recording, read, level, &mut self.points)
             .map_err(FilesError::Read)?;
-        // A point of a span names no reading within it, so where the charts read spans, the newest
-        // reading is read from the seconds of their newest point, under a hover or a hold too.
-        self.newest_wall_ns = if level == Level::Second {
-            newest_reading_wall_ns(&self.points)
-        } else if self.read_second.is_none() {
-            self.read_newest_seconds(now_second, groups.app, Self::seconds_read)?
-        } else {
-            self.read_newest_seconds(now_second, groups.app, |_, first, end| first..end)?
-        };
-        if let Some(chosen) = self.read_second {
-            self.read_chosen_second(chosen, groups.app)?;
-        }
         Ok(first)
     }
 
