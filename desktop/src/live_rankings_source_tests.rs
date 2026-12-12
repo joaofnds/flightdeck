@@ -381,20 +381,6 @@ pub(crate) fn stored_overview_reading() -> Box<Snapshot> {
     recording.read(SealedRecording::request()).unwrap()
 }
 
-/// The ranks the first read of a newly opened page brings from a sealed recording whose
-/// minutes keep their App ranks, while its App histories wait for its next read, and whose
-/// observations share the run and boot of the input tests' snapshots.
-pub(crate) fn opened_window_ranks() -> std::sync::Arc<crate::live_source::RanksWindow> {
-    let recording = SealedRecording::with_kept_ranks();
-    let mut reader = super::SnapshotReader::new();
-    reader.command.request = ranked_request_at("cpu", 3);
-
-    let opened = reader.read(&recording).unwrap().unwrap();
-
-    assert!(opened.histories_pending);
-    opened.app_ranks.unwrap()
-}
-
 fn exact_ranked_request(route: &str) -> Request {
     ranked_request_at(route, 2)
 }
