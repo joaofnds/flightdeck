@@ -99,6 +99,10 @@ grew between two ticks, its change divided by the time between them. An App's ra
 only from two ticks in a row of one collector run, so the first tick after a missed tick
 or a collector restart has none. A restart of the persister alone changes no rate.
 
+**Lifetime CPU time** is the user and system CPU time a process accumulated from its start
+through exit. It includes the work already counted in changes between ticks. A process
+that ran entirely between ticks can have a measured lifetime total and no sampled rate.
+
 **Peak**: a reading that went well past the readings beside it. A chart keeps the exact
 reading, so its Data table gives each line's highest reading and holds it, even where another
 run read the same wall second.

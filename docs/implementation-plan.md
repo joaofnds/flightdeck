@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**Phase 0 complete. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. The next decision is whether to authorize P1. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
+**P1 complete in memory. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. [P1](#p1-verification) preserves verified final CPU at conversion. P2 needs authorization before work on identity across ticks begins. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -65,11 +65,21 @@ Timestamp event, observation, append, watch, query, frame construction and actua
 
 ### Steps and acceptance
 
-1. **P1. Preserve a verified exit once.** Start with a failing inspection test for a job that exits between sweeps. Isolate it with `TickRead`, `second_of` and a verified exit carrying 300 ms of CPU in the [collector tests](../collector/src/files/tests.rs). Today [conversion](../collector/src/files/fill.rs) withholds the change without a preceding sample. Keep that rate unavailable. Preserve the final user and system counters, units, provenance, creation, program evidence and time bounds separately, including when a live row already exists for that tick. A numeric result needs the [exit witness](../collector/src/programs/exit.rs) and the watched creation. Preserve valid fields if another read fails. Record a reason for every unavailable field.
+1. **P1. Preserve a verified exit once.** Start with a failing inspection test for a job that exits between sweeps. Isolate it with `TickRead`, `second_of` and a verified exit carrying 300 ms of CPU in the [collector tests](../collector/src/files/tests.rs). The [conversion](../collector/src/files/fill.rs) withholds the change without a preceding sample. Keep that rate unavailable. Preserve the final user and system counters, units, provenance, creation, program evidence and time bounds separately, including when a live row already exists for that tick. A numeric result needs the [exit witness](../collector/src/programs/exit.rs) and the watched creation. Preserve valid fields if another read fails. Record a reason for every unavailable field.
 2. **P2. Preserve identity.** Key a verified lifetime by boot and creation evidence, check PID and start, and keep the program version and its interval separately. Use source, run, part and tick for an observation. Verify [tracker](../collector/src/tracker.rs) notices against the watched creation. Version or pin [program references](../collector/src/files.rs) until queued users finish. Test a failed initial lookup that succeeds on tick 2, a refused minute followed by slot reuse, PID reuse before an exit read, exec, and a reboot. Require correct attribution at each observation or explicit uncertainty. Unverified identities must never merge by PID alone. Preserve known parentage and the distinction between occurrence and observation time.
 3. **P3. Round-trip the evidence.** Extend the [second](../recording_files/src/second.rs), open record and immutable minute together, adding bounded optional exit data inside the tick's integrity boundary. Start with a reader that understands old and new fixtures. Absence in an old file means unavailable. Test mixed minutes, malformed lengths, interrupted writes, recovery, resealing and the previous reader against a candidate recording. If old readers cannot safely consume it, keep new writes isolated until compatible readers ship or use a separate versioned root with verified rollback. Never reinterpret a rate column. Measure bytes per exit, peak buffers and [capacity limits](../recording_files/src/bounds.rs) before enabling writes.
 4. **P4. Reconcile one incident.** In the [reader](../recording_files/src/read.rs), fetch individual process rows for the selected App, executable and interval. Use exact columns for detail, preserving existing group totals for the overview. Bound the page and return a continuation with the recording generation. Resolve collisions with the full `ReadingName` and raw tick rows. A name alone still reaches wall-second aggregates in `ranked_apps_of`. Two same-second ticks at 100% and 0% must inspect as 100% and 0%. Only the explicitly combined equal-duration interval may show 50%.
 5. **P5. Demonstrate the result in the app.** From [Apps](../desktop/src/live_files_executables.rs), select a group, find a process by name or PID, inspect CPU and coverage after exit, reopen the recording and repeat. Move this one read off the UI using Q1's request rules. Two overlapping instances must remain individually visible under one group, including the heavier child identified by E2. Replay E1 live, sealed and after restart. Match every verified source counter exactly in its stored unit. Report differences from the independent parent separately, with the intervals and precision each measured. Explain every exclusion. A run with no verified totals cannot establish success.
+
+### P1 verification
+
+[Conversion](../collector/src/files/fill.rs) retains one [lifetime observation](../collector/src/files/exit.rs) per admitted exit until the next fill. It requires a matching watch generation, the same process creation before and after the read, and a native exit timestamp for numeric CPU. Program evidence from the current tick must match the creation and image version. An earlier program number can be recycled. P2 handles that case. The file and ring layouts are unchanged. Reopening a recording still cannot recover these totals.
+
+The [fixture](../collector/src/files/tests.rs) keeps the 300 ms total with no baseline or with a 40 ms baseline. The sampled change is unavailable or 260 ms respectively. With 220 ms at a live read in the exit tick, the [same-tick test](../collector/src/files/tests/exits.rs) keeps one 180 ms change and the separate 300 ms total.
+
+On `d6a08193`, four private 16-second [short-job runs](phase-0.md#short-jobs) produced one result for each of 64 exits. All 32 delayed-reap jobs retained both counters exactly. The 16 without a live sample accounted for 735.604492 ms, compared with 735.962 ms from the parent's microsecond readings. The other 16 accounted for 682.629826 ms against 683.096 ms. With immediate reaping only two of 32 had verifiable CPU. Both matched. The remaining 30 usage reads returned `Gone`. Missing coverage at acquisition remains a limit on the answer a user can get.
+
+At the tested process limit of 12,000, the exit buffer reserves 16,384 × 120 bytes and the program lookup reserves 56,768 × 4 bytes, about 2.09 MiB in total. The full-batch test observed zero allocator calls during conversion with process rows already full. The release collector without the probe used 2.10% and 2.17% of one core in two 16-second runs. Neither missed a tick. Baseline runs on `e002d33e` saw 15,539 and 377 forks during concurrent tests. These runs cannot establish the incremental CPU cost or clear R7.
 
 ### How to count the work
 
@@ -161,7 +171,7 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Authorize P1 separately to retain final CPU counters without inventing a sampled rate. Phase 0 changed the diagnostic build and tests only. The preflight decision makes the checks a condition of release. It does not authorize implementation of the remaining steps.
+**Next decision.** Authorize P2 separately to keep the right program attached across ticks, slot reuse and restarts. The recording format, read path and desktop still need P3 through P5. R7 remains a condition of release.
 
 **Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
@@ -170,8 +180,8 @@ Keep the native renderer, independent collector, append path and immutable files
 | E1 | Phase 0 approval | Codex | Measured | [9160af7e, reviewed](phase-0.md#short-jobs) | Repeat on a candidate. |
 | E2 | E1 | Codex | Measured | [9160af7e, reviewed](phase-0.md#independent-controls) | Keep both controls. |
 | E3 | E1, E2 | Codex | Measured | [b159f492, automation proxy](phase-0.md#cost-comparison) | Pair with a candidate under controlled load. |
-| P1 | E3 | Lead | Awaiting authorization | [300 ms fixture](phase-0.md#first-change-to-test) | Assert the separate lifetime total. |
-| P2 | P1 | Lead | Proposed | Pending | Force a program slot to be reused before exit. |
+| P1 | E3 | Codex | Verified in memory | [053f2d95, d6a08193, reviewed](#p1-verification) | Repeat on the recording candidate. |
+| P2 | P1 | Lead | Awaiting authorization | Pending | Force a program slot to be reused before exit. |
 | P3 | P2 | Lead | Proposed | Pending | Build old and new fixtures and check recovery. |
 | P4 | P3 | Reader | Proposed | Pending | Compare a selected lifetime with raw rows. |
 | Q1 | P4 | Desktop | Proposed | Pending | Delay one request and supersede it. |
@@ -207,4 +217,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. Phase 0 is complete. R7 blocks switching the default to files. If P1 is authorized, begin with the verified 300 ms exit and preserve the unavailable sampled rate. Keep tests on private recordings. Installation and release need separate authorization.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. P1 is complete in memory. R7 blocks switching the default to files. If P2 is authorized, force a program slot to be reused before exit and check the recorded identity. Keep tests on private recordings. Installation and release need separate authorization.
