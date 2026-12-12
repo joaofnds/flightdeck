@@ -707,6 +707,11 @@ impl LiveDashboard {
     /// as a hover does, so a step to a held second reads nothing until Enter selects it. A step
     /// to a second the page does not show selects that second, which reads it.
     pub(crate) fn chart_step(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if self.files_draw_request() {
+            self.chart_step_files(delta, cx);
+            return;
+        }
+
         let Some(context) = self.context_snapshot() else {
             return;
         };
@@ -757,6 +762,26 @@ impl LiveDashboard {
                 self.set_reading_target(CHART_STEP_SOURCE.into(), target, Origin::Keyboard, cx);
             }
             None => self.inspect(next, cx),
+        }
+    }
+
+    /// Shows the second `delta` seconds from the one shown where the files draw the page, as a
+    /// hover of it does: from the second a step shows, the held second, or the newest second
+    /// the files read. A step stops at the edges of the window the charts show, as a hover does.
+    fn chart_step_files(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let shown = self.chart_stepped_second().or(self.request.second);
+        let Some(shown) = shown.or(self.files_newest_second()) else {
+            return;
+        };
+        let Some(next) = shown.checked_add_signed(delta) else {
+            return;
+        };
+        if self
+            .view_window()
+            .is_some_and(|window| window.contains(next))
+        {
+            let target = crate::live_hover::Target::of_second(next);
+            self.set_reading_target(CHART_STEP_SOURCE.into(), target, Origin::Keyboard, cx);
         }
     }
 

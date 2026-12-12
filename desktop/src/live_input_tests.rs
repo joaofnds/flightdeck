@@ -789,74 +789,53 @@ fn a_drag_too_short_to_zoom_pins_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_arrow_step_shows_the_adjacent_second_the_page_holds(cx: &mut TestAppContext) {
-    // Goal: an arrow step on a focused chart shows the adjacent second from the readings the
-    // page holds, as a hover does, and asks the reader for no selection.
-    // Method: step left from the accepted second 1000, whose 8 W differs from the 90 W of
-    // 999, through the rendered chart, then read the chart and the page's request.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
+fn an_arrow_step_shows_the_adjacent_second(cx: &mut TestAppContext) {
+    // Goal: an arrow step on a focused chart shows the second before the one the page shows, as
+    // a hover of it does, and holds no second. Method: step left on the Energy page from the
+    // newest second, then read the second the chart shows, the held second and the charts'
+    // focus.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.focus_chart();
 
     harness.driver.press("left");
 
-    assert_eq!(harness.driver.shown_second(), Some(999));
-    assert!(harness.driver.reading_is_visible("90 W"));
-    assert_eq!(harness.driver.requested_second(), Some(1000));
-    assert!(!harness.driver.readings_are_hidden());
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
+    assert_eq!(harness.driver.requested_second(), None);
     assert!(harness.driver.inspection_has_focus());
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_step_past_the_selected_second_shows_the_later_second_the_context_holds(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a step right from a selected second shows the next second from the readings the
-    // context holds after the selection, and asks the reader for nothing.
-    // Method: select 999 in a context that runs to 1000, whose 90 W differs from the 8 W of
-    // 999, step right through the rendered chart, then read the chart and the page's request.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_selection_before_a_held_second();
+fn steps_from_a_held_second_walk_back_from_it_and_keep_the_hold(cx: &mut TestAppContext) {
+    // Goal: steps on a page that holds a second move from the held second, not from the newest
+    // one, and then from the second each shows, and let go of nothing. Method: click the second
+    // before the newest on the Energy page's chart, step left twice, then read the second the
+    // chart shows and the held second.
+    let mut harness = InputHarness::setup_route(cx, "energy");
+    harness.driver.pin_previous_second();
     harness.driver.focus_chart();
+    harness.driver.press("left");
 
-    harness.driver.press("right");
+    harness.driver.press("left");
 
-    assert_eq!(harness.driver.shown_second(), Some(1000));
-    assert!(harness.driver.reading_is_visible("90 W"));
-    assert_eq!(harness.driver.requested_second(), Some(999));
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 4));
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_step_past_the_held_seconds_asks_the_reader_for_that_second(cx: &mut TestAppContext) {
-    // Goal: a step to a second the page's context does not hold reads that second, since the
-    // page holds no readings of it to show.
-    // Method: step right from the accepted second 1000, the last second its context holds, in
-    // a recording that runs to 1100, then read the page's request.
-    let mut harness = InputHarness::setup_store(cx);
+fn a_step_stops_at_the_edge_of_the_charts_window(cx: &mut TestAppContext) {
+    // Goal: a step never shows a second the charts do not draw, as a hover cannot reach one.
+    // Method: step left from the newest second, which the Energy page's charts end at, and
+    // right twice, then read the second the chart shows.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.focus_chart();
+    harness.driver.press("left");
+    harness.driver.press("right");
 
     harness.driver.press("right");
 
-    assert_eq!(harness.driver.requested_second(), Some(1001));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_step_past_the_held_seconds_keeps_the_pages_readings_shown(cx: &mut TestAppContext) {
-    // Goal: a step to a second the page holds no readings of leaves the page's readings shown
-    // while the reader reads that second, so the page never goes blank between seconds.
-    // Method: step right from 1000, the last second the context holds, then read the request,
-    // the chart and the readings before any reply.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.focus_chart();
-
-    harness.driver.press("right");
-
-    assert_eq!(harness.driver.requested_second(), Some(1001));
-    assert_eq!(harness.driver.shown_second(), Some(1000));
-    assert!(!harness.driver.readings_are_hidden());
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
     harness.teardown();
 }
 
@@ -893,102 +872,36 @@ fn going_to_the_latest_reading_keeps_the_pages_readings_shown(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_step_while_a_selection_is_read_moves_from_the_second_it_asks_for(cx: &mut TestAppContext) {
-    // Goal: steps past the context keep moving while the page waits on the read the last one
-    // sent, as they did before a step showed held readings.
-    // Method: step right twice from 1000 with no reply between the steps, then read the
-    // page's request and the charts' focus.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.focus_chart();
-    harness.driver.press("right");
-
-    harness.driver.press("right");
-
-    assert_eq!(harness.driver.requested_second(), Some(1002));
-    assert!(harness.driver.inspection_has_focus());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_step_on_a_page_that_follows_the_recording_moves_from_the_newest_second(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a page that follows the newest second, which selects no second of its own, steps
-    // from the second it shows.
-    // Method: show 1000 as the newest second, step left, then read the chart and the request.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_followed_selection();
-    harness.driver.focus_chart();
-
-    harness.driver.press("left");
-
-    assert_eq!(harness.driver.shown_second(), Some(999));
-    assert_eq!(harness.driver.requested_second(), None);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_second_arrow_step_moves_from_the_second_the_first_showed(cx: &mut TestAppContext) {
-    // Goal: arrow steps walk from the second shown, not from the accepted selection.
-    // Method: step left to 999 and back right, which reaches 1000 from the shown second and
-    // would reach 1001 from the accepted one.
-    let mut harness = InputHarness::setup_store(cx);
+    // Goal: arrow steps walk from the second shown, not from the newest second. Method: step
+    // left twice and right once, which reaches the second before the newest from the second
+    // shown and would reach the second after the newest from the newest.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.focus_chart();
+    harness.driver.press("left");
     harness.driver.press("left");
 
     harness.driver.press("right");
 
-    assert_eq!(harness.driver.shown_second(), Some(1000));
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
     harness.teardown();
 }
 
 #[gpui::test]
-fn enter_selects_the_second_an_arrow_step_showed(cx: &mut TestAppContext) {
-    // Goal: Enter makes the stepped second the page's selection, as Enter does on the CPU
-    // history. Method: step left to 999, press Enter, then read the page's request.
-    let mut harness = InputHarness::setup_store(cx);
+fn enter_holds_the_second_an_arrow_step_showed(cx: &mut TestAppContext) {
+    // Goal: Enter holds the stepped second as a click does, so the keyboard reaches a hold too,
+    // and the page goes on showing it with the charts' focus kept. Method: step left from the
+    // newest second, press Enter, then read the held second, the second the chart shows and
+    // the charts' focus.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.focus_chart();
     harness.driver.press("left");
 
     harness.driver.press("enter");
 
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert_eq!(harness.driver.requested_publication(), Some(1));
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 2));
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 2));
     assert!(harness.driver.inspection_has_focus());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn enter_pins_the_second_an_arrow_step_showed(cx: &mut TestAppContext) {
-    // Goal: Return pins a second as a click does, so the keyboard reaches a pin too.
-    // Method: step left to 999, press Enter, then read the pinned second.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.focus_chart();
-    harness.driver.press("left");
-
-    harness.driver.press("enter");
-
-    assert_eq!(harness.driver.pinned_second(), Some(999));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn enter_keeps_the_stepped_seconds_readings_shown_while_it_is_read(cx: &mut TestAppContext) {
-    // Goal: Enter selects the stepped second without blanking the page, which goes on showing
-    // that second from the readings it holds until the reader answers.
-    // Method: step left from 1000 to 999, whose 90 W differs from the 8 W of 1000, press Enter,
-    // then read the request, the chart and the readings before any reply.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    harness.driver.focus_chart();
-    harness.driver.press("left");
-
-    harness.driver.press("enter");
-
-    assert_eq!(harness.driver.requested_second(), Some(999));
-    assert_eq!(harness.driver.shown_second(), Some(999));
-    assert!(harness.driver.reading_is_visible("90 W"));
-    assert!(!harness.driver.readings_are_hidden());
     harness.teardown();
 }
 
@@ -1071,13 +984,12 @@ fn enter_asks_for_the_stepped_second_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn moving_focus_off_the_charts_returns_an_arrow_step_to_the_selected_second(
-    cx: &mut TestAppContext,
-) {
+fn moving_focus_off_the_charts_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
     // Goal: a step lasts while the charts hold focus, as a keyboard inspection of the CPU
     // history does, so the page does not stay on a second nobody is inspecting.
-    // Method: step left to 999, move focus to the next control with Tab, then read the chart.
-    let mut harness = InputHarness::setup_store(cx);
+    // Method: step left from the newest second, move focus to the next control with Tab, then
+    // read the second the chart shows.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.activate_window();
     harness.driver.focus_chart();
     harness.driver.press("left");
@@ -1085,25 +997,23 @@ fn moving_focus_off_the_charts_returns_an_arrow_step_to_the_selected_second(
     harness.driver.dispatch_tab();
 
     assert!(!harness.driver.inspection_has_focus());
-    assert_eq!(harness.driver.shown_second(), Some(1000));
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
     harness.teardown();
 }
 
 #[gpui::test]
-fn escape_returns_an_arrow_step_to_the_selected_second(cx: &mut TestAppContext) {
-    // Goal: Escape leaves the stepped second and shows the selection again, sending nothing.
-    // Method: step left to 999, press Escape, then read the chart and compare the page's
-    // request generation before and after Escape.
-    let mut harness = InputHarness::setup_store(cx);
+fn escape_returns_an_arrow_step_to_the_newest_second(cx: &mut TestAppContext) {
+    // Goal: Escape leaves the stepped second and shows the newest second again, holding none.
+    // Method: step left from the newest second, press Escape, then read the second the chart
+    // shows and the held second.
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.focus_chart();
     harness.driver.press("left");
-    let stepped = harness.driver.request_generation();
 
     harness.driver.press("escape");
 
-    assert_eq!(harness.driver.shown_second(), Some(1000));
-    assert_eq!(harness.driver.request_generation(), stepped);
-    assert!(!harness.driver.readings_are_hidden());
+    assert_eq!(harness.driver.shown_second(), Some(OPENED_SECOND - 1));
+    assert_eq!(harness.driver.pinned_second(), None);
     harness.teardown();
 }
 
@@ -1472,39 +1382,6 @@ impl InputDriver {
                 .unwrap()
                 .trends_edit(|points| *points = json!([previous, latest, selected]));
 
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Selects 999 in a context that holds the second after it, 1000, at 90 W.
-    fn seed_selection_before_a_held_second(&mut self) {
-        self.seed_selection_before_held_seconds(1000);
-    }
-
-    /// Selects 999 in a context that holds the seconds after it up to `context_last`, with the
-    /// reading of 1000 at 90 W.
-    fn seed_selection_before_held_seconds(&mut self, context_last: u64) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let selected = snapshot.selection.trends_json()[0].clone();
-            let mut later = snapshot.selection.trends_json()[1].clone();
-            later["power_watts"] = json!(90);
-            snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
-            snapshot.selection.legacy_mut().unwrap()["context_last_second"] = json!(context_last);
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] =
-                selected["publication"].clone();
-            snapshot.selection.legacy_mut().unwrap()["summary"] = selected.clone();
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| *points = json!([selected, later]));
-
-            dashboard.request.second = Some(999);
             dashboard.request.identity = Some(snapshot.selection["selected"].clone());
             assert!(dashboard.take_update(Update::Ready(snapshot)));
             assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
