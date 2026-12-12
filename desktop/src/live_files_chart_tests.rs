@@ -582,21 +582,6 @@ fn why_the_files_could_not_be_read_goes_once_they_read(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_hidden_window_reads_no_file(cx: &mut TestAppContext) {
-    // Goal: a window macOS hides reads none of the files, since nobody sees the chart they
-    // would draw (TASK-224 AC #3).
-    // Method: append three seconds ending a second ago, open Overview drawing its charts
-    // from the files, hide it, and tick it.
-    let recording = recording_ending_now("files-chart-hidden");
-    let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, _| page.presence = Presence::Hidden);
-
-    page.update(cx, LiveDashboard::tick);
-
-    assert_eq!(files_read(cx, &page), 0);
-}
-
-#[gpui::test]
 fn a_hidden_window_reads_no_file_for_a_page_it_opens(cx: &mut TestAppContext) {
     // Goal: a window macOS hides reads none of the files for a page the files draw that it opens
     // while hidden, though it rests the page's reader (TASK-224.6 scenario 26).
@@ -2101,7 +2086,7 @@ impl Build for NoHourEnded {
 }
 
 /// A recording of one run of three seconds, the newest a second before now.
-fn recording_ending_now(label: &str) -> PathBuf {
+pub(super) fn recording_ending_now(label: &str) -> PathBuf {
     recording_ending_now_at(label).0
 }
 

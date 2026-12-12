@@ -111,6 +111,9 @@ mod self_tests;
 mod tests;
 #[path = "live_files_timings.rs"]
 mod timings;
+#[cfg(test)]
+#[path = "live_files_view_tests.rs"]
+mod view_tests;
 #[path = "live_files_watch.rs"]
 mod watch;
 #[cfg(test)]
