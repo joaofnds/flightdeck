@@ -83,6 +83,13 @@ impl LiveDashboard {
         cx.notify();
     }
 
+    /// The id of the chart whose Data table is open, none while none is.
+    pub(crate) fn chart_inspector_panel_id(&self) -> Option<&str> {
+        let inspector = self.chart_inspector.as_ref()?;
+
+        Some(&inspector.panel_id)
+    }
+
     pub(crate) fn refresh_chart_inspector(&mut self) {
         let view = self.view_window();
         let Some(inspector) = &mut self.chart_inspector else {

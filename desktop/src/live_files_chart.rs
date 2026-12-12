@@ -393,17 +393,19 @@ impl LiveDashboard {
         cx.defer_in(window, Self::files_chart_measure_drawn);
     }
 
-    /// Has the files read for the charts the frame that just ended drew, those in view, and for
-    /// the widest of their plots, in the display's pixels at the window's scale, at once where
-    /// they were read for others, so a chart that came into view draws its readings in the next
-    /// frame, which nothing else may ask for. A frame that drew no chart, such as one of the
-    /// settings, and a width no pixel count holds leave what the files are read for.
+    /// Has the files read for the charts the frame that just ended drew, those in view and the
+    /// one whose readings the Data dialog shows wherever its plot lies, and for the widest of
+    /// their plots, in the display's pixels at the window's scale, at once where they were read
+    /// for others, so a chart that came into view draws its readings in the next frame, which
+    /// nothing else may ask for. A frame that drew no chart, such as one of the settings, and a
+    /// width no pixel count holds leave what the files are read for.
     fn files_chart_measure_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.files_page_route();
+        let mut drawn = self.plots.drawn_ids();
+        drawn.extend(self.chart_inspector_panel_id().map(str::to_owned));
         let Some(chart) = &mut self.files_chart else {
             return;
         };
-        let drawn = self.plots.drawn_ids();
         if let Some(route) = route {
             if !drawn.is_empty() {
                 chart.window.shown = Some(DrawnCharts { route, ids: drawn });

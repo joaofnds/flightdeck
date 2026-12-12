@@ -771,6 +771,39 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
     harness.teardown();
 }
 
+#[gpui::test]
+fn an_open_data_table_keeps_its_readings_where_its_chart_leaves_the_view(cx: &mut TestAppContext) {
+    // Goal: the Data dialog draws its chart's readings, so they stay in the table though a
+    // narrower window lays the chart's plot out of view behind the dialog.
+    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
+    // the Memory chart's Data table, narrow the window until the Memory plot lies below its
+    // fold, then look for the Total row's control, which names the reading of the stack's
+    // highest.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+
+    harness.driver.resize_window(400.0, 1300.0);
+    harness.driver.draw_next_frame();
+
+    let total = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-memory:Total");
+    assert!(total.is_some());
+    harness.teardown();
+}
+
+/// Twenty seconds of `STEADY` ending the second before the window opens, App memory at 12 GiB
+/// at `HELD`.
+fn memory_peak_at_held() -> Vec<(u64, Reading)> {
+    let peak = Reading {
+        app_memory_gib: 12,
+        ..STEADY
+    };
+
+    steady_with(20, &[(HELD, peak)])
+}
+
 /// `count` seconds of `STEADY` ending the second before the window opens, but for `peaks`, each
 /// a second of them and what it read.
 fn steady_with(count: u64, peaks: &[(u64, Reading)]) -> Vec<(u64, Reading)> {
