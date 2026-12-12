@@ -1,24 +1,21 @@
-use super::{InputDriver, InputHarness, accepted_snapshot};
 use gpui::{TestAppContext, px};
-use serde_json::{Value, json};
+use recording_files::lifecycle::Recording;
+
+use super::super::{OPENED_SECOND, append_readings};
+use super::{InputDriver, InputHarness};
 
 macro_rules! memory_band_layout_case {
     ($name:ident, $width:literal, $primary:ident, $band:ident) => {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Measure one installed Memory layout without changing its selected observation.
-            let mut harness = InputHarness::setup_store_route(cx, "memory");
-            harness.driver.seed_memory_band($width);
-            let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+            // Goal: the Memory page lays out its cards for the window's width.
+            // Method: open Memory over recorded memory readings at the width, and measure where
+            // its cards sit.
+            let mut harness = InputHarness::setup_memory(cx, $width);
 
             $primary(&mut harness.driver);
             $band(&mut harness.driver);
             assert_memory_band_order(&mut harness.driver);
-
-            assert_eq!(
-                harness.driver.accepted_selection().unwrap()["selected"],
-                selected
-            );
             harness.teardown();
         }
     };
@@ -57,10 +54,10 @@ memory_band_layout_case!(
 
 #[gpui::test]
 fn memory_swap_paging_band_regroups_across_1100_in_one_window(cx: &mut TestAppContext) {
-    // Cross the breakpoint both ways while keeping the primary pair and selected identity.
-    let mut harness = InputHarness::setup_store_route(cx, "memory");
-    harness.driver.seed_memory_band(1100.0);
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+    // Goal: one window regroups the swap and paging cards as it crosses 1100 points either way.
+    // Method: open Memory at 1100 points, narrow it to 1099 and widen it back, measuring its
+    // cards at each width.
+    let mut harness = InputHarness::setup_memory(cx, 1100.0);
     assert_memory_primary_pair(&mut harness.driver);
     assert_memory_band_three(&mut harness.driver);
 
@@ -73,10 +70,6 @@ fn memory_swap_paging_band_regroups_across_1100_in_one_window(cx: &mut TestAppCo
 
     assert_memory_primary_pair(&mut harness.driver);
     assert_memory_band_three(&mut harness.driver);
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
@@ -84,11 +77,13 @@ fn memory_swap_paging_band_regroups_across_1100_in_one_window(cx: &mut TestAppCo
 fn memory_swap_paging_band_hover_keeps_geometry_and_restores_the_exact_selection(
     cx: &mut TestAppContext,
 ) {
-    // Move a real pointer across a captured second, a gap and plot exit in the three-card band.
-    let mut harness = InputHarness::setup_store_route(cx, "memory");
-    harness.driver.seed_memory_band(1320.0);
+    // Goal: moving over the swap and paging cards shows each hovered second's readings, none
+    // for a second that read no memory, and the newest once the pointer leaves, without moving
+    // the cards.
+    // Method: open Memory 1320 points wide, move over the older recorded second, then the
+    // second that read nothing, then leave the chart, reading the cards and their bounds.
+    let mut harness = InputHarness::setup_memory(cx, 1320.0);
     let bounds = harness.driver.chart_bounds("live-swap-flow-plot");
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
     harness
         .driver
@@ -126,10 +121,6 @@ fn memory_swap_paging_band_hover_keeps_geometry_and_restores_the_exact_selection
     assert_eq!(harness.driver.chart_bounds("live-swap-flow-plot"), bounds);
     assert!(!harness.driver.cursor_is_visible("live-swap-flow-plot"));
     assert!(!harness.driver.cursor_is_visible("live-paging-plot"));
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
@@ -137,9 +128,9 @@ fn memory_swap_paging_band_hover_keeps_geometry_and_restores_the_exact_selection
 fn memory_pressure_draws_the_prototype_timeline_beside_memory_in_use(cx: &mut TestAppContext) {
     // Goal: the Memory page's pressure is the prototype's full-height labelled timeline, and
     // its caption follows the hovered second.
-    // Method: seed two captured seconds, measure the band, then hover the earlier second.
-    let mut harness = InputHarness::setup_store_route(cx, "memory");
-    harness.driver.seed_memory_band(1320.0);
+    // Method: open Memory over a second at normal pressure and a newer one at warning, measure
+    // the band, then hover the older second.
+    let mut harness = InputHarness::setup_memory(cx, 1320.0);
 
     let band = harness.driver.chart_bounds("live-memory-pressure-plot");
     assert_eq!(band.size.height, px(173.0));
@@ -161,28 +152,73 @@ fn memory_pressure_draws_the_prototype_timeline_beside_memory_in_use(cx: &mut Te
     harness.teardown();
 }
 
-impl InputDriver {
-    fn seed_memory_band(&mut self, width: f32) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    for (index, point) in points.as_array_mut().unwrap().iter_mut().enumerate() {
-                        memory_band_point(point, index);
-                    }
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.resize_memory_band(width);
-    }
+impl InputHarness {
+    /// Opens Memory `width` points wide over four seconds before the window's clock: a second of
+    /// the older readings, a second that read nothing, the older readings again, which by then
+    /// have a second before them to give their rates, and the newest readings. The older readings
+    /// have 2 GiB free, 1 GiB of swap used at normal pressure, swapping 1 MB in and 0.5 MB out,
+    /// with 10 page-ins, 4 page-outs, 2 compressions and 1 decompression. The newest have 6 GiB
+    /// free, 2 GiB of swap used at warning, swapping 3 MB in and 2 MB out, with 30 page-ins, 12
+    /// page-outs, 6 compressions and 3 decompressions. Every second that read memory has 16 GiB
+    /// in all, 2 GiB wired, 1 GiB compressed and 4 GiB of swap.
+    fn setup_memory(cx: &mut TestAppContext, width: f32) -> Self {
+        const GIBIBYTE: f64 = 1_073_741_824.0;
+        let every = [
+            ("memory_total_bytes", 0, 16.0 * GIBIBYTE),
+            ("memory_wired_bytes", 0, 2.0 * GIBIBYTE),
+            ("memory_compressed_bytes", 0, GIBIBYTE),
+            ("memory_inactive_bytes", 0, GIBIBYTE),
+            ("memory_speculative_bytes", 0, 0.0),
+            ("memory_anonymous_bytes", 0, 3.0 * GIBIBYTE),
+            ("memory_file_backed_bytes", 0, 2.0 * GIBIBYTE),
+            ("memory_purgeable_bytes", 0, GIBIBYTE),
+            ("swap_total_bytes", 0, 4.0 * GIBIBYTE),
+        ];
+        let older = [
+            every.as_slice(),
+            &[
+                ("memory_free_bytes", 0, 2.0 * GIBIBYTE),
+                ("swap_used_bytes", 0, GIBIBYTE),
+                ("swapped_in_bytes", 0, 1_000_000.0),
+                ("swapped_out_bytes", 0, 500_000.0),
+                ("memory_pageins", 0, 10.0),
+                ("memory_pageouts", 0, 4.0),
+                ("memory_compressions", 0, 2.0),
+                ("memory_decompressions", 0, 1.0),
+                ("memory_pressure", 0, 0.0),
+            ],
+        ]
+        .concat();
+        let newest = [
+            every.as_slice(),
+            &[
+                ("memory_free_bytes", 0, 6.0 * GIBIBYTE),
+                ("swap_used_bytes", 0, 2.0 * GIBIBYTE),
+                ("swapped_in_bytes", 0, 3_000_000.0),
+                ("swapped_out_bytes", 0, 2_000_000.0),
+                ("memory_pageins", 0, 30.0),
+                ("memory_pageouts", 0, 12.0),
+                ("memory_compressions", 0, 6.0),
+                ("memory_decompressions", 0, 3.0),
+                ("memory_pressure", 0, 1.0),
+            ],
+        ]
+        .concat();
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 4,
+            &[older.as_slice(), &[], &older, &newest],
+        );
 
+        let mut harness = Self::open_over(cx, "memory", recording);
+        harness.driver.resize_memory_band(width);
+        harness
+    }
+}
+
+impl InputDriver {
     fn resize_memory_band(&mut self, width: f32) {
         self.context
             .simulate_resize(gpui::size(px(width), px(4000.0)));
@@ -240,7 +276,7 @@ fn assert_memory_band_order(driver: &mut InputDriver) {
     let heading = driver.chart_bounds("Swap and paging");
     let swap = driver.chart_bounds("chart-card:live-swap");
     let paging = driver.chart_bounds("chart-card:live-paging");
-    let attribution = driver.chart_bounds("memory-attribution-unavailable");
+    let attribution = driver.chart_bounds("chart-card:live-memory-app-resident");
     let quantities = driver.chart_bounds("overview-context:memory-wired:2.0 GiB");
     assert!(pressure.bottom() < heading.top());
     assert!(heading.bottom() < swap.top());
@@ -251,7 +287,7 @@ fn assert_memory_band_order(driver: &mut InputDriver) {
 }
 
 fn assert_memory_band_historical(driver: &mut InputDriver) {
-    assert_memory_band_reading(driver, 999, 1, "1 MB/s");
+    assert_memory_band_reading(driver, OPENED_SECOND - 2, "1 MB/s");
     assert!(driver.reading_is_visible("overview-context:memory-free:2.0 GiB"));
     assert_memory_band_legends(
         driver,
@@ -275,15 +311,12 @@ fn assert_memory_band_gap(driver: &mut InputDriver) {
         ],
     );
     let (second, reading) = driver.chart_accessibility_reading("live-swap-flow");
-    assert_eq!(second, Some(998));
+    assert_eq!(second, Some(OPENED_SECOND - 3));
     assert!(reading.ends_with("Unavailable"));
-    driver.view.read_with(&driver.context, |dashboard, _| {
-        assert!(dashboard.reading_snapshot().unwrap().selection["selected"].is_null());
-    });
 }
 
 fn assert_memory_band_current(driver: &mut InputDriver) {
-    assert_memory_band_reading(driver, 1000, 2, "3 MB/s");
+    assert_memory_band_reading(driver, OPENED_SECOND - 1, "3 MB/s");
     assert_memory_band_legends(
         driver,
         [
@@ -300,47 +333,8 @@ fn assert_memory_band_legends(driver: &mut InputDriver, selectors: [&'static str
     }
 }
 
-fn assert_memory_band_reading(driver: &InputDriver, second: u64, publication: u64, reading: &str) {
+fn assert_memory_band_reading(driver: &InputDriver, second: u64, reading: &str) {
     let (observed, accessible) = driver.chart_accessibility_reading("live-swap-flow");
     assert_eq!(observed, Some(second));
     assert!(accessible.ends_with(reading), "{accessible}");
-    driver.view.read_with(&driver.context, |dashboard, _| {
-        assert_eq!(
-            dashboard.reading_snapshot().unwrap().selection["selected"]["publication"],
-            publication
-        );
-    });
-}
-
-fn memory_band_point(point: &mut Value, index: usize) {
-    assert!(index < 2);
-    let gibibyte = 1_073_741_824_u64;
-    for (key, value) in [
-        ("memory_total_bytes", 16),
-        ("memory_wired_bytes", 2),
-        ("memory_compressed_bytes", 1),
-        ("memory_inactive_bytes", 1),
-        ("memory_speculative_bytes", 0),
-        ("memory_anonymous_bytes", 3),
-        ("memory_file_backed_bytes", 2),
-        ("memory_purgeable_bytes", 1),
-        ("swap_total_bytes", 4),
-    ] {
-        point[key] = json!(value * gibibyte);
-    }
-    let (active, swap, input, output, pageins, pageouts, compressed, decompressed, pressure) =
-        if index == 0 {
-            (2, 1, 1.0, 0.5, 10, 4, 2, 1, 0)
-        } else {
-            (6, 2, 3.0, 2.0, 30, 12, 6, 3, 1)
-        };
-    point["memory_free_bytes"] = json!(active * gibibyte);
-    point["swap_used_bytes"] = json!(swap * gibibyte);
-    point["swap_in_bytes_per_second"] = json!(input * 1_000_000.0);
-    point["swap_out_bytes_per_second"] = json!(output * 1_000_000.0);
-    point["memory_pageins_per_second"] = json!(pageins);
-    point["memory_pageouts_per_second"] = json!(pageouts);
-    point["memory_compressions_per_second"] = json!(compressed);
-    point["memory_decompressions_per_second"] = json!(decompressed);
-    point["pressure"] = json!(pressure);
 }
