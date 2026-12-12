@@ -428,8 +428,11 @@ impl LiveDashboard {
         rows.push(Row::Summary);
         rows.push(Row::AppSelector);
         let snapshot = self.reading_snapshot();
-        // The files list the Apps whether or not the worker gave the page a reading.
-        let listed = snapshot.is_some() || self.files_app_list().is_some();
+        // The files list the Apps whether or not the worker gave the page a reading, from the
+        // first reading they hold, since only the readings name the Apps. A second the collector
+        // missed lists no App and keeps the rows below the picker.
+        let files_listed = self.files_app_list().is_some() && self.files_newest_second().is_some();
+        let listed = snapshot.is_some() || files_listed;
         if listed && self.picker == Some(crate::live_dashboard::Picker::App) {
             rows.push(Row::AppColumns);
             for index in self.app_choice_indices() {

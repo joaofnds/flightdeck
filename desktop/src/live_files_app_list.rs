@@ -21,16 +21,37 @@ pub struct AppList {
 }
 
 /// The Apps of the reading `shown` names, of those `seconds` hold, a read at the second level,
-/// highest CPU first, each with its readings, and the processes of no App counted apart: none
-/// where it names no reading.
+/// highest CPU first, each with its readings, and the processes of no App counted apart: no App
+/// where it names no reading, as at a second the collector missed.
 pub fn second_app_list(
     seconds: &Points,
     shown: Option<ReadingName>,
-) -> Result<Option<AppList>, FilesError> {
-    let Some(reading) = shown else {
-        return Ok(None);
+) -> Result<AppList, FilesError> {
+    let (apps, ungrouped_members) = match shown {
+        Some(reading) => listed_apps(seconds, reading)?,
+        None => (Vec::new(), 0),
     };
 
+    let rows: Vec<Value> = apps
+        .iter()
+        .enumerate()
+        .map(|(index, app)| app.row(index))
+        .collect::<Result<_, _>>()?;
+    let listed = json!({
+        "apps": rows,
+        "app_count": apps.len(),
+        "ungrouped_members": ungrouped_members,
+    });
+    let first = apps.first().map(|app| (app.kind, app.key.clone()));
+    Ok(AppList { listed, first })
+}
+
+/// The Apps of the reading `reading` names, of those `seconds` hold, highest CPU first, and the
+/// processes of no App among them.
+fn listed_apps(
+    seconds: &Points,
+    reading: ReadingName,
+) -> Result<(Vec<ListedApp>, u64), FilesError> {
     let mut apps: Vec<ListedApp> = Vec::new();
     let mut places: BTreeMap<(KeyKind, Vec<u8>), usize> = BTreeMap::new();
     let mut ungrouped_members: u64 = 0;
@@ -55,18 +76,7 @@ pub fn second_app_list(
         }
     }
 
-    let rows: Vec<Value> = apps
-        .iter()
-        .enumerate()
-        .map(|(index, app)| app.row(index))
-        .collect::<Result<_, _>>()?;
-    let listed = json!({
-        "apps": rows,
-        "app_count": apps.len(),
-        "ungrouped_members": ungrouped_members,
-    });
-    let first = apps.first().map(|app| (app.kind, app.key.clone()));
-    Ok(Some(AppList { listed, first }))
+    Ok((apps, ungrouped_members))
 }
 
 // CPU time comes first, so the list holds the Apps in its order, highest first, and an App with no

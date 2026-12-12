@@ -1054,7 +1054,7 @@ impl FilesChart {
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
-            (None, None, self.app_list_read(shown)?)
+            (None, None, Some(self.app_list_read(shown)?))
         } else if route == COMPUTER_ROUTE {
             (self.computer_summary(), None, None)
         } else {
@@ -1346,14 +1346,14 @@ impl FilesChart {
         }
     }
 
-    /// The Apps the Apps page lists at reading `shown`, none where it shows none, read apart from
+    /// The Apps the Apps page lists at reading `shown`, no App where it shows none, read apart from
     /// its charts, which read the chosen App alone. Where the page listed the newest seconds
     /// before its charts read, the seconds read already hold that reading and the list reads no
     /// file. A tick that landed between the two reads leaves them without it, and the list then
     /// reads that second.
-    fn app_list_read(&mut self, shown: Option<ReadingName>) -> Result<Option<AppList>, FilesError> {
+    fn app_list_read(&mut self, shown: Option<ReadingName>) -> Result<AppList, FilesError> {
         let Some(reading) = shown else {
-            return Ok(None);
+            return second_app_list(&self.seconds, shown);
         };
         let app_measures = readout_app_measures(APP_LIST_ROUTE);
         let ranked = app_measures
@@ -1400,8 +1400,7 @@ impl FilesChart {
             .map_err(FilesError::Read)?;
 
         let shown = shown_name(&self.seconds, self.read_second, self.read_name);
-        let app_list = second_app_list(&self.seconds, shown)?;
-        Ok(app_list.and_then(|list| list.first))
+        Ok(second_app_list(&self.seconds, shown)?.first)
     }
 
     /// Reads the seconds of the charts' newest point up to `now_second`, where the charts read

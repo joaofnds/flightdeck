@@ -68,6 +68,8 @@ pub(crate) fn menu_control_bounds(
     context.debug_bounds(selector).expect(selector)
 }
 
+#[path = "live_app_disk_input_tests.rs"]
+mod app_disk;
 #[path = "live_chart_inspector_input_tests.rs"]
 mod chart_inspector;
 #[path = "live_computer_input_tests.rs"]
