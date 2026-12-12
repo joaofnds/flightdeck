@@ -113,7 +113,7 @@ fn the_apps_page_ranks_only_the_spans_its_process_group_charts_draw() {
 }
 
 #[test]
-fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
+fn the_apps_page_reads_its_charts_and_its_list_once_each_once_it_keeps_its_app() {
     // Goal: once the Apps page keeps as its choice the App it drew where it chose none, the charts
     // of that App and its process groups come of one read, so a refresh opens each file once for
     // them, and once more for the list, which ranks every App at the newest seconds apart from
@@ -123,7 +123,7 @@ fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
     // keeps it, and count the files the charts' reader and the seconds' reader opened in the
     // second read.
     let path = recording_of_groups(
-        "the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew",
+        "the_apps_page_reads_its_charts_and_its_list_once_each_once_it_keeps_its_app",
         &[(0, 500_000_000), (1, 250_000_000), (2, 2_000_000_000)],
     );
     let mut chart = FilesChart::new(path);

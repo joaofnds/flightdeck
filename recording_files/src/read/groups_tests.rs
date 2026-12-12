@@ -54,10 +54,9 @@ fn a_range_read_at_ten_seconds_ranks_an_app_s_groups_from_the_minute_summaries()
 }
 
 #[test]
-fn a_range_read_at_the_second_level_ranks_an_app_s_groups_from_the_minutes_process_rows() {
+fn a_range_read_at_the_second_level_ranks_an_app_s_groups_over_sealed_minutes() {
     // Goal: the Apps page's charts by process of a range of sixteen minutes or less rank the
-    // chosen App's process groups from the sealed minutes' process rows, since a minute file
-    // keeps no group's seconds.
+    // chosen App's process groups over sealed minutes, from each group's seconds.
     // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
     // for five seconds only, and Surge at 0.01 s each second, seal the ended minutes, and rank
     // Steady's groups over ten sealed seconds that hold the helper's surge at the second level.

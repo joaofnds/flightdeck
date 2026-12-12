@@ -144,7 +144,7 @@ fn a_page_s_read_ranks_its_apps_under_each_measure_it_asks() {
 }
 
 #[test]
-fn a_minute_whose_app_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines() {
+fn a_minute_whose_groups_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines() {
     // Goal: a minute file whose App columns fail their checks adds no App to the page, and its
     // lines read as they would (docs/recording-format.md, The minute file).
     // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU only in
@@ -184,7 +184,7 @@ fn a_minute_whose_app_seconds_fail_their_checks_adds_no_app_and_keeps_its_lines(
 }
 
 #[test]
-fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_app_seconds_fail_their_checks() {
+fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_groups_seconds_fail() {
     // Goal: the Apps' points name the point that starts at a wall second they hold, and none at a
     // second whose minute's App columns failed their checks though the Mac's lines hold it, so a
     // reader of one second, as the Energy page's readouts are, takes no older second's reading.
@@ -209,10 +209,10 @@ fn the_apps_points_find_no_point_at_a_second_of_a_minute_whose_app_seconds_fail_
 }
 
 #[test]
-fn the_newest_sixteen_minutes_rank_their_apps_from_the_app_seconds() {
+fn the_newest_sixteen_minutes_rank_their_apps_from_the_groups_seconds() {
     // Goal: a chart by App over sixteen minutes or less ranks a sealed minute's Apps from the
-    // minute file's columns of each App's seconds, without decoding the file's process rows
-    // (TASK-224 AC #8).
+    // minute file's columns of each process group's seconds, without decoding the file's
+    // process rows (TASK-224 AC #8).
     // Method: record Steady at 0.3 s of CPU each second and Surge at a second of CPU for five
     // seconds, seal the ended minutes, flip a byte of the surge's minute's column of the
     // processes' CPU time, and rank the ten seconds around the surge.

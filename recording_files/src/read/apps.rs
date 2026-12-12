@@ -728,7 +728,7 @@ impl FileDecoder {
             |group, tick_index, one| {
                 let owner = usize_from_u32(summed.owner_of[group.strict_sub(summed.rows.start)]);
                 let sum = &mut sums[owner.strict_mul(seconds).strict_add(tick_index)];
-                added = added.and(app_second_add(sum, one));
+                added = added.and(read_owners_minute_add(sum, one));
             },
         )?;
         added?;
@@ -805,7 +805,7 @@ fn read_owners_minute_readings(
 
 /// Adds the second `one` of one of an App's process groups to the App's second `sum`. Refuses a
 /// sum past an `i64`, which only a file a hand or a fault made reaches.
-fn app_second_add(sum: &mut AppSecond, one: AppSecond) -> Result<(), Refusal> {
+fn read_owners_minute_add(sum: &mut AppSecond, one: AppSecond) -> Result<(), Refusal> {
     sum.known_sum = sum.known_sum.checked_add(one.known_sum).ok_or(Refusal)?;
     sum.known = sum.known.checked_add(one.known).ok_or(Refusal)?;
     sum.unknown = sum.unknown.checked_add(one.unknown).ok_or(Refusal)?;
