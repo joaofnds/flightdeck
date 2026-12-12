@@ -237,9 +237,9 @@ impl LiveDashboard {
         self.resume_begin(None, FreshCause::Hold)
     }
 
-    /// Starts a measurement epoch for a scroll about to happen, whose frame is fresh once it
-    /// draws the readings of every chart the scroll brought into view, and answers the epoch
-    /// count before it.
+    /// Starts a measurement epoch for a scroll the page's list just took, whose frame is fresh
+    /// once it draws the readings of every chart the scroll brought into view, and answers the
+    /// epoch count before it.
     pub(crate) fn resume_begin_scroll(&mut self) -> u64 {
         self.resume_begin(None, FreshCause::Scroll)
     }

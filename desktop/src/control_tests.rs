@@ -5,8 +5,8 @@ use std::sync::mpsc;
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowOptions};
 
 use super::{
-    Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, command_channel, failure, install,
-    range_word,
+    Command, CommandSender, HOLD_UNCHARTED, MEASUREMENTS_OFF, SCROLL_UNMOVED, command_channel,
+    failure, install, range_word,
 };
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::Worker;
@@ -210,20 +210,34 @@ fn a_measured_command_s_epoch_ends_as_its_fresh_frame_finishes_drawing(cx: &mut 
     // Goal: a measured command times its fresh frame to the end of that frame's drawing, not to
     // the start of a frame after it, which GPUI holds back about 33 ms while the window is not
     // focused. Method: send profile-resume, then profile-range, draw one frame of the window
-    // and no frame after it, and read whether the epoch still waits.
+    // and no frame after it, and read whether the epoch ended with a sample.
     let mut harness = ControlHarness::setup(cx);
     harness.driver.send("profile-resume");
-    harness.driver.send("profile-range 15");
+    let (view, context) = (&harness.driver.view, &harness.driver.context);
+    let before = view.read_with(context, |dashboard, _| dashboard.resume_metrics.count());
+    assert_eq!(harness.driver.send("profile-range 15"), None);
 
     harness.driver.draw_frame();
 
-    let pending = harness
-        .driver
-        .view
-        .read_with(&harness.driver.context, |dashboard, _| {
-            dashboard.resume_metrics.result()["pending"].clone()
-        });
-    assert_eq!(pending, serde_json::Value::Bool(false));
+    let (view, context) = (&harness.driver.view, &harness.driver.context);
+    let sample = view.read_with(context, |dashboard, _| {
+        dashboard.resume_metrics.after(before)
+    });
+    assert!(sample.is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn profile_scroll_refuses_a_scroll_that_moves_no_list(cx: &mut TestAppContext) {
+    // Goal: profile-scroll answers at once where its scroll moves nothing, since no frame
+    // follows such a scroll and its wait would end in a timeout. Method: send profile-scroll at
+    // a point outside the window, where no list scrolls.
+    let mut harness = ControlHarness::setup(cx);
+    harness.driver.send("profile-resume");
+
+    let reply = harness.driver.send("profile-scroll 5000 5000 400");
+
+    assert_eq!(reply, Some(failure(SCROLL_UNMOVED)));
     harness.teardown();
 }
 

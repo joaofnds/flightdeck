@@ -83,12 +83,12 @@ GPU. It includes UI scheduling and projection, and excludes GPU display latency.
 samples below ended later, at the start of the frame after that one, so each is an upper
 bound on the frame's completion. That later frame also waits out GPUI's cap of about 30
 frames a second for a window that is not focused. The restore samples below began at
-the visibility callback. A show the app makes
-now begins its epoch as it shows the window (Profiling and reproduction), so a restore sample taken now also
-covers the wait for macOS's report of the show, which no sample here measures, and is not
-comparable with these. CPU time sums all process threads. Seven warm restores follow
-one discarded warmup for each range. The harness verifies ingestion has parked before
-each show; it never forces a draw while awaiting the measured frame.
+the visibility callback. A show the app makes now begins its epoch as it shows the window
+(Profiling and reproduction), so a restore sample taken now also covers the wait for macOS's
+report of the show, which no sample here measures, and is not comparable with these. CPU time
+sums all process threads. Seven warm restores follow one discarded warmup for each range. The
+harness verifies ingestion has parked before each show; it never forces a draw while awaiting the
+measured frame.
 
 | Selected range | Warm native frame, before → after (median ms) | Process CPU, before → after (median ms) |
 | --- | ---: | ---: |
@@ -399,7 +399,14 @@ cargo build --locked --release --target-dir target/files-measure \
 ```
 
 On such a page the measured frame is the first that draws the files as read since the window
-hid, or the first after that read failed, which the sample's `files_failure` then names.
+hid, or the first after that read failed, which the sample's `files_failure` then names. After
+`profile-navigate` it is the first frame that draws the charts in view from the files read for the
+page moved to. `profile-scroll X Y DELTA_Y` scrolls `DELTA_Y` points down at the point `X Y` as a
+scroll wheel does and returns the first frame that draws from the files every chart the scroll
+brought into view. It refuses a scroll that moves no list, since no frame follows one. A sample's
+`frames` counts the frames drawn from the timed input to the measured frame, two where the scroll
+brought a chart into view, since the page learns which charts are in view only from the frame
+that drew them.
 
 For a long Store gap, finish initial histories, minimize, and inspect `state` until the window is hidden
 and the Store is inactive and paused. Advance the fixture only then, and issue

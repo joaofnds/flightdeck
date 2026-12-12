@@ -44,6 +44,8 @@ const ACCESSIBILITY_NODES_MAX: usize = 65_536;
 const MEASUREMENTS_OFF: &str = "resume measurements are off; send profile-resume first";
 /// The answer to `profile-hold` where the page draws no chart of the live Mac to click on.
 const HOLD_UNCHARTED: &str = "profile-hold holds a second of the live Mac's charts";
+/// The answer to `profile-scroll` where its scroll moved no list, since no frame follows it.
+const SCROLL_UNMOVED: &str = "profile-scroll moved no list";
 
 pub struct Command {
     line: String,
@@ -395,8 +397,10 @@ fn profile_hold(
     }))
 }
 
-/// Starts a measurement epoch and scrolls at the point, as a scroll wheel does, and answers the
-/// epoch count before it.
+/// Scrolls at the point, as a scroll wheel does, starts a measurement epoch where that moved the
+/// page's list, and answers the epoch count before it. The epoch starts once the list took the
+/// scroll, before the frame the scroll asks for, since the list only keeps its new offset then.
+/// A scroll that moved no list is refused, since no frame follows it.
 fn profile_scroll(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
@@ -405,10 +409,18 @@ fn profile_scroll(
 ) -> Result<u64, String> {
     let event = scroll_vertical(words)?;
     profile_enabled(dashboard.read(cx))?;
+    let scroll_top = |cx: &App| {
+        let top = dashboard.read(cx).list.logical_scroll_top();
+        (top.item_ix, top.offset_in_item)
+    };
+    let scrolled_from = scroll_top(cx);
 
-    let before = dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll());
     window.dispatch_event(event, cx);
-    Ok(before)
+    if scroll_top(cx) == scrolled_from {
+        return Err(SCROLL_UNMOVED.to_owned());
+    }
+
+    Ok(dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll()))
 }
 
 /// Refuses a measured command while measurements are off, since its epoch would never begin
