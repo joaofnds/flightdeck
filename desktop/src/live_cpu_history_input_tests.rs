@@ -366,12 +366,6 @@ impl InputDriver {
         })
     }
 
-    /// The second the page shows, whose readings its readouts give.
-    fn page_shown_second(&self) -> Option<u64> {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.shown_second())
-    }
-
     fn range(&self) -> Range {
         self.view
             .read_with(&self.context, |dashboard, _| dashboard.range)

@@ -73,6 +73,8 @@ pub(crate) fn menu_control_bounds(
 mod app_disk;
 #[path = "live_app_list_input_tests.rs"]
 mod app_list;
+#[path = "live_apps_layout_input_tests.rs"]
+mod apps_layout;
 #[path = "live_chart_inspector_input_tests.rs"]
 mod chart_inspector;
 #[path = "live_computer_input_tests.rs"]
@@ -1212,6 +1214,12 @@ impl InputDriver {
     /// The second the energy chart reads out, which is the second the page shows.
     fn shown_second(&self) -> Option<u64> {
         self.chart_accessibility_reading("live-energy").0
+    }
+
+    /// The second the page shows, whose readings its readouts give.
+    pub(super) fn page_shown_second(&self) -> Option<u64> {
+        self.view
+            .read_with(&self.context, |dashboard, _| dashboard.shown_second())
     }
 
     /// Goes back to following the newest second, as the range's reset does.
