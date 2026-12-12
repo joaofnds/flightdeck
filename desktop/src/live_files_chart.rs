@@ -380,7 +380,10 @@ impl LiveDashboard {
         }
 
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        if !chart.read_for_frame(&chosen) {
+        let fresh = chart.read_for_frame(&chosen);
+        #[cfg(feature = "automation")]
+        self.measure_files_frame_drawn(fresh);
+        if !fresh {
             self.files_chart_read(cx);
         }
     }

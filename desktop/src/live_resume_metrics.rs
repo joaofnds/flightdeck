@@ -31,6 +31,7 @@ struct Started {
     generation: u64,
     store_version: Option<u64>,
     requests: u64,
+    renders: u64,
     fresh_cause: FreshCause,
     render_ms: Option<f64>,
 }
@@ -39,6 +40,7 @@ struct Checkpoint {
     generation: u64,
     store_version: Option<u64>,
     requests: u64,
+    renders: u64,
     fresh_cause: FreshCause,
 }
 
@@ -54,6 +56,8 @@ enum FreshCause {
     Switch,
     /// The held second's answered reading, as after a pick on a chart of the live Mac.
     Hold,
+    /// The readings of every chart a scroll brought into view.
+    Scroll,
 }
 
 impl ResumeMetrics {
@@ -100,6 +104,7 @@ impl ResumeMetrics {
             generation: checkpoint.generation,
             store_version: checkpoint.store_version,
             requests: checkpoint.requests,
+            renders: checkpoint.renders,
             fresh_cause: checkpoint.fresh_cause,
             render_ms: None,
         })
@@ -143,6 +148,7 @@ impl ResumeMetrics {
             "footprint_bytes":footprint.current_bytes,
             "footprint_peak_bytes":footprint.lifetime_bytes_max,
             "worker_requests":dashboard.requests - started.requests,
+            "frames":dashboard.renders - started.renders,
             "store_version":dashboard.store_version, "second":dashboard.second,
             "route":dashboard.route, "hold_failure":dashboard.hold_failure,
             "files_failure":dashboard.files_failure,
@@ -156,6 +162,7 @@ impl ResumeMetrics {
 struct Frame {
     epoch: u64,
     requests: u64,
+    renders: u64,
     store_version: Option<u64>,
     second: Option<u64>,
     route: String,
@@ -220,6 +227,13 @@ impl LiveDashboard {
         self.resume_begin(None, FreshCause::Hold)
     }
 
+    /// Starts a measurement epoch for a scroll about to happen, whose frame is fresh once it
+    /// draws the readings of every chart the scroll brought into view, and answers the epoch
+    /// count before it.
+    pub(crate) fn resume_begin_scroll(&mut self) -> u64 {
+        self.resume_begin(None, FreshCause::Scroll)
+    }
+
     fn resume_begin(&mut self, store_version: Option<u64>, fresh_cause: FreshCause) -> u64 {
         let before = self.resume_metrics.count();
 
@@ -227,27 +241,27 @@ impl LiveDashboard {
             generation: self.generation,
             store_version,
             requests: self.worker.requests_submitted(),
+            renders: self.renders,
             fresh_cause,
         });
         before
     }
 
+    /// Notes where this frame's render began in the epoch pending, and ends the epoch as this
+    /// frame ends where the frame is fresh.
     pub(crate) fn measure_resume_frame(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.resume_metrics.started.is_none() {
+        let Some(started) = &mut self.resume_metrics.started else {
             return;
-        }
+        };
         if self.resume_metrics.frame_pending {
             return;
         }
+
+        started.render_ms = Some(started.clock.elapsed().as_secs_f64() * 1000.0);
         if !self.resume_frame_ready() {
             return;
         }
-        let started = self
-            .resume_metrics
-            .started
-            .as_mut()
-            .unwrap_or_else(|| unreachable!());
-        started.render_ms = Some(started.clock.elapsed().as_secs_f64() * 1000.0);
+
         self.resume_metrics.frame_pending = true;
         let epoch = self.resume_metrics.count;
         let entity = cx.entity().downgrade();
@@ -255,25 +269,51 @@ impl LiveDashboard {
         // so the epoch ends as this frame finishes. A next-frame callback would wait for a later
         // frame, which GPUI holds back about 33 ms while the window is not focused.
         window.defer(cx, move |_, cx| {
-            if let Err(error) = entity.update(cx, |dashboard, _| {
-                let frame = Frame {
-                    epoch,
-                    requests: dashboard.worker.requests_submitted(),
-                    store_version: dashboard.resume_store_version(),
-                    second: dashboard.shown_second(),
-                    route: dashboard.request.route.clone(),
-                    hold_failure: dashboard
-                        .held_reading()
-                        .and_then(|reading| reading.failure.clone()),
-                    files_failure: dashboard.files_read_failure(),
-                };
-                if let Err(error) = dashboard.resume_metrics.finish(&frame) {
-                    eprintln!("Resume measurement finish: {error}");
-                }
-            }) {
+            if let Err(error) = entity.update(cx, |dashboard, _| dashboard.resume_frame_end(epoch))
+            {
                 eprintln!("Resume measurement window closed: {error}");
             }
         });
+    }
+
+    /// Ends the epoch pending of a scroll on a page the files draw as the frame that just ended
+    /// ends, where it drew every chart in view from the files, `fresh`, since which charts a
+    /// scroll brought into view is known only once a frame drew them.
+    #[cfg(debug_assertions)]
+    pub(crate) fn measure_files_frame_drawn(&mut self, fresh: bool) {
+        let Some(started) = &self.resume_metrics.started else {
+            return;
+        };
+        if started.fresh_cause != FreshCause::Scroll {
+            return;
+        }
+        if self.resume_metrics.frame_pending {
+            return;
+        }
+
+        if fresh {
+            self.resume_metrics.frame_pending = true;
+            self.resume_frame_end(self.resume_metrics.count);
+        }
+    }
+
+    /// Ends epoch `epoch` with the frame that just ended, where it is still the epoch pending.
+    fn resume_frame_end(&mut self, epoch: u64) {
+        let frame = Frame {
+            epoch,
+            requests: self.worker.requests_submitted(),
+            renders: self.renders,
+            store_version: self.resume_store_version(),
+            second: self.shown_second(),
+            route: self.request.route.clone(),
+            hold_failure: self
+                .held_reading()
+                .and_then(|reading| reading.failure.clone()),
+            files_failure: self.files_read_failure(),
+        };
+        if let Err(error) = self.resume_metrics.finish(&frame) {
+            eprintln!("Resume measurement finish: {error}");
+        }
     }
 
     fn resume_frame_ready(&self) -> bool {
@@ -281,6 +321,14 @@ impl LiveDashboard {
             return false;
         };
         if started.fresh_cause == FreshCause::Switch {
+            return true;
+        }
+        if started.fresh_cause == FreshCause::Scroll {
+            // A page the files draw ends the epoch as a frame ends, in `measure_files_frame_drawn`.
+            #[cfg(debug_assertions)]
+            if self.files_draw_request() {
+                return false;
+            }
             return true;
         }
         if started.fresh_cause == FreshCause::Hold {
@@ -362,6 +410,7 @@ mod tests {
             generation: 1,
             store_version: None,
             requests: 1,
+            renders: 1,
             fresh_cause: FreshCause::Reading,
         });
         metrics.started.as_mut().unwrap().pid = pid;
@@ -369,6 +418,7 @@ mod tests {
         let result = metrics.finish(&Frame {
             epoch: metrics.count(),
             requests: 1,
+            renders: 1,
             store_version: None,
             second: Some(100),
             route: "overview".into(),
@@ -390,6 +440,7 @@ mod tests {
             generation: 1,
             store_version: None,
             requests: 1,
+            renders: 1,
             fresh_cause: FreshCause::Reading,
         };
         metrics.begin(&checkpoint);
@@ -401,6 +452,7 @@ mod tests {
             .finish(&Frame {
                 epoch: first,
                 requests: 1,
+                renders: 1,
                 store_version: None,
                 second: Some(100),
                 route: "overview".into(),
@@ -426,6 +478,7 @@ mod tests {
             generation: 1,
             store_version: None,
             requests: 1,
+            renders: 1,
             fresh_cause: FreshCause::Hold,
         });
 
@@ -433,6 +486,7 @@ mod tests {
             .finish(&Frame {
                 epoch: metrics.count(),
                 requests: 1,
+                renders: 1,
                 store_version: None,
                 second: Some(100),
                 route: "cpu".into(),

@@ -3,11 +3,14 @@
 
 use std::io;
 
-use gpui::{TestAppContext, WindowVisibility};
+use gpui::{Context, Entity, TestAppContext, WindowVisibility};
 use recording_files::ReadError;
 use recording_files::lifecycle::Recording;
 
-use super::tests::{MORNING, append_at, set_mode, wall_second, window_from_files_on};
+use super::super::Row;
+use super::tests::{
+    MORNING, append_at, recording_of_a_morning_run, set_mode, wall_second, window_from_files_on,
+};
 use super::{FilesError, NEWEST_TRAIL_SECONDS};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
@@ -143,4 +146,94 @@ fn a_show_whose_read_of_the_files_failed_names_the_failure(cx: &mut TestAppConte
         Some(failure.to_string().into())
     );
     close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_scroll_on_a_page_the_files_draw_is_measured_to_the_frame_that_draws_the_chart_it_shows(
+    cx: &mut TestAppContext,
+) {
+    // Goal: profile-scroll's sample of a scroll that brings a chart into view ends at the first
+    // frame that draws that chart from the files, the frame after the one that showed it, since
+    // the page learns which charts are in view only once a frame drew them (TASK-224 AC #13).
+    // Method: draw the Overview of the files in a window short enough to show only its first
+    // charts, begin the measurement a scroll begins and scroll the list to the thermal state in
+    // one update, let the window draw what that asks for, and read how many frames the sample
+    // counted.
+    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled");
+
+    let before = page.update(&mut context, |page, cx| {
+        let before = page.resume_begin_scroll();
+        scroll_to_status(page, cx);
+        before
+    });
+    context.run_until_parked();
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    assert_eq!(
+        sample.map(|sample| sample["sample"]["frames"].clone()),
+        Some(2.into())
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_scroll_that_shows_no_chart_unread_is_measured_to_its_first_frame(cx: &mut TestAppContext) {
+    // Goal: profile-scroll's sample of a scroll whose charts in view all drew from the files
+    // before it ends at the scroll's own frame, rather than wait for a frame nothing asks for.
+    // Method: draw the Overview of the files in a window short enough to show only its first
+    // charts, begin the measurement a scroll begins and scroll the list to its top, where it
+    // already is, in one update, let the window draw what that asks for, and read how many
+    // frames the sample counted.
+    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-in-place");
+
+    let before = page.update(&mut context, |page, cx| {
+        let before = page.resume_begin_scroll();
+        page.list.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+        before
+    });
+    context.run_until_parked();
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    assert_eq!(
+        sample.map(|sample| sample["sample"]["frames"].clone()),
+        Some(1.into())
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+/// The Overview drawn from a morning run's files, with measurements on, in a window short
+/// enough to show only its first charts, so its thermal state is out of view.
+fn overview_short_from_files(
+    cx: &mut TestAppContext,
+    label: &str,
+) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
+    let (recording, newest) = recording_of_a_morning_run(label);
+    let (page, mut context) =
+        window_from_files_on(cx, "overview", recording, newest + NEWEST_TRAIL_SECONDS);
+    context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
+    context.run_until_parked();
+    page.update(&mut context, |page, cx| {
+        assert!(page.resume_metrics.enable());
+        cx.notify();
+    });
+    context.run_until_parked();
+    (page, context)
+}
+
+/// Scrolls the Overview's list to its row of status cards, which draws the thermal state, as a
+/// scroll wheel does.
+fn scroll_to_status(page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
+    let Some(row) = page
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::OverviewStatus))
+    else {
+        unreachable!("the Overview draws a row of status cards");
+    };
+    page.list.scroll_to(gpui::ListOffset {
+        item_ix: row,
+        offset_in_item: gpui::px(0.0),
+    });
+    cx.notify();
 }

@@ -45,6 +45,10 @@ measured_command_case!(
     profile_hold_answers_that_measurements_are_off,
     "profile-hold 100"
 );
+measured_command_case!(
+    profile_scroll_answers_that_measurements_are_off,
+    "profile-scroll 600 300 400"
+);
 
 #[gpui::test]
 fn a_window_answers_a_command_as_it_arrives(cx: &mut TestAppContext) {

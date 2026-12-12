@@ -258,7 +258,9 @@ async fn respond(
         return resume_frame(before, dashboard, cx).await;
     }
     if let Some(begin) = respond_measured(&words) {
-        let begun = cx.update(|_, cx| begin(&words, dashboard, cx)).ok()?;
+        let begun = cx
+            .update(|window, cx| begin(&words, dashboard, window, cx))
+            .ok()?;
         return match begun {
             Ok(before) => resume_frame(before, dashboard, cx).await,
             Err(error) => Some(failure(&error)),
@@ -295,7 +297,8 @@ async fn respond(
 
 /// Starts the measurement epoch of a measured command that changes the page while the window
 /// shows, and answers the epoch count before it.
-type MeasuredBegin = fn(&[&str], &Entity<LiveDashboard>, &mut App) -> Result<u64, String>;
+type MeasuredBegin =
+    fn(&[&str], &Entity<LiveDashboard>, &mut Window, &mut App) -> Result<u64, String>;
 
 /// How the measured command `words` names starts its epoch, for every measured command but
 /// profile-cycle, which hides the window and waits for the pause first.
@@ -304,6 +307,7 @@ fn respond_measured(words: &[&str]) -> Option<MeasuredBegin> {
         Some("profile-navigate") => Some(profile_navigate),
         Some("profile-range") => Some(profile_range),
         Some("profile-hold") => Some(profile_hold),
+        Some("profile-scroll") => Some(profile_scroll),
         _ => None,
     }
 }
@@ -325,6 +329,7 @@ fn profile_cycle(
 fn profile_navigate(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
+    _window: &mut Window,
     cx: &mut App,
 ) -> Result<u64, String> {
     let route = word(words, 1)?;
@@ -344,6 +349,7 @@ fn profile_navigate(
 fn profile_range(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
+    _window: &mut Window,
     cx: &mut App,
 ) -> Result<u64, String> {
     let range = range_word(words)?;
@@ -364,6 +370,7 @@ fn profile_range(
 fn profile_hold(
     words: &[&str],
     dashboard: &Entity<LiveDashboard>,
+    _window: &mut Window,
     cx: &mut App,
 ) -> Result<u64, String> {
     let second = word(words, 1)?
@@ -386,6 +393,22 @@ fn profile_hold(
         dashboard.pin_second(second, cx);
         before
     }))
+}
+
+/// Starts a measurement epoch and scrolls at the point, as a scroll wheel does, and answers the
+/// epoch count before it.
+fn profile_scroll(
+    words: &[&str],
+    dashboard: &Entity<LiveDashboard>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<u64, String> {
+    let event = scroll_vertical(words)?;
+    profile_enabled(dashboard.read(cx))?;
+
+    let before = dashboard.update(cx, |dashboard, _| dashboard.resume_begin_scroll());
+    window.dispatch_event(event, cx);
+    Ok(before)
 }
 
 /// Refuses a measured command while measurements are off, since its epoch would never begin
@@ -588,6 +611,7 @@ const HELP: &[&str] = &[
     "profile-navigate ROUTE",
     "profile-range MINUTES",
     "profile-hold SECOND",
+    "profile-scroll X Y DELTA_Y",
     "profile-resume",
     "range MINUTES",
     "state",
@@ -628,12 +652,7 @@ fn pointer(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, S
             pressed_button: None,
             modifiers,
         })),
-        "scroll" => events.push(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-number(words, 3)?))),
-            modifiers,
-            touch_phase: gpui::TouchPhase::Moved,
-        })),
+        "scroll" => events.push(scroll_vertical(words)?),
         "scroll-x" => events.push(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
             position,
             delta: gpui::ScrollDelta::Pixels(point(px(-number(words, 3)?), px(0.0))),
@@ -655,6 +674,16 @@ fn pointer(words: &[&str], window: &mut Window, cx: &mut App) -> Result<Value, S
         handled |= !window.dispatch_event(event, cx).propagate;
     }
     Ok(json!({"handled": handled}))
+}
+
+/// A scroll wheel's move of `DELTA_Y` points down at the point `X Y` of words `_ X Y DELTA_Y`.
+fn scroll_vertical(words: &[&str]) -> Result<PlatformInput, String> {
+    Ok(PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        position: point(px(number(words, 1)?), px(number(words, 2)?)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-number(words, 3)?))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    }))
 }
 
 /// Presses at one point, moves to another with the button down, and releases there.
