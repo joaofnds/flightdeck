@@ -240,6 +240,16 @@ struct Acquisition {
     children_start_ns: u64,
     /// The last tick that ran.
     last_tick: u64,
+    /// The wall minute of the last second appended.
+    wall_minute_last: Option<u64>,
+}
+
+/// What recording a tick did: the number it gave the tick, what appending its second did, and
+/// the tick that follows it.
+struct TickRecorded {
+    tick: u64,
+    outcome: Outcome,
+    following: u64,
 }
 
 impl Acquisition {
@@ -256,6 +266,7 @@ impl Acquisition {
             warm_up_starts: 0,
             children_start_ns: 0,
             last_tick: 0,
+            wall_minute_last: None,
         }
     }
 
@@ -274,17 +285,13 @@ impl Acquisition {
         let schedule = Schedule::starting_now(timebase.ticks(TICK_PERIOD_NS)?)?;
         let mut tick = 1;
         let mut told_last = None;
-        let mut wall_minute_last = None;
         for _step in 0..u64::MAX {
-            let deadline = schedule.deadline(tick);
-            let Some((times, late)) = self.record_read(collector, timebase, deadline)? else {
+            let Some(recorded) =
+                self.record_tick(collector, appender, &schedule, timebase, tick, clock::now)?
+            else {
                 return Ok(());
             };
-            let outcome =
-                self.record_append(collector, appender, tick, &times, &mut wall_minute_last)?;
-            told_last = record_outcome_report(tick, outcome, told_last);
-            let following = schedule.first_ahead_of(clock::now()).max(tick + 1);
-            self.record_count(collector, timebase, tick, late, following)?;
+            told_last = record_outcome_report(recorded.tick, recorded.outcome, told_last);
             if !sealing.load(Ordering::Acquire) {
                 return Err(io::Error::other("the seal thread ended"));
             }
@@ -293,12 +300,42 @@ impl Acquisition {
                     "the recording was removed or moved while it recorded",
                 ));
             }
-            if seconds.is_some_and(|seconds| tick >= seconds) || stop::Stop::requested() {
+            if seconds.is_some_and(|seconds| recorded.tick >= seconds) || stop::Stop::requested() {
                 return Ok(());
             }
-            tick = following;
+            tick = recorded.following;
         }
         unreachable!("the collector ran past its tick bound");
+    }
+
+    /// Waits for tick `requested` of `schedule` and records it, reading the clock through `now`,
+    /// and gives what it recorded, or `None` where a stop ended the wait.
+    fn record_tick(
+        &mut self,
+        collector: &mut Collector,
+        appender: &mut Appender,
+        schedule: &Schedule,
+        timebase: Timebase,
+        requested: u64,
+        mut now: impl FnMut() -> u64,
+    ) -> io::Result<Option<TickRecorded>> {
+        let deadline = schedule.deadline(requested);
+        if !self.record_wait(collector, deadline)? {
+            return Ok(None);
+        }
+        let started_at = now();
+        let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
+        let tick = schedule.tick_read(requested, started_at);
+        let times = self.record_read(collector, timebase)?;
+        let outcome = self.record_append(collector, appender, tick, &times)?;
+        let following = schedule.first_ahead_of(now()).max(tick + 1);
+        self.record_count(collector, timebase, requested, late, following)?;
+        self.last_tick = tick;
+        Ok(Some(TickRecorded {
+            tick,
+            outcome,
+            following,
+        }))
     }
 
     /// Fills tick `tick`, read at `times`, into the second and appends it to the open file,
@@ -309,13 +346,13 @@ impl Acquisition {
         appender: &mut Appender,
         tick: u64,
         times: &ObservationTimes,
-        wall_minute_last: &mut Option<u64>,
     ) -> io::Result<Outcome> {
         let Self {
             fill,
             dictionary,
             second,
             meter,
+            wall_minute_last,
             ..
         } = self;
         meter.measure(Source::Appending, || {
@@ -345,7 +382,6 @@ impl Acquisition {
     ) -> io::Result<()> {
         assert!(following > tick);
 
-        self.last_tick = tick;
         if let Some(whole) = &mut self.whole {
             whole.add(late, following - tick - 1, collector);
             assert_eq!(following, whole.following());
@@ -358,14 +394,9 @@ impl Acquisition {
         Ok(())
     }
 
-    /// Waits for the tick at `deadline` and reads it, giving the clocks it was read at and how
-    /// late past its deadline the read began, or `None` where a stop ended the wait.
-    fn record_read(
-        &mut self,
-        collector: &mut Collector,
-        timebase: Timebase,
-        deadline: u64,
-    ) -> io::Result<Option<(ObservationTimes, Duration)>> {
+    /// Waits for the tick at `deadline`, and gives whether the wait ended at it rather than at a
+    /// stop.
+    fn record_wait(&mut self, collector: &mut Collector, deadline: u64) -> io::Result<bool> {
         let waited = self.publication.wait_until_into(
             collector,
             deadline,
@@ -374,11 +405,18 @@ impl Acquisition {
             &mut self.dictionary,
         );
         if record_stopped(&waited) {
-            return Ok(None);
+            return Ok(false);
         }
         waited?;
-        let late =
-            Duration::from_nanos(timebase.nanoseconds(clock::now().saturating_sub(deadline))?);
+        Ok(true)
+    }
+
+    /// Reads the tick, giving the clocks it was read at.
+    fn record_read(
+        &mut self,
+        collector: &mut Collector,
+        timebase: Timebase,
+    ) -> io::Result<ObservationTimes> {
         let times = collector::recording::observation_times(timebase)?;
         self.publication.read(
             collector,
@@ -386,7 +424,7 @@ impl Acquisition {
             &mut self.dictionary,
             Some(&times),
         )?;
-        Ok(Some((times, late)))
+        Ok(times)
     }
 
     /// Writes what the run cost and counted over the ticks after its first, and the processes

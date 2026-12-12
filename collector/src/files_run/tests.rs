@@ -1,4 +1,14 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
 use collector::clock::Timebase;
+use collector::collector::Collector;
+use collector::cost::Meter;
+use collector::files::facts_encode_of;
+use collector::processes;
+use collector::schedule::Schedule;
+use recording_files::bounds::FACTS_BYTES_MAX;
+use recording_files::lifecycle::{Appender, AppenderStart, Recording, Run, Shared};
 
 #[test]
 fn a_pass_names_its_boot_by_the_boot_session_as_todays_retention_does() {
@@ -128,7 +138,7 @@ fn the_children_s_cpu_over_a_span_is_what_it_grew_by_less_the_marker_s() {
     // Method: give the span a start and an end of the children's CPU time, and a marker's.
     let spent = super::report_children_spent(3_000, 200_003_000, Some(1_000_000)).unwrap();
 
-    assert_eq!(Some(std::time::Duration::from_millis(199)), spent);
+    assert_eq!(Some(Duration::from_millis(199)), spent);
 }
 
 #[test]
@@ -158,4 +168,87 @@ fn a_marker_that_spent_more_than_the_children_grew_by_is_an_error() {
     let spent = super::report_children_spent(3_000, 4_000, Some(1_001));
 
     assert_eq!(std::io::ErrorKind::InvalidData, spent.unwrap_err().kind());
+}
+
+#[test]
+fn a_tick_read_long_after_its_deadline_takes_the_number_of_the_tick_it_was_read_in() {
+    // Goal: a tick read long past its deadline, as after the Mac sleeps, is numbered by the tick
+    // whose time it was read in, so the ticks it missed are a gap in the numbers and no change in
+    // its second spans them as one interval (docs/recording-format.md, What one second holds).
+    // Method: on a clock the test sets, read tick 1 on time and tick 2 an hour of ticks late.
+    let mut run = AcquisitionRun::open("late-tick");
+    let schedule = Schedule::starting_now(1).unwrap();
+    run.tick(&schedule, 1, schedule.deadline(1));
+
+    let recorded = run.tick(&schedule, 2, schedule.deadline(3_601));
+
+    assert_eq!(run.acquisition.second.tick.tick, 3_601);
+    assert_eq!(run.acquisition.second.tick.elapsed_ns, None);
+    assert_eq!(recorded.following, 3_602);
+}
+
+/// An acquisition appending to a recording of its own, which it removes when dropped.
+struct AcquisitionRun {
+    acquisition: super::Acquisition,
+    collector: Collector,
+    appender: Appender,
+    timebase: Timebase,
+    _recording: Recording,
+    _directory: ScratchDirectory,
+}
+
+impl AcquisitionRun {
+    fn open(name: &str) -> Self {
+        let directory = ScratchDirectory(
+            scratch::directory().join(format!("fd-files-run-{}-{name}", std::process::id())),
+        );
+        let timebase = Timebase::read().unwrap();
+        let recording = Recording::open(&directory.0).unwrap();
+        let collector = Collector::new(timebase, Duration::ZERO).unwrap();
+        let run = Run {
+            identity: [1; 16],
+            boot: super::reading(timebase).unwrap().boot,
+            shared: Shared::new(),
+        };
+        let mut facts = vec![0; FACTS_BYTES_MAX];
+        let facts_length = facts_encode_of(&collector, &mut facts);
+        let start = AppenderStart {
+            retention_offset_ns: 0,
+            facts: &facts[..facts_length],
+        };
+        let appender = Appender::new(&recording, run, &start).unwrap();
+        let acquisition =
+            super::Acquisition::new(&collector, Meter::default(), processes::own_pid().unwrap());
+        Self {
+            acquisition,
+            collector,
+            appender,
+            timebase,
+            _recording: recording,
+            _directory: directory,
+        }
+    }
+
+    /// Records tick `requested` of `schedule`, read when the clock reads `read_at`.
+    fn tick(&mut self, schedule: &Schedule, requested: u64, read_at: u64) -> super::TickRecorded {
+        self.acquisition
+            .record_tick(
+                &mut self.collector,
+                &mut self.appender,
+                schedule,
+                self.timebase,
+                requested,
+                || read_at,
+            )
+            .unwrap()
+            .unwrap()
+    }
+}
+
+struct ScratchDirectory(PathBuf);
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
 }

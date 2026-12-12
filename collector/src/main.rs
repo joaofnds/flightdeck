@@ -577,7 +577,7 @@ impl Run {
             &mut self.ring,
         )?;
         let started_at = now();
-        let observed = requested.max(self.schedule.first_ahead_of(started_at).saturating_sub(1));
+        let observed = self.schedule.tick_read(requested, started_at);
         let late_ticks = started_at.saturating_sub(deadline);
         let late = Duration::from_nanos(self.timebase.nanoseconds(late_ticks)?);
         let times = observation_or_unavailable(observe(self.timebase), out)?;

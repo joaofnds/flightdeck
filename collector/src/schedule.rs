@@ -34,6 +34,14 @@ impl Schedule {
         self.start + tick * self.period
     }
 
+    /// Gives the tick a read of `requested` that began at `started_at` stands for: `requested`, or
+    /// the last tick due by then where the read began past its deadline, as after the Mac slept,
+    /// so the ticks it missed stay missed rather than one tick spanning them.
+    #[must_use]
+    pub fn tick_read(&self, requested: u64, started_at: u64) -> u64 {
+        requested.max(self.first_ahead_of(started_at).saturating_sub(1))
+    }
+
     /// Gives the first tick whose deadline is past `now`.
     #[must_use]
     pub fn first_ahead_of(&self, now: u64) -> u64 {
