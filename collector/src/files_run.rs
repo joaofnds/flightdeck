@@ -33,6 +33,9 @@ use recording_files::second::Second;
 
 use crate::stop;
 
+#[cfg(any(test, feature = "incident-probe"))]
+mod incident;
+
 #[cfg(test)]
 mod tests;
 
@@ -93,6 +96,10 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     };
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
+    #[cfg(any(test, feature = "incident-probe"))]
+    if let Some(probe) = acquisition.probe {
+        probe.report()?;
+    }
     Ok(())
 }
 
@@ -265,6 +272,8 @@ fn input_watch() {
 
 /// What the acquisition thread keeps from tick to tick.
 struct Acquisition {
+    #[cfg(any(test, feature = "incident-probe"))]
+    probe: Option<incident::Probe>,
     fill: SecondFill,
     dictionary: FilesDictionary,
     /// Reads each tick in the sequence the ring's acquisition reads it in.
@@ -299,6 +308,8 @@ impl Acquisition {
     fn new(collector: &Collector, meter: Meter, recording_pid: i32) -> Self {
         Self {
             fill: SecondFill::new(collector, recording_pid),
+            #[cfg(any(test, feature = "incident-probe"))]
+            probe: incident::Probe::configured(),
             dictionary: FilesDictionary::new(),
             publication: Publication::whole(),
             second: Second::new(),
@@ -368,6 +379,10 @@ impl Acquisition {
         let late = Duration::from_nanos(timebase.nanoseconds(started_at.saturating_sub(deadline))?);
         let tick = schedule.tick_read(requested, started_at);
         let times = self.record_read(collector, timebase)?;
+        #[cfg(any(test, feature = "incident-probe"))]
+        if let Some(probe) = &mut self.probe {
+            probe.observe(tick, collector);
+        }
         let outcome = self.record_append(collector, appender, tick, &times)?;
         let following = schedule.first_ahead_of(now()).max(tick + 1);
         self.record_count(collector, timebase, requested, late, following)?;

@@ -352,6 +352,30 @@ fn a_pid_reused_within_a_tick_keeps_the_exited_process_s_change_and_the_new_one_
 }
 
 #[test]
+fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
+    // Goal: a final CPU total cannot by itself establish an adjacent-sample change.
+    // Method: convert the same 300 ms exit with and without a preceding 40 ms sample.
+    let id = creation(7, 1);
+    let ended = TickRead::default()
+        .exec(42, measured(id, 2))
+        .exit(42, id, usage(300_000_000, 0));
+    let alone = second_of(&mut fill(), &ended, 2);
+    let mut sampled = fill();
+    let before = TickRead::default().live(process(42, 40_000_000), measured(id, 2));
+    second_of(&mut sampled, &before, 1);
+    let after = second_of(&mut sampled, &ended, 2);
+
+    assert_eq!(alone.processes.len(), 1);
+    assert_eq!(alone.processes[0].identity.unique_id, 7);
+    assert_eq!(alone.processes[0].program, 2);
+    assert_eq!(
+        user_time(&alone.processes[0]),
+        Err(Some(Absence::NoBaseline))
+    );
+    assert_eq!(user_time(&after.processes[0]), Ok(260_000_000));
+}
+
+#[test]
 fn an_exit_after_an_exec_in_its_tick_names_the_exec_s_program_and_withholds_its_app_s_share() {
     // Goal: an exit's program is the one an exec of its tick named, as the App rule's exit
     // program reads it, so its App takes none of a change that spans the exec.
