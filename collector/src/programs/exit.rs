@@ -17,7 +17,7 @@ impl ExitAcquisition {
         exited: None,
     };
 
-    pub fn creation(&self) -> Result<ProcessCreation, IdentityUnavailable> {
+    pub(crate) fn bracket(&self) -> Result<ProcessCreation, IdentityUnavailable> {
         let before = self.creation_before.map_err(creation_reason)?;
         let after = self.creation_after.map_err(creation_reason)?;
 
@@ -25,6 +25,11 @@ impl ExitAcquisition {
             return Err(IdentityUnavailable::Changed);
         }
 
+        Ok(before)
+    }
+
+    pub fn creation(&self) -> Result<ProcessCreation, IdentityUnavailable> {
+        let before = self.bracket()?;
         match self.exited {
             Some(true) => Ok(before),
             Some(false) => Err(IdentityUnavailable::Changed),

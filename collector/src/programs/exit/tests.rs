@@ -130,5 +130,6 @@ fn leaves_creation_unavailable_when_final_usage_cannot_witness_exit() {
         || None,
     );
 
+    assert_eq!(Ok(CREATION), output.bracket());
     assert_eq!(Err(IdentityUnavailable::Unsupported), output.creation());
 }

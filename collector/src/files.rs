@@ -9,7 +9,10 @@ use recording_files::second::{PROGRAM_UNREAD, Second};
 use crate::programs::ProgramDictionary;
 use crate::ring::{IdentityAvailability, ProgramBytes, ProgramReference};
 
+mod exit;
 mod fill;
+pub use crate::tracker::FinalCPUUnavailable;
+pub use exit::{ExitCPU, FinalCPU, TimeOverflow};
 pub mod told;
 pub use fill::{Room, SecondFill, facts_encode_of};
 

@@ -216,6 +216,13 @@ impl Publication {
         event_identities: &[EventIdentity],
         supplemental: &SupplementalReadings,
     ) -> io::Result<()> {
+        // The ring has no field-level overflow codes. Refuse the tick as for live reads.
+        for source in event_identities {
+            if let EventCreation::Exit(exit) = &source.creation {
+                exit.overflow.require_complete()?;
+            }
+        }
+
         if self.identity_enabled {
             self.fill_events(readings.events, event_identities);
             let identities = IdentityPublication {
@@ -290,11 +297,11 @@ impl Publication {
                     (*pid, UsageAvailability::NotApplicable, identity)
                 }
                 Event::Exit { pid, last, .. } => {
-                    let EventCreation::Exit(creation) = source.creation else {
+                    let EventCreation::Exit(exit) = source.creation else {
                         unreachable!("exit source metadata accompanies only an exit");
                     };
 
-                    let (creation, reason) = match creation {
+                    let (creation, reason) = match exit.identity() {
                         Ok(creation) => (Some(creation), IdentityUnavailable::Unsupported),
                         Err(reason) => (None, reason),
                     };

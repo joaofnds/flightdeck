@@ -88,7 +88,25 @@ impl Tracker {
     }
 }
 
+impl Known {
+    pub(super) fn take_exit(&mut self, generation: u64) -> Option<u64> {
+        if !self.watch.active || self.watch.generation != generation {
+            return None;
+        }
+
+        self.watch.active = false;
+        self.exited = true;
+
+        self.watch.verified.then_some(self.watch.unique_id)
+    }
+}
+
 impl Watch {
+    #[cfg(test)]
+    pub(super) fn token(&self) -> *mut std::ffi::c_void {
+        std::ptr::without_provenance_mut(usize::try_from(self.generation).unwrap())
+    }
+
     fn verify(&mut self, creation: Option<ProcessCreation>) {
         if self.verified {
             self.verified = match creation {
@@ -133,6 +151,24 @@ mod tests {
     use super::super::{Event, EventCreation, exec_identity, watch};
     use super::*;
     use crate::ring::{IdentityUnavailable, ProcessIdentity};
+
+    #[test]
+    fn a_stale_exit_leaves_the_newer_watch_in_place() {
+        // Goal: a notice can retire only its own registration, exactly once.
+        // Method: deliver an old generation before two copies of the current one.
+        let mut known = Known {
+            watch: verified_watch(),
+            ..Known::default()
+        };
+
+        assert_eq!(known.take_exit(6), None);
+        assert!(known.watch.active);
+        assert!(!known.exited);
+        assert_eq!(known.take_exit(7), Some(11));
+        assert!(known.exited);
+        assert!(!known.watch.active);
+        assert_eq!(known.take_exit(7), None);
+    }
 
     #[test]
     fn excludes_a_reused_pids_creation_from_an_older_exec_notice() {

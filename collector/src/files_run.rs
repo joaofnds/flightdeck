@@ -384,6 +384,10 @@ impl Acquisition {
             probe.observe(tick, collector);
         }
         let outcome = self.record_append(collector, appender, tick, &times)?;
+        #[cfg(any(test, feature = "incident-probe"))]
+        if let Some(probe) = &mut self.probe {
+            probe.converted(tick, self.fill.exit_cpu().iter().map(Into::into));
+        }
         let following = schedule.first_ahead_of(now()).max(tick + 1);
         self.record_count(collector, timebase, requested, late, following)?;
         self.last_tick = tick;

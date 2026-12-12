@@ -168,6 +168,7 @@ const _: () = assert!(offset_of!(RusageInfoV6, pageins) == 48);
 const _: () = assert!(offset_of!(RusageInfoV6, resident_size) == 64);
 const _: () = assert!(offset_of!(RusageInfoV6, phys_footprint) == 72);
 const _: () = assert!(offset_of!(RusageInfoV6, proc_start_abstime) == 80);
+const _: () = assert!(offset_of!(RusageInfoV6, proc_exit_abstime) == 88);
 const _: () = assert!(offset_of!(RusageInfoV6, diskio_bytesread) == 144);
 const _: () = assert!(offset_of!(RusageInfoV6, diskio_byteswritten) == 152);
 const _: () = assert!(offset_of!(RusageInfoV6, instructions) == 248);
@@ -355,18 +356,57 @@ pub fn read(timebase: Timebase, pid: i32) -> io::Result<Result<Process, Unreadab
 }
 
 pub fn read_usage(timebase: Timebase, pid: i32) -> io::Result<Result<Usage, Unreadable>> {
-    read_exit_usage(timebase, pid, &mut false)
+    let mut overflow = UsageOverflow::default();
+    let result = read_exit_usage(
+        timebase,
+        pid,
+        &mut Err(ExitTimeUnavailable::Unread),
+        &mut overflow,
+    )?;
+    overflow.require_complete()?;
+
+    Ok(result)
 }
 
-/// Exit status comes from the same native sample as the returned counters.
-pub fn read_exit_usage(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitTimeUnavailable {
+    Unread,
+    Live,
+    Overflow,
+}
+
+/// Fields beyond u64 nanoseconds cannot enter a complete live or ring reading.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct UsageOverflow {
+    pub start: bool,
+    pub user: bool,
+    pub system: bool,
+}
+
+impl UsageOverflow {
+    pub(crate) fn require_complete(self) -> io::Result<()> {
+        if self != Self::default() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("process time exceeds u64 nanoseconds: {self:?}"),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// Exit time comes from the same native sample as the returned counters.
+pub(crate) fn read_exit_usage(
     timebase: Timebase,
     pid: i32,
-    exited: &mut bool,
+    exit_awake_ns: &mut Result<u64, ExitTimeUnavailable>,
+    overflow: &mut UsageOverflow,
 ) -> io::Result<Result<Usage, Unreadable>> {
     assert!(pid >= 0);
     assert!(pid <= PID_MAX);
-    *exited = false;
+    *exit_awake_ns = Err(ExitTimeUnavailable::Unread);
+    *overflow = UsageOverflow::default();
 
     let mut usage = std::mem::MaybeUninit::<RusageInfoV6>::zeroed();
     let returned = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V6, usage.as_mut_ptr().cast()) };
@@ -376,12 +416,32 @@ pub fn read_exit_usage(
 
     let usage = unsafe { usage.assume_init_ref() };
 
-    *exited = usage.proc_exit_abstime != 0;
+    *exit_awake_ns = match usage.proc_exit_abstime {
+        0 => Err(ExitTimeUnavailable::Live),
+        ticks => timebase
+            .checked_nanoseconds(ticks)
+            .ok_or(ExitTimeUnavailable::Overflow),
+    };
 
-    Ok(Ok(Usage {
-        awake_ns_at_start: timebase.nanoseconds(usage.proc_start_abstime)?,
-        user_ns: timebase.nanoseconds(usage.user_time)?,
-        system_ns: timebase.nanoseconds(usage.system_time)?,
+    Ok(Ok(usage_of(timebase, usage, overflow)))
+}
+
+fn usage_of(timebase: Timebase, usage: &RusageInfoV6, overflow: &mut UsageOverflow) -> Usage {
+    let start = timebase.checked_nanoseconds(usage.proc_start_abstime);
+    let user = timebase.checked_nanoseconds(usage.user_time);
+    let system = timebase.checked_nanoseconds(usage.system_time);
+    *overflow = UsageOverflow {
+        start: start.is_none(),
+        user: user.is_none(),
+        system: system.is_none(),
+    };
+
+    // Saturation keeps overflow outside the signed change columns. Only the overflow
+    // bits distinguish it from a genuine u64::MAX in a full-width lifetime reading.
+    Usage {
+        awake_ns_at_start: start.unwrap_or(u64::MAX),
+        user_ns: user.unwrap_or(u64::MAX),
+        system_ns: system.unwrap_or(u64::MAX),
         energy_nj: usage.energy_nj,
         instructions: usage.instructions,
         super_instructions: usage.pinstructions,
@@ -393,7 +453,7 @@ pub fn read_exit_usage(
         footprint_bytes: usage.phys_footprint,
         disk_read_bytes: usage.diskio_bytesread,
         disk_written_bytes: usage.diskio_byteswritten,
-    }))
+    }
 }
 
 /// Reads the CPU time, user and system together, of the children this process has waited for
@@ -668,6 +728,27 @@ mod tests {
 
         let usage = unsafe { usage.assume_init() };
         usage.utime.nanoseconds().unwrap() + usage.stime.nanoseconds().unwrap()
+    }
+
+    #[test]
+    fn an_overflowing_final_user_counter_keeps_the_other_native_times() {
+        // Goal: a bad conversion never loses another field of the native exit sample.
+        // Method: convert three-nanosecond ticks with only user time beyond the limit.
+        // SAFETY: the native layout contains only integers and byte arrays.
+        let mut raw = unsafe { std::mem::zeroed::<RusageInfoV6>() };
+        raw.user_time = u64::MAX;
+        raw.system_time = 17;
+        raw.proc_start_abstime = 10;
+        raw.proc_exit_abstime = 100;
+        let mut overflow = UsageOverflow::default();
+
+        let usage = usage_of(Timebase::OVERFLOWING_TICKS, &raw, &mut overflow);
+
+        assert!(overflow.user);
+        assert!(!overflow.system);
+        assert!(!overflow.start);
+        assert_eq!(usage.system_ns, 51);
+        assert_eq!(usage.awake_ns_at_start, 30);
     }
 
     #[test]

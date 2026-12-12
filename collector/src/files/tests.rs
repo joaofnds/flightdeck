@@ -18,6 +18,8 @@ use crate::ring::{
 };
 use crate::tracker::{Event, EventCreation, EventIdentity, Noticed};
 
+mod exits;
+
 fn intern(dictionary: &mut FilesDictionary, name: &[u8], app: Option<&[u8]>) -> u32 {
     let mut reference = None;
     dictionary
@@ -145,7 +147,12 @@ impl TickRead {
         });
         self.event_identities.push(EventIdentity {
             pid,
-            creation: EventCreation::Exit(Ok(ended)),
+            creation: EventCreation::Exit(crate::tracker::ExitSource {
+                creation: Ok(ended),
+                watched_unique_id: Some(ended.unique_id),
+                overflow: crate::processes::UsageOverflow::default(),
+                exit_awake_ns: Ok(900_000_000),
+            }),
         });
         self
     }
@@ -359,7 +366,8 @@ fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
     let ended = TickRead::default()
         .exec(42, measured(id, 2))
         .exit(42, id, usage(300_000_000, 0));
-    let alone = second_of(&mut fill(), &ended, 2);
+    let mut unsampled = fill();
+    let alone = second_of(&mut unsampled, &ended, 2);
     let mut sampled = fill();
     let before = TickRead::default().live(process(42, 40_000_000), measured(id, 2));
     second_of(&mut sampled, &before, 1);
@@ -373,6 +381,12 @@ fn a_verified_exit_between_sweeps_has_no_sampled_rate() {
         Err(Some(Absence::NoBaseline))
     );
     assert_eq!(user_time(&after.processes[0]), Ok(260_000_000));
+    let [single] = unsampled.exit_cpu() else {
+        panic!("expected exactly one lifetime reading");
+    };
+    assert_eq!(single.event_number, alone.events[1].number);
+    assert_eq!(single.cpu().unwrap().user_ns, Ok(300_000_000));
+    assert_eq!(sampled.exit_cpu(), unsampled.exit_cpu());
 }
 
 #[test]

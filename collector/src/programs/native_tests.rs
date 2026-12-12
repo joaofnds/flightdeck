@@ -140,11 +140,16 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
     let expected = expected.unwrap();
     let mut alive = super::ExitAcquisition::EMPTY;
     super::acquire_exit(pid, &mut alive, || {
-        let mut exited = true;
-        crate::processes::read_exit_usage(timebase, pid, &mut exited)
-            .unwrap()
-            .unwrap();
-        Some(exited)
+        let mut exited = Err(crate::processes::ExitTimeUnavailable::Unread);
+        crate::processes::read_exit_usage(
+            timebase,
+            pid,
+            &mut exited,
+            &mut crate::processes::UsageOverflow::default(),
+        )
+        .unwrap()
+        .unwrap();
+        Some(exited.is_ok())
     });
     assert_eq!(Some(false), alive.exited);
     assert_eq!(
@@ -158,13 +163,14 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
         super::acquire_exit(pid, &mut acquired, || {
-            let mut exited = false;
+            let mut exited = Err(crate::processes::ExitTimeUnavailable::Unread);
             numeric = Some(crate::processes::read_exit_usage(
                 timebase,
                 pid,
                 &mut exited,
+                &mut crate::processes::UsageOverflow::default(),
             ));
-            Some(exited)
+            Some(exited.is_ok())
         });
     });
 

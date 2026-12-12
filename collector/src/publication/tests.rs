@@ -265,7 +265,15 @@ macro_rules! exit_source_cases {
             let mut harness = Harness::new();
             let mut publication = Publication::new(&harness.writer).unwrap();
             let event = Event::Exit { pid: 4, last: $last, noticed: Noticed::OnExit };
-            let source = EventIdentity { pid: 4, creation: EventCreation::Exit($creation) };
+            let source = EventIdentity {
+                pid: 4,
+                creation: EventCreation::Exit(crate::tracker::ExitSource {
+                    creation: $creation,
+                    watched_unique_id: Some(EXIT_CREATION.unique_id),
+                    overflow: crate::processes::UsageOverflow::default(),
+                    exit_awake_ns: Ok(123),
+                }),
+            };
             let memory = crate::machine::Memory::default();
             let mut reader = RingReader::open_generation(harness.writer.name()).unwrap();
 

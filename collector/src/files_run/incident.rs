@@ -1,4 +1,4 @@
-//! An opt-in witness immediately before conversion to a recording second.
+//! An opt-in witness on both sides of conversion to a recording second.
 //! Report only the workload's PIDs, once its parent has finished writing the manifest.
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -7,7 +7,8 @@ use recording_files::directory::Directory;
 use recording_files::names::Name;
 
 use collector::collector::Collector;
-use collector::processes::Unreadable;
+use collector::files::{ExitCPU, FinalCPU, FinalCPUUnavailable};
+use collector::processes::{Unreadable, UsageOverflow};
 use collector::ring::{IdentityUnavailable, ProcessCreation};
 use collector::tracker::{Event, EventCreation, EventIdentity};
 
@@ -22,6 +23,41 @@ struct Sample {
     pid: i32,
     identity: Result<ProcessCreation, IdentityUnavailable>,
     counters: Result<[u64; 3], Unreadable>,
+    overflow: UsageOverflow,
+    lifetime: Option<Result<FinalCPU, FinalCPUUnavailable>>,
+}
+
+pub(super) struct Converted {
+    pid: i32,
+    source: collector::tracker::ExitSource,
+    cpu: Result<FinalCPU, FinalCPUUnavailable>,
+}
+
+impl From<&ExitCPU> for Converted {
+    fn from(exit: &ExitCPU) -> Self {
+        Self {
+            pid: exit.pid,
+            source: exit.source,
+            cpu: exit.cpu(),
+        }
+    }
+}
+
+impl Sample {
+    fn header(&self, out: &mut impl Write, kind: &str) -> io::Result<()> {
+        write!(out, "{kind}\t{}\t{}\t", self.tick, self.pid)?;
+        match self.identity {
+            Ok(id) => write!(out, "{}\t{}\tverified\t", id.unique_id, id.pid_version),
+            Err(reason) => write!(out, "-\t-\t{reason:?}\t"),
+        }
+    }
+}
+
+fn field(out: &mut impl Write, value: Option<u64>) -> io::Result<()> {
+    match value {
+        Some(number) => write!(out, "{number}"),
+        None => write!(out, "Overflow"),
+    }
 }
 
 pub(super) struct Probe {
@@ -65,9 +101,11 @@ impl Probe {
             let usage = process.usage;
             self.rows.push(Sample {
                 live: true,
+                lifetime: None,
                 tick,
                 pid,
                 identity: Ok(id),
+                overflow: UsageOverflow::default(),
                 counters: Ok([usage.user_ns, usage.system_ns, usage.disk_written_bytes]),
             });
         }
@@ -86,7 +124,7 @@ impl Probe {
             let Event::Exit { pid, last, .. } = event else {
                 continue;
             };
-            let EventCreation::Exit(identity) = witness.creation else {
+            let EventCreation::Exit(source) = witness.creation else {
                 self.failure = Some("missing exit witness");
                 return;
             };
@@ -100,11 +138,55 @@ impl Probe {
             }
             self.rows.push(Sample {
                 live: false,
+                lifetime: None,
                 tick,
                 pid: *pid,
-                identity,
+                identity: source.identity(),
+                overflow: source.overflow,
                 counters: last.map(|u| [u.user_ns, u.system_ns, u.disk_written_bytes]),
             });
+        }
+    }
+
+    pub(super) fn converted(
+        &mut self,
+        tick: u64,
+        exits: impl DoubleEndedIterator<Item = Converted>,
+    ) {
+        if self.failure.is_some() {
+            return;
+        }
+
+        let mut converted = exits.rev();
+        for row in self
+            .rows
+            .iter_mut()
+            .rev()
+            .take_while(|row| row.tick == tick)
+        {
+            if row.live {
+                continue;
+            }
+
+            let Some(exit) = converted.next() else {
+                self.failure = Some("missing converted exit");
+                return;
+            };
+            if row.pid != exit.pid || row.identity != exit.source.identity() {
+                self.failure = Some("converted exit changed identity");
+                return;
+            }
+
+            if row.overflow != exit.source.overflow {
+                self.failure = Some("converted exit changed overflow flags");
+                return;
+            }
+
+            row.lifetime = Some(exit.cpu);
+        }
+
+        if converted.next().is_some() {
+            self.failure = Some("extra converted exit");
         }
     }
 
@@ -144,15 +226,30 @@ impl Probe {
                 continue;
             }
             let kind = if row.live { "live" } else { "exit" };
-            write!(out, "{kind}\t{}\t{}\t", row.tick, row.pid)?;
-            match row.identity {
-                Ok(id) => write!(out, "{}\t{}\tverified\t", id.unique_id, id.pid_version)?,
-                Err(reason) => write!(out, "-\t-\t{reason:?}\t")?,
-            }
+            row.header(out, kind)?;
             match row.counters {
                 Ok(_) if row.identity.is_err() => writeln!(out, "unverified\t-\t-")?,
-                Ok([user, system, bytes]) => writeln!(out, "{user}\t{system}\t{bytes}")?,
+                Ok([user, system, bytes]) => {
+                    field(out, (!row.overflow.user).then_some(user))?;
+                    write!(out, "\t")?;
+                    field(out, (!row.overflow.system).then_some(system))?;
+                    writeln!(out, "\t{bytes}")?;
+                }
                 Err(reason) => writeln!(out, "{reason:?}\t-\t-")?,
+            }
+            if let Some(lifetime) = row.lifetime {
+                row.header(out, "lifetime")?;
+                match lifetime {
+                    Ok(cpu) => {
+                        field(out, cpu.user_ns.ok())?;
+                        write!(out, "\t")?;
+                        field(out, cpu.system_ns.ok())?;
+                        write!(out, "\t")?;
+                        field(out, cpu.start_awake_ns.ok())?;
+                        writeln!(out)?;
+                    }
+                    Err(reason) => writeln!(out, "{reason:?}\t-\t-")?,
+                }
             }
         }
         Ok(())
@@ -239,13 +336,67 @@ mod tests {
             };
             let identity = EventIdentity {
                 pid,
-                creation: EventCreation::Exit(Err(IdentityUnavailable::Refused)),
+                creation: EventCreation::Exit(collector::tracker::ExitSource::unwatched(Err(
+                    IdentityUnavailable::Refused,
+                ))),
             };
             exits.exits(7, &[event], &[identity]);
         }
         let mut output = Vec::new();
         exits.write(PAIR, &mut output).unwrap();
         assert_eq!(output, b"exit\t7\t12\t-\t-\tRefused\tRefused\t-\t-\n");
+    }
+
+    #[test]
+    fn one_overflow_keeps_the_creation_and_the_other_counter_on_both_rows() {
+        // Goal: a refused field leaves the rest of the report independently joinable.
+        // Method: overflow user time on a child and another PID, then report just the child.
+        let mut probe = Probe::new(PathBuf::new());
+        let exits = [11, 12].map(|pid| {
+            let source = collector::tracker::ExitSource {
+                creation: Ok(ProcessCreation {
+                    unique_id: 123,
+                    pid_version: 1,
+                }),
+                watched_unique_id: Some(123),
+                exit_awake_ns: Ok(100),
+                overflow: UsageOverflow {
+                    user: true,
+                    ..UsageOverflow::default()
+                },
+            };
+            probe.rows.push(Sample {
+                live: false,
+                lifetime: None,
+                tick: 7,
+                pid,
+                identity: source.identity(),
+                overflow: source.overflow,
+                counters: Ok([u64::MAX, 45, 50]),
+            });
+            Converted {
+                pid,
+                source,
+                cpu: Ok(FinalCPU {
+                    user_ns: Err(collector::files::TimeOverflow),
+                    system_ns: Ok(45),
+                    start_awake_ns: Ok(30),
+                }),
+            }
+        });
+
+        probe.converted(7, exits.into_iter());
+        let mut output = Vec::new();
+        probe.write(PAIR, &mut output).unwrap();
+
+        assert_eq!(
+            output,
+            concat!(
+                "exit\t7\t12\t123\t1\tverified\tOverflow\t45\t50\n",
+                "lifetime\t7\t12\t123\t1\tverified\tOverflow\t45\t30\n",
+            )
+            .as_bytes()
+        );
     }
 
     #[test]
@@ -260,7 +411,9 @@ mod tests {
         }];
         let identity = [EventIdentity {
             pid: 12,
-            creation: EventCreation::Exit(Err(IdentityUnavailable::Gone)),
+            creation: EventCreation::Exit(collector::tracker::ExitSource::unwatched(Err(
+                IdentityUnavailable::Gone,
+            ))),
         }];
         for _ in 0..=ROW_LIMIT {
             exits.exits(1, &event, &identity);
@@ -279,12 +432,14 @@ mod tests {
         let mut probe = Probe::new(PathBuf::new());
         probe.rows.push(Sample {
             live: false,
+            lifetime: None,
             tick: 1,
             pid: 12,
             identity: Ok(ProcessCreation {
                 unique_id: 456,
                 pid_version: 1,
             }),
+            overflow: UsageOverflow::default(),
             counters: Ok([1, 2, 3]),
         });
         let mut output = Vec::new();
@@ -300,9 +455,11 @@ mod tests {
         for tick in [1, 2] {
             exits.rows.push(Sample {
                 live: false,
+                lifetime: None,
                 tick,
                 pid: 12,
                 identity: Err(IdentityUnavailable::Gone),
+                overflow: UsageOverflow::default(),
                 counters: Err(Unreadable::Gone),
             });
         }

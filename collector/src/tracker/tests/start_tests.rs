@@ -208,10 +208,11 @@ fn retains_exec_and_exit_after_dropping_the_start_and_draining() {
     else {
         panic!("missing captured program after draining");
     };
-    assert_eq!(
-        EventCreation::Exit(Ok(creation)),
-        exit.as_ref().unwrap().identity.creation
-    );
+    let EventCreation::Exit(source) = exit.as_ref().unwrap().identity.creation else {
+        panic!("missing exit after exec");
+    };
+    assert_eq!(Ok(creation), source.creation);
+    assert_eq!(Some(creation.unique_id), source.watched_unique_id);
     assert!(matches!(
         exit.unwrap().event,
         Event::Exit { last: Ok(_), .. }

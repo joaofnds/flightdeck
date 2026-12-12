@@ -7,7 +7,7 @@ use std::time::Duration;
 use collector::clock::{self, Timebase};
 use collector::cost::{Cost, Meter, Snapshot, Source};
 use collector::processes;
-use collector::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, Limits, Tracker};
+use collector::tracker::{Counts, EVENTS_PER_TICK_MAX, Event, EventCreation, Limits, Tracker};
 use collector::u64_from_usize;
 
 const TRACKING: [Source; 5] = [
@@ -280,15 +280,20 @@ fn run_follow(
         tracker.follow_until(deadline, meter)?;
         processes::list_pids(&mut listing)?;
         tracker.observe(&listing, meter)?;
-        for event in tracker.drain_events() {
-            match event {
+        for observation in tracker.drain_observations() {
+            match observation.event {
                 Event::Start { pid, .. } => {
                     started.insert(pid);
                 }
                 Event::Exit {
                     pid, last: Ok(_), ..
                 } => {
-                    read_at_exit.insert(pid);
+                    let EventCreation::Exit(source) = observation.identity.creation else {
+                        unreachable!();
+                    };
+                    if source.overflow == processes::UsageOverflow::default() {
+                        read_at_exit.insert(pid);
+                    }
                 }
                 Event::Exit { .. } | Event::Exec { .. } => {}
             }

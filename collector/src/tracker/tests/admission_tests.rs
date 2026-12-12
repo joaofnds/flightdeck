@@ -298,15 +298,17 @@ fn retains_the_observation_prefix_and_counts_each_rejected_kind_once() {
         .unwrap();
     let second = tests::ExitChild(tests::spawn_held("/bin/cat", &[]));
     let second_pid = second.0.id().cast_signed();
-    let notices = [
+    let mut notices = [
         tests::process_event(usize::try_from(first_pid).unwrap(), NOTE_EXEC | NOTE_EXIT),
         tests::process_event(usize::try_from(second_pid).unwrap(), NOTE_EXEC),
     ];
+    notices[0].udata = tracker.known[notices[0].ident].watch.token();
+    tracker.eventlist[..notices.len()].copy_from_slice(&notices);
     let before = tracker.counts();
 
     let allocations = crate::allocator_count::allocator_calls_in(|| {
         let wake = follow_until_handle(
-            &notices,
+            &tracker.eventlist[..notices.len()],
             &mut tracker.events,
             tracker.event_room,
             &mut tracker.event_scratch,
@@ -315,7 +317,9 @@ fn retains_the_observation_prefix_and_counts_each_rejected_kind_once() {
         )
         .unwrap();
         assert_eq!(Wake::default(), wake);
-        tracker.read_exits(&mut Meter::default()).unwrap();
+        tracker
+            .read_exits(&mut Meter::default(), Noticed::OnExit)
+            .unwrap();
         tracker
             .observe(&[second_pid], &mut Meter::default())
             .unwrap();

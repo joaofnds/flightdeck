@@ -9,7 +9,7 @@ use crate::clock::{self, Timebase};
 use crate::coalitions;
 use crate::cost::{Meter, Source};
 use crate::kernel::{EPERM, ESRCH, Timespec};
-use crate::processes::{self, Unreadable, Usage};
+use crate::processes::{self, ExitTimeUnavailable, Unreadable, Usage};
 use crate::programs::{ExitAcquisition, acquire_exit};
 use crate::push_without_growing;
 use crate::ring::{IdentityObservation, IdentityUnavailable, ProcessCreation, ProcessIdentity};
@@ -78,7 +78,81 @@ pub enum EventCreation {
     /// The program observed while handling Start or Exec, not an exact exec target or time.
     /// An Exec observation is associated with the watched process creation before publication.
     Program(ProcessIdentity),
-    Exit(Result<ProcessCreation, IdentityUnavailable>),
+    Exit(ExitSource),
+}
+
+/// The creation bracketing the final read can differ from the one the kernel watched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExitSource {
+    pub creation: Result<ProcessCreation, IdentityUnavailable>,
+    pub watched_unique_id: Option<u64>,
+    pub exit_awake_ns: Result<u64, ExitTimeUnavailable>,
+    pub overflow: processes::UsageOverflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinalCPUUnavailable {
+    Usage(Unreadable),
+    Creation(IdentityUnavailable),
+    NoExitWitness,
+    UnverifiedWatch,
+    DifferentCreation,
+}
+
+impl ExitSource {
+    pub(crate) fn watched_creation(&self) -> Result<ProcessCreation, IdentityUnavailable> {
+        self.check_watch().map_err(Self::identity_reason)
+    }
+
+    fn check_watch(&self) -> Result<ProcessCreation, FinalCPUUnavailable> {
+        let creation = self.creation.map_err(FinalCPUUnavailable::Creation)?;
+        if creation.unique_id == 0 {
+            return Err(FinalCPUUnavailable::Creation(IdentityUnavailable::Invalid));
+        }
+
+        let watched = self
+            .watched_unique_id
+            .ok_or(FinalCPUUnavailable::UnverifiedWatch)?;
+        if creation.unique_id != watched {
+            return Err(FinalCPUUnavailable::DifferentCreation);
+        }
+
+        Ok(creation)
+    }
+
+    pub fn verified(&self) -> Result<ProcessCreation, FinalCPUUnavailable> {
+        let creation = self.check_watch()?;
+        match self.exit_awake_ns {
+            Ok(0) | Err(ExitTimeUnavailable::Live | ExitTimeUnavailable::Unread) => {
+                Err(FinalCPUUnavailable::NoExitWitness)
+            }
+            // Even when conversion overflows, a nonzero native timestamp witnessed exit.
+            Ok(_) | Err(ExitTimeUnavailable::Overflow) => Ok(creation),
+        }
+    }
+
+    /// The identity codes the existing recording and ring can express.
+    pub fn identity(&self) -> Result<ProcessCreation, IdentityUnavailable> {
+        self.verified().map_err(Self::identity_reason)
+    }
+
+    fn identity_reason(reason: FinalCPUUnavailable) -> IdentityUnavailable {
+        match reason {
+            FinalCPUUnavailable::Creation(error) => error,
+            FinalCPUUnavailable::DifferentCreation => IdentityUnavailable::Changed,
+            _ => IdentityUnavailable::Unsupported,
+        }
+    }
+
+    #[must_use]
+    pub fn unwatched(creation: Result<ProcessCreation, IdentityUnavailable>) -> Self {
+        Self {
+            creation,
+            watched_unique_id: None,
+            exit_awake_ns: Err(ExitTimeUnavailable::Unread),
+            overflow: processes::UsageOverflow::default(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -122,7 +196,7 @@ impl From<Event> for EventObservation {
             Event::Start { pid, .. } | Event::Exec { pid } => (*pid, EventCreation::NotApplicable),
             Event::Exit { pid, .. } => (
                 *pid,
-                EventCreation::Exit(Err(IdentityUnavailable::Unsupported)),
+                EventCreation::Exit(ExitSource::unwatched(Err(IdentityUnavailable::Unsupported))),
             ),
         };
 
@@ -226,7 +300,8 @@ pub struct Tracker {
     changes: Vec<Kevent>,
     eventlist: Vec<Kevent>,
     starts: Vec<i32>,
-    exits: Vec<(i32, Noticed)>,
+    /// Indices into this batch's eventlist, drained before the next wait or registration.
+    exits: Vec<usize>,
     events: Vec<EventObservation>,
     /// The most events the tick admits, at most the capacity of `events`, so that a tick's
     /// events overwrite no event of a tick the ring holds.
@@ -534,7 +609,7 @@ impl Tracker {
                 meter,
                 capture.as_deref_mut(),
             )?;
-            self.read_exits(meter)?;
+            self.read_exits(meter, Noticed::OnExit)?;
             self.throttle.woke(woke);
 
             match self.throttle.step(clock::now()) {
@@ -631,8 +706,8 @@ impl Tracker {
         self.events.drain(..)
     }
 
-    /// Numeric-only probes keep their existing boundary without retaining identity copies.
-    pub fn drain_events(&mut self) -> impl ExactSizeIterator<Item = Event> + '_ {
+    #[cfg(test)]
+    pub(crate) fn drain_events(&mut self) -> impl ExactSizeIterator<Item = Event> + '_ {
         self.drain_observations()
             .map(|observation| observation.event)
     }
@@ -823,7 +898,7 @@ impl Tracker {
         Ok(())
     }
 
-    fn read_exits(&mut self, meter: &mut Meter) -> io::Result<()> {
+    fn read_exits(&mut self, meter: &mut Meter, noticed: Noticed) -> io::Result<()> {
         // The starts are read first, so a process's start reaches the events before its exit.
         assert!(self.starts.is_empty());
         if self.exits.is_empty() {
@@ -831,10 +906,23 @@ impl Tracker {
         }
 
         meter.measure(Source::ExitReads, || {
-            for (pid, noticed) in self.exits.drain(..) {
+            for position in self.exits.drain(..) {
+                let notice = &self.eventlist[position];
+                let pid = pid_of(notice.ident)?;
                 let index = known_index(pid, self.known.len())?;
-                self.known[index].exited = true;
-                self.known[index].watch.active = false;
+                let known = &mut self.known[index];
+                let watched = match noticed {
+                    Noticed::OnExit => {
+                        let generation =
+                            u64::try_from(notice.udata.addr()).map_err(io::Error::other)?;
+                        known.take_exit(generation)
+                    }
+                    Noticed::AlreadyExited => {
+                        known.exited = true;
+                        None
+                    }
+                };
+
                 record(
                     &mut self.events,
                     self.event_room,
@@ -845,6 +933,7 @@ impl Tracker {
                         read_exits_acquire(
                             self.timebase,
                             (pid, noticed),
+                            watched,
                             observation,
                             &mut self.exit_diagnostics,
                         )
@@ -878,7 +967,7 @@ impl Tracker {
             )?;
             self.submit_watches_verify(receipts)
         })?;
-        self.read_exits(meter)?;
+        self.read_exits(meter, Noticed::AlreadyExited)?;
 
         assert!(self.exits.is_empty());
         Ok(())
@@ -1046,13 +1135,13 @@ fn follow_until_handle(
     room: usize,
     scratch: &mut EventObservation,
     counts: &mut Counts,
-    exits: &mut Vec<(i32, Noticed)>,
+    exits: &mut Vec<usize>,
 ) -> io::Result<Wake> {
     assert!(eventlist.len() <= EVENTS_PER_WAIT_MAX);
     assert!(exits.is_empty());
 
     let mut wake = Wake::default();
-    for event in eventlist {
+    for (position, event) in eventlist.iter().enumerate() {
         if event.flags & EV_ERROR != 0 {
             return Err(io::Error::from_raw_os_error(errno_of(event.data)?));
         }
@@ -1087,7 +1176,7 @@ fn follow_until_handle(
                 )?;
             }
             if event.fflags & NOTE_EXIT != 0 {
-                push_without_growing(exits, (pid, Noticed::OnExit));
+                push_without_growing(exits, position);
             }
             if event.fflags & NOTE_FORK != 0 {
                 counts.forks += 1;
@@ -1106,17 +1195,17 @@ fn follow_until_handle(
 fn submit_watches_receipts(
     receipts: &[Kevent],
     counts: &mut Counts,
-    exits: &mut Vec<(i32, Noticed)>,
+    exits: &mut Vec<usize>,
 ) -> io::Result<()> {
     assert!(exits.is_empty());
 
-    for receipt in receipts {
+    for (position, receipt) in receipts.iter().enumerate() {
         let pid = pid_of(receipt.ident)?;
         if receipt.flags & EV_ERROR != 0 {
             match errno_of(receipt.data)? {
                 0 => {}
                 EPERM => counts.refused_watches += 1,
-                ESRCH => push_without_growing(exits, (pid, Noticed::AlreadyExited)),
+                ESRCH => push_without_growing(exits, position),
                 error => return Err(io::Error::from_raw_os_error(error)),
             }
         } else {
@@ -1225,18 +1314,20 @@ fn read_start(
 fn read_exits_acquire(
     timebase: Timebase,
     exit: (i32, Noticed),
+    watched: Option<u64>,
     observation: &mut EventObservation,
     diagnostics: &mut ExitDiagnostics,
 ) -> io::Result<()> {
     let (pid, noticed) = exit;
     let mut acquired = ExitAcquisition::EMPTY;
     let mut reading = None;
+    let mut exit_awake_ns = Err(ExitTimeUnavailable::Unread);
+    let mut overflow = processes::UsageOverflow::default();
 
     acquire_exit(pid, &mut acquired, || {
-        let mut exited = false;
-        let last = processes::read_exit_usage(timebase, pid, &mut exited);
+        let last = processes::read_exit_usage(timebase, pid, &mut exit_awake_ns, &mut overflow);
         let witness = match &last {
-            Ok(Ok(_)) => Some(exited),
+            Ok(Ok(_)) => Some(exit_awake_ns != Err(ExitTimeUnavailable::Live)),
             Ok(Err(_)) | Err(_) => None,
         };
         reading = Some(last);
@@ -1247,9 +1338,14 @@ fn read_exits_acquire(
         Some(reading) => reading?,
         None => unreachable!("acquire_exit always reads numeric data once"),
     };
-    let creation = acquired.creation();
+    let source = ExitSource {
+        creation: acquired.bracket(),
+        watched_unique_id: watched,
+        exit_awake_ns,
+        overflow,
+    };
     diagnostics.attempted += 1;
-    if creation.is_ok() {
+    if source.verified().is_ok() {
         diagnostics.verified += 1;
     } else {
         diagnostics.unavailable += 1;
@@ -1260,7 +1356,7 @@ fn read_exits_acquire(
     }
     observation.event = Event::Exit { pid, last, noticed };
     observation.identity.pid = pid;
-    observation.identity.creation = EventCreation::Exit(creation);
+    observation.identity.creation = EventCreation::Exit(source);
 
     Ok(())
 }
@@ -1548,10 +1644,10 @@ mod tests {
             },
             identity: EventIdentity {
                 pid: 2,
-                creation: EventCreation::Exit(Ok(ProcessCreation {
+                creation: EventCreation::Exit(ExitSource::unwatched(Ok(ProcessCreation {
                     unique_id: 71,
                     pid_version: 9,
-                })),
+                }))),
             },
         };
         record_event(&mut events, &mut counts, exit);
@@ -1684,7 +1780,7 @@ mod tests {
         wake: io::Result<Wake>,
         events: Vec<EventObservation>,
         counts: Counts,
-        exits: Vec<(i32, Noticed)>,
+        exits: Vec<usize>,
     }
 
     /// Handles `eventlist` as the events one wait returned, into lists with room for all of them.
@@ -1723,7 +1819,7 @@ mod tests {
     struct ReceiptsRead {
         result: io::Result<()>,
         counts: Counts,
-        exits: Vec<(i32, Noticed)>,
+        exits: Vec<usize>,
     }
 
     /// Reads `receipts` as the receipts one registration returned, into a list with room for all
@@ -1773,7 +1869,7 @@ mod tests {
         let read = read_receipts(&[receipt(7, isize::try_from(ESRCH).unwrap())]);
 
         read.result.unwrap();
-        assert_eq!(vec![(7, Noticed::AlreadyExited)], read.exits);
+        assert_eq!(vec![0], read.exits);
     }
 
     #[test]
@@ -1838,7 +1934,7 @@ mod tests {
         // Method: handle one exit event.
         let handled = handle(&[process_event(7, NOTE_EXIT)]);
 
-        assert_eq!(vec![(7, Noticed::OnExit)], handled.exits);
+        assert_eq!(vec![0], handled.exits);
     }
 
     #[test]
@@ -1938,11 +2034,11 @@ mod tests {
         // Method: queue an exit for PID_MAX + 1 and read the exits. Every exit the kernel
         // reports names a pid the tracker watched, so only a test queues one.
         let mut tracker = tracker(INTERVAL);
-        tracker
-            .exits
-            .push((processes::PID_MAX + 1, Noticed::OnExit));
+        tracker.eventlist[0] =
+            process_event(usize::try_from(processes::PID_MAX + 1).unwrap(), NOTE_EXIT);
+        tracker.exits.push(0);
 
-        let read = tracker.read_exits(&mut Meter::default());
+        let read = tracker.read_exits(&mut Meter::default(), Noticed::OnExit);
 
         assert_eq!(io::ErrorKind::InvalidData, read.unwrap_err().kind());
     }
@@ -2123,13 +2219,13 @@ mod tests {
         let exited = follow_to_exit_observation(&mut tracker, pid);
         child.0.wait().unwrap();
 
-        assert_eq!(
-            EventIdentity {
-                pid,
-                creation: EventCreation::Exit(Ok(expected))
-            },
-            exited.identity
-        );
+        assert_eq!(pid, exited.identity.pid);
+        let EventCreation::Exit(source) = exited.identity.creation else {
+            panic!("missing exit");
+        };
+        assert_eq!(Ok(expected), source.creation);
+        assert_eq!(Some(expected.unique_id), source.watched_unique_id);
+        assert!(source.exit_awake_ns.unwrap() > 0);
         assert!(matches!(exited.event, Event::Exit { last: Ok(_), .. }));
         let diagnostics = tracker.exit_diagnostics();
         assert!(diagnostics.verified > 0);
@@ -2299,16 +2395,19 @@ mod tests {
         child.wait().unwrap();
 
         let pid = child.id().cast_signed();
-        let events: Vec<Event> = tracker.drain_events().collect();
-        let found_exited = |event: &Event| match event {
-            Event::Exit {
-                pid: p,
-                last: Ok(_),
-                noticed: Noticed::AlreadyExited,
-            } => *p == pid,
-            _ => false,
+        let observation = tracker
+            .drain_observations()
+            .find(|row| {
+                matches!(row.event, Event::Exit {
+                    pid: found, last: Ok(_), noticed: Noticed::AlreadyExited
+                } if found == pid)
+            })
+            .unwrap();
+        let EventCreation::Exit(source) = observation.identity.creation else {
+            panic!("missing exit");
         };
-        assert!(events.iter().any(found_exited), "child {pid}: {events:?}");
+        assert_eq!(source.watched_unique_id, None);
+        assert!(source.verified().is_err());
     }
 
     #[test]
