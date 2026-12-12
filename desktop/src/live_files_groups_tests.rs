@@ -9,7 +9,7 @@ use recording_files::second::{
 
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, app_lines, app_process};
-use super::tests::{MORNING, app_chosen, page_files_read, wall_second};
+use super::tests::{MORNING, app_chosen, wall_second};
 use super::{Chosen, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
@@ -114,13 +114,14 @@ fn the_apps_page_ranks_only_the_spans_its_process_group_charts_draw() {
 
 #[test]
 fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
-    // Goal: once the Apps page keeps as its choice the App it drew where it chose none, its App
-    // list and the charts of that App's process groups come of one read, so a refresh opens each
-    // file once (TASK-224 AC #5; TASK-224.6 review, spec finding F4). The first read, before any
-    // App is kept, reads again for the groups of the App it lists first.
+    // Goal: once the Apps page keeps as its choice the App it drew where it chose none, the charts
+    // of that App and its process groups come of one read, so a refresh opens each file once for
+    // them, and once more for the list, which ranks every App at the newest seconds apart from
+    // the charts (TASK-224 AC #5; TASK-224.6 review, spec finding F4).
     // Method: append ticks 0 to 5 of Steady's processes and Surge's, all in the open file, read
     // the Apps page with no App chosen, read it again with the App it drew chosen, as the page
-    // keeps it, and count the files the second read opened.
+    // keeps it, and count the files the charts' reader and the seconds' reader opened in the
+    // second read.
     let path = recording_of_groups(
         "the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew",
         &[(0, 500_000_000), (1, 250_000_000), (2, 2_000_000_000)],
@@ -131,7 +132,7 @@ fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
         .read("apps", Laid::Newest(Range::Last(4)), now, &app_chosen(None))
         .unwrap();
     let drawn = chart.app.clone().unwrap();
-    let before = page_files_read(&chart);
+    let before = (chart.reader.files_read(), chart.seconds_reader.files_read());
 
     chart
         .read(
@@ -142,7 +143,11 @@ fn the_apps_page_opens_each_file_once_once_it_keeps_the_app_it_drew() {
         )
         .unwrap();
 
-    assert_eq!(page_files_read(&chart) - before, 1);
+    let opened = (
+        chart.reader.files_read() - before.0,
+        chart.seconds_reader.files_read() - before.1,
+    );
+    assert_eq!(opened, (1, 1));
 }
 
 #[test]

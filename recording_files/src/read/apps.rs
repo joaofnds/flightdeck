@@ -73,8 +73,8 @@ pub struct RankedOwner {
 /// owners times the points, since most of a busy Mac's Apps run in few of its seconds.
 pub(super) struct FileOwners {
     measure: usize,
-    /// The key of the App whose process groups these owners are, none where they are the Apps.
-    groups_of: Option<(KeyKind, Vec<u8>)>,
+    /// Whose owners these are.
+    held: OwnersHeld,
     /// Each owner's key: an App's, or a process group's, its executable's name as an executable's
     /// key, and the ungrouped App's one group an ungrouped key.
     keys: Vec<(KeyKind, Vec<u8>)>,
@@ -293,13 +293,9 @@ impl FileOwners {
         run_part: Option<([u8; 16], u32)>,
     ) -> Result<Self, ReadError> {
         assert_eq!(starts.len(), keys.len().strict_add(1));
-        let groups_of = match owners {
-            Owners::Apps => None,
-            Owners::GroupsOf(app) => Some(app.clone()),
-        };
         let mut file = Self {
             measure,
-            groups_of,
+            held: OwnersHeld::of(owners),
             keys,
             points,
             starts,
@@ -338,7 +334,7 @@ impl FileOwners {
     fn none(measure: usize) -> Self {
         Self {
             measure,
-            groups_of: None,
+            held: OwnersHeld::Apps,
             keys: Vec::new(),
             points: Vec::new(),
             starts: vec![0],
@@ -353,11 +349,7 @@ impl FileOwners {
 
     /// Whether these are the owners `owners` under measure `measure`.
     fn holds(&self, (measure, owners): OwnerMeasure<'_>) -> bool {
-        let held = match &self.groups_of {
-            None => Owners::Apps,
-            Some(app) => Owners::GroupsOf(app),
-        };
-        self.measure == measure && held == owners
+        self.measure == measure && self.held.owners() == owners
     }
 
     /// Whether the run and part these owners' points are of read the reading `name` names.
@@ -674,7 +666,7 @@ pub(super) fn read_apps_rows(
         owners_asked(apps.collect(), owners, |_| Ok(groups.collect()))?;
     let process_owner = match owners {
         Owners::GroupsOf(_) => &grouping.process_group,
-        Owners::Apps => &grouping.process_app,
+        Owners::Apps | Owners::App(_) => &grouping.process_app,
     };
     let mut owner_seconds = vec![AppSecond::default(); keys.len()];
     let mut readings = Vec::new();
@@ -704,8 +696,8 @@ impl FileDecoder {
     /// The owners `asked` under measure `measure` of the minute file `file`, which `self.minute`
     /// last read and whose ticks `self.decoded` holds, each second a point, from its column of
     /// each process group's seconds: an App's second is the sum of its groups' seconds, since
-    /// each member of an App is a member of exactly one of its groups, and of an App's groups
-    /// only their rows are decoded.
+    /// each member of an App is a member of exactly one of its groups, and of an App's groups,
+    /// or of the App read alone, only its groups' rows are summed.
     pub(super) fn read_owners_minute(
         &mut self,
         file: &(impl ReadAt + ?Sized),
@@ -713,62 +705,102 @@ impl FileDecoder {
     ) -> Result<FileOwners, ReadError> {
         let minute = &mut self.minute;
         let apps = minute.apps(file)?;
-        // An App's seconds are the sums of its groups' seconds, so both owners take the groups.
+        // An App's seconds are the sums of its groups' seconds, so every owner takes the groups.
         let groups = minute.groups(file, apps.len())?;
-        let group_app: Vec<u32> = groups.iter().map(|&(app, _)| app).collect();
-        let AskedRows { keys, rows, kept } = owners_asked(apps, asked, |_| Ok(groups))?;
+        let summed = read_owners_minute_summed(&apps, &groups, asked)?;
+        let kept = groups.len();
+        let AskedRows { keys, .. } = owners_asked(apps, asked, |_| Ok(groups))?;
         let header = minute.header();
         let tables = &self.decoded.tables;
         assert_eq!(
             (header.wall_minute, header.part),
             (tables.wall_minute, tables.part)
         );
-        let mut readings = Vec::new();
-        let held = match asked {
-            Owners::GroupsOf(_) => minute.group_seconds_rows(
-                file,
-                measure,
-                kept,
-                rows.clone(),
-                |group, tick_index, one| {
-                    let row = group.strict_sub(rows.start);
-                    readings.push((u32_from_usize(row), u32_from_usize(tick_index), one));
-                },
-            )?,
-            Owners::Apps => {
-                let seconds = tables.ticks.len();
-                let mut sums = vec![AppSecond::default(); keys.len().strict_mul(seconds)];
-                let mut summed = Ok(());
-                let held = minute.group_seconds_rows(
-                    file,
-                    measure,
-                    group_app.len(),
-                    0..group_app.len(),
-                    |group, tick_index, one| {
-                        let app = usize_from_u32(group_app[group]);
-                        let sum = &mut sums[app.strict_mul(seconds).strict_add(tick_index)];
-                        summed = summed.and(app_second_add(sum, one));
-                    },
-                )?;
-                summed?;
-                for app in 0..keys.len() {
-                    for tick_index in 0..seconds {
-                        let one = sums[app.strict_mul(seconds).strict_add(tick_index)];
-                        if one.known.strict_add(one.unknown) > 0 {
-                            readings.push((u32_from_usize(app), u32_from_usize(tick_index), one));
-                        }
-                    }
-                }
-                held
-            }
-        };
+
+        let seconds = tables.ticks.len();
+        let mut sums = vec![AppSecond::default(); keys.len().strict_mul(seconds)];
+        let mut added = Ok(());
+        let held = minute.group_seconds_rows(
+            file,
+            measure,
+            kept,
+            summed.rows.clone(),
+            |group, tick_index, one| {
+                let owner = usize_from_u32(summed.owner_of[group.strict_sub(summed.rows.start)]);
+                let sum = &mut sums[owner.strict_mul(seconds).strict_add(tick_index)];
+                added = added.and(app_second_add(sum, one));
+            },
+        )?;
+        added?;
         if !held {
             // A file sealed before the seal wrote the groups' seconds holds none, which reads as
             // a gap (docs/recording-format.md, Versions).
             return Ok(FileOwners::none(measure));
         }
+
+        let readings = read_owners_minute_readings(&sums, keys.len(), seconds);
         FileOwners::seconds((measure, asked), keys, tables, &readings)
     }
+}
+
+/// The process groups' rows a read of a minute's owners sums into each owner's seconds, and the
+/// index among the owners read of the owner each row's group sums into, in the order of the rows.
+struct GroupsSummed {
+    rows: Range<usize>,
+    owner_of: Vec<u32>,
+}
+
+/// The rows of `groups`, each an App's index in `apps` and an executable's name, that the owners
+/// `asked` sum, and the owner each sums into: every group into its App where every App is asked,
+/// the App's groups into it where one App is asked alone, and each of an App's groups into itself
+/// where its groups are asked, which takes each group's seconds as they are, since a group has no
+/// second without a member.
+fn read_owners_minute_summed(
+    apps: &[(KeyKind, Vec<u8>)],
+    groups: &[(u32, Vec<u8>)],
+    asked: Owners<'_>,
+) -> Result<GroupsSummed, ReadError> {
+    match asked {
+        Owners::Apps => Ok(GroupsSummed {
+            rows: 0..groups.len(),
+            owner_of: groups.iter().map(|&(app, _)| app).collect(),
+        }),
+        Owners::App(app) => {
+            let rows = app_group_rows(apps, groups, app)?;
+            Ok(GroupsSummed {
+                owner_of: vec![0; rows.len()],
+                rows,
+            })
+        }
+        Owners::GroupsOf(app) => {
+            let rows = app_group_rows(apps, groups, app)?;
+            Ok(GroupsSummed {
+                owner_of: (0..rows.len()).map(u32_from_usize).collect(),
+                rows,
+            })
+        }
+    }
+}
+
+/// The readings of the seconds `sums` of `owners` owners, owner by owner, each of `seconds`
+/// seconds, as the owner's index, the tick's index and the second, leaving out each second no
+/// member held.
+fn read_owners_minute_readings(
+    sums: &[AppSecond],
+    owners: usize,
+    seconds: usize,
+) -> Vec<(u32, u32, AppSecond)> {
+    assert_eq!(sums.len(), owners.strict_mul(seconds));
+    let mut readings = Vec::new();
+    for owner in 0..owners {
+        for tick_index in 0..seconds {
+            let one = sums[owner.strict_mul(seconds).strict_add(tick_index)];
+            if one.known.strict_add(one.unknown) > 0 {
+                readings.push((u32_from_usize(owner), u32_from_usize(tick_index), one));
+            }
+        }
+    }
+    readings
 }
 
 /// Adds the second `one` of one of an App's process groups to the App's second `sum`. Refuses a
@@ -800,7 +832,7 @@ impl FileDecoder {
             &rows,
             (start, Level::TenSeconds, &spans[..SPANS]),
             |each| {
-                let groups = asked != Owners::Apps;
+                let groups = matches!(asked, Owners::GroupsOf(_));
                 minute.app_summaries_rows(file, (measure, groups), kept, rows.clone(), each)
             },
         )
@@ -825,7 +857,7 @@ pub(super) fn read_apps_spans_period(
         &rows,
         (start, level, &totals),
         |each| {
-            let groups = asked != Owners::Apps;
+            let groups = matches!(asked, Owners::GroupsOf(_));
             reader.owner_summaries_rows(file, level, (measure, groups), rows.clone(), each)
         },
     )
@@ -864,11 +896,39 @@ fn read_apps_spans(
 /// process groups it ranks under it, none where it ranks the Apps.
 pub(super) type OwnerMeasure<'a> = (usize, Owners<'a>);
 
-/// Whose owners a read ranks: the Apps, or the process groups of the App whose key it holds.
+/// Whose owners a read ranks: the Apps, the process groups of the App whose key it holds, or that
+/// App alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Owners<'a> {
     Apps,
     GroupsOf(&'a (KeyKind, Vec<u8>)),
+    App(&'a (KeyKind, Vec<u8>)),
+}
+
+/// Whose owners a file's owners are, as `Owners` names them, with the App's key their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum OwnersHeld {
+    Apps,
+    GroupsOf((KeyKind, Vec<u8>)),
+    App((KeyKind, Vec<u8>)),
+}
+
+impl OwnersHeld {
+    fn of(owners: Owners<'_>) -> Self {
+        match owners {
+            Owners::Apps => Self::Apps,
+            Owners::GroupsOf(app) => Self::GroupsOf(app.clone()),
+            Owners::App(app) => Self::App(app.clone()),
+        }
+    }
+
+    fn owners(&self) -> Owners<'_> {
+        match self {
+            Self::Apps => Owners::Apps,
+            Self::GroupsOf(app) => Owners::GroupsOf(app),
+            Self::App(app) => Owners::App(app),
+        }
+    }
 }
 
 /// The owners a read asks of a file, as rows of the file's owners of their kind.
@@ -880,22 +940,57 @@ struct AskedRows {
     kept: usize,
 }
 
-/// The owners `owners` of a file whose Apps are `apps`: the Apps, or an App's process groups,
-/// which `groups` reads given the count of Apps, each an App's index and an executable's name.
+/// The owners `owners` of a file whose Apps are `apps`: the Apps, an App alone, or an App's
+/// process groups, which `groups` reads given the count of Apps, each an App's index and an
+/// executable's name.
 fn owners_asked(
     apps: Vec<(KeyKind, Vec<u8>)>,
     owners: Owners<'_>,
     groups: impl FnOnce(usize) -> Result<Vec<(u32, Vec<u8>)>, ReadError>,
 ) -> Result<AskedRows, ReadError> {
-    let Owners::GroupsOf(app) = owners else {
-        let kept = apps.len();
-        return Ok(AskedRows {
-            keys: apps,
-            rows: 0..kept,
-            kept,
-        });
+    let kept = apps.len();
+    let app = match owners {
+        Owners::Apps => {
+            return Ok(AskedRows {
+                keys: apps,
+                rows: 0..kept,
+                kept,
+            });
+        }
+        Owners::App(app) => {
+            let rows = match apps.iter().position(|key| key == app) {
+                Some(index) => index..index.strict_add(1),
+                None => 0..0,
+            };
+            return Ok(AskedRows {
+                keys: apps[rows.clone()].to_vec(),
+                rows,
+                kept,
+            });
+        }
+        Owners::GroupsOf(app) => app,
     };
-    let groups = groups(apps.len())?;
+    let groups = groups(kept)?;
+    let rows = app_group_rows(&apps, &groups, app)?;
+    let keys = groups[rows.clone()]
+        .iter()
+        .map(|(_, name)| owners_asked_group_key(app.0, name))
+        .collect();
+    Ok(AskedRows {
+        keys,
+        rows,
+        kept: groups.len(),
+    })
+}
+
+/// The rows of `groups`, each an App's index in `apps` and an executable's name, that are the
+/// process groups of App `app`, none where `apps` lacks it.
+/// Refuses more than one group of the ungrouped App, which only a damaged file holds.
+fn app_group_rows(
+    apps: &[(KeyKind, Vec<u8>)],
+    groups: &[(u32, Vec<u8>)],
+    app: &(KeyKind, Vec<u8>),
+) -> Result<Range<usize>, ReadError> {
     let rows = match apps.iter().position(|key| key == app) {
         // Both decoders refuse a group table out of order by App, so an App's groups are one run
         // of its rows.
@@ -911,15 +1006,7 @@ fn owners_asked(
     if app.0 == KeyKind::Ungrouped && 1 < rows.len() {
         return Err(ReadError::Refused);
     }
-    let keys = groups[rows.clone()]
-        .iter()
-        .map(|(_, name)| owners_asked_group_key(app.0, name))
-        .collect();
-    Ok(AskedRows {
-        keys,
-        rows,
-        kept: groups.len(),
-    })
+    Ok(rows)
 }
 
 /// The key of a process group of an App whose key is of kind `app`, its executable's name

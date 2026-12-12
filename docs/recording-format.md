@@ -767,7 +767,13 @@ earlier recordings need not be read (owner, 2026-11-02).
   each. A read through the cache showed the app no faster for it, even after a `purge`
   (recording-research.md, A minute file read cold, one column at a time or loaded). An hour or day
   file still reads its columns apart. A page reads its Apps in the read of its lines, from each
-  file as that read takes it, so the page opens each file once (`Points::with_apps`). A file whose
+  file as that read takes it, so the page opens each file once (`Points::with_apps`). A page that
+  draws one App over its range reads that App alone: it checks each groups' seconds column whole,
+  as every read does, but sums and keeps only that App's groups' seconds, and takes only its own
+  summary rows (`Points::with_app_alone`). The Apps page reads its chosen App so and lists every App apart, at
+  the seconds it shows: on 2026-12-12, on 18 cores, an hour recorded on an M5 Pro of the chosen
+  App and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App.
+  A file whose
   App columns fail their checks adds no App to the page, and its lines read as they would.
 - **An open file read again.** A reader keeps what it read of each open file its last read
   listed that is its run's newest part, up to the file's last whole second, and its next read of

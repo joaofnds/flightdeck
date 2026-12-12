@@ -985,7 +985,7 @@ impl FilesChart {
         let cores_changed = route == "cpu" && self.cores_draw(&seconds, now_second)?;
         let shown = self.shown();
         let (summary, rankings, app_list) = if route == APP_LIST_ROUTE {
-            (None, None, second_app_list(self.seconds_points(), shown)?)
+            (None, None, self.app_list_read(shown)?)
         } else if route == COMPUTER_ROUTE {
             (self.computer_summary(), None, None)
         } else {
@@ -1178,16 +1178,29 @@ impl FilesChart {
     ) -> Result<u64, FilesError> {
         let level = level_for(seconds.end - seconds.start, self.read_pixels);
         let mut lines = page_lines(self.route, self.read_charts());
-        let mut app_measures = page_app_measures(self.route, self.read_charts());
         let mut group_measures = groups.measures.to_vec();
         if level == Level::Second {
             lines_join(&mut lines, self.seconds_lines_read());
-            app_measures_join(&mut app_measures, &readout_app_measures(self.route));
             app_measures_join(&mut group_measures, &readout_group_measures(self.route));
         }
+        // The Apps page's totals charts draw the chosen App alone, and its list, which ranks every
+        // App, reads apart from them, so the read takes no other App over the range.
+        let (app_measures, app_alone) = if self.route == APP_LIST_ROUTE {
+            match groups.app {
+                Some(app) => (page_app_measures(self.route, self.read_charts()), Some(app)),
+                None => (Vec::new(), None),
+            }
+        } else {
+            let mut app_measures = page_app_measures(self.route, self.read_charts());
+            if level == Level::Second {
+                app_measures_join(&mut app_measures, &readout_app_measures(self.route));
+            }
+            (app_measures, None)
+        };
         let asked = PointsAsked {
             lines: &lines,
             app_measures: &app_measures,
+            app_alone,
             groups: groups_asked(groups.app, &group_measures),
         };
         points_holding(&mut self.points, points_of(&asked));
@@ -1215,23 +1228,61 @@ impl FilesChart {
         Ok(first)
     }
 
-    /// The App whose process groups the Apps page's charts read: the App the page chose, `app`,
-    /// or where it chose none the first App its list lists, which it lists before its charts
-    /// read, so that they read each file once with that App's groups. The list is of the chosen
-    /// second where a second is chosen, and otherwise of the newest second up to `now_second`.
+    /// The App whose totals and process groups the Apps page's charts read: the App the page
+    /// chose, `app`, or where it chose none the first App its list lists. The charts read that
+    /// App alone, so the page lists every App apart from them, before they read, so that they
+    /// read each file once with the App the list gives. The list is of the chosen second where a
+    /// second is chosen, whose read lists them again where the page chose an App, and otherwise
+    /// of the newest second up to `now_second`.
     fn read_groups_app(
         &mut self,
         app: Option<&AppKey>,
         now_second: u64,
     ) -> Result<Option<(KeyKind, Vec<u8>)>, FilesError> {
-        if let Some(app) = app {
-            return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
-        }
-        let listed = match self.read_second {
-            Some(chosen) => chosen..chosen + 1,
-            None => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
+        let listed = match (app, self.read_second) {
+            (Some(app), Some(_)) => {
+                return Ok(Some(files_app_key(app).map_err(FilesError::Request)?));
+            }
+            (_, Some(chosen)) => chosen..chosen + 1,
+            (_, None) => now_second.saturating_sub(NEWEST_TRAIL_SECONDS)..now_second + 1,
         };
-        self.app_listed_first(listed)
+        let first = self.app_listed_first(listed)?;
+        match app {
+            Some(app) => Ok(Some(files_app_key(app).map_err(FilesError::Request)?)),
+            None => Ok(first),
+        }
+    }
+
+    /// The Apps the Apps page lists at reading `shown`, none where it shows none, read apart from
+    /// its charts, which read the chosen App alone. The seconds read already hold that reading
+    /// once the page listed the newest seconds before its charts read, unless a tick landed
+    /// between the two reads, and then the list reads no file.
+    fn app_list_read(&mut self, shown: Option<ReadingName>) -> Result<Option<AppList>, FilesError> {
+        let Some(reading) = shown else {
+            return Ok(None);
+        };
+        let app_measures = readout_app_measures(APP_LIST_ROUTE);
+        let ranked = app_measures
+            .iter()
+            .all(|measure| self.seconds.app_measures().contains(measure));
+        let named =
+            (0..self.seconds.count()).any(|index| self.seconds.place(index).name() == reading);
+        if ranked && named {
+            return second_app_list(&self.seconds, shown);
+        }
+
+        let wanted = points_of(&PointsAsked {
+            lines: &[],
+            app_measures: &app_measures,
+            app_alone: None,
+            groups: None,
+        });
+        points_holding(&mut self.seconds, wanted);
+        let second = reading.wall_second..reading.wall_second + 1;
+        self.seconds_reader
+            .read_seconds(&self.recording, second, &mut self.seconds)
+            .map_err(FilesError::Read)?;
+        second_app_list(&self.seconds, shown)
     }
 
     /// The first App the files list in wall seconds `listed`, the App of highest CPU at the newest
@@ -1246,6 +1297,7 @@ impl FilesChart {
         let asked = PointsAsked {
             lines: &[],
             app_measures: &app_measures,
+            app_alone: None,
             groups: None,
         };
         points_holding(&mut self.seconds, points_of(&asked));
@@ -1346,6 +1398,7 @@ impl FilesChart {
         points_of(&PointsAsked {
             lines: &lines,
             app_measures: &app_measures,
+            app_alone: None,
             groups: groups_asked(groups_of, &group_measures),
         })
     }
@@ -1581,10 +1634,12 @@ struct GroupsRead<'a> {
 }
 
 /// What a read asks points to hold: the lines, the measures of `MEASURES` it ranks the Apps
-/// under, and the process groups it ranks, none where it ranks none.
+/// under, the one App it reads alone under them, none where it reads every App, and the process
+/// groups it ranks, none where it ranks none.
 struct PointsAsked<'a> {
     lines: &'a [Line],
     app_measures: &'a [usize],
+    app_alone: Option<&'a (KeyKind, Vec<u8>)>,
     groups: Option<GroupsAsked<'a>>,
 }
 
@@ -1610,6 +1665,8 @@ fn points_holding(points: &mut Points, wanted: Points) {
 fn points_of(asked: &PointsAsked<'_>) -> Points {
     let points = if asked.app_measures.is_empty() {
         Points::new(asked.lines)
+    } else if let Some(app) = asked.app_alone {
+        Points::with_app_alone(asked.lines, app.clone(), asked.app_measures)
     } else {
         Points::with_apps(asked.lines, asked.app_measures)
     };

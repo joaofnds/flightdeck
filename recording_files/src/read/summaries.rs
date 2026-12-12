@@ -9,8 +9,8 @@ use std::sync::Arc;
 use super::apps::{FileOwners, Owners, owners_kept, read_apps_spans_period};
 use super::plan::Plan;
 use super::{
-    Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points, Reader,
-    ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
+    AppsAsked, Asked, DayListing, FileDecoder, FileFacts, Gap, GroupsAsked, High, Minute, Points,
+    Reader, ReadingName, Untaken, facts_newer, minute_seconds, of_file_facts, owners_read,
 };
 use crate::convert::{u64_from_usize, usize_from_u32};
 use crate::directory::Directory;
@@ -35,13 +35,12 @@ pub(super) struct Spans {
     /// The facts of the newest open or minute file the read took, and that file's minute, run
     /// and part. Hour and day files keep no facts.
     facts: Option<(Minute, FileFacts)>,
-    /// The measures of `crate::summary::MEASURES` the read ranks the Apps under, none where it
-    /// ranks none.
-    app_measures: Vec<usize>,
+    /// The Apps the read ranks.
+    apps: AppsAsked,
     /// The process groups of one App the read ranks, and the measures it ranks them under, none
     /// where it ranks no App's groups.
     groups: Option<GroupsAsked>,
-    /// The Apps under each of `app_measures`, and the groups under each measure `groups` asks, of
+    /// The Apps under each measure `apps` asks, and the groups under each measure `groups` asks, of
     /// each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
 }
@@ -52,8 +51,8 @@ impl Spans {
     }
 
     /// The spans of `level` over wall seconds `seconds` of the lines, the Apps under the measures
-    /// and the groups that `(lines, app_measures, groups)` asks, before a file gives any.
-    fn of(level: Level, seconds: Range<u64>, (lines, app_measures, groups): Asked<'_>) -> Self {
+    /// and the groups that `(lines, apps, groups)` asks, before a file gives any.
+    fn of(level: Level, seconds: Range<u64>, (lines, apps, groups): Asked<'_>) -> Self {
         Self {
             level,
             seconds,
@@ -61,7 +60,7 @@ impl Spans {
             summaries: BTreeMap::new(),
             gaps: Vec::new(),
             facts: None,
-            app_measures: app_measures.to_vec(),
+            apps: apps.clone(),
             groups: groups.cloned(),
             owners: Vec::new(),
         }
@@ -69,7 +68,7 @@ impl Spans {
 
     /// What these spans ask of each file.
     fn asked(&self) -> Asked<'_> {
-        (&self.lines, &self.app_measures, self.groups.as_ref())
+        (&self.lines, &self.apps, self.groups.as_ref())
     }
 
     /// Takes in the spans, gaps and facts of `file`, the spans of the lines of these that a
@@ -470,7 +469,9 @@ fn summaries_minute_columns(asked: Asked<'_>) -> Vec<u64> {
         // A read of an App's process groups finds the App among the Apps first.
         columns.push(ids::APPS);
         match owners {
-            Owners::Apps => columns.push(ids::app_summary(ids::TEN_SECONDS, measure)),
+            Owners::Apps | Owners::App(_) => {
+                columns.push(ids::app_summary(ids::TEN_SECONDS, measure));
+            }
             Owners::GroupsOf(_) => {
                 columns.extend([ids::GROUPS, ids::group_summary(ids::TEN_SECONDS, measure)]);
             }

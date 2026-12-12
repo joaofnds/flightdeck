@@ -32,6 +32,8 @@ use decoder::{FileDecoder, rows_owners};
 use plan::{Plan, Runs};
 
 #[cfg(test)]
+mod alone_tests;
+#[cfg(test)]
 mod apps_tests;
 #[cfg(test)]
 mod decoder_tests;
@@ -76,17 +78,34 @@ pub struct Points {
     /// The seconds of each line that a file holds and the read could not take, since the file's
     /// bytes failed their checks.
     gaps: Vec<Gap>,
-    /// The measures of `crate::summary::MEASURES` the points rank the Apps under, none where they
-    /// rank none.
-    app_measures: Vec<usize>,
+    /// The Apps the points rank.
+    apps: AppsAsked,
     /// The process groups of one App the points rank, and the measures they rank them under,
     /// none where they rank no App's groups.
     groups: Option<GroupsAsked>,
-    /// The Apps under each of `app_measures`, and the groups under each measure `groups` asks, of
-    /// each file the read took, over the file's own points.
+    /// The Apps under each measure `apps` asks, and the groups under each measure `groups` asks,
+    /// of each file the read took, over the file's own points.
     owners: Vec<Arc<FileOwners>>,
     /// The wall seconds the read took, of which the owners' points count.
     seconds: Range<u64>,
+}
+
+/// The Apps a read ranks: the measures of `crate::summary::MEASURES` it ranks them under, none
+/// where it ranks none, and the one App it reads alone, none where it reads every App.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AppsAsked {
+    measures: Vec<usize>,
+    alone: Option<(KeyKind, Vec<u8>)>,
+}
+
+impl AppsAsked {
+    /// Whose owners the read ranks under each of the measures: the App read alone, or every App.
+    fn owners(&self) -> Owners<'_> {
+        match &self.alone {
+            Some(app) => Owners::App(app),
+            None => Owners::Apps,
+        }
+    }
 }
 
 /// The process groups of one App a read ranks, and the measures of `crate::summary::MEASURES` it
@@ -98,14 +117,18 @@ pub(super) struct GroupsAsked {
     measures: Vec<usize>,
 }
 
-/// What a read asks of each file: its lines, its Apps under each measure where it ranks them, and
-/// one App's process groups where it ranks them.
-type Asked<'a> = (&'a [Line], &'a [usize], Option<&'a GroupsAsked>);
+/// What a read asks of each file: its lines, its Apps, and one App's process groups where it
+/// ranks them.
+type Asked<'a> = (&'a [Line], &'a AppsAsked, Option<&'a GroupsAsked>);
 
-/// Each measure `asked` ranks owners under, with whose owners it ranks under it: the Apps under
-/// each App measure, then the groups under each of theirs.
-fn owners_read((_, app_measures, groups): Asked<'_>) -> impl Iterator<Item = OwnerMeasure<'_>> {
-    let apps = app_measures.iter().map(|&measure| (measure, Owners::Apps));
+/// Each measure `asked` ranks owners under, with whose owners it ranks under it: the Apps, or the
+/// App read alone, under each App measure, then the groups under each of theirs.
+fn owners_read((_, apps, groups): Asked<'_>) -> impl Iterator<Item = OwnerMeasure<'_>> {
+    let apps_owners = apps.owners();
+    let apps = apps
+        .measures
+        .iter()
+        .map(move |&measure| (measure, apps_owners));
     let groups = groups.into_iter().flat_map(|groups| {
         let app = &groups.app;
         groups
@@ -201,7 +224,7 @@ impl Points {
             highs: Vec::new(),
             facts: None,
             gaps: Vec::new(),
-            app_measures: Vec::new(),
+            apps: AppsAsked::default(),
             groups: None,
             owners: Vec::new(),
             seconds: 0..0,
@@ -218,7 +241,29 @@ impl Points {
     pub fn with_apps(lines: &[Line], app_measures: &[usize]) -> Self {
         measures_assert(app_measures);
         Self {
-            app_measures: app_measures.to_vec(),
+            apps: AppsAsked {
+                measures: app_measures.to_vec(),
+                alone: None,
+            },
+            ..Self::new(lines)
+        }
+    }
+
+    /// The points of `lines` that read the App whose key is `app` alone under each of `measures`,
+    /// measures of `crate::summary::MEASURES`, too, for the Apps page's charts of the chosen App's
+    /// totals, which read no other App.
+    ///
+    /// # Panics
+    ///
+    /// Where `measures` names no measure, a measure twice, or a measure `MEASURES` lacks.
+    #[must_use]
+    pub fn with_app_alone(lines: &[Line], app: (KeyKind, Vec<u8>), measures: &[usize]) -> Self {
+        measures_assert(measures);
+        Self {
+            apps: AppsAsked {
+                measures: measures.to_vec(),
+                alone: Some(app),
+            },
             ..Self::new(lines)
         }
     }
@@ -249,7 +294,7 @@ impl Points {
     /// Where the points were not made to rank the Apps under `measure`.
     pub fn ranked_apps(&self, measure: usize) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
-        RankedOwners::of((measure, Owners::Apps), &self.owners, &self.seconds)
+        RankedOwners::of((measure, self.apps.owners()), &self.owners, &self.seconds)
     }
 
     /// The process groups of the App the points were made to rank the groups of, of the seconds
@@ -357,7 +402,7 @@ impl Points {
     ) -> Result<RankedOwners, ReadError> {
         self.apps_measure_assert(measure);
         RankedOwners::of(
-            (measure, Owners::Apps),
+            (measure, self.apps.owners()),
             &self.owners,
             &self.read_in(seconds),
         )
@@ -379,7 +424,7 @@ impl Points {
         self.apps_measure_assert(measure);
         let files = self.owners.iter().filter(|file| file.read(&name));
         RankedOwners::of(
-            (measure, Owners::Apps),
+            (measure, self.apps.owners()),
             files,
             &self.read_in(name.wall_second..name.wall_second.strict_add(1)),
         )
@@ -399,7 +444,7 @@ impl Points {
     ) -> Result<OwnerPoints, ReadError> {
         self.apps_measure_assert(measure);
         OwnerPoints::of(
-            ((measure, Owners::Apps), self.level),
+            ((measure, self.apps.owners()), self.level),
             drawn,
             &self.owners,
             &self.seconds,
@@ -410,7 +455,7 @@ impl Points {
     /// rank none.
     #[must_use]
     pub fn app_measures(&self) -> &[usize] {
-        &self.app_measures
+        &self.apps.measures
     }
 
     /// The key of the App whose process groups the points rank, none where they rank none.
@@ -438,7 +483,7 @@ impl Points {
 
     fn apps_measure_assert(&self, measure: usize) {
         assert!(
-            self.app_measures.contains(&measure),
+            self.apps.measures.contains(&measure),
             "the points rank no Apps under measure {measure}"
         );
     }
@@ -452,7 +497,7 @@ impl Points {
 
     /// What these points ask of each file.
     fn asked(&self) -> Asked<'_> {
-        (&self.lines, &self.app_measures, self.groups.as_ref())
+        (&self.lines, &self.apps, self.groups.as_ref())
     }
 
     /// The level the last read read at.
@@ -656,7 +701,7 @@ impl Points {
     /// process groups they ask.
     fn file(&self) -> Self {
         Self {
-            app_measures: self.app_measures.clone(),
+            apps: self.apps.clone(),
             groups: self.groups.clone(),
             ..Self::new(&self.lines)
         }
