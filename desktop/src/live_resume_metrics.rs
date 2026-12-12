@@ -277,10 +277,10 @@ impl LiveDashboard {
     }
 
     /// Ends the epoch pending of a scroll on a page the files draw as the frame that just ended
-    /// ends, where it drew every chart in view from the files, `fresh`, since which charts a
-    /// scroll brought into view is known only once a frame drew them.
+    /// ends, which drew every chart in view from the files, since which charts a scroll brought
+    /// into view is known only once a frame drew them.
     #[cfg(debug_assertions)]
-    pub(crate) fn measure_files_frame_drawn(&mut self, fresh: bool) {
+    pub(crate) fn measure_files_frame_drawn(&mut self) {
         let Some(started) = &self.resume_metrics.started else {
             return;
         };
@@ -291,10 +291,8 @@ impl LiveDashboard {
             return;
         }
 
-        if fresh {
-            self.resume_metrics.frame_pending = true;
-            self.resume_frame_end(self.resume_metrics.count);
-        }
+        self.resume_metrics.frame_pending = true;
+        self.resume_frame_end(self.resume_metrics.count);
     }
 
     /// Ends epoch `epoch` with the frame that just ended, where it is still the epoch pending.

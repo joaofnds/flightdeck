@@ -237,3 +237,29 @@ fn scroll_to_status(page: &mut LiveDashboard, cx: &mut Context<LiveDashboard>) {
     });
     cx.notify();
 }
+
+#[gpui::test]
+fn a_scroll_whose_read_for_its_frame_changes_nothing_is_measured_to_that_frame(
+    cx: &mut TestAppContext,
+) {
+    // Goal: profile-scroll's sample ends at a frame that drew every chart in view from the files,
+    // even where it drew them at a plot width they were not read for, once a read for that width
+    // changes nothing on screen, since no later frame is asked for to draw them again
+    // (TASK-224 AC #13).
+    // Method: draw the Overview of the files in a short window, begin the measurement a scroll
+    // begins and widen the window by a few points, as the list's second layout after a scroll
+    // widens a chart, which changes no span of a run of three seconds, let the window draw what
+    // that asks for, and read how many frames the sample counted.
+    let (page, mut context) = overview_short_from_files(cx, "files-resume-scrolled-wider");
+
+    let before = page.update(&mut context, |page, _| page.resume_begin_scroll());
+    context.simulate_resize(gpui::size(gpui::px(1328.0), gpui::px(500.0)));
+    context.run_until_parked();
+
+    let sample = page.read_with(&context, |page, _| page.resume_metrics.after(before));
+    assert_eq!(
+        sample.map(|sample| sample["sample"]["frames"].clone()),
+        Some(1.into())
+    );
+    close_dashboard_window(&mut context, &page);
+}

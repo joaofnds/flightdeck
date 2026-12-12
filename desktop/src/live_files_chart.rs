@@ -247,15 +247,17 @@ impl LiveDashboard {
     }
 
     /// Reads the files where the page draws its charts from them, as `files_chart_read_page`
-    /// does, and draws the page again where that changed it.
-    pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) {
+    /// does, and draws the page again where that changed it. Whether it changed it.
+    pub(crate) fn files_chart_read(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(route) = self.files_chart_route() else {
-            return;
+            return false;
         };
 
-        if self.files_chart_read_page(route) {
+        let changed = self.files_chart_read_page(route);
+        if changed {
             cx.notify();
         }
+        changed
     }
 
     /// Watches the files where the app gave the page a wake, reads them for page `route` whether
@@ -380,11 +382,11 @@ impl LiveDashboard {
         }
 
         let chosen = Chosen::of(&self.request, self.preview.as_ref(), self.hold.as_ref());
-        let fresh = chart.read_for_frame(&chosen);
-        #[cfg(feature = "automation")]
-        self.measure_files_frame_drawn(fresh);
-        if !fresh {
-            self.files_chart_read(cx);
+        // A read that changes nothing leaves the page as this frame drew it, such as one for a
+        // plot width whose spans are those of the width the charts were read for.
+        if chart.read_for_frame(&chosen) || !self.files_chart_read(cx) {
+            #[cfg(feature = "automation")]
+            self.measure_files_frame_drawn();
         }
     }
 
