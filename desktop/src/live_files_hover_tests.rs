@@ -788,6 +788,34 @@ fn leaving_the_heatmap_for_its_row_labels_shows_the_newest_second(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_hovered_heatmap_cell_before_the_first_reading_reads_nothing(cx: &mut TestAppContext) {
+    // Goal: a hover on a cell of the heatmap before the files' first reading shows that second
+    // with no reading, rather than the newest second's readings, and holds nothing.
+    // Method: append three seconds ending a second ago, open the CPU page over the files, rest
+    // the pointer on the heatmap's cell ten seconds before the oldest reading, and read the
+    // second the page shows, its temperature and the held second.
+    let recording = recording_path("files-hover-heatmap-empty");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let empty = newest_second(&page, &context) - 12;
+    let cell = heatmap_cell_of(&page, &mut context, empty);
+
+    context.simulate_mouse_move(cell, None, Modifiers::none());
+    context.run_until_parked();
+
+    let shown = page.read_with(&context, |page, _| {
+        let celsius = page.shown_summary()["cpu_celsius"].as_f64();
+        (page.shown_second(), celsius, page.pinned_second())
+    });
+    assert_eq!(shown, (Some(empty), None, None));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
 fn a_heatmap_step_outlasts_the_pointer_leaving_and_enter_holds_it(cx: &mut TestAppContext) {
     // Goal: a step of the heatmap stays the page's reading when the pointer leaves the heatmap,
     // since the pointer's leaving ends a hover and not a step, and Enter then holds the second

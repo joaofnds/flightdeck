@@ -1,3 +1,4 @@
+use num_traits::ToPrimitive;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -361,6 +362,18 @@ impl CPUHistory {
             row,
             observation_index,
         })
+    }
+
+    /// The wall second whose cell holds `fraction` of the history's time: the second that ends
+    /// the cell, as a reading's cell runs from the tick before it. None outside the history.
+    pub(crate) fn cell_second(&self, fraction: f64) -> Option<u64> {
+        if !(0.0..1.0).contains(&fraction) {
+            return None;
+        }
+        let span = (self.wire.end_ns - self.wire.first_ns).to_f64()?;
+        let offset = (fraction * span).floor().to_u64()?;
+
+        Some((self.wire.first_ns + offset) / NS + 1)
     }
 
     pub fn fraction(&self, wall_ns: u64) -> f64 {

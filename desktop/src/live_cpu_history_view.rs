@@ -13,7 +13,7 @@ use super::{CPUHistory, CPUInspection, CPUStep};
 use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL, TEXT};
 use crate::live_dashboard::LiveDashboard;
-use crate::live_hover::{Origin, Target};
+use crate::live_hover::Origin;
 use crate::live_source::Presentation;
 use crate::time_range::Lens;
 
@@ -374,6 +374,7 @@ impl LiveDashboard {
 
         let (_, lens) = self.cpu_history_zoom(history);
         let fraction = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width);
+        let full = f64::from(lens.to_full(fraction));
         let Some(rows) = history.cpus().len().to_f32() else {
             return false;
         };
@@ -382,7 +383,7 @@ impl LiveDashboard {
             .floor()
             .to_usize();
         let inspection = row
-            .and_then(|row| history.inspect(row, f64::from(lens.to_full(fraction))))
+            .and_then(|row| history.inspect(row, full))
             .unwrap_or(CPUInspection::Gap);
         let target = if let Some(target) = history.target(inspection) {
             match target {
@@ -394,17 +395,12 @@ impl LiveDashboard {
                 }
             }
         } else {
-            let Some(second) = self
-                .view_window()
-                .and_then(|window| window.second_at(fraction))
-            else {
-                return false;
-            };
-            let Some(snapshot) = self.snapshot.as_deref() else {
+            let second = history.cell_second(full);
+            let Some(target) = second.and_then(|second| self.hover_target_of_second(second)) else {
                 return false;
             };
 
-            Target::regular(snapshot, second)
+            target
         };
         let changed = self.cpu_inspection != Some(inspection);
         self.cpu_inspection = Some(inspection);
