@@ -66,11 +66,13 @@ pub mod ids {
     }
 
     /// The column of each process group's seconds under measure `measure`, which lies right
-    /// after the seconds column, so a chart by App or by process reads both in one read.
+    /// after the seconds column, so a chart by App or by process reads both in one read. The
+    /// place before it, `SECONDS | 1 << 16`, held each App's seconds in files sealed before the
+    /// groups' replaced them, and stays unused so those files read as a gap for the groups.
     #[must_use]
     pub fn group_seconds(measure: usize) -> u64 {
         assert!(measure < MEASURES.len());
-        SECONDS | (1 << 16) | u64_from_usize(measure)
+        SECONDS | (2 << 16) | u64_from_usize(measure)
     }
 
     #[must_use]

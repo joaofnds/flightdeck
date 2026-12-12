@@ -974,6 +974,27 @@ fn a_file_without_the_groups_seconds_reads_none_of_them() {
 }
 
 #[test]
+fn a_file_with_each_app_s_seconds_reads_none_of_the_groups_seconds() {
+    // Goal: a minute file sealed while the seal wrote each App's seconds, one segment for each
+    // App under `SECONDS | 1 << 16 | measure`, reads as a gap for each process group's seconds,
+    // so no group draws another App's seconds (docs/recording-format.md, Versions).
+    // Method: seal a minute and write it again with its column of the groups' CPU seconds at
+    // the place each App's CPU seconds took, as such a file holds a column there, and read them.
+    use super::{MINUTE_MAGIC, ids};
+    use crate::test_files::{columns_of, columns_written};
+    let app_seconds_cpu = ids::SECONDS | (1 << 16);
+    let mut columns = columns_of(&sealed(&open_minute(4, 3)), MINUTE_MAGIC);
+    for column in &mut columns.0 {
+        if column.id == ids::group_seconds(0) {
+            column.id = app_seconds_cpu;
+        }
+    }
+    let bytes = columns_written(&columns, MINUTE_MAGIC).unwrap();
+
+    assert_eq!(group_seconds_of(&bytes, (b"tool-2", b"tool-2"), 0), None);
+}
+
+#[test]
 fn the_groups_seconds_lie_right_after_the_seconds() {
     // Goal: a chart by App or by process reads each minute's seconds and its groups' seconds in
     // one read.
@@ -1737,17 +1758,19 @@ fn processes_and_events_out_of_order_read_back() {
 }
 
 /// The length and CRC32C of each minute `sealed` writes from the open files the seal tests use,
-/// pinned when the seal began summarizing the lines a page reads. Before the seal was chunked,
+/// pinned when the seal began summarizing the lines a page reads, and their CRC32C again when the
+/// groups' seconds took a column id of their own, which left each length as it was. Before the
+/// seal was chunked,
 /// the seal that decoded the whole minute wrote each to the byte but the minute of 2,000
 /// processes: its CPU
 /// column, 632,750 bytes decompressed, goes to zstd in five chunks, whose block splitter then cuts
 /// a block otherwise, and took 89 bytes more (docs/recording-format.md, Encodings).
 const SEALED: [(&str, usize, u32); 5] = [
-    ("sixty seconds of twelve processes", 11_140, 796_403_515),
-    ("withheld readings", 6_016, 707_151_006),
-    ("400 whole-Mac series a second", 38_558, 216_353_427),
-    ("sixty seconds of 2,000 processes", 476_238, 334_924_545),
-    ("1,200 Apps", 128_610, 762_484_607),
+    ("sixty seconds of twelve processes", 11_140, 813_465_485),
+    ("withheld readings", 6_016, 3_411_966_933),
+    ("400 whole-Mac series a second", 38_558, 893_914_554),
+    ("sixty seconds of 2,000 processes", 476_238, 3_423_107_453),
+    ("1,200 Apps", 128_610, 2_533_732_667),
 ];
 
 #[test]

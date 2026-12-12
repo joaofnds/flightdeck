@@ -704,12 +704,13 @@ A new summary series or reading, such as each process's network bytes or its GPU
 column id, and a file without the column reads as a gap for it. So adding one changes no version.
 A line keeps its code for good, so a change to what a line computes makes a new line with a new
 code, and files already written keep the old code's values. A build that does not know a line's
-code reads the line as missing, not as damage. A column no build writes any longer, such as each
-App's seconds once each process group's replaced them, is no longer read, so a file that holds it
-reads as a gap for what only it held. A format version changes only when an existing
-column changes meaning. It costs every earlier file,
-which readers then refuse as a gap, until those files age out of the retention period, since
-earlier recordings need not be read (owner, 2026-11-02).
+code reads the line as missing, not as damage. A column no build writes any longer keeps its id
+unused for good, so a file that holds it reads as a gap for what only it held and its values never
+read as another column's: each App's seconds, which each process group's seconds replaced, keep
+`SECONDS | 1 << 16 | measure`, and the groups' seconds take `SECONDS | 2 << 16 | measure`. A format
+version changes only when an existing column changes meaning. It costs every earlier file, which
+readers then refuse as a gap, until those files age out of the retention period, since earlier
+recordings need not be read (owner, 2026-11-02).
 
 ## Which file a reader takes
 
