@@ -1367,6 +1367,21 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
+    /// Appends three seconds of every reading from the window's clock through a later run, as
+    /// a restarted collector writes them, and lets the clock pass them.
+    fn collect_three_later_seconds(&mut self) {
+        let recording = self.view.read_with(&self.context, |dashboard, _| {
+            dashboard.files_shown_recording().unwrap().to_owned()
+        });
+        append_every_reading(
+            &Recording::open(&recording).unwrap(),
+            [2; 16],
+            self.clock_second.get(),
+        );
+
+        self.pass_seconds(3);
+    }
+
     fn resize_with_retained_pointer(
         &mut self,
         size: gpui::Size<gpui::Pixels>,

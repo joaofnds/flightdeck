@@ -1,6 +1,7 @@
 use gpui::{Modifiers, MouseButton, TestAppContext, px};
+use recording_files::lifecycle::Recording;
 
-use super::{InputDriver, InputHarness, accepted_snapshot};
+use super::{InputDriver, InputHarness, OPENED_SECOND, append_readings};
 
 #[path = "live_section_regression_tests.rs"]
 mod regressions;
@@ -10,18 +11,15 @@ macro_rules! disclosure_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: preserve prototype boundaries. Method: click each installed disclosure twice.
-            let mut harness = InputHarness::setup_store_route(cx, $route);
-            harness.driver.prepare_sections();
+            let mut harness = InputHarness::setup_sections(cx, $route);
             assert!(harness.driver.reading_is_visible($section));
             $(assert!(harness.driver.reading_is_visible($content));)+
             assert!(harness.driver.reading_is_visible($outside));
-            let generation = harness.driver.section_generation();
 
             harness.driver.click_section($section);
 
             $(assert!(!harness.driver.reading_is_visible($content));)+
             assert!(harness.driver.reading_is_visible($outside));
-            assert_eq!(harness.driver.section_generation(), generation);
             harness.driver.click_section($section);
             $(assert!(harness.driver.reading_is_visible($content));)+
             harness.teardown();
@@ -60,7 +58,7 @@ disclosure_case!(
     "memory",
     "section:memory-quantities",
     [
-        "overview-context:memory-wired:Unavailable",
+        "overview-context:memory-wired:2.8 GiB",
         "overview-context:memory-cached:Unavailable"
     ],
     "live-memory-plot"
@@ -78,12 +76,12 @@ disclosure_case!(
 
 #[gpui::test]
 fn overview_disclosures_keep_independent_folds_through_updates_and_hover(cx: &mut TestAppContext) {
-    // Goal: redraws retain independent folds. Method: accept updates and hover outside the fold.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.prepare_sections();
+    // Goal: redraws retain independent folds. Method: fold one, let later seconds arrive, hover
+    // outside the fold, then fold and unfold the other.
+    let mut harness = InputHarness::setup_sections(cx, "overview");
     harness.driver.click_section("section:overview-histories");
 
-    harness.driver.advance_section_reading();
+    harness.driver.collect_three_later_seconds();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
     assert!(
@@ -98,11 +96,7 @@ fn overview_disclosures_keep_independent_folds_through_updates_and_hover(cx: &mu
     );
     assert_eq!(
         harness.driver.chart_accessibility_reading("live-cpu").0,
-        Some(999)
-    );
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"]["publication"],
-        3
+        Some(OPENED_SECOND + 1)
     );
     harness
         .driver
@@ -137,9 +131,7 @@ fn overview_primary_context_precedes_rankings_and_survives_supplemental_folds(
     cx: &mut TestAppContext,
 ) {
     // v30 keeps primary pressure, thermal and cooling context above rankings and outside folds.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.prepare_sections();
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+    let mut harness = InputHarness::setup_sections(cx, "overview");
 
     harness.driver.click_section("section:overview-histories");
     harness.driver.click_section("section:overview-context");
@@ -156,22 +148,16 @@ fn overview_primary_context_precedes_rankings_and_survives_supplemental_folds(
             "{selector} must precede rankings"
         );
     }
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn disclosure_navigation_resets_folds_only_when_the_route_changes(cx: &mut TestAppContext) {
     // Goal: match v30 navigation lifetime. Method: revisit the same route, then leave and return.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.prepare_sections();
+    let mut harness = InputHarness::setup_sections(cx, "overview");
     harness.driver.click_section("section:overview-histories");
 
     harness.driver.click_section("navigation:overview");
-    harness.driver.prepare_sections();
 
     assert!(
         !harness
@@ -180,7 +166,6 @@ fn disclosure_navigation_resets_folds_only_when_the_route_changes(cx: &mut TestA
     );
     harness.driver.click_section("navigation:cpu");
     harness.driver.click_section("navigation:overview");
-    harness.driver.prepare_sections();
     assert!(
         harness
             .driver
@@ -192,16 +177,13 @@ fn disclosure_navigation_resets_folds_only_when_the_route_changes(cx: &mut TestA
 #[gpui::test]
 fn disclosure_keeps_keyboard_focus_and_toggles_with_enter_and_space(cx: &mut TestAppContext) {
     // Goal: operate the disclosure without a pointer. Method: retain click focus across key input.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
+    let mut harness = InputHarness::setup_sections(cx, "energy");
     harness.driver.click_section("section:energy-context");
     assert!(
         !harness
             .driver
             .reading_is_visible("live-soc-temperature-plot")
     );
-    let generation = harness.driver.section_generation();
-    harness.driver.prepare_sections();
 
     harness.driver.press("enter");
 
@@ -222,15 +204,13 @@ fn disclosure_keeps_keyboard_focus_and_toggles_with_enter_and_space(cx: &mut Tes
             .driver
             .reading_is_visible("live-soc-temperature-plot")
     );
-    assert_eq!(harness.driver.section_generation(), generation);
     harness.teardown();
 }
 
 #[gpui::test]
 fn disclosure_folding_keeps_the_scrolled_header_in_place(cx: &mut TestAppContext) {
     // Goal: folding does not jump to the top. Method: fold a disclosure in a scrolled viewport.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.prepare_sections();
+    let mut harness = InputHarness::setup_sections(cx, "overview");
     harness.driver.scroll_to_section();
     let before = harness.driver.chart_bounds("section:overview-histories");
 
@@ -255,12 +235,12 @@ fn disclosure_folding_keeps_the_scrolled_header_in_place(cx: &mut TestAppContext
 fn memory_disclosure_keeps_the_hovered_observation_when_reopened_from_the_keyboard(
     cx: &mut TestAppContext,
 ) {
-    // Goal: a local fold retains inspected data. Method: reopen while another plot owns hover.
-    let mut harness = InputHarness::setup_store_route(cx, "memory");
-    harness.driver.prepare_sections();
+    // Goal: a local fold retains inspected data. Method: open Memory over a second with 2 GiB
+    // free and a newer one with 4 GiB, fold its quantities, hover the older second on the memory
+    // chart, and unfold them from the keyboard.
+    let mut harness = InputHarness::setup_free_memory(cx);
     harness.driver.click_section("section:memory-quantities");
     harness.driver.hover_previous_second_on("live-memory-plot");
-    let generation = harness.driver.section_generation();
 
     harness.driver.press("enter");
 
@@ -271,17 +251,15 @@ fn memory_disclosure_keeps_the_hovered_observation_when_reopened_from_the_keyboa
     );
     assert_eq!(
         harness.driver.chart_accessibility_reading("live-memory").0,
-        Some(999)
+        Some(OPENED_SECOND - 2)
     );
-    assert_eq!(harness.driver.section_generation(), generation);
     harness.teardown();
 }
 
 #[gpui::test]
 fn energy_disclosure_hides_thermal_context_and_keeps_cooling_visible(cx: &mut TestAppContext) {
     // Goal: fold only prototype details. Method: click the rendered Energy disclosure.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
+    let mut harness = InputHarness::setup_sections(cx, "energy");
     assert!(
         harness
             .driver
@@ -294,8 +272,6 @@ fn energy_disclosure_hides_thermal_context_and_keeps_cooling_visible(cx: &mut Te
             .reading_is_visible("live-power-breakdown-plot")
     );
     assert!(harness.driver.reading_is_visible("section:energy-context"));
-    let selection = harness.driver.accepted_selection();
-    let generation = harness.driver.section_generation();
 
     harness.driver.click_section("section:energy-context");
 
@@ -315,58 +291,16 @@ fn energy_disclosure_hides_thermal_context_and_keeps_cooling_visible(cx: &mut Te
             .driver
             .reading_is_visible("Cooling and temperatures")
     );
-    assert_eq!(harness.driver.accepted_selection(), selection);
-    assert_eq!(harness.driver.section_generation(), generation);
     harness.teardown();
 }
 
 impl InputDriver {
-    fn seed_energy_breakdown(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["power_watts"] = serde_json::json!(15));
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["gpu_watts"] = serde_json::json!(5));
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     fn assert_energy_breakdown(&mut self, expected: &BreakdownReading) {
         let (second, _) = self.chart_accessibility_reading("live-power-breakdown");
         assert_eq!(second, Some(expected.second));
         assert!(self.reading_is_visible(expected.headline));
         assert!(self.reading_is_visible(expected.remainder_legend));
         assert!(self.reading_is_visible(expected.gpu_legend));
-    }
-
-    fn advance_section_reading(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] =
-                serde_json::json!(3);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points[1]["publication"] = serde_json::json!(3));
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            dashboard.accept(snapshot);
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn scroll_to_section(&mut self) {
@@ -395,53 +329,6 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    pub(super) fn prepare_sections(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    for (index, point) in points.as_array_mut().unwrap().iter_mut().enumerate() {
-                        point["fan_rpm"] = serde_json::json!([1500, 1700]);
-                        point["soc_celsius"] = serde_json::json!(42);
-                        if dashboard.request.route == "memory" {
-                            point["memory_free_bytes"] =
-                                serde_json::json!([2_147_483_648_u64, 4_294_967_296][index]);
-                        }
-                    }
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            if dashboard.request.route == "apps" {
-                let points: Vec<_> = snapshot
-                    .selection
-                    .trends_json()
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|point| {
-                        serde_json::json!({"observation":{
-                        "stamp":point,"wall_ns":point["wall_ns"]},"segment":0})
-                    })
-                    .collect();
-                snapshot.history = Some(crate::live_source::Presentation::Legacy(
-                    serde_json::json!({
-                        "selected":snapshot.selection["selected"],
-                        "points":points
-                    }),
-                ));
-            }
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context
-            .simulate_resize(gpui::size(px(1320.0), px(6500.0)));
-        self.context.run_until_parked();
-    }
-
     fn click_section(&mut self, selector: &'static str) {
         let bounds = self.context.debug_bounds(selector).unwrap();
         self.context
@@ -449,11 +336,6 @@ impl InputDriver {
         self.context
             .simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::none());
         self.context.run_until_parked();
-    }
-
-    fn section_generation(&self) -> u64 {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.generation)
     }
 }
 
@@ -468,12 +350,14 @@ struct BreakdownReading {
 fn energy_breakdown_inspects_both_components_and_total_then_clears_gaps_and_restores(
     cx: &mut TestAppContext,
 ) {
-    // Inspect real rendered readouts so neither the total nor a component can retain live data.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
-    harness.driver.seed_energy_breakdown();
+    // Goal: the power breakdown reads the hovered second's total and parts, none for a second
+    // that read none, and the newest once the pointer leaves, so no readout keeps another
+    // second's power.
+    // Method: open Energy over the older power, a second that read nothing, the older power
+    // again and the newest, and move over the older second, the empty one and out.
+    let mut harness = InputHarness::setup_energy_breakdown(cx);
     harness.driver.assert_energy_breakdown(&BreakdownReading {
-        second: 1000,
+        second: OPENED_SECOND - 1,
         headline: "chart-reading:live-power-breakdown:15 W",
         remainder_legend: "chart-legend:live-power-breakdown:SoC and rest of system:10 W",
         gpu_legend: "chart-legend:live-power-breakdown:GPU:5 W",
@@ -484,7 +368,7 @@ fn energy_breakdown_inspects_both_components_and_total_then_clears_gaps_and_rest
         .hover_previous_second_on("live-power-breakdown-plot");
 
     harness.driver.assert_energy_breakdown(&BreakdownReading {
-        second: 999,
+        second: OPENED_SECOND - 2,
         headline: "chart-reading:live-power-breakdown:8 W",
         remainder_legend: "chart-legend:live-power-breakdown:SoC and rest of system:6 W",
         gpu_legend: "chart-legend:live-power-breakdown:GPU:2 W",
@@ -494,7 +378,7 @@ fn energy_breakdown_inspects_both_components_and_total_then_clears_gaps_and_rest
         .second_position("live-power-breakdown-plot", 897.5 / 900.0);
     harness.driver.hover_position(gap);
     harness.driver.assert_energy_breakdown(&BreakdownReading {
-        second: 998,
+        second: OPENED_SECOND - 3,
         headline: "chart-reading:live-power-breakdown:Unavailable",
         remainder_legend: "chart-legend:live-power-breakdown:SoC and rest of system:Unavailable",
         gpu_legend: "chart-legend:live-power-breakdown:GPU:Unavailable",
@@ -503,10 +387,81 @@ fn energy_breakdown_inspects_both_components_and_total_then_clears_gaps_and_rest
         .driver
         .leave_plot("live-power-breakdown-plot", super::PlotExit::Sidebar);
     harness.driver.assert_energy_breakdown(&BreakdownReading {
-        second: 1000,
+        second: OPENED_SECOND - 1,
         headline: "chart-reading:live-power-breakdown:15 W",
         remainder_legend: "chart-legend:live-power-breakdown:SoC and rest of system:10 W",
         gpu_legend: "chart-legend:live-power-breakdown:GPU:5 W",
     });
     harness.teardown();
+}
+
+impl InputHarness {
+    /// Opens page `route` over three seconds of every reading, in a window that holds each of its
+    /// sections.
+    fn setup_sections(cx: &mut TestAppContext, route: &str) -> Self {
+        Self::setup_route(cx, route).sections_shown()
+    }
+
+    /// Opens Energy, as `setup_sections` does, over four seconds before the window's clock: the
+    /// older power, a second that read nothing, the older power again, which by then has a second
+    /// before it to give the GPU's, and the newest. The older power is 8 W, 2 W of it the GPU's,
+    /// and the newest 15 W, 5 W of it the GPU's.
+    fn setup_energy_breakdown(cx: &mut TestAppContext) -> Self {
+        const NANOJOULES_A_JOULE: f64 = 1e9;
+        let older = [
+            ("power_watts", 0, 8.0),
+            ("gpu_energy_nj", 0, 2.0 * NANOJOULES_A_JOULE),
+        ];
+        let newest = [
+            ("power_watts", 0, 15.0),
+            ("gpu_energy_nj", 0, 5.0 * NANOJOULES_A_JOULE),
+        ];
+
+        Self::open_sections_over(
+            cx,
+            "energy",
+            OPENED_SECOND - 4,
+            &[&older, &[], &older, &newest],
+        )
+    }
+
+    /// Opens Memory, as `setup_sections` does, over two seconds before the window's clock, the
+    /// older with 2 GiB of 16 free and the newest with 4.
+    fn setup_free_memory(cx: &mut TestAppContext) -> Self {
+        const GIBIBYTE: f64 = 1_073_741_824.0;
+        let free = |gibibytes: f64| {
+            [
+                ("memory_total_bytes", 0, 16.0 * GIBIBYTE),
+                ("memory_free_bytes", 0, gibibytes * GIBIBYTE),
+            ]
+        };
+
+        Self::open_sections_over(cx, "memory", OPENED_SECOND - 2, &[&free(2.0), &free(4.0)])
+    }
+
+    /// Opens page `route`, as `setup_sections` does, over `seconds` from wall second `first`.
+    fn open_sections_over(
+        cx: &mut TestAppContext,
+        route: &str,
+        first: u64,
+        seconds: &[&[(&str, u32, f64)]],
+    ) -> Self {
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            first,
+            seconds,
+        );
+
+        Self::open_over(cx, route, recording).sections_shown()
+    }
+
+    fn sections_shown(self) -> Self {
+        self.driver
+            .context
+            .simulate_resize(gpui::size(px(1320.0), px(6500.0)));
+        self.driver.context.run_until_parked();
+        self
+    }
 }

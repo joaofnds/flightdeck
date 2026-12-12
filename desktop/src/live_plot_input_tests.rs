@@ -1,8 +1,6 @@
 use gpui::{TestAppContext, px};
-use recording_files::lifecycle::Recording;
 
-use super::{InputDriver, InputHarness, OPENED_SECOND};
-use crate::live_projection::files_projection::tests::append_every_reading;
+use super::{InputDriver, InputHarness};
 
 #[gpui::test]
 fn a_redraw_with_nothing_new_draws_no_chart_again(cx: &mut TestAppContext) {
@@ -41,14 +39,10 @@ fn a_later_reading_draws_the_charts_again(cx: &mut TestAppContext) {
     // Goal: a held plot never shows older readings than the page holds. Method: draw the
     // Energy page over three seconds, append the next three as a restarted collector writes
     // them, let the clock pass them, and count the plots' renders.
-    let recording = InputHarness::recording();
-    let opened = Recording::open(&recording).unwrap();
-    append_every_reading(&opened, [1; 16], OPENED_SECOND - 3);
-    let mut harness = InputHarness::open_over(cx, "energy", recording);
+    let mut harness = InputHarness::setup(cx);
     let drawn = harness.driver.draws();
 
-    append_every_reading(&opened, [2; 16], OPENED_SECOND);
-    harness.driver.pass_seconds(3);
+    harness.driver.collect_three_later_seconds();
 
     assert!(harness.driver.draws().plots > drawn.plots);
     harness.teardown();

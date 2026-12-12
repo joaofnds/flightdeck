@@ -3,96 +3,27 @@ use gpui::{TestAppContext, px};
 use super::{InputDriver, InputHarness};
 
 #[gpui::test]
-fn collapsing_the_hover_owner_restores_committed_readings_with_existing_leave_behavior(
-    cx: &mut TestAppContext,
-) {
-    // Goal: remove orphaned hover, leaving the page's request alone since no read replaced it.
-    // Method: fold its owner before any exact-reading submission.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
-    harness.driver.seed_energy_breakdown();
+fn folding_the_section_of_the_hovered_chart_shows_the_newest_readings(cx: &mut TestAppContext) {
+    // Goal: folding away the chart the pointer is over lets go of its hover, so the page reads
+    // the newest second again rather than a second no chart on screen names.
+    // Method: open Energy over the older power and the newest, move over the older second on the
+    // power breakdown, fold its section from the keyboard, then move the pointer to the sidebar.
+    let mut harness = InputHarness::setup_energy_breakdown(cx);
     harness.driver.focus_expanded_energy_section();
     harness
         .driver
         .hover_previous_second_on("live-power-breakdown-plot");
-    let generation = harness.driver.section_generation();
-    let request = harness.driver.section_request();
-    assert!(harness.driver.has_section_preview());
+    assert!(harness.driver.has_section_chart_hover());
 
     harness.driver.press("space");
 
-    assert!(!harness.driver.has_section_preview());
     assert!(!harness.driver.has_section_chart_hover());
     assert!(
         harness
             .driver
             .reading_is_visible("chart-reading:live-energy:15 W")
     );
-    assert_eq!(harness.driver.section_generation(), generation);
-    assert_eq!(harness.driver.section_request(), request);
     harness.driver.move_section_pointer_to_sidebar();
-    assert!(!harness.driver.has_section_preview());
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-reading:live-energy:15 W")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn collapsing_a_submitted_hover_restores_the_base_request_and_ignores_its_late_reply(
-    cx: &mut TestAppContext,
-) {
-    // Goal: retire a hidden hover request. Method: submit exact details, fold, then deliver late.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
-    harness.driver.seed_energy_breakdown();
-    harness.driver.focus_expanded_energy_section();
-    harness
-        .driver
-        .hover_previous_second_on("live-power-breakdown-plot");
-    let retired = harness.driver.submit_section_preview();
-    let generation = harness.driver.section_generation();
-
-    harness.driver.press("space");
-
-    assert!(!harness.driver.has_section_preview());
-    assert!(!harness.driver.has_section_chart_hover());
-    assert!(harness.driver.section_generation() > generation);
-    harness.driver.deliver_retired_section_preview(retired);
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("chart-reading:live-energy:15 W")
-    );
-    harness.driver.move_section_pointer_to_sidebar();
-    assert!(!harness.driver.has_section_preview());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn collapsing_a_superseded_hover_still_restores_the_previously_redirected_worker(
-    cx: &mut TestAppContext,
-) {
-    // Goal: preserve restoration across targets. Method: supersede a submitted hover before fold.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
-    harness.driver.prepare_sections();
-    harness.driver.seed_energy_breakdown();
-    harness.driver.focus_expanded_energy_section();
-    harness
-        .driver
-        .hover_previous_second_on("live-power-breakdown-plot");
-    harness.driver.submit_section_preview();
-    harness
-        .driver
-        .hover_selected_second_on("live-power-breakdown-plot");
-    let generation = harness.driver.section_generation();
-
-    harness.driver.press("space");
-
-    assert!(!harness.driver.has_section_preview());
-    assert!(harness.driver.section_generation() > generation);
     assert!(
         harness
             .driver
@@ -106,8 +37,7 @@ macro_rules! offscreen_disclosure_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: retain a virtualized key handler. Method: focus, scroll away, refresh, type.
-            let mut harness = InputHarness::setup_store_route(cx, $route);
-            harness.driver.prepare_sections();
+            let mut harness = InputHarness::setup_sections(cx, $route);
             harness.driver.click_section($section);
             harness.driver.click_section($section);
             assert!(harness.driver.reading_is_visible($content));
@@ -139,60 +69,33 @@ offscreen_disclosure_case!(
     "energy",
     "section:energy-context",
     "live-power-breakdown-plot",
-    advance_section_reading
+    collect_three_later_seconds
 );
 offscreen_disclosure_case!(
     nested_disclosure_keeps_its_key_handler_outside_overdraw,
     "memory",
     "section:memory-quantities",
-    "overview-context:memory-wired:Unavailable",
+    "overview-context:memory-wired:2.8 GiB",
     redraw_section_frame
 );
 offscreen_disclosure_case!(
     nested_disclosure_keeps_its_key_handler_after_an_offscreen_live_update,
     "memory",
     "section:memory-quantities",
-    "overview-context:memory-wired:Unavailable",
-    advance_section_reading
+    "overview-context:memory-wired:2.8 GiB",
+    collect_three_later_seconds
 );
 
 impl InputDriver {
-    fn section_request(&self) -> crate::live_source::Request {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.request.clone())
-    }
-
     fn focus_expanded_energy_section(&mut self) {
         self.click_section("section:energy-context");
         self.click_section("section:energy-context");
-    }
-
-    fn has_section_preview(&self) -> bool {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.preview.is_some())
     }
 
     fn has_section_chart_hover(&self) -> bool {
         self.view.read_with(&self.context, |dashboard, _| {
             dashboard.chart_hover.is_some()
         })
-    }
-
-    fn submit_section_preview(&mut self) -> u64 {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.preview_tick(cx);
-            dashboard.preview.as_ref().unwrap().generation.unwrap()
-        })
-    }
-
-    fn deliver_retired_section_preview(&mut self, generation: u64) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(!dashboard.receive(crate::live_source::Update::Ready(
-                super::accepted_snapshot(generation)
-            )));
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn move_section_pointer_to_sidebar(&mut self) {
