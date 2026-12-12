@@ -532,6 +532,7 @@ impl Policy {
             .is_none_or(|stepped| now.saturating_sub(stepped) >= ATTACHED_HEALTH_INTERVAL)
     }
 
+    #[cfg(test)]
     pub fn observed_publication(&self) -> Option<u64> {
         self.previous.as_ref().map(|observed| observed.publication)
     }

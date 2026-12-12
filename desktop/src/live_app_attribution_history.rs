@@ -223,6 +223,7 @@ impl AppAttributionHistory {
             .position(|point| point.observation.matches(target))
     }
 
+    #[cfg(test)]
     pub fn amount(&self, line: usize, index: Option<usize>) -> Option<f64> {
         let Self::Ready(history) = self else {
             return None;

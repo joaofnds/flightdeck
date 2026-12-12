@@ -271,7 +271,7 @@ retries to the exporter for no consumer that needs them.
 ### The entry point
 
 The app's executable is already named `flightdeck` and already runs without a window for
-`--bundle`, `--check` and `--live-soak`.
+`--bundle` and `--check`.
 
 - **Subcommands on the app binary that start the helpers**, such as `flightdeck collect`
   and `flightdeck export`, each executing the program in `Contents/Helpers`. The app

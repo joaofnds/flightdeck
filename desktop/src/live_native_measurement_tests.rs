@@ -42,7 +42,7 @@ fn requires_a_started_read_to_observe_interruption_before_replacement() {
         "observations": snapshot.selection.trends_json(),
         "payloads": {"overview": payloads::report(&snapshot).unwrap()}});
 
-    crate::live_probe::matched_tests::checks_interrupted_read(&recording.root, &expected);
+    crate::live_source::tests::mailbox::checks_interrupted_read(&recording.root, &expected);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn requires_thread_exit_before_teardown_success() {
     // Method: retain a real read at its checkpoint, reject teardown, then release and join it.
     let recording = SealedRecording::with_kept_parts();
 
-    crate::live_probe::matched_tests::checks_held_teardown(&recording.root);
+    crate::live_source::tests::mailbox::checks_held_teardown(&recording.root);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn withholds_mailbox_completion_until_pending_ranks_finish() {
         "observations": snapshot.selection.trends_json(),
         "payloads": {"overview": payloads::report(&snapshot).unwrap()}});
 
-    crate::live_probe::matched_tests::checks_pending_completion(&recording.root, &expected);
+    crate::live_source::tests::mailbox::checks_pending_completion(&recording.root, &expected);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn waits_for_expected_completed_payloads_through_the_real_mailbox() {
         "observations": snapshot.selection.trends_json(),
         "payloads": {"overview": payloads::report(&snapshot).unwrap()}});
 
-    let delivered = crate::live_probe::matched_tests::read_recorded(&recording.root, &expected);
+    let delivered = crate::live_source::tests::mailbox::read_recorded(&recording.root, &expected);
 
     assert!(!delivered.histories_pending);
     assert_eq!(

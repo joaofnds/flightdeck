@@ -2340,3 +2340,6 @@ fn a_worker_without_a_thread() -> Worker {
 
 #[path = "live_native_measurement_tests.rs"]
 pub(crate) mod native_measurements;
+
+#[path = "live_worker_mailbox_tests.rs"]
+pub(crate) mod mailbox;

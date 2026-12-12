@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*, rgb};
 use num_traits::ToPrimitive;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::charts::MUTED;
 use crate::live_dashboard::LiveDashboard;
@@ -138,8 +138,9 @@ impl Subtotal {
         Some(self.known)
     }
 
+    #[cfg(test)]
     fn json(&self) -> Value {
-        json!({"known":self.known, "measured_members":self.measured,
+        serde_json::json!({"known":self.known, "measured_members":self.measured,
             "unavailable_members":self.unavailable, "overflowed":self.overflowed})
     }
 }
@@ -218,8 +219,9 @@ impl Executable {
         partial(&self.disk_io_bytes, byte_rate(rate))
     }
 
+    #[cfg(test)]
     pub(crate) fn json(&self) -> Value {
-        json!({"executable_bytes":self.key, "instances":self.instances,
+        serde_json::json!({"executable_bytes":self.key, "instances":self.instances,
             "scope":"loaded process page only", "cpu_ns":self.cpu_ns.json(),
             "energy_nj":self.energy_nj.json(), "resident_bytes":self.resident_bytes.json(),
             "footprint_bytes":self.footprint_bytes.json(),
@@ -518,6 +520,8 @@ fn groups_bytes(process: &Value) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

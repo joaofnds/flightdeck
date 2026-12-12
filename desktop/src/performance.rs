@@ -22,21 +22,12 @@ pub struct Options {
 #[derive(Default)]
 pub struct Source {
     pub recording: Option<std::path::PathBuf>,
-    pub probe: ProbeMode,
     pub start_collector: bool,
     /// The recording the recording process records files into, which the app starts in place of
     /// the collector of the ring.
     pub files: Option<std::path::PathBuf>,
     #[cfg(feature = "automation")]
     attach_live: bool,
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
-pub enum ProbeMode {
-    #[default]
-    None,
-    Check,
-    Soak,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,9 +119,6 @@ impl Options {
         if self.source.start_collector {
             return Err("--files starts the recording process in place of the collector".into());
         }
-        if self.source.probe != ProbeMode::None {
-            return Err("--files opens a live window, never a probe".to_owned());
-        }
         if self.mode != RunMode::Interactive {
             return Err("--files opens a live window, never a check".to_owned());
         }
@@ -151,33 +139,17 @@ impl Options {
     }
 
     fn validate_seconds(&self) -> Result<(), &'static str> {
-        if self.source.probe == ProbeMode::Soak {
-            if self.mode != RunMode::Interactive {
-                return Err("--live-soak cannot use --check");
-            }
+        let Some(seconds) = self.seconds else {
+            return Ok(());
+        };
+
+        if self.mode == RunMode::Check {
+            return Err("--check opens no window, so it takes no --seconds");
         }
-
-        if let Some(seconds) = self.seconds {
-            if self.interactive_live() {
-                if !(1..=1800).contains(&seconds) {
-                    return Err("Live window seconds must be 1..1800");
-                }
-
-                return Ok(());
-            }
-
-            return validate_duration(seconds, self.source.probe == ProbeMode::Soak);
+        if !(1..=1800).contains(&seconds) {
+            return Err("Live window seconds must be 1..1800");
         }
-
         Ok(())
-    }
-
-    fn interactive_live(&self) -> bool {
-        if self.source.probe != ProbeMode::None {
-            return false;
-        }
-
-        self.mode == RunMode::Interactive
     }
 
     fn parse_argument(
@@ -286,8 +258,6 @@ impl Source {
         mut position: usize,
     ) -> Result<usize, Box<dyn std::error::Error>> {
         match flag {
-            "--live-check" => self.select_probe(ProbeMode::Check)?,
-            "--live-soak" => self.select_probe(ProbeMode::Soak)?,
             "--start-collector" => self.start_collector = true,
             #[cfg(feature = "automation")]
             "--attach-live" => self.attach_live = true,
@@ -316,29 +286,6 @@ impl Source {
         }
         Ok(position)
     }
-
-    fn select_probe(&mut self, probe: ProbeMode) -> Result<(), &'static str> {
-        if self.probe != ProbeMode::None {
-            if self.probe != probe {
-                return Err("Select only one of --live-check and --live-soak");
-            }
-        }
-        self.probe = probe;
-        Ok(())
-    }
-}
-
-fn validate_duration(seconds: u32, soak: bool) -> Result<(), &'static str> {
-    if soak {
-        if !(5..=1800).contains(&seconds) {
-            return Err("Live soak seconds must be 5..1800");
-        }
-    } else {
-        if !(1..=300).contains(&seconds) {
-            return Err("seconds must be 1..300");
-        }
-    }
-    Ok(())
 }
 
 /// The folder Flightdeck keeps the user's own recording and preferences in.
@@ -385,7 +332,7 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 fn parse_argument_help() -> ! {
     println!(
         "flightdeck [--recording PATH] [--start-collector] [--page ROUTE] [--minutes 15|60]\n\
-         [--seconds 1..1800] [--live-check --seconds 5..300]\n\
+         [--seconds 1..1800]\n\
          [--hardware] [--check]\n\
          [--control SOCKET] (automation builds: hidden window, socket commands)"
     );
@@ -394,13 +341,12 @@ fn parse_argument_help() -> ! {
         "[--agent | --agent-register] [--recording PATH --start-collector] | \
          --agent-unregister (the launch agent)"
     );
-    println!("--live-soak [--recording PATH] [--seconds 5..1800; default 900]");
     std::process::exit(0);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, ProbeMode};
+    use super::Options;
 
     #[test]
     fn an_agent_takes_the_recording_it_keeps() {
@@ -458,7 +404,6 @@ mod tests {
         an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
         an_agent_with_a_check_is_refused: ["--agent", "--check"];
-        an_agent_with_a_probe_is_refused: ["--agent", "--live-check", "--seconds", "5"];
         an_agent_with_files_is_refused:
             ["--agent", "--files", "/scratch/f", "--recording", "/scratch/r"];
         an_agent_reading_a_recording_it_does_not_record_is_refused:
@@ -540,31 +485,19 @@ mod tests {
         );
     }
 
-    macro_rules! files_refused_with {
-        ($($name:ident: $flags:expr, $message:expr;)*) => {$(
-            #[test]
-            fn $name() {
-                // Goal: a launch with `--files` opens only the live window it follows, never a
-                // probe or a check, which would ignore it.
-                // Method: parse `--files` with the other flag.
-                let mut arguments = vec!["--files", "/a", "--recording", "/b"];
-                arguments.extend($flags);
-                let arguments: Vec<String> = arguments.into_iter().map(str::to_owned).collect();
+    #[test]
+    fn files_with_a_check_are_refused() {
+        // Goal: a launch with `--files` opens only the live window it follows, never a check,
+        // which would ignore it.
+        // Method: parse `--files` with `--check`.
+        let arguments = ["--files", "/a", "--recording", "/b", "--check"].map(str::to_owned);
 
-                let parsed = Options::parse_arguments(&arguments);
+        let parsed = Options::parse_arguments(&arguments);
 
-                assert_eq!(parsed.err().map(|error| error.to_string()), Some($message.into()));
-            }
-        )*};
-    }
-
-    files_refused_with! {
-        files_with_a_live_check_are_refused: ["--live-check", "--seconds", "5"],
-            "--files opens a live window, never a probe";
-        files_with_a_live_soak_are_refused: ["--live-soak"],
-            "--files opens a live window, never a probe";
-        files_with_a_check_are_refused: ["--check"],
-            "--files opens a live window, never a check";
+        assert_eq!(
+            parsed.err().map(|error| error.to_string()),
+            Some("--files opens a live window, never a check".to_owned())
+        );
     }
 
     macro_rules! files_in_the_users_folder_refused {
@@ -731,76 +664,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_a_long_soak_when_the_mode_precedes_its_duration() {
-        // The sustained control accepts 1800 seconds through the actual CLI parser.
-        let arguments = ["--live-soak", "--seconds", "1800"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1800));
-        assert!(options.source.probe == ProbeMode::Soak);
-    }
-
-    #[test]
-    fn parses_a_long_soak_when_the_duration_precedes_its_mode() {
-        // A valid duration must not depend on which flag arrives first.
-        let arguments = ["--seconds", "1800", "--live-soak"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1800));
-        assert!(options.source.probe == ProbeMode::Soak);
-    }
-
-    #[test]
-    fn accepts_the_shortest_live_soak() {
-        // Five seconds permits a bounded startup/lifecycle control.
-        let arguments = ["--live-soak", "--seconds", "5"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(5));
-    }
-
-    #[test]
-    fn rejects_durations_outside_the_live_soak_contract() {
-        // Literal adjacent invalid boundaries catch accidental changes to either limit.
-        for duration in ["4", "1801"] {
-            let arguments = ["--live-soak", "--seconds", duration].map(str::to_owned);
-
-            assert!(Options::parse_arguments(&arguments).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_conflicting_probe_modes_in_either_order() {
-        // Check and soak cannot silently select the last flag's meaning.
-        for arguments in [
-            ["--live-soak", "--live-check"],
-            ["--live-check", "--live-soak"],
-        ] {
-            let arguments = arguments.map(str::to_owned);
-
-            assert!(Options::parse_arguments(&arguments).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_a_check_in_live_soak_mode() {
-        // A headless live control must not dispatch a check.
-        for arguments in [["--live-soak", "--check"], ["--check", "--live-soak"]] {
-            let arguments = arguments.map(str::to_owned);
-
-            assert_eq!(
-                Options::parse_arguments(&arguments)
-                    .err()
-                    .map(|error| error.to_string()),
-                Some("--live-soak cannot use --check".to_owned())
-            );
-        }
-    }
-
-    #[test]
     fn permits_a_live_window_to_observe_the_full_fifteen_minute_history() {
         // The real CLI must permit an uninterrupted observation across the retention interval.
         let arguments = ["--seconds", "900"].map(str::to_owned);
@@ -846,55 +709,27 @@ mod tests {
         assert_eq!(options.seconds, Some(1));
     }
 
-    #[test]
-    fn rejects_301_seconds_when_live_check_comes_before_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--live-check", "--seconds", "301"].map(str::to_owned);
+    macro_rules! check_with_seconds_refused {
+        ($($name:ident: $arguments:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a check opens no window, so a duration given with it is refused rather
+                // than ignored.
+                // Method: parse `--check` with `--seconds`, in either order.
+                let arguments = $arguments.map(str::to_owned);
 
-        assert!(Options::parse_arguments(&arguments).is_err());
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some("--check opens no window, so it takes no --seconds".to_owned())
+                );
+            }
+        )*};
     }
 
-    #[test]
-    fn rejects_301_seconds_when_live_check_comes_after_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--seconds", "301", "--live-check"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn accepts_one_second_in_live_check_mode() {
-        // The actual parser preserves the constrained mode's shortest timed observation.
-        let arguments = ["--live-check", "--seconds", "1"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1));
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_check_comes_before_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--check", "--seconds", "301"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_check_comes_after_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--seconds", "301", "--check"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn accepts_one_second_in_check_mode() {
-        // The actual parser preserves the constrained mode's shortest timed observation.
-        let arguments = ["--check", "--seconds", "1"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1));
+    check_with_seconds_refused! {
+        a_check_before_its_seconds_is_refused: ["--check", "--seconds", "1"];
+        a_check_after_its_seconds_is_refused: ["--seconds", "1", "--check"];
     }
 }

@@ -6,7 +6,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity};
-use serde_json::Value;
 
 use crate::live_dashboard::LiveDashboard;
 use crate::live_source::{Request, Snapshot, Update, Worker};
@@ -591,6 +590,7 @@ fn fresh_request(route: &str) -> Request {
     }
 }
 
+#[cfg(test)]
 pub fn selected_copy(
     snapshot: Option<&Snapshot>,
     request: &Request,
@@ -620,7 +620,11 @@ pub fn selected_copy(
     bounded_json(&value)
 }
 
-fn selected_app_copy(detail: &Value, expanded: Option<&(String, usize)>) -> Result<Value, String> {
+#[cfg(test)]
+fn selected_app_copy(
+    detail: &serde_json::Value,
+    expanded: Option<&(String, usize)>,
+) -> Result<serde_json::Value, String> {
     if let Some((kind, index)) = expanded {
         match kind.as_str() {
             "app_processes" => {
@@ -642,7 +646,8 @@ fn selected_app_copy(detail: &Value, expanded: Option<&(String, usize)>) -> Resu
     Ok(detail.clone())
 }
 
-fn bounded_json(value: &Value) -> Result<String, String> {
+#[cfg(test)]
+fn bounded_json(value: &serde_json::Value) -> Result<String, String> {
     let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
     if text.len() > 1_048_576 {
         return Err("Selected details exceed the 1 MiB clipboard limit".into());
@@ -654,10 +659,3 @@ fn bounded_json(value: &Value) -> Result<String, String> {
 #[cfg(test)]
 #[path = "native_workflow_tests.rs"]
 mod tests;
-
-#[path = "native_workflow_probe.rs"]
-mod probe;
-
-pub fn verify_live(root: PathBuf, deadline: std::time::Instant) -> Result<Value, String> {
-    probe::run(root, deadline)
-}

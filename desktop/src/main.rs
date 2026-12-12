@@ -31,7 +31,6 @@ mod live_overview_app_histories;
 mod live_panel_table;
 mod live_plot;
 mod live_presentation;
-mod live_probe;
 mod live_process_history;
 mod live_projection;
 mod live_range;
@@ -115,9 +114,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return bundle::create();
     }
     let options = performance::Options::parse()?;
-    if options.source.probe != performance::ProbeMode::None {
-        return live_launch::probe(&options);
-    }
     if options.check() {
         return check_shared_zeros();
     }

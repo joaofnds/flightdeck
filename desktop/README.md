@@ -33,8 +33,6 @@ following commands run from the repository root:
 ```sh
 target/release/flightdeck --start-collector
 target/release/flightdeck --recording /path/to/session.recording
-target/release/flightdeck --recording /path/to/session.recording --live-check --seconds 60
-target/release/flightdeck --recording /path/to/session.recording --live-soak --seconds 900
 ```
 
 A recording opened while it records shows through its newest saved minute. The Live control
@@ -74,20 +72,9 @@ reports in `settled` whether they arrived. Builds without the feature refuse `--
 Timed interactive live windows accept `--seconds 1..1800`. Run
 `target/release/flightdeck --seconds 900`
 to observe a full fifteen-minute history interval in the window, or use `1800` to
-observe a second interval. Captured reference windows and `--live-check` retain
-their 300-second maximum. When its time is up a timed live window prints one JSON line of
+observe a second interval. When its time is up a timed live window prints one JSON line of
 what it saw, with the `hovers` report under that name, so a build without the `automation`
 feature also shows how long the hovers made in it took.
-
-`--live-check` exercises live routes, selection identity, CPU intervals and App history
-endpoints. It also rejects an invalid recording from Computer, reads the original
-observation again, then reopens the actual recording and checks serialized copy
-content. It reports scalar and App history coverage separately; these model probes
-do not exercise the native picker, system clipboard, IME or VoiceOver. `--live-soak` runs
-the same Overview worker headless for 5–1800 seconds (default 900), reporting distinct
-publications, observation gaps, errors and cache accounting. It stops/drops the worker,
-then waits five seconds before exiting; this does not prove a blocked worker joined.
-Neither mode opens a window or measures rendering performance.
 
 `--start-collector` writes new observations through the recorder controller. The default
 recording uses the shared `flightdeck` ring; an explicit `--recording PATH` starts an
@@ -148,8 +135,7 @@ upgrade, asks it to stop through its control file, waits up to 150 seconds for i
 finish, then starts its own. Where that build cannot be asked or does not finish in time, the
 launch fails naming `pkill -x 'recorder|collector'`, which drains the same way and stays the
 last resort.
-Headless `--live-check` and `--live-soak` runs still explicitly stop a recorder they start
-when their measurement ends. A GUI never signals a process it did not start.
+A GUI never signals a process it did not start.
 Xcode and its command-line tools are required. GPUI and its macOS backend come from a
 fork, https://github.com/joaofnds/zed on branch `flightdeck-gpui`, at the revision
 `Cargo.toml` pins. The branch is upstream revision
@@ -228,10 +214,8 @@ through Overview and lands there on success. Open waits while a previous reader
 finishes. After five seconds it explains how to recover by reopening the app;
 the current recording remains usable, and Open returns automatically if cleanup
 finishes. This retains at most one retiring reader instead of starting more workers.
-Time entry accepts a Unix second or local
-`HH:MM:SS` within the loaded history; Enter inspects that second. Copy reading copies
-the selected observation, expanded raw row or selected App details as JSON, preserving
-exact counter strings and nulls. Native menus support closing the window and quitting.
+Time entry accepts a Unix second or local `HH:MM:SS` within the loaded history; Enter
+inspects that second. Native menus support closing the window and quitting.
 
 `--check` fails where polars' shared block of zeros takes resident pages before it is
 read, which would put 8 MiB of zeros back into the app's footprint:

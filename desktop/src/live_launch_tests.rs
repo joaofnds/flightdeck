@@ -2,7 +2,7 @@ use collector::recording::format::{READER_PROTOCOL, WRITER_PROTOCOL};
 use collector::recording::private::{FileLock, PrivateDirectory, atomic_write, create_private_dir};
 use collector::recording::{bootstrap, identity_text, random_identity};
 
-use super::{delete_older_recording, files, probe_configuration, run_configuration, start};
+use super::{delete_older_recording, files, run_configuration, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -81,19 +81,6 @@ fn a_default_window_records_the_users_own_ring() {
     // Goal: a plain launch records the user's own ring, whose lock file stays in its place.
     // Method: build the collector configuration of a launch with no argument.
     assert!(!run_configuration_of(&[]).ring_in_recording);
-}
-
-#[test]
-fn a_live_check_that_starts_a_collector_is_not_the_users_own_window() {
-    // Goal: a headless check of a development build never stops the user's recording or
-    // replaces its helpers.
-    // Method: build the collector configuration of --live-check --start-collector with neither
-    // --recording nor --seconds.
-    let options = options_of(&["--live-check", "--start-collector"]);
-
-    let configuration = probe_configuration(std::path::Path::new("/tmp/unused"), &options);
-
-    assert!(!configuration.unwrap().own_default_recording);
 }
 
 fn run_configuration_of(arguments: &[&str]) -> super::lifecycle::Configuration {

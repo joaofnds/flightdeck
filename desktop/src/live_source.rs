@@ -542,6 +542,7 @@ impl Worker {
     }
 
     /// Starts a live reader over a Store of its own, for a caller with no window to share one.
+    #[cfg(test)]
     pub fn start(root: PathBuf) -> std::io::Result<Self> {
         let (store, handle) = store_start(&root)?;
         let mut worker = Self::start_from_store(root, handle)?;

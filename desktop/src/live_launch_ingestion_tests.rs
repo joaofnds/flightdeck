@@ -252,7 +252,7 @@ impl Harness {
     fn teardown(&mut self) {
         let backend = self.backend.take().unwrap();
         let mut thread = backend.worker.retire();
-        crate::live_probe::matched_tests::join_observed(
+        crate::live_source::tests::mailbox::join_observed(
             &mut thread,
             Instant::now() + Duration::from_secs(10),
         )

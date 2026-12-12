@@ -27,8 +27,6 @@ mod lifecycle;
 mod older_recording;
 #[path = "live_preferences.rs"]
 mod preferences;
-#[path = "collector_lifecycle_readiness.rs"]
-mod readiness;
 #[path = "recording_process.rs"]
 mod recording_process;
 
@@ -44,45 +42,6 @@ pub(crate) fn animation_save_notice(cx: &App) -> Option<String> {
 
 pub(crate) fn set_animate_fans(enabled: bool, cx: &mut App) -> Result<(), String> {
     preferences::set_animate_fans(enabled, cx)
-}
-
-pub fn probe(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
-    let root = recording(options)?;
-    let mut collector = if options.source.start_collector {
-        let mut collector = lifecycle::CollectorSession::new(probe_configuration(&root, options)?);
-        collector.tick();
-        if let Some(failure) = collector.failure() {
-            return Err(failure.to_owned().into());
-        }
-
-        Some(collector)
-    } else {
-        None
-    };
-    let prepared = match &mut collector {
-        Some(collector) => readiness::wait(collector),
-        None => Ok(()),
-    };
-    let outcome = prepared.and_then(|()| {
-        if options.source.probe == crate::performance::ProbeMode::Soak {
-            crate::live_probe::soak(root, options.seconds.unwrap_or(900))
-        } else {
-            crate::live_probe::run(root, options.seconds.unwrap_or(30))
-        }
-    });
-    let stopped = match &mut collector {
-        Some(collector) => collector.stop_and_wait(),
-        None => Ok(()),
-    };
-    if let Err(error) = outcome {
-        if let Err(shutdown) = stopped {
-            eprintln!("Owned collector shutdown: {shutdown}");
-        }
-        return Err(error.into());
-    }
-
-    stopped?;
-    Ok(())
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
@@ -555,15 +514,6 @@ fn run_configuration(
     options: &Options,
 ) -> Result<lifecycle::Configuration, Box<dyn std::error::Error>> {
     collector_configuration(root, options, own_default_recording(options))
-}
-
-/// The collector configuration of a headless probe, which is never the user's own window, so a
-/// check of a development build neither stops the user's recording nor replaces its helpers.
-fn probe_configuration(
-    root: &std::path::Path,
-    options: &Options,
-) -> Result<lifecycle::Configuration, Box<dyn std::error::Error>> {
-    collector_configuration(root, options, false)
 }
 
 fn collector_configuration(

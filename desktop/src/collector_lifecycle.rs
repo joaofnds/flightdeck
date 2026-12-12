@@ -29,6 +29,7 @@ use policy::{Action, Policy, RecordingStatus, Source, State};
 
 use crate::self_reports::{OutputStream, SelfReports};
 
+#[cfg(test)]
 pub(super) const STARTUP_LIMIT: Duration = policy::STARTUP_LIMIT;
 
 pub(super) struct Configuration {
@@ -120,6 +121,7 @@ impl CollectorSession {
         }
     }
 
+    #[cfg(test)]
     pub fn begin_stop(&mut self) {
         self.0.health.clear();
         if let Err(error) = self.poll_child() {
@@ -165,6 +167,7 @@ impl CollectorSession {
         self.0.health.clear();
     }
 
+    #[cfg(test)]
     pub fn finished(&self) -> bool {
         if self.0.policy.state == State::Stopped {
             return true;
@@ -181,20 +184,19 @@ impl CollectorSession {
         self.0.policy.retry();
     }
 
+    #[cfg(test)]
     pub fn failure(&self) -> Option<&str> {
         self.0.policy.failure.as_deref()
     }
 
+    #[cfg(test)]
     pub fn ready(&self) -> bool {
         self.0.policy.state == State::Running
     }
 
+    #[cfg(test)]
     pub fn owned_pid(&self) -> Option<u32> {
         self.0.policy.owned_pid
-    }
-
-    pub fn elapsed(&self) -> Duration {
-        self.0.started.elapsed()
     }
 
     /// What the collector this app started reported of its own cost.
@@ -202,6 +204,7 @@ impl CollectorSession {
         &self.0.reports
     }
 
+    #[cfg(test)]
     pub fn observed_publication(&self) -> Option<u64> {
         self.0.policy.observed_publication()
     }
@@ -234,6 +237,7 @@ impl CollectorSession {
         Some((notice, self.0.policy.can_retry()))
     }
 
+    #[cfg(test)]
     pub fn stop_and_wait(&mut self) -> Result<(), String> {
         self.begin_stop();
         for _attempt in 0..STOP_ATTEMPTS_MAX {
