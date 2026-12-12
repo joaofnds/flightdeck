@@ -1438,7 +1438,6 @@ fn pick_highest(context: &mut VisualTestContext, data: &'static str, maximum: &'
     context.run_until_parked();
 }
 
-/// Holds `second` on `page`, as a click on a chart does.
 /// A recording of run 1's three seconds at 50, 55 and 60 degrees from `MORNING`, run 2's at 70,
 /// 75 and 80 a minute later and run 4's at 85, 90 and 95 a minute after that, every minute sealed
 /// as the recording process seals them when it starts four minutes after `MORNING`.
@@ -1506,6 +1505,7 @@ fn column_damaged(file: &Path, id: u64) {
     std::fs::write(file, bytes).unwrap();
 }
 
+/// Holds `second` on `page`, as a click on a chart does.
 fn hold(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     page.update(context, |page, cx| page.pin_second(second, cx));
     context.run_until_parked();

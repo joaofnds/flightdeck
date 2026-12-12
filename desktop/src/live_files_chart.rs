@@ -560,8 +560,8 @@ impl LiveDashboard {
         Some(newest_wall_ns / NANOSECONDS_PER_SECOND) // floors to the second it was taken in
     }
 
-    /// How many seconds up to the newest they hold the files the page draws from reach back,
-    /// none where they draw none of its charts.
+    /// How many seconds up to the newest a page the files draw reaches back, their retention
+    /// period up to an hour, none where they draw none of its charts.
     pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
         Some(self.files_chart_shown()?.reach_seconds())
     }

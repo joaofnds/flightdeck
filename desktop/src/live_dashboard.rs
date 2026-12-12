@@ -1650,8 +1650,8 @@ impl LiveDashboard {
         })
     }
 
-    /// How many seconds up to the newest it holds the page's range may show: as far back as the
-    /// files it draws from keep readings, or the hour the viewer loads.
+    /// How many seconds up to the newest it holds the page's range may show: the retention period
+    /// of the files it draws from, up to an hour, or the hour the viewer loads.
     pub(crate) fn range_reach_seconds(&self) -> u64 {
         self.files_reach_seconds()
             .unwrap_or(crate::time_range::LOADED_SECONDS)

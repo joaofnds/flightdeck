@@ -39,7 +39,7 @@ pub struct Anchor {
     pub selected: u64,
     pub context_last: u64,
     /// How many seconds up to `context_last` a range may show: the hour the viewer loads, or
-    /// the retention period of the recording's files a page draws from.
+    /// the retention period of the recording's files a page draws from, up to an hour.
     pub reach_seconds: u64,
 }
 
@@ -178,8 +178,8 @@ impl Range {
     }
 }
 
-/// The minutes of the ranges the picker offers: 5, 10, 15, 30 and 60 minutes, 6 hours, a day, a
-/// week and 30 days.
+/// The minutes of the ranges the picker offers, each on a page that reaches back that far: 5, 10,
+/// 15, 30 and 60 minutes, 6 hours, a day, a week and 30 days. No page reaches past an hour.
 const QUICK_MINUTES: [u64; 9] = [5, 10, 15, 30, 60, 360, 1440, 10_080, 43_200];
 
 /// The minutes of the ranges the picker offers on a page that reaches back `reach_seconds`, those

@@ -1947,7 +1947,7 @@ pub(super) fn window_from_files_on(
 }
 
 /// Narrows the window of `page` to `width` points, as a person narrows it until its widest plot
-/// holds fewer than 360 pixels, so the charts read an hour at ten-second spans, and makes it tall
+/// holds at most 360 pixels, so the charts read an hour at ten-second spans, and makes it tall
 /// enough to show every chart, then asserts they read those spans, since the width that takes
 /// differs from page to page.
 pub(super) fn narrowed_to_spans(
