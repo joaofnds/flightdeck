@@ -18,6 +18,8 @@ mod tests;
 pub(super) struct Reopening {
     pub root: PathBuf,
     pub hardware: bool,
+    /// The files the user's own window draws from, where it draws from files.
+    pub files: Option<PathBuf>,
 }
 
 struct Background {
@@ -154,8 +156,7 @@ fn reopen(cx: &mut App) -> Result<(), String> {
         named_range: None,
         seconds: None,
         hardware: reopening.hardware,
-        // Only the user's own window reopens, and a window over recording files is not theirs.
-        files: None,
+        files: reopening.files.clone(),
     };
     let (worker, state) = match kept {
         Some(kept) => {

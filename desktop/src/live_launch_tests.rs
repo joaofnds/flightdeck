@@ -2,7 +2,7 @@ use collector::recording::format::{READER_PROTOCOL, WRITER_PROTOCOL};
 use collector::recording::private::{FileLock, PrivateDirectory, atomic_write, create_private_dir};
 use collector::recording::{bootstrap, identity_text, random_identity};
 
-use super::{delete_older_recording, probe_configuration, run_configuration, start};
+use super::{delete_older_recording, files, probe_configuration, run_configuration, start};
 use crate::performance::Options;
 use crate::time_range::Range;
 
@@ -165,8 +165,8 @@ fn opens_the_window_on_the_page_the_launch_named() {
     let named = Options::parse_arguments(&["--page".to_owned(), "cpu".to_owned()]).unwrap();
     let unnamed = Options::parse_arguments(&[]).unwrap();
 
-    assert_eq!(Some("cpu".to_owned()), start(&named).named_page);
-    assert_eq!(None, start(&unnamed).named_page);
+    assert_eq!(Some("cpu".to_owned()), start(&named, None).named_page);
+    assert_eq!(None, start(&unnamed, None).named_page);
 }
 
 #[test]
@@ -177,9 +177,9 @@ fn opens_the_window_at_the_range_the_launch_named() {
     let history = Options::parse_arguments(&["--minutes".to_owned(), "15".to_owned()]).unwrap();
     let unnamed = Options::parse_arguments(&[]).unwrap();
 
-    assert_eq!(Some(Range::Last(3600)), start(&hour).named_range);
-    assert_eq!(Some(Range::History), start(&history).named_range);
-    assert_eq!(None, start(&unnamed).named_range);
+    assert_eq!(Some(Range::Last(3600)), start(&hour, None).named_range);
+    assert_eq!(Some(Range::History), start(&history, None).named_range);
+    assert_eq!(None, start(&unnamed, None).named_range);
 }
 
 #[test]
@@ -187,13 +187,13 @@ fn a_launch_that_names_recording_files_hands_them_to_its_window() {
     // Goal: the files `--files` names reach the start of the window, which hands them to its
     // page. The page's own tests show it draws Overview's CPU chart from them (TASK-224 AC #2).
     // Method: read the start of a launch that names files and of one that names none.
-    let files = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);
+    let named = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);
     let ring = options_of(&["--recording", "/tmp/ring"]);
 
     // A launch names its files by their real path, and /tmp is a link to /private/tmp.
     let real = std::fs::canonicalize("/tmp").unwrap().join("files");
-    assert_eq!(start(&files).files, Some(real));
-    assert_eq!(start(&ring).files, None);
+    assert_eq!(start(&named, files(&named).unwrap()).files, Some(real));
+    assert_eq!(start(&ring, files(&ring).unwrap()).files, None);
 }
 
 #[test]
@@ -206,4 +206,38 @@ fn a_window_over_recording_files_keeps_no_preferences() {
     let path = super::preferences_path(&options, false);
 
     assert_eq!(path, None);
+}
+
+#[test]
+fn a_plain_launch_records_files_in_the_users_flightdeck_folder() {
+    // Goal: the user's own launch records through the recording process into the files recording
+    // the switch keeps, beside the older recording in the user's Flightdeck folder.
+    // Method: find the files of a launch with no argument.
+    let home = std::env::var_os("HOME").unwrap();
+
+    let recorded = files(&options_of(&[])).unwrap();
+
+    let expected =
+        std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck/recording");
+    assert_eq!(recorded, Some(expected));
+}
+
+#[test]
+fn a_launch_naming_a_ring_recording_records_no_files() {
+    // Goal: a launch that names a ring recording and no files reads and records that ring, as
+    // the user's File > Open Recording does, until the ring goes.
+    // Method: find the files of a launch with `--recording` alone.
+    let recorded = files(&options_of(&["--recording", "/tmp/ring"])).unwrap();
+
+    assert_eq!(recorded, None);
+}
+
+#[test]
+fn a_timed_launch_records_into_no_files_of_the_users() {
+    // Goal: observing a build for a set time never records into the user's own files, where
+    // the user's own window already runs the one recording process its lock admits.
+    // Method: find the files of a launch with `--seconds` alone.
+    let recorded = files(&options_of(&["--seconds", "900"])).unwrap();
+
+    assert_eq!(recorded, None);
 }

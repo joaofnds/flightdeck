@@ -4,7 +4,7 @@
 use gpui::App;
 
 use super::{
-    Installed, background, collection, delete_older_recording, preferences_path, recording,
+    Installed, background, collection, delete_older_recording, files, preferences_path, recording,
     reopening, run_install, session,
 };
 use crate::agent::alert::UserNotifications;
@@ -80,11 +80,12 @@ fn run_prepare(
     options: &Options,
 ) -> Result<(Installed, gpui::Application), Box<dyn std::error::Error>> {
     let root = recording(options)?;
+    let files = files(options)?;
     delete_older_recording(&root, options);
-    let collector = session(&root, options)?;
+    let collector = session(&root, files.as_deref(), options)?;
     // The window the user opens reads through a reader of its own, so the agent starts none.
     let (store, _handle) = crate::live_source::store_start(&root)?;
-    let reopening = reopening(root, options, false);
+    let reopening = reopening(root, files, options, false);
     assert!(
         reopening.is_some(),
         "the agent runs the user's own window only"

@@ -6,7 +6,9 @@ use recording_files::directory::Directory;
 use recording_files::lifecycle::Recording;
 use recording_files::retention::RetentionPeriod;
 
-use super::period_carry;
+use collector::recording::control::Control;
+
+use super::{period_carry, recorder_stop};
 
 const WEEK_SECONDS: u64 = 7 * 86_400;
 const HOUR_SECONDS: u64 = 3_600;
@@ -90,6 +92,33 @@ fn a_damaged_older_period_is_an_error_and_carries_nothing() {
         files_period_seconds(&files),
         RetentionPeriod::DEFAULT.seconds()
     );
+}
+
+#[test]
+fn the_switch_asks_the_older_recording_to_stop() {
+    // Goal: a recorder of the version before the switch, which outlives an app killed without
+    // a Quit, stops once the switched app starts, so the Mac is read by one collector and the
+    // older recording ages out.
+    // Method: make the older recording's control file as its recorder does, ask the stop, and
+    // read the file.
+    let (older, _files) = recordings("stopped");
+    collector::recording::private::create_private_dir(&older).unwrap();
+    drop(Control::create(&older).unwrap());
+
+    recorder_stop(&older).unwrap();
+
+    assert!(Control::open(&older).unwrap().stopping());
+}
+
+#[test]
+fn without_an_older_recording_the_switch_asks_nothing_to_stop() {
+    // Goal: a Mac that never ran the older recording starts the switched app without an error.
+    // Method: ask the stop of an older recording that does not exist.
+    let (older, _files) = recordings("no-recorder");
+
+    let stopped = recorder_stop(&older);
+
+    assert!(stopped.is_ok());
 }
 
 /// The older recording and the files recording of the test `label`, neither made yet.

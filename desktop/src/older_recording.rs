@@ -4,6 +4,7 @@ use std::error::Error;
 use std::io;
 use std::path::Path;
 
+use collector::recording::control::Control;
 use recording_files::directory::Directory;
 use recording_files::lifecycle;
 use recording_files::retention::RetentionPeriod;
@@ -32,4 +33,14 @@ pub(super) fn period_carry(older: &Path, files: &Path) -> Result<(), Box<dyn Err
         period.write(&root)?;
     }
     Ok(())
+}
+
+/// Asks the recorder of the older recording at `older` to stop, through its control file, which
+/// a recorder of the version before the switch reads, since it outlives an app killed without a
+/// Quit. A Mac with no older recording has nothing to ask.
+pub(super) fn recorder_stop(older: &Path) -> io::Result<()> {
+    match Control::request_recording_stop_across_builds(older) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        asked => asked,
+    }
 }

@@ -122,6 +122,28 @@ fn showing_after_the_window_closed_opens_a_live_window(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn showing_after_a_window_over_files_closed_draws_from_those_files_again(cx: &mut TestAppContext) {
+    // Goal: the user's own window, which the files recording draws, comes back from the menu bar
+    // drawn from the same files rather than from the ring.
+    // Method: show and close the window of a launch over files, show it again, and read which
+    // files the window draws from.
+    let files = scratch::directory().join("background-reopened-files");
+    let mut harness = BackgroundHarness::setup_over(cx, Some(files.clone()));
+    harness.show();
+    harness.close_windows();
+
+    harness.show();
+
+    let drawn = harness.dashboard(|dashboard| {
+        dashboard
+            .files_shown_recording()
+            .map(std::path::Path::to_path_buf)
+    });
+    assert_eq!(drawn, Some(files));
+    harness.teardown();
+}
+
+#[gpui::test]
 fn showing_after_the_window_closed_reads_through_the_reader_the_closed_window_kept(
     cx: &mut TestAppContext,
 ) {
@@ -541,11 +563,17 @@ impl BackgroundHarness {
     }
 
     fn setup(cx: &TestAppContext) -> Self {
+        Self::setup_over(cx, None)
+    }
+
+    /// Sets up the app as `setup` does, its window reopening over `files` where some are named.
+    fn setup_over(cx: &TestAppContext, files: Option<PathBuf>) -> Self {
         let cx = cx.clone();
         let (session, root, _pid) = super::super::lifecycle::test_child::session(false);
         let reopening = Reopening {
             root: root.clone(),
             hardware: false,
+            files,
         };
         let (store, _handle) = crate::live_source::store_start(&root).unwrap();
         cx.update(|cx| {

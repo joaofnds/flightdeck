@@ -105,8 +105,9 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     }
     let control = control(options)?;
     let root = recording(options)?;
+    let files = files(options)?;
     delete_older_recording(&root, options);
-    let collector = session(&root, options)?;
+    let collector = session(&root, files.as_deref(), options)?;
     // A recording opened read-only has no ring to follow, so the store does not hold it yet.
     let mode = if options.source.read_only() {
         crate::live_source_mode::SourceMode::Recorded
@@ -118,12 +119,12 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let Some(Backend { worker, store }) = backend else {
         unreachable!("successful backend construction initializes its output");
     };
-    let reopening = reopening(root, options, control.is_some());
+    let reopening = reopening(root, files.clone(), options, control.is_some());
     let preferences_path = preferences_path(options, control.is_some());
     let opening = Opening {
         worker,
         state: None,
-        start: start(options),
+        start: start(options, files),
         control,
     };
     let application = crate::diagnostics::application();
@@ -240,7 +241,8 @@ mod tests;
 #[path = "live_launch_ingestion_tests.rs"]
 mod ingestion_tests;
 
-fn start(options: &Options) -> Start {
+/// What the window of a launch given `options` opens on, drawn from `files` where some are named.
+fn start(options: &Options, files: Option<PathBuf>) -> Start {
     Start {
         named_page: options.named_page.clone(),
         named_range: options
@@ -248,7 +250,7 @@ fn start(options: &Options) -> Start {
             .map(|minutes| Range::minutes(u64::from(minutes))),
         seconds: options.seconds,
         hardware: options.hardware,
-        files: options.source.files.clone(),
+        files,
     }
 }
 
@@ -262,8 +264,14 @@ struct Opening {
 
 /// Collection outlives the window only for a launch that follows the live readings on the
 /// screen. A recording opened read-only collects nothing, a timed run quits by itself, and a
-/// window under the control socket keeps an isolated session.
-fn reopening(root: PathBuf, options: &Options, controlled: bool) -> Option<background::Reopening> {
+/// window under the control socket keeps an isolated session. The window reopens drawn from
+/// `files` where the launch records some.
+fn reopening(
+    root: PathBuf,
+    files: Option<PathBuf>,
+    options: &Options,
+    controlled: bool,
+) -> Option<background::Reopening> {
     if !personal(options, controlled) {
         return None;
     }
@@ -277,6 +285,7 @@ fn reopening(root: PathBuf, options: &Options, controlled: bool) -> Option<backg
     Some(background::Reopening {
         root,
         hardware: options.hardware,
+        files,
     })
 }
 
@@ -460,6 +469,20 @@ pub fn recording(options: &Options) -> Result<PathBuf, Box<dyn std::error::Error
     Ok(application_support()?.join("flightdeck.recording"))
 }
 
+/// The files the launch records into through the recording process: those it names, or, for the
+/// user's own window on the default recording, the files recording in the user's Flightdeck
+/// folder. Any other launch records the ring until the ring goes.
+fn files(options: &Options) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
+    if let Some(files) = &options.source.files {
+        return Ok(Some(files.clone()));
+    }
+    if own_default_recording(options) {
+        return Ok(Some(application_support()?.join("recording")));
+    }
+
+    Ok(None)
+}
+
 /// Deletes an older version's recording at the default path when the user opens their own window,
 /// so the launch starts a new one there, since no recorder of this version appends to it. A
 /// recording the launch names stays, and so does the one a timed window or a window under the
@@ -499,14 +522,24 @@ fn application_support() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join("Library/Application Support/Flightdeck"))
 }
 
-/// What records for the window `run` opens: where the launch is given `--files`, the recording
-/// process on those files, which take the period the user saved to the older recording at
-/// `root`, and otherwise the collector of the ring.
+/// What records for the window `run` opens: where the launch records `files`, the recording
+/// process on them, which take the period the user saved to the older recording at `root`, and
+/// otherwise the collector of the ring. The user's own window asks the older recording's
+/// recorder to stop first, so the Mac is read by one collector.
 fn session(
     root: &std::path::Path,
+    files: Option<&std::path::Path>,
     options: &Options,
 ) -> Result<collection::Session, Box<dyn std::error::Error>> {
-    if let Some(files) = &options.source.files {
+    if let Some(files) = files {
+        if own_default_recording(options) {
+            if let Err(error) = older_recording::recorder_stop(root) {
+                eprintln!(
+                    "Could not ask the recorder of {} to stop: {error}",
+                    root.display()
+                );
+            }
+        }
         if let Err(error) = older_recording::period_carry(root, files) {
             eprintln!(
                 "Could not carry the retention period of {} to {}: {error}",
@@ -517,7 +550,7 @@ fn session(
         return Ok(collection::Session::Files(Box::new(
             recording_process::RecordingProcess::new(recording_process::Configuration {
                 binary: collector::helpers::helper("collector")?,
-                recording: files.clone(),
+                recording: files.to_owned(),
             }),
         )));
     }
