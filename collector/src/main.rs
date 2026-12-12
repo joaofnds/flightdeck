@@ -1,4 +1,3 @@
-#[cfg(debug_assertions)]
 mod files_run;
 mod owner;
 mod stop;
@@ -57,9 +56,7 @@ unsafe extern "C" {
 }
 
 fn main() {
-    // A test build records into the recording's files when asked to; a release build has no
-    // such mode until the switch.
-    #[cfg(debug_assertions)]
+    // The collector records into the recording's files when asked to.
     if let Ok(arguments) = collector::arguments("collector")
         && let Some(files) = files_run::options(&arguments)
     {

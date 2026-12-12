@@ -98,7 +98,7 @@ readout_cases! {
 
 #[gpui::test]
 fn a_shown_overview_draws_its_cpu_chart_from_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Overview's CPU chart draws the seconds the
+    // Goal: in a window given `--files`, the Overview's CPU chart draws the seconds the
     // files hold (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, open Overview over a reader of no
     // recording drawing its charts from the files, and tick it.
@@ -225,7 +225,7 @@ macro_rules! shown_page_cases {
     ($($name:ident, $route:literal, $by_app:expr;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: in a test build given `--files`, every chart of a page the files draw draws
+            // Goal: in a window given `--files`, every chart of a page the files draw draws
             // the readings of the files (TASK-224 AC #2).
             // Method: append three seconds ending a second ago, each holding every reading a page
             // draws, open the page over a reader of no recording, tick it, and ask which charts
@@ -262,7 +262,7 @@ const OVERVIEW_BY_APP: [&str; 4] = [
 
 #[gpui::test]
 fn a_shown_overview_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Overview's summary cards read the newest second
+    // Goal: in a window given `--files`, the Overview's summary cards read the newest second
     // the files hold, as its charts do (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, whose CPU temperature and memory pressure
     // change each second, open Overview over a reader of no recording, tick it, and read the
@@ -1933,7 +1933,7 @@ fn window_from_files(
     window_from_files_on(cx, "overview", recording, clock_second)
 }
 
-/// Page `route` drawn from `recording` in a window, as a test build given `--files` opens it,
+/// Page `route` drawn from `recording` in a window, as a launch given `--files` opens it,
 /// once a frame has measured its plots and the files have been read for them. Its clock stays at
 /// wall second `clock_second`, the second the test appended `recording` against, so no second
 /// passing while the test runs moves the range or how far the newest reading trails the clock.
@@ -2188,7 +2188,7 @@ pub(super) fn append_at(appender: &mut Appender, wall_second: u64, tick: u64) {
 
 #[gpui::test]
 fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Memory page's cached and free memory read the
+    // Goal: in a window given `--files`, the Memory page's cached and free memory read the
     // newest second the files hold, as its charts do (TASK-224 AC #2).
     // Method: append two seconds ending a second ago whose free, file-backed and purgeable
     // memory change, open Memory over a reader of no recording, tick it, and read its cached and
@@ -2228,7 +2228,7 @@ fn a_shown_memory_page_s_quantities_read_the_newest_second_of_the_files(cx: &mut
 
 #[gpui::test]
 fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Battery page's charging and health cards read
+    // Goal: in a window given `--files`, the Battery page's charging and health cards read
     // the newest second the files hold, as its charts do (TASK-224 AC #2).
     // Method: append two seconds ending a second ago, the first charging at full health after 10
     // cycles, the newest not charging, holding 3,820 of a 4,000 mAh design after 11 cycles, open
@@ -2271,7 +2271,7 @@ fn a_shown_battery_page_s_cards_read_the_newest_second_of_the_files(cx: &mut Tes
 
 #[gpui::test]
 fn a_shown_battery_page_s_details_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Battery page's details card reads its health,
+    // Goal: in a window given `--files`, the Battery page's details card reads its health,
     // cycles and adapter rating from the newest second the files hold, as its charts do
     // (TASK-224 AC #2).
     // Method: append two seconds ending a second ago, the first at full health after 10 cycles
@@ -2337,7 +2337,7 @@ fn a_page_the_files_gave_a_second_reads_it_while_the_worker_owes_its_first_readi
 
 #[gpui::test]
 fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the CPU page's uptime is that of the newest second
+    // Goal: in a window given `--files`, the CPU page's uptime is that of the newest second
     // the files hold, as its charts are (TASK-224 AC #2).
     // Method: append three seconds ending a second ago through a run whose facts name the wall
     // clock its Mac booted at, open CPU over a reader of no recording, tick it, and read the
@@ -2361,7 +2361,7 @@ fn a_shown_cpu_page_s_uptime_is_that_of_the_newest_second_of_the_files(cx: &mut 
 
 #[gpui::test]
 fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the CPU page's bars read the logical CPUs of the
+    // Goal: in a window given `--files`, the CPU page's bars read the logical CPUs of the
     // newest second the files hold, and its heatmap those of each second before it, as its
     // charts do (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, whose two logical CPUs grow busier each
@@ -2405,7 +2405,7 @@ fn a_shown_cpu_page_s_cores_read_the_logical_cpus_of_the_files(cx: &mut TestAppC
 fn a_shown_cpu_page_s_bars_read_every_logical_cpu_of_a_mac_with_more_than_a_page(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, the CPU page's bars read every logical CPU of the
+    // Goal: in a window given `--files`, the CPU page's bars read every logical CPU of the
     // newest second of a Mac that has more of them than the heatmap draws on a page.
     // Method: append ticks 0 to 2 ending a second ago, each reading forty logical CPUs that are
     // each busy for ten times the tick's number of their 100 ticks, open CPU over a reader of no
@@ -2487,7 +2487,7 @@ fn a_shown_cpu_page_names_its_cores_by_the_levels_of_the_files(cx: &mut TestAppC
 fn a_shown_overview_s_hardware_figure_reads_the_newest_second_of_the_files(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, the Overview's hardware figure reads the newest
+    // Goal: in a window given `--files`, the Overview's hardware figure reads the newest
     // second the files hold, as its charts and cards do (TASK-224 AC #2).
     // Method: append three seconds ending a second ago, whose CPU temperature and use change
     // each second, open Overview over a reader of no recording, tick it, and read the figure's
@@ -2565,7 +2565,7 @@ pub(super) fn append_machine<const COUNT: usize, const READINGS: usize>(
     appender.close();
 }
 
-/// A page `route` that draws its charts from `recording`, as a test build given `--files` opens
+/// A page `route` that draws its charts from `recording`, as a launch given `--files` opens
 /// it over the live Mac: over a live reader, which here has no thread and so reads nothing.
 pub(super) fn page_from_files(
     cx: &mut TestAppContext,

@@ -40,7 +40,7 @@ pub(super) const OTHER_MAC: Facts<'static> = Facts {
 
 #[gpui::test]
 fn the_computer_page_shows_the_facts_of_the_mac_the_files_recorded(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Computer page's model card shows the facts of
+    // Goal: in a window given `--files`, the Computer page's model card shows the facts of
     // the Mac the files recorded, read from the files rather than from the worker (TASK-224.8
     // observation 1).
     // Method: append three seconds from `MORNING` through a run whose facts name an M5 Pro, open

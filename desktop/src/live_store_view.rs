@@ -1124,7 +1124,6 @@ impl LiveDashboard {
     /// hover's, selected.
     pub(crate) fn shown_second(&self) -> Option<u64> {
         // The reader of a page the files draw rests, so a reading it gave names an older second.
-        #[cfg(debug_assertions)]
         if self.files_draw_request() {
             return self.files_shown_second();
         }

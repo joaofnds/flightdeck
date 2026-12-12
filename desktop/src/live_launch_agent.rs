@@ -1,6 +1,5 @@
-//! In a test build, the launches that register, undo or hand over to the app's launch agent, and
-//! the agent's own run. Release builds have none of it until the switch to the recording
-//! process's files, which turns it on in one release.
+//! The launches that register, undo or hand over to the app's launch agent, and the agent's own
+//! run.
 
 use gpui::App;
 

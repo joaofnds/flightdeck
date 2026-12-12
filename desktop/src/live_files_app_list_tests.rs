@@ -463,7 +463,7 @@ fn the_apps_page_keeps_the_app_the_files_drew_where_an_answer_of_the_worker_chos
 #[gpui::test]
 fn the_apps_page_s_picker_lists_the_apps_the_files_hold(cx: &mut TestAppContext) {
     // Goal: the Apps page's picker lists the Apps the files hold at their newest second, so a
-    // test build given `--files` lists them whether or not the worker gave the page a reading
+    // window given `--files` lists them whether or not the worker gave the page a reading
     // (TASK-224.6 scenario 9).
     // Method: append six ticks of two Apps ending a second before the page's clock, open the Apps
     // page over the files in a window whose worker reads nothing, open its picker, and look for

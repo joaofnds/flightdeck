@@ -183,7 +183,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[cfg(debug_assertions)]
     #[test]
     fn every_reading_of_the_figure_reads_a_line_of_the_files() {
         // Goal: on a page the files draw, the hardware figure reads each of its readings from the

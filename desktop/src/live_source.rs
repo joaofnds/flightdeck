@@ -522,7 +522,7 @@ impl Worker {
 
     /// A live reader with no thread of its own, whose mailbox keeps each command the window
     /// sends, so a test reads what the window left its reader to read.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(crate) fn live_unstarted() -> Self {
         Self {
             store: None,
@@ -536,7 +536,7 @@ impl Worker {
 
     /// Whether a reader with no thread of its own would read a page at its next step: the
     /// window sent it a command and has not told it to rest since, which drops the command.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(crate) fn reads_a_page(&self) -> Result<bool, String> {
         Ok(self.mailbox()?.request.is_some())
     }

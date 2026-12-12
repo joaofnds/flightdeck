@@ -46,12 +46,10 @@ pub struct Options {
     pub replay: Option<std::path::PathBuf>,
     /// The control socket an automation build listens on, with its window hidden.
     pub control: Option<std::path::PathBuf>,
-    /// In a test build, what the launch asks of the app's launch agent, if anything.
-    #[cfg(debug_assertions)]
+    /// What the launch asks of the app's launch agent, if anything.
     pub agent: Option<crate::agent::Request>,
-    /// In a test build, whether the launch named no argument, as an open from Finder or the Dock
-    /// does, so it asks for the user's own window and nothing else.
-    #[cfg(debug_assertions)]
+    /// Whether the launch named no argument, as an open from Finder or the Dock does, so it asks
+    /// for the user's own window and nothing else.
     pub bare: bool,
     mode: RunMode,
 }
@@ -62,9 +60,8 @@ pub struct Source {
     pub recording: Option<std::path::PathBuf>,
     pub probe: ProbeMode,
     pub start_collector: bool,
-    /// In a test build, the recording the recording process records files into, which the app
-    /// starts in place of the collector of the ring.
-    #[cfg(debug_assertions)]
+    /// The recording the recording process records files into, which the app starts in place of
+    /// the collector of the ring.
     pub files: Option<std::path::PathBuf>,
     #[cfg(feature = "automation")]
     attach_live: bool,
@@ -108,9 +105,7 @@ impl Options {
             seconds: None,
             replay: None,
             control: None,
-            #[cfg(debug_assertions)]
             agent: None,
-            #[cfg(debug_assertions)]
             bare: arguments.is_empty(),
             mode: RunMode::Interactive,
         };
@@ -124,13 +119,11 @@ impl Options {
             }
             position = options.parse_argument(arguments, position)?;
         }
-        #[cfg(debug_assertions)]
         options.validate_agent(arguments.len())?;
         options.validate_replay()?;
         options.validate_seconds()?;
         #[cfg(feature = "automation")]
         options.source.validate_attach()?;
-        #[cfg(debug_assertions)]
         options.validate_files()?;
         Ok(options)
     }
@@ -138,7 +131,6 @@ impl Options {
     /// The agent runs the user's own window and nothing else, so `--agent` and
     /// `--agent-register` take nothing but a recording the agent records in place of the user's
     /// own, and `--agent-unregister` takes nothing, since the label alone names what it undoes.
-    #[cfg(debug_assertions)]
     fn validate_agent(&self, argument_count: usize) -> Result<(), &'static str> {
         let Some(request) = self.agent else {
             return Ok(());
@@ -165,12 +157,11 @@ impl Options {
         self.mode == RunMode::Smoke
     }
 
-    /// A launch with `--files` opens a live window that follows a test build's recording process on
+    /// A launch with `--files` opens a live window that follows the recording process it starts on
     /// those files, and reads the recording `--recording` names for the pages the files do not draw
     /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder, so
-    /// a test build never touches the user's recording or preferences. Each path is kept as it
+    /// such a launch never touches the user's recording or preferences. Each path is kept as it
     /// resolves, every link followed, so the paths used are the paths checked.
-    #[cfg(debug_assertions)]
     fn validate_files(&mut self) -> Result<(), String> {
         let Some(files) = &self.source.files else {
             return Ok(());
@@ -321,11 +312,8 @@ impl Options {
                 self.seconds = Some(seconds);
                 position += 1;
             }
-            #[cfg(debug_assertions)]
             "--agent" => self.parse_agent(crate::agent::Request::Run)?,
-            #[cfg(debug_assertions)]
             "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
-            #[cfg(debug_assertions)]
             "--agent-unregister" => self.parse_agent(crate::agent::Request::Unregister)?,
             "--help" => parse_argument_help(),
             _ => return self.source.parse_argument(flag, arguments, position),
@@ -333,7 +321,6 @@ impl Options {
         Ok(position)
     }
 
-    #[cfg(debug_assertions)]
     fn parse_agent(&mut self, request: crate::agent::Request) -> Result<(), &'static str> {
         if self.agent.is_some() {
             return Err("--agent, --agent-register and --agent-unregister are given alone");
@@ -375,8 +362,7 @@ impl Source {
         if self.start_collector {
             return false;
         }
-        // A test build given files follows the recording process it starts on them.
-        #[cfg(debug_assertions)]
+        // A launch given files follows the recording process it starts on them.
         if self.files.is_some() {
             return false;
         }
@@ -409,7 +395,6 @@ impl Source {
                 );
                 position += 1;
             }
-            #[cfg(debug_assertions)]
             "--files" => {
                 if self.files.is_some() {
                     return Err("--files is given once".into());
@@ -523,7 +508,6 @@ impl Performance {
 }
 
 /// The folder Flightdeck keeps the user's own recording and preferences in.
-#[cfg(debug_assertions)]
 fn users_own_folder() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
     Ok(std::path::PathBuf::from(home).join("Library/Application Support/Flightdeck"))
@@ -533,7 +517,6 @@ fn users_own_folder() -> Result<std::path::PathBuf, String> {
 /// exists resolved by the file system, every link followed, and the rest, which holds no link
 /// since it does not exist yet, with `.` and `..` taken out by their names. Resolving looks up
 /// names and opens nothing.
-#[cfg(debug_assertions)]
 fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
     use std::path::Component;
     let absolute = std::path::absolute(path)
@@ -574,12 +557,10 @@ fn parse_argument_help() -> ! {
          [--replay ACTIONS.json]] [--check]\n\
          [--control SOCKET] (automation builds: hidden window, socket commands)"
     );
-    #[cfg(debug_assertions)]
-    println!("[--files PATH --recording PATH] (test builds: the recording process on files)");
-    #[cfg(debug_assertions)]
+    println!("[--files PATH --recording PATH] (the recording process on files)");
     println!(
         "[--agent | --agent-register] [--recording PATH --start-collector] | \
-         --agent-unregister (test builds: the launch agent)"
+         --agent-unregister (the launch agent)"
     );
     println!("--live-soak [--recording PATH] [--seconds 5..1800; default 900]");
     std::process::exit(0);
@@ -589,10 +570,9 @@ fn parse_argument_help() -> ! {
 mod tests {
     use super::{Options, ProbeMode};
 
-    #[cfg(debug_assertions)]
     #[test]
     fn an_agent_takes_the_recording_it_keeps() {
-        // Goal: launchd starts a test build's agent on the recording its plist names.
+        // Goal: launchd starts the agent on the recording its plist names.
         // Method: parse the agent's arguments with a recording it records.
         let arguments = ["--agent", "--recording", "/scratch/r", "--start-collector"];
 
@@ -605,7 +585,6 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn a_launch_that_names_no_argument_is_bare() {
         // Goal: an open from Finder, which names no argument, is told from one that asks for
@@ -620,7 +599,6 @@ mod tests {
 
     macro_rules! agent_refused_with {
         ($($name:ident: $flags:expr;)*) => {$(
-            #[cfg(debug_assertions)]
             #[test]
             fn $name() {
                 // Goal: the agent runs the user's own window only, so an option that makes another
@@ -661,7 +639,6 @@ mod tests {
             ["--agent-unregister", "--recording", "/scratch/r", "--start-collector"];
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn two_agent_requests_are_refused() {
         // Goal: a launch asks one thing of the agent.
@@ -676,10 +653,9 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn a_test_build_takes_the_files_files_names() {
-        // Goal: a test build is given the files `--files` names, which it starts the recording
+    fn a_launch_takes_the_files_files_names() {
+        // Goal: a launch is given the files `--files` names, which it starts the recording
         // process on.
         // Method: parse a launch with `--files` and the recording its window reads.
         let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
@@ -692,10 +668,9 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn a_test_build_given_files_opens_a_live_window() {
-        // Goal: a test build given `--files` shows the live Mac its recording process records,
+    fn a_launch_given_files_opens_a_live_window() {
+        // Goal: a launch given `--files` shows the live Mac its recording process records,
         // never a saved recording, so a click on a chart holds a second over the charts as they
         // were drawn rather than following the newest second (GLOSSARY Hold; TASK-224.7).
         // Method: parse a launch with `--files` and the recording its window reads, and ask
@@ -707,7 +682,6 @@ mod tests {
         assert!(!options.source.read_only());
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn files_without_a_recording_for_the_window_are_refused() {
         // Goal: a window over recording files never opens on the user's own recording.
@@ -722,7 +696,6 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn files_with_the_collector_of_the_ring_are_refused() {
         // Goal: a launch starts one recording, never the ring's collector beside the files'.
@@ -737,7 +710,6 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     macro_rules! files_refused_with {
         ($($name:ident: $flags:expr, $message:expr;)*) => {$(
             #[test]
@@ -756,7 +728,6 @@ mod tests {
         )*};
     }
 
-    #[cfg(debug_assertions)]
     files_refused_with! {
         files_with_a_reference_are_refused: ["--reference"],
             "--files opens a live window, never a reference or a probe";
@@ -768,13 +739,12 @@ mod tests {
             "--files opens a live window, never a check or a smoke run";
     }
 
-    #[cfg(debug_assertions)]
     macro_rules! files_in_the_users_folder_refused {
         ($($name:ident: $files:expr, $recording:expr;)*) => {$(
             #[test]
             fn $name() {
-                // Goal: a test build never records into, or opens a window over, the user's own
-                // recording or anything else in their Flightdeck folder.
+                // Goal: a launch given `--files` never records into, or opens a window over, the
+                // user's own recording or anything else in their Flightdeck folder.
                 // Method: parse a launch whose path lies in that folder, written plainly or
                 // through `..`. Nothing at the path is opened.
                 let home = std::env::var("HOME").unwrap();
@@ -793,7 +763,6 @@ mod tests {
         )*};
     }
 
-    #[cfg(debug_assertions)]
     files_in_the_users_folder_refused! {
         files_in_the_users_recording_are_refused: "{own}/flightdeck.recording", "/scratch/ring";
         a_window_over_the_users_recording_is_refused:
@@ -802,11 +771,10 @@ mod tests {
             "{own}/../Flightdeck/files", "/scratch/ring";
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn a_path_into_the_users_folder_through_a_link_is_refused() {
-        // Goal: a test build never reaches the user's Flightdeck folder through a symbolic link,
-        // which a check of the path's names alone would let through.
+        // Goal: a launch given `--files` never reaches the user's Flightdeck folder through a
+        // symbolic link, which a check of the path's names alone would let through.
         // Method: parse a launch whose path goes through a link to the home folder. Nothing in
         // the user's folder is opened.
         let scratch = Scratch::new("link-home");
@@ -836,9 +804,8 @@ mod tests {
         );
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    fn a_test_build_records_where_its_files_path_leads() {
+    fn a_launch_records_where_its_files_path_leads() {
         // Goal: the recording process is given the very path the guard checked, with every link
         // followed, so what is checked is what is used.
         // Method: parse `--files` through a link to a scratch folder and read the path kept.
@@ -859,12 +826,10 @@ mod tests {
     }
 
     /// A new directory in the test process's directory, removed when dropped.
-    #[cfg(debug_assertions)]
     struct Scratch {
         path: std::path::PathBuf,
     }
 
-    #[cfg(debug_assertions)]
     impl Scratch {
         fn new(label: &str) -> Self {
             let since = std::time::SystemTime::now()
@@ -880,7 +845,6 @@ mod tests {
         }
     }
 
-    #[cfg(debug_assertions)]
     impl Drop for Scratch {
         fn drop(&mut self) {
             // A failure to remove the directory while a failed test unwinds is reported, not

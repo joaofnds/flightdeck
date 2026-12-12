@@ -17,7 +17,7 @@ use crate::live_projection::files_projection::tests::recording_path;
 fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, the Self page draws the recording process's CPU and
+    // Goal: in a window given `--files`, the Self page draws the recording process's CPU and
     // footprint from the files, as every other page draws its readings (TASK-224 AC #11).
     // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
     // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
@@ -43,7 +43,7 @@ fn a_shown_self_page_draws_what_the_recording_process_spent_from_the_files(
 
 #[gpui::test]
 fn a_shown_self_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Self page's cards read what the recording
+    // Goal: in a window given `--files`, the Self page's cards read what the recording
     // process spent in the newest second the files hold, as its charts do (TASK-224 AC #11).
     // Method: append two seconds, the newest after 20 ms of the recording process's CPU time at
     // a 64 MiB footprint, open Self over a reader of no recording a second after them, tick it,
@@ -68,7 +68,7 @@ fn a_shown_self_page_s_cards_read_the_newest_second_of_the_files(cx: &mut TestAp
 fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, a Self page whose files hold no second says its
+    // Goal: in a window given `--files`, a Self page whose files hold no second says its
     // cards have no reading, rather than speaking of a collector the files do not report on
     // (TASK-224 AC #11).
     // Method: open Self over a recording holding no second, tick it, and read its cards.
@@ -89,7 +89,7 @@ fn a_self_page_over_files_holding_no_second_says_its_cards_have_no_reading(
 
 #[gpui::test]
 fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, a recording made before the files held what the
+    // Goal: in a window given `--files`, a recording made before the files held what the
     // recording process spent draws no line on the Self page, rather than drawing it as nothing
     // spent (TASK-224 AC #11).
     // Method: append two seconds that hold the open files alone, open Self over them a second
@@ -113,7 +113,7 @@ fn a_self_page_over_files_from_before_the_recording_costs_draws_no_line(cx: &mut
 fn a_self_page_over_files_from_before_the_recording_costs_says_its_cards_have_no_reading(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, a recording made before the files held what the
+    // Goal: in a window given `--files`, a recording made before the files held what the
     // recording process spent says the Self page's cards have no reading, rather than showing
     // nothing spent (TASK-224 AC #11).
     // Method: append two seconds that hold the open files alone, open Self over them a second
@@ -135,7 +135,7 @@ fn a_self_page_over_files_from_before_the_recording_costs_says_its_cards_have_no
 
 #[gpui::test]
 fn a_self_page_the_files_draw_lays_out_its_cards_over_its_charts(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Self page lays out its cards over its two
+    // Goal: in a window given `--files`, the Self page lays out its cards over its two
     // charts, as the pages of the Mac do, and none of the parts that tell of a collector's
     // reports, which the files do not hold (TASK-224 AC #11).
     // Method: open Self over a recording holding one second, tick it, and name its rows.
@@ -154,7 +154,7 @@ fn a_self_page_the_files_draw_lays_out_its_cards_over_its_charts(cx: &mut TestAp
 
 #[gpui::test]
 fn a_self_page_the_files_draw_offers_the_range_and_its_seconds(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, the Self page offers the range picker and the way
+    // Goal: in a window given `--files`, the Self page offers the range picker and the way
     // back to the newest second, as every page of charts does, since its charts draw recorded
     // seconds (TASK-224 AC #11).
     // Method: open Self over a recording in a window and look for the range picker.
@@ -171,7 +171,7 @@ fn a_self_page_the_files_draw_offers_the_range_and_its_seconds(cx: &mut TestAppC
 fn a_self_page_the_files_draw_says_it_shows_what_the_recording_process_costs(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, the Self page's subtitle says what its cards and
+    // Goal: in a window given `--files`, the Self page's subtitle says what its cards and
     // charts show, the recording process's cost, rather than the collector diagnostics the
     // files do not hold (TASK-224 AC #11).
     // Method: open Self over a recording in a window and look for each subtitle.
@@ -191,7 +191,7 @@ fn a_self_page_the_files_draw_says_it_shows_what_the_recording_process_costs(
 
 #[gpui::test]
 fn a_second_held_on_the_self_page_is_the_second_its_cards_read(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, a second held on the Self page shows what the
+    // Goal: in a window given `--files`, a second held on the Self page shows what the
     // recording process spent in that second rather than in the newest (TASK-224 AC #11).
     // Method: append three seconds, the middle one after 20 ms of the recording process's CPU
     // time at a 56 MiB footprint, open Self over them in a window a second after them, hold the
@@ -216,7 +216,7 @@ fn a_second_held_on_the_self_page_is_the_second_its_cards_read(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_second_held_on_the_self_page_holds_the_page_moved_to(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, a hold made on the Self page holds every page, as a
+    // Goal: in a window given `--files`, a hold made on the Self page holds every page, as a
     // hold made on any page does (TASK-224 AC #11, GLOSSARY Hold).
     // Method: append three seconds, open Self over them in a window a second after them, hold
     // the middle second, move to the CPU page, let it read the files, and read the second it
@@ -239,7 +239,7 @@ fn a_second_held_on_the_self_page_holds_the_page_moved_to(cx: &mut TestAppContex
 fn a_self_page_over_an_opened_recording_draws_what_its_recording_process_spent(
     cx: &mut TestAppContext,
 ) {
-    // Goal: in a test build given `--files`, the Self page of a window showing a recording the
+    // Goal: in a window given `--files`, the Self page of a window showing a recording the
     // user opened draws what that recording's process spent, not the shown recording's (TASK-224
     // AC #10 and #11).
     // Method: append three seconds at a 48 MiB footprint to one recording and three at 64 MiB to

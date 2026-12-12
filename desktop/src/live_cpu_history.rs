@@ -28,7 +28,6 @@ struct CPUHistoryWire {
     selected_index: usize,
     /// The files' name of each of `observations`, where the files read them, and none where the
     /// old recording did.
-    #[cfg(debug_assertions)]
     #[serde(skip)]
     names: Vec<recording_files::read::ReadingName>,
 }
@@ -164,7 +163,6 @@ impl CPUHistory {
     /// The steps `decode` and `from_view` end in, which hold a history to itself, kept in one
     /// place so a step added later reaches each.
     fn from_wire(mut wire: Box<CPUHistoryWire>) -> Result<Self, String> {
-        #[cfg(debug_assertions)]
         if !wire.names.is_empty() {
             assert_eq!(wire.names.len(), wire.observations.len());
         }
@@ -301,7 +299,6 @@ impl CPUHistory {
         self.wire.cpus.get(row)?;
         let point = &self.wire.observations.get(observation_index)?.observation;
 
-        #[cfg(debug_assertions)]
         if let Some(&name) = self.wire.names.get(observation_index) {
             return Some(Ok(Target::of_name(name)));
         }
@@ -315,18 +312,14 @@ impl CPUHistory {
     pub(crate) fn target_inspection(&self, target: &Target, row: usize) -> Option<CPUInspection> {
         match &target.reading {
             TargetReading::Identity(identity) => self.matching_inspection(identity, row),
-            #[cfg(debug_assertions)]
             TargetReading::SecondAlone | TargetReading::Name(_) => {
                 self.target_inspection_named(target, row)
             }
-            #[cfg(not(debug_assertions))]
-            TargetReading::SecondAlone => None,
         }
     }
 
     /// The inspection of row `row` at the reading of the files `target` names by its name, or by
     /// its second alone.
-    #[cfg(debug_assertions)]
     fn target_inspection_named(&self, target: &Target, row: usize) -> Option<CPUInspection> {
         self.wire.cpus.get(row)?;
         let names = &self.wire.names;
@@ -477,7 +470,6 @@ impl CPUHistoryWire {
             context_seconds: CONTEXT_SECONDS,
             intervals: Vec::new(),
             selected_index: 0,
-            #[cfg(debug_assertions)]
             names: Vec::new(),
         })
     }
@@ -561,7 +553,6 @@ fn activity_observation(observation: &CPUObservation) -> Value {
         "run_tick":observation.run_tick,"wall_ns":observation.wall_ns})
 }
 
-#[cfg(debug_assertions)]
 #[path = "live_cpu_history_files.rs"]
 pub(crate) mod files;
 

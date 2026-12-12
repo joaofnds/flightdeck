@@ -145,10 +145,8 @@ fn observe(pid: u32, options: libc::c_int) -> Observed {
 }
 
 /// The tick a source sends, which the test holds and sends itself.
-#[cfg(debug_assertions)]
 type HeldTick = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnMut()>>>>;
 
-#[cfg(debug_assertions)]
 #[gpui::test]
 fn the_recording_ticks_with_no_window_at_each_tick_of_its_source(cx: &mut TestAppContext) {
     // Goal: an agent with no window records, since each tick of its source ticks the session.

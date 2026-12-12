@@ -27,7 +27,6 @@ use crate::live_store_fixtures::{
 fn store_place(peak: Peak) -> MachinePlace {
     match peak {
         Peak::Place(place) => place,
-        #[cfg(debug_assertions)]
         Peak::Name(_) => panic!("the store names every reading with its boot"),
     }
 }

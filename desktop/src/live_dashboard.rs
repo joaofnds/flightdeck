@@ -77,7 +77,6 @@ impl LiveDashboard {
         store_view::set_store_active(self.runs_store(visible), cx);
         if !visible {
             self.store_view_hide();
-            #[cfg(debug_assertions)]
             self.files_chart_hidden();
         }
         self.presence = self.presence.reported(visible);
@@ -129,9 +128,8 @@ pub struct LiveDashboard {
     /// The store's newest View the window took, which a hidden window lets go of.
     store_view: Option<std::sync::Arc<viewer::store::View>>,
     store_panels: store_view::StorePanels,
-    /// In a test build given `--files`, the charts of each of `FILES_ROUTES` drawn from the
+    /// In a window given `--files`, the charts of each of `FILES_ROUTES` drawn from the
     /// recording's files.
-    #[cfg(debug_assertions)]
     files_chart: Option<files_chart::FilesChart>,
     /// Room to choose the Apps the charts by App drawn from `store_view` draw on lines of their
     /// own.
@@ -228,9 +226,8 @@ pub(crate) struct WindowState {
     /// The charts the page drew from the store's View, which the window opened again shows for
     /// a reading that left its chart by App to the View.
     store_panels: store_view::StorePanels,
-    /// In a test build given `--files`, what the files drew the pages with, which the window
+    /// In a window given `--files`, what the files drew the pages with, which the window
     /// opened again draws them with before its first request.
-    #[cfg(debug_assertions)]
     files: Option<files_chart::FilesChart>,
 }
 
@@ -421,7 +418,6 @@ impl LiveDashboard {
             mailbox_watch: store_view::MailboxWatch::EveryTick,
             store_view: None,
             store_panels: store_view::StorePanels::default(),
-            #[cfg(debug_assertions)]
             files_chart: None,
             leaders: viewer::store::Leaders::new(),
             error: None,
@@ -473,7 +469,6 @@ impl LiveDashboard {
     }
 
     pub(crate) fn window_state(&mut self) -> WindowState {
-        #[cfg(debug_assertions)]
         self.files_live_again();
         // A window that follows the store's View draws every point of its charts from the View
         // once it opens again, as a page whose reader rested does, so it keeps none of them. A
@@ -509,14 +504,12 @@ impl LiveDashboard {
             hold,
             store_view,
             store_panels,
-            #[cfg(debug_assertions)]
             files: self.files_window_state(),
         }
     }
 
     pub(crate) fn restore(worker: Worker, state: WindowState, cx: &Context<Self>) -> Self {
         let mut dashboard = Self::new_idle(worker, state.request, None);
-        #[cfg(debug_assertions)]
         dashboard.files_restore(state.files);
         dashboard.range = state.range;
         dashboard.pinning = state.pinning;
@@ -605,7 +598,7 @@ impl LiveDashboard {
     }
 
     /// Where the readings of the page shown come from: the recording the files draw it from, in a
-    /// test build given `--files`, and otherwise the recording the worker reads.
+    /// window given `--files`, and otherwise the recording the worker reads.
     pub(crate) fn source(&self) -> crate::live_source_mode::SourceMode {
         match self.files_source() {
             Some(source) if self.files_draw_request() => source,
@@ -747,7 +740,6 @@ impl LiveDashboard {
             self.tick_rest();
             self.tick_store_pending(cx);
         }
-        #[cfg(debug_assertions)]
         self.files_chart_tick(cx);
         self.share_app_chart_source();
         let status = self.status();
@@ -864,11 +856,7 @@ impl LiveDashboard {
         if let Some(seconds) = self.seconds {
             if self.started.elapsed() >= Duration::from_secs(u64::from(seconds)) {
                 self.seconds = None;
-                // A release build draws no chart from the files.
-                #[cfg(debug_assertions)]
                 let files_chart = self.files_chart_report();
-                #[cfg(not(debug_assertions))]
-                let files_chart = serde_json::Value::Null;
                 let report = serde_json::json!({"mode":"live", "route":self.request.route,
                     "elapsed_seconds":self.started.elapsed().as_secs_f64(),
                     "updates":self.updates,"renders":self.renders,
@@ -939,7 +927,6 @@ impl LiveDashboard {
     /// the files drew take the hide here as well.
     fn tick_hidden(&mut self) {
         self.store_view_hide();
-        #[cfg(debug_assertions)]
         self.files_chart_hidden();
 
         match self.worker.hand_over() {
@@ -1441,7 +1428,6 @@ impl LiveDashboard {
             return (None, None);
         }
         // The page shows the files' newest second, which no reading of the worker names.
-        #[cfg(debug_assertions)]
         if self.files_draw_request() {
             return (self.files_newest_second(), None);
         }
@@ -1629,7 +1615,6 @@ impl LiveDashboard {
         if let Some(anchor) = self.hold_anchor() {
             return Some(anchor);
         }
-        #[cfg(debug_assertions)]
         if let Some(anchor) = self.files_anchor() {
             return Some(anchor);
         }
@@ -1675,7 +1660,6 @@ impl LiveDashboard {
             // A range picked while a second is held is laid against that second.
             hold.anchor_second = hold.reading.target.second;
         }
-        #[cfg(debug_assertions)]
         self.files_chart_read(cx);
         self.store_view_range_picked();
         self.zoom_panels();
@@ -1729,7 +1713,6 @@ impl LiveDashboard {
     /// Asks the worker for the request as it stands, leaving the reading shown until the reply.
     pub(crate) fn request_reading(&mut self) {
         // The files read every second the page shows, a hovered one too.
-        #[cfg(debug_assertions)]
         if self.files_draw_request() {
             self.files_rest_reader();
             return;
@@ -1794,7 +1777,6 @@ impl LiveDashboard {
         if self.request.route == "computer" {
             return waiting("System snapshot");
         }
-        #[cfg(debug_assertions)]
         if self.files_draw_request() {
             return self.files_status_at(now, refused);
         }
@@ -1926,98 +1908,9 @@ fn status_at_newest(newest: u64, now: SystemTime, refused: bool) -> String {
     }
 }
 
-#[cfg(debug_assertions)]
 #[path = "live_files_chart.rs"]
 mod files_chart;
 
-#[cfg(not(debug_assertions))]
-impl LiveDashboard {
-    /// A release build draws no page from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_draw_request(&self) -> bool {
-        false
-    }
-
-    /// A release build draws no chart from the files, so its readouts read none of them.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_summary(&self) -> Option<&serde_json::Value> {
-        None
-    }
-
-    /// A release build reads no files, so no read of them fails.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_read_failed(&self) -> bool {
-        false
-    }
-
-    /// A release build reads no files, so no read of them fails.
-    #[cfg(feature = "automation")]
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_read_failure(&self) -> Option<String> {
-        None
-    }
-
-    /// A release build reads no files, so it waits on no read of them.
-    #[cfg(feature = "automation")]
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_read_ended(&self) -> bool {
-        false
-    }
-
-    /// A release build draws no heatmap from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_cpu_history(
-        &self,
-    ) -> Option<
-        &std::sync::Arc<crate::live_source::Presentation<crate::live_cpu_history::CPUHistory>>,
-    > {
-        None
-    }
-
-    /// A release build draws no page from the files, so every page reads where the worker does.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_source(&self) -> Option<crate::live_source_mode::SourceMode> {
-        None
-    }
-
-    /// A release build draws no page from the files, so Settings reads the worker's period.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_shown_recording(&self) -> Option<&std::path::Path> {
-        None
-    }
-
-    /// A release build draws no chart from the files, so their retention period bounds no range.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_reach_seconds(&self) -> Option<u64> {
-        None
-    }
-
-    /// A release build ranks no App from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_top_apps(
-        &self,
-    ) -> Option<(&crate::live_rankings::TopApps, crate::live_hover::Target)> {
-        None
-    }
-
-    /// A release build lists no App from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_app_list(&self) -> Option<&serde_json::Value> {
-        None
-    }
-
-    /// A release build lists no process group from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_executables(&self) -> Option<&[crate::live_executables::Executable]> {
-        None
-    }
-
-    /// A release build draws no bars from the files.
-    #[expect(clippy::unused_self, reason = "the test build reads the page's files")]
-    pub(crate) fn files_cpu_detail(&self) -> Option<&crate::live_cpu::CPUActivity> {
-        None
-    }
-}
 #[path = "live_hold.rs"]
 mod hold;
 #[path = "live_store_view.rs"]
@@ -2045,10 +1938,9 @@ mod budget_status_tests;
 
 impl LiveDashboard {
     /// The error that stopped the latest refresh, above the page it left in place, else why the
-    /// chart a test build drew from the files may not be current.
+    /// chart drawn from the files may not be current.
     fn error_notice(&self) -> Option<gpui::Div> {
         let error = self.error.clone();
-        #[cfg(debug_assertions)]
         let error = error.or_else(|| self.files_chart_error().map(ToString::to_string));
         error.map(|error| {
             div()
@@ -2172,7 +2064,6 @@ impl Render for LiveDashboard {
                 && self.chart_inspector.is_none()
                 && self.chart_hover.is_none(),
         );
-        #[cfg(debug_assertions)]
         self.files_chart_measure(window, cx);
         // After the files are read, so a frame that reads them is timed as the one that draws
         // them.
@@ -2180,7 +2071,6 @@ impl Render for LiveDashboard {
         self.measure_resume_frame(window, cx);
         self.plots.begin_frame();
         self.renders += 1;
-        #[cfg(debug_assertions)]
         self.files_chart_rendered(SystemTime::now());
         if self.renders == 1 {
             window.on_next_frame(|window, _| {

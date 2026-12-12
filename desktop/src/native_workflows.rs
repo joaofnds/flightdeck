@@ -26,9 +26,8 @@ pub fn create_dashboard(
     create_dashboard_with(cx, move |_| LiveDashboard::new(worker, route, seconds))
 }
 
-/// The window of a test build given `--files`, whose pages the files draw from the files of
+/// The window of a launch given `--files`, whose pages the files draw from the files of
 /// `recording`, as `create_dashboard` opens a window otherwise.
-#[cfg(debug_assertions)]
 pub(crate) fn create_dashboard_from_files(
     worker: Worker,
     route: String,
@@ -384,7 +383,6 @@ impl LiveDashboard {
     pub fn begin_recording(&mut self, path: PathBuf) {
         assert!(!self.native.busy());
         // The files of the recording opened draw a window the files draw, which no worker reads.
-        #[cfg(debug_assertions)]
         if self.files_window() {
             self.begin_recording_files(path);
             return;
@@ -421,7 +419,6 @@ impl LiveDashboard {
     /// Opens the recording at `path` in a window the files draw: its pages show the recording's
     /// files from its newest second, as a saved recording, or stay as they were where `path`
     /// holds no recording.
-    #[cfg(debug_assertions)]
     fn begin_recording_files(&mut self, path: PathBuf) {
         if let Err(refusal) = self.files_open(path) {
             self.native.notice = Some(refusal);
@@ -435,7 +432,6 @@ impl LiveDashboard {
     /// Draws the window's pages again from the live recording it opened over, where they drew a
     /// recording the user opened, so that the window opened again shows the live Mac from its
     /// newest second, as a window that opened a saved recording always has.
-    #[cfg(debug_assertions)]
     pub(crate) fn files_live_again(&mut self) {
         if self.files_source() != Some(crate::live_source_mode::SourceMode::Recorded) {
             return;
@@ -447,7 +443,6 @@ impl LiveDashboard {
 
     /// Shows the page of the recording the window now draws from its newest second, keeping
     /// nothing the page chose of the recording before.
-    #[cfg(debug_assertions)]
     fn recording_show_newest(&mut self) {
         self.request = fresh_request(&self.request.route);
         self.accept_recording_reset();

@@ -1,5 +1,5 @@
 //! The line of the recording's files each whole-Mac chart key draws, and the charts of a page
-//! drawn from those lines, which a test build given `--files` shows in place of the charts its
+//! drawn from those lines, which a window given `--files` shows in place of the charts its
 //! other readings draw.
 use std::collections::BTreeSet;
 use std::ops::Range;

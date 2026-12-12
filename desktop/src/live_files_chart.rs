@@ -1,4 +1,4 @@
-//! The charts of the pages a test build given `--files` draws from the recording's files, each of
+//! The charts of the pages a window given `--files` draws from the recording's files, each of
 //! `FILES_ROUTES`.
 use std::collections::BTreeSet;
 use std::fmt;
@@ -123,7 +123,7 @@ mod watch;
 mod worker_tests;
 
 impl LiveDashboard {
-    /// The page `route` of a test build given `--files`, which draws the pages the files draw
+    /// The page `route` of a window given `--files`, which draws the pages the files draw
     /// from the files of `recording` while it follows the newest second, as `new` opens a page
     /// otherwise. It knows its files before its first request, so its reader never reads such a
     /// page.
@@ -160,8 +160,8 @@ impl LiveDashboard {
         self.files_chart.as_ref().map(FilesChart::source)
     }
 
-    /// Whether the files draw the window's pages, as in a test build given `--files`, whichever
-    /// page it shows.
+    /// Whether the files draw the window's pages, as in a window given `--files`, whichever page
+    /// it shows.
     pub(crate) fn files_window(&self) -> bool {
         self.files_chart.is_some()
     }
@@ -631,7 +631,7 @@ impl LiveDashboard {
 
     /// The page whose charts the files draw, none where they draw none: one of `FILES_ROUTES` in
     /// a window macOS shows, from the moment macOS reports it shown until it reports it hidden.
-    /// The files are the live Mac of a test build given `--files`, whatever its reader of the
+    /// The files are the live Mac of a window given `--files`, whatever its reader of the
     /// recording `--recording` names reads.
     fn files_chart_route(&self) -> Option<&'static str> {
         if !self.presence.visible() {

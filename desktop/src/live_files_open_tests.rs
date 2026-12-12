@@ -25,7 +25,7 @@ use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
 fn an_opened_recording_draws_the_page_from_its_own_files(cx: &mut TestAppContext) {
-    // Goal: in a test build given `--files`, File > Open Recording draws the page from the files
+    // Goal: in a window given `--files`, File > Open Recording draws the page from the files
     // of the recording opened, and no worker's reading of it reaches the page (TASK-224.8
     // observation 4).
     // Method: append three seconds at 50 degrees to one recording and three at 70 to another.

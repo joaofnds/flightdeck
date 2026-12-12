@@ -115,7 +115,6 @@ impl Plots {
 
     /// The width of the widest plot the last frame drew, none where it drew none. Only a test
     /// build's charts drawn from the files read it.
-    #[cfg(debug_assertions)]
     pub(crate) fn widest(&self, cx: &App) -> Option<Pixels> {
         let views = self.views.borrow();
         let drawn = views.values().filter(|held| held.drawn);
@@ -125,9 +124,8 @@ impl Plots {
             .reduce(Pixels::max)
     }
 
-    /// The ids of the charts whose plots the last frame drew, those in view. Only a test build's
-    /// charts drawn from the files read them.
-    #[cfg(debug_assertions)]
+    /// The ids of the charts whose plots the last frame drew, those in view. Only the charts
+    /// drawn from the files read them.
     pub(crate) fn drawn_ids(&self) -> std::collections::BTreeSet<String> {
         let views = self.views.borrow();
         let drawn = views.iter().filter(|(_, held)| held.drawn);

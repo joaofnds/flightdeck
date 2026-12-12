@@ -420,7 +420,7 @@ fn maximum_fixture() -> (Value, Value) {
 
 /// What `history` holds by capacity, its own bytes and those it allocated.
 pub(crate) fn retained_bytes(history: &CPUHistory) -> usize {
-    let retained = size_of::<CPUHistory>()
+    size_of::<CPUHistory>()
         + size_of::<CPUHistoryWire>()
         + history.wire.observations.capacity() * size_of::<CPUSample>()
         + history
@@ -444,11 +444,8 @@ pub(crate) fn retained_bytes(history: &CPUHistory) -> usize {
             .sum::<usize>()
         + history.wire.intervals.capacity() * size_of::<CPUInterval>()
         + history.wire.observation.run.capacity()
-        + history.wire.observation.boot.capacity();
-    #[cfg(debug_assertions)]
-    let retained =
-        retained + history.wire.names.capacity() * size_of::<recording_files::read::ReadingName>();
-    retained
+        + history.wire.observation.boot.capacity()
+        + history.wire.names.capacity() * size_of::<recording_files::read::ReadingName>()
 }
 
 macro_rules! rejects_payload {

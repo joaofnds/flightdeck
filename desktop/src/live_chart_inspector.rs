@@ -893,7 +893,6 @@ mod tests {
         assert_eq!(cells[4], crate::chart_axes::clock(9_000, true));
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn a_line_s_highest_reading_from_the_files_says_when_it_was_read_and_offers_its_hold() {
         // Goal: the Data table says when a line's highest reading was read and offers to hold it,

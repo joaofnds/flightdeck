@@ -16,10 +16,8 @@ pub use held_projection::{
     OverviewAppPoint, OverviewApps, overview_app_points, overview_point_second, overview_seconds,
     view_panels,
 };
-#[cfg(debug_assertions)]
 #[path = "live_files_projection.rs"]
 pub(crate) mod files_projection;
-#[cfg(debug_assertions)]
 pub use files_projection::{
     APP_LIST_MEASURES, APP_LIST_ROUTE, BesideLines, COMPUTER_ROUTE, ChosenGroups, FILES_ROUTES,
     OVERVIEW_PLOT_PIXELS, OwnersDrawn, Shown, app_display_name, app_measures_join, app_name,

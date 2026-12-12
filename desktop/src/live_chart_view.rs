@@ -133,7 +133,6 @@ impl LiveDashboard {
         }
         // A chart the files drew stands its points where the files' seconds put them, whatever
         // the reader's readings hold.
-        #[cfg(debug_assertions)]
         if self.files_drew(panel) {
             let name = self
                 .reading_target()
@@ -171,7 +170,6 @@ impl LiveDashboard {
         if self.store_view_draws(panel) {
             return self.store_view_index(panel);
         }
-        #[cfg(debug_assertions)]
         if self.files_drew(panel) {
             let Some(target) = self.reading_target() else {
                 return panel.selected_index;
@@ -193,7 +191,6 @@ impl LiveDashboard {
     /// The point of `panel`, a chart the files drew, that shows wall second `second`: a state
     /// chart's cell that holds it, since such a chart lays its readings out as cells, and another
     /// chart's point of the reading `name` names, or else whose reading or span holds it.
-    #[cfg(debug_assertions)]
     fn chart_files_index(
         &self,
         panel: &Panel,
@@ -327,7 +324,6 @@ impl LiveDashboard {
                     "{reading} · known subtotal · {measured} measured · {unavailable} unavailable"
                 )
             }
-            #[cfg(debug_assertions)]
             DiskCoverage::Uncounted { .. } => format!("{reading} · known subtotal"),
         }
     }
@@ -374,7 +370,6 @@ impl LiveDashboard {
         if panel.id == APP_DISK_PANEL {
             assert_eq!(line, 0);
         }
-        #[cfg(debug_assertions)]
         if self.files_drew(panel) {
             return self.files_disk_coverage(&panel.id, line, index?);
         }
@@ -1183,8 +1178,7 @@ pub(crate) enum DiskCoverage {
     Counted { measured: u64, unavailable: u64 },
     /// Whether the readings missed the bytes of some process, where they keep no count of the
     /// processes, as over a span of seconds, whose sums count each process once a second. Only
-    /// the files keep no such count, and they draw charts in test builds alone.
-    #[cfg(debug_assertions)]
+    /// the files keep no such count.
     Uncounted { partial: bool },
 }
 
@@ -1193,7 +1187,6 @@ impl DiskCoverage {
     fn partial(&self) -> bool {
         match self {
             Self::Counted { unavailable, .. } => *unavailable > 0,
-            #[cfg(debug_assertions)]
             Self::Uncounted { partial } => *partial,
         }
     }
@@ -1668,7 +1661,6 @@ mod tests {
         assert_eq!(state_cell(&panel, 0.9), Some(2));
     }
 
-    #[cfg(debug_assertions)]
     #[test]
     fn a_cell_whose_state_the_files_read_hovers_the_reading_that_read_it() {
         // Goal: a hover of a cell of a chart of states names the reading that read the cell's

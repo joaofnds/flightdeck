@@ -9,7 +9,7 @@ macro_rules! unasked_page_cases {
     ($($name:ident, $route:literal;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
-            // Goal: in a test build given `--files`, a page the files draw asks its reader for
+            // Goal: in a window given `--files`, a page the files draw asks its reader for
             // nothing while it follows the newest second, so it reads no LiveSession, which the
             // reader reads only for a command (TASK-224 AC #2; TASK-224.6 scenario 21).
             // Method: append three seconds of every reading ending a second ago, open the page

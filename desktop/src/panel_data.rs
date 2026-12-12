@@ -89,7 +89,6 @@ pub enum Peak {
     Place(MachinePlace),
     /// A reading named as the recording's files name it, by its run, part and tick, which leave
     /// out the boot.
-    #[cfg(debug_assertions)]
     Name(recording_files::read::ReadingName),
 }
 
@@ -99,7 +98,6 @@ impl Peak {
     pub fn second(&self) -> u64 {
         match self {
             Self::Place(place) => place.second(),
-            #[cfg(debug_assertions)]
             Self::Name(name) => name.wall_second,
         }
     }

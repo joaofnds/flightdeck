@@ -421,7 +421,7 @@ fn process_ends_within(pid: u32, limit: Duration) -> bool {
 
 #[gpui::test]
 fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::TestAppContext) {
-    // Goal: the app's quit reaches a test build's recording process as it reaches the ring's
+    // Goal: the app's quit reaches the recording process as it reaches the ring's
     // collector, so the process does not outlive the app.
     // Method: install a session whose process records as the window's, quit the app, and look
     // for any process in the process's group.

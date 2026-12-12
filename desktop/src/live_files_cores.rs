@@ -1,4 +1,4 @@
-//! The CPU page's heatmap and bars a test build given `--files` draws from the recording's files.
+//! The CPU page's heatmap and bars a window given `--files` draws from the recording's files.
 use std::path::Path;
 use std::sync::Arc;
 

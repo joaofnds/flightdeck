@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use collector::recording::identity_text;
 use collector::ring::Identity;
-#[cfg(debug_assertions)]
 use recording_files::read::ReadingName;
 use serde_json::{Value, json};
 use viewer::live_app_response::Page;
@@ -44,7 +43,6 @@ pub enum TargetReading {
     /// The worker's reading of this identity.
     Identity(Value),
     /// The reading of the recording's files of this name.
-    #[cfg(debug_assertions)]
     Name(ReadingName),
 }
 
@@ -115,7 +113,6 @@ impl Target {
     }
 
     /// The reading of the recording's files `name`, whatever else read its wall second.
-    #[cfg(debug_assertions)]
     pub fn of_name(name: ReadingName) -> Self {
         Self {
             second: name.wall_second,
@@ -128,15 +125,12 @@ impl Target {
     pub fn identity(&self) -> Option<&Value> {
         match &self.reading {
             TargetReading::Identity(identity) => Some(identity),
-            TargetReading::SecondAlone => None,
-            #[cfg(debug_assertions)]
-            TargetReading::Name(_) => None,
+            TargetReading::SecondAlone | TargetReading::Name(_) => None,
         }
     }
 
     /// The name of the reading of the files the target names, none where it names a second
     /// alone or one of the worker's readings.
-    #[cfg(debug_assertions)]
     pub fn name(&self) -> Option<ReadingName> {
         match self.reading {
             TargetReading::Name(name) => Some(name),
@@ -148,7 +142,6 @@ impl Target {
     pub fn of_peak(peak: &crate::data::Peak) -> Self {
         match peak {
             crate::data::Peak::Place(place) => Self::of_place(place),
-            #[cfg(debug_assertions)]
             crate::data::Peak::Name(name) => Self::of_name(*name),
         }
     }

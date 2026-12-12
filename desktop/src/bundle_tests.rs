@@ -26,6 +26,7 @@ impl Fixture {
         write_executable(&root.join("collector"), b"collector");
         write_executable(&root.join("persister"), b"persister");
         write_executable(&root.join("recorder"), b"recorder");
+        write_executable(&root.join("recording_build"), b"recording_build");
         Self { root, inputs }
     }
 }
@@ -66,6 +67,22 @@ fn complete_bundle_keeps_the_built_executables_and_resources() {
     assert_eq!(
         std::fs::read(contents.join("Helpers/recorder")).unwrap(),
         b"recorder"
+    );
+}
+
+#[test]
+fn a_bundle_carries_the_builder_of_hour_and_day_files() {
+    // Goal: the recording process starts `recording_build` from beside itself to build each ended
+    // hour and day, so the packaged app carries it or its recording keeps no hour or day file.
+    // Method: assemble a bundle and read the helper it carries.
+    let fixture = Fixture::new();
+
+    create_from(&fixture.inputs).unwrap();
+
+    let contents = fixture.inputs.output.join("Contents");
+    assert_eq!(
+        std::fs::read(contents.join("Helpers/recording_build")).unwrap(),
+        b"recording_build"
     );
 }
 

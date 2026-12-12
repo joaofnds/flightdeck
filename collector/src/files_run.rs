@@ -1,9 +1,8 @@
-//! The collector's files mode, in test builds only:
+//! The collector's files mode:
 //! `collector --files PATH [--seconds N] [--until-input-ends]` records into the recording at
 //! `PATH` as docs/recording-format.md lays it out, with no ring, no recorder and no persister.
 //! The acquisition thread appends each tick's second to the open file, and a seal thread passes
-//! once a minute. Only a test build's app passes `--files`, and a release build has no such
-//! flag, until the switch.
+//! once a minute. The app passes `--files` where its launch is given `--files`.
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;

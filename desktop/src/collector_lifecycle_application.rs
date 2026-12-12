@@ -20,9 +20,8 @@ struct Collection {
     timer: Option<Timer>,
     /// Runs only while the worker owes an answer, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
-    /// In a test build, what ticks the recording while the agent shows no window, until the first
-    /// window's timer takes over.
-    #[cfg(debug_assertions)]
+    /// What ticks the recording while the agent shows no window, until the first window's timer
+    /// takes over.
     recording_ticks: Option<RecordingTicks>,
     /// What wakes the page from another thread, let go of together at quit, which takes every
     /// source off the run loop, so none is left behind to tick the page:
@@ -33,18 +32,17 @@ struct Collection {
     /// - the worker's, which runs the page's tick as the worker leaves it an update, or ends a
     ///   keyed question with no reading, so a reading the Store answered, and the View it came
     ///   with, reach the page as they land rather than at the timer's next tick;
-    /// - in a test build, the files', which reads the files the page draws its charts from as
+    /// - the files', which reads the files the page draws its charts from as
     ///   they change, so a second the recording appends reaches the charts as it lands.
     wakes: Vec<Wake>,
 }
 
 impl Global for Collection {}
 
-/// What records for the window: the collector of the ring, or in a test build the recording
-/// process on its files.
+/// What records for the window: the collector of the ring, or the recording process on its
+/// files.
 pub(super) enum Session {
     Ring(CollectorSession),
-    #[cfg(debug_assertions)]
     Files(Box<super::recording_process::RecordingProcess>),
 }
 
@@ -58,7 +56,6 @@ impl Session {
     fn tick(&mut self) {
         match self {
             Self::Ring(session) => session.tick(),
-            #[cfg(debug_assertions)]
             Self::Files(session) => session.tick(),
         }
     }
@@ -66,7 +63,6 @@ impl Session {
     fn status(&self) -> Option<(String, bool)> {
         match self {
             Self::Ring(session) => session.status(),
-            #[cfg(debug_assertions)]
             Self::Files(session) => session.status(),
         }
     }
@@ -74,7 +70,6 @@ impl Session {
     fn retry(&mut self) {
         match self {
             Self::Ring(session) => session.retry(),
-            #[cfg(debug_assertions)]
             Self::Files(session) => session.retry(),
         }
     }
@@ -87,7 +82,6 @@ impl Session {
                     format!("could not ask the recording to stop: {error}"),
                 )
             }),
-            #[cfg(debug_assertions)]
             Self::Files(session) => session.quit(),
         }
     }
@@ -104,7 +98,6 @@ impl Session {
                 }
                 changed
             }
-            #[cfg(debug_assertions)]
             Self::Files(_) => false,
         }
     }
@@ -115,7 +108,6 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
         session: session.into(),
         timer: None,
         quick_timer: None,
-        #[cfg(debug_assertions)]
         recording_ticks: None,
         wakes: Vec::new(),
     });
@@ -141,13 +133,11 @@ pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
 }
 
 /// What keeps the recording's ticks coming until it is dropped, such as a `Timer`.
-#[cfg(debug_assertions)]
 pub(super) type RecordingTicks = Box<dyn std::any::Any>;
 
 /// Ticks the recording at each tick `start` sends while the app shows no window, as the agent
 /// does from its start at login, so collection runs whether or not the user has opened the
 /// window. The first window's timer, which ticks the recording with its page, takes over from it.
-#[cfg(debug_assertions)]
 pub(super) fn start_recording_timer(
     cx: &mut App,
     start: impl FnOnce(Box<dyn FnMut()>) -> Result<RecordingTicks, String>,
@@ -161,17 +151,11 @@ pub(super) fn start_recording_timer(
 }
 
 /// Ends the hidden recording's ticks, whose work a window's timer or the quit takes over.
-#[cfg(debug_assertions)]
 fn recording_ticks_end(collection: &mut Collection) {
     collection.recording_ticks = None;
 }
 
-/// Release builds have no agent, so their recording has no ticks of its own.
-#[cfg(not(debug_assertions))]
-fn recording_ticks_end(_collection: &mut Collection) {}
-
 /// The recording's ticks from a `Timer` every `TICK_INTERVAL`, 250 ms.
-#[cfg(debug_assertions)]
 pub(super) fn start_recording_timer_ticks(
     tick: Box<dyn FnMut()>,
 ) -> Result<RecordingTicks, String> {
@@ -203,7 +187,6 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
             }
         });
     })?;
-    #[cfg(debug_assertions)]
     let files_wake = files_wake_start(page.clone(), application.clone())?;
     let timer = Timer::start(move || {
         application.update(|cx| tick(&page, cx));
@@ -220,7 +203,6 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
         page.wake_with(Box::new(move || signal.signal()), cx);
         page.worker
             .wake_page_with(Box::new(move || worker_signal.signal()));
-        #[cfg(debug_assertions)]
         {
             let files_signal = files_wake.signal();
             page.files_chart_wake_with(std::sync::Arc::new(move || files_signal.signal()));
@@ -230,12 +212,7 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     collection.timer = Some(timer);
     collection.quick_timer = Some(quick_timer);
     recording_ticks_end(collection);
-    collection.wakes = vec![
-        wake,
-        worker_wake,
-        #[cfg(debug_assertions)]
-        files_wake,
-    ];
+    collection.wakes = vec![wake, worker_wake, files_wake];
     // Every change that sends the worker a request notifies the page, so watching the page here
     // takes each answer within a frame, whichever change sent its request.
     cx.observe(entity, |dashboard, cx| {
@@ -247,9 +224,8 @@ pub(super) fn start_timer(entity: &Entity<LiveDashboard>, cx: &mut App) -> Resul
     Ok(())
 }
 
-/// In a test build, the wake that reads the files the page draws its charts from, which the
+/// The wake that reads the files the page draws its charts from, which the
 /// page's watch on them signals as they change.
-#[cfg(debug_assertions)]
 fn files_wake_start(
     page: WeakEntity<LiveDashboard>,
     application: gpui::AsyncApp,
@@ -326,7 +302,6 @@ pub fn collector_status(cx: &App) -> Option<(String, bool)> {
 pub(super) fn stop_and_wait(cx: &mut App) -> Result<(), String> {
     match &mut cx.global_mut::<Collection>().session {
         Session::Ring(session) => session.stop_and_wait(),
-        #[cfg(debug_assertions)]
         Session::Files(session) => session.quit().map_err(|error| error.to_string()),
     }
 }

@@ -36,7 +36,8 @@ dev: bundle
 bundle identity="build": sweep
     [ "{{ identity }}" = release ] || [ "{{ identity }}" = build ] || \
         { echo "identity is release or build, not {{ identity }}" >&2; exit 1; }
-    cargo build --locked --release -p collector -p persister --bin collector --bin recorder --bin persister
+    cargo build --locked --release -p collector -p persister --bin collector --bin recorder \
+        --bin persister --bin recording_build
     cargo build --locked --release --manifest-path desktop/Cargo.toml --bin flightdeck
     target/release/persister --check
     target/release/flightdeck --check
@@ -49,7 +50,8 @@ bundle identity="build": sweep
 # the same recording.
 # Register a test build of the app as a launch agent recording `recording`.
 agent-register recording: sweep
-    cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister
+    cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister \
+        --bin recording_build
     cargo build --locked --manifest-path desktop/Cargo.toml --bin flightdeck
     target/debug/flightdeck --bundle
     target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register \
@@ -70,14 +72,17 @@ bundle-check identity="build": (bundle identity)
     directory="$(mktemp -d)" && trap 'rm -rf "$directory"' EXIT && \
     contents=target/Flightdeck.app/Contents && \
     shasum -a 256 target/release/flightdeck target/release/collector \
-        target/release/recorder target/release/persister | cut -c 1-64 > "$directory/built" && \
+        target/release/recorder target/release/persister target/release/recording_build | \
+        cut -c 1-64 > "$directory/built" && \
     shasum -a 256 "$contents/MacOS/flightdeck" "$contents/Helpers/collector" \
-        "$contents/Helpers/recorder" "$contents/Helpers/persister" | cut -c 1-64 > "$directory/packaged" && \
+        "$contents/Helpers/recorder" "$contents/Helpers/persister" \
+        "$contents/Helpers/recording_build" | cut -c 1-64 > "$directory/packaged" && \
     diff -u "$directory/built" "$directory/packaged" && \
     cp "$contents/Helpers/collector" "$directory/collector" && \
     printf changed >> "$directory/collector" && \
     shasum -a 256 "$contents/MacOS/flightdeck" "$directory/collector" \
-        "$contents/Helpers/recorder" "$contents/Helpers/persister" | cut -c 1-64 > "$directory/tampered" && \
+        "$contents/Helpers/recorder" "$contents/Helpers/persister" \
+        "$contents/Helpers/recording_build" | cut -c 1-64 > "$directory/tampered" && \
     ! diff -u "$directory/built" "$directory/tampered"
 
 # The tag must name what it ships, so the tree must be clean. The next version counts from

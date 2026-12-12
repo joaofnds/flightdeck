@@ -9,7 +9,6 @@ use crate::live_source::Worker;
 use crate::performance::Options;
 use crate::time_range::Range;
 
-#[cfg(debug_assertions)]
 #[path = "live_launch_agent.rs"]
 mod agent;
 #[path = "live_app_nap.rs"]
@@ -24,14 +23,12 @@ mod collection;
 mod latency_tests;
 #[path = "collector_lifecycle.rs"]
 mod lifecycle;
-#[cfg(debug_assertions)]
 #[path = "older_recording.rs"]
 mod older_recording;
 #[path = "live_preferences.rs"]
 mod preferences;
 #[path = "collector_lifecycle_readiness.rs"]
 mod readiness;
-#[cfg(debug_assertions)]
 #[path = "recording_process.rs"]
 mod recording_process;
 
@@ -101,7 +98,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         return Err("--smoke requires --reference".into());
     }
 
-    #[cfg(debug_assertions)]
     match agent::launch(options)? {
         agent::Next::Exit => return Ok(()),
         agent::Next::Agent(label) => return agent::run(options, label),
@@ -232,8 +228,7 @@ struct Start {
     named_range: Option<Range>,
     seconds: Option<u32>,
     hardware: bool,
-    /// In a test build, the recording whose files draw every page.
-    #[cfg(debug_assertions)]
+    /// The recording whose files draw every page, where the launch names one.
     files: Option<PathBuf>,
 }
 
@@ -253,7 +248,6 @@ fn start(options: &Options) -> Start {
             .map(|minutes| Range::minutes(u64::from(minutes))),
         seconds: options.seconds,
         hardware: options.hardware,
-        #[cfg(debug_assertions)]
         files: options.source.files.clone(),
     }
 }
@@ -288,13 +282,12 @@ fn reopening(root: PathBuf, options: &Options, controlled: bool) -> Option<backg
 
 /// Whether the window is the user's own, on the screen until they close it. A window under
 /// the control socket is isolated from preferences, a timed run quits to report how it ran, and
-/// a test build's window over recording files keeps out of the user's folder.
+/// a window over recording files keeps out of the user's folder.
 fn personal(options: &Options, controlled: bool) -> bool {
     if controlled {
         return false;
     }
 
-    #[cfg(debug_assertions)]
     if options.source.files.is_some() {
         return false;
     }
@@ -439,15 +432,14 @@ fn create_dashboard(
     entity
 }
 
-/// The new window `create_dashboard` opens on `page`, whose pages the files draw in a test build
-/// given `--files`.
+/// The new window `create_dashboard` opens on `page`, whose pages the files draw where the launch
+/// is given `--files`.
 fn create_dashboard_new(
     worker: Worker,
     page: String,
     start: &Start,
     cx: &mut App,
 ) -> gpui::Entity<LiveDashboard> {
-    #[cfg(debug_assertions)]
     if let Some(files) = &start.files {
         return crate::native_workflows::create_dashboard_from_files(
             worker,
@@ -507,14 +499,13 @@ fn application_support() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join("Library/Application Support/Flightdeck"))
 }
 
-/// What records for the window `run` opens: in a test build given `--files`, the recording
+/// What records for the window `run` opens: where the launch is given `--files`, the recording
 /// process on those files, which take the period the user saved to the older recording at
 /// `root`, and otherwise the collector of the ring.
 fn session(
     root: &std::path::Path,
     options: &Options,
 ) -> Result<collection::Session, Box<dyn std::error::Error>> {
-    #[cfg(debug_assertions)]
     if let Some(files) = &options.source.files {
         if let Err(error) = older_recording::period_carry(root, files) {
             eprintln!(

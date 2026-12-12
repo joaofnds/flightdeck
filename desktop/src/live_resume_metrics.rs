@@ -64,7 +64,6 @@ impl FreshCause {
     /// Whether a page the files draw is fresh only once a frame drew every chart in view from
     /// the files, since which charts are in view is known only once a frame drew them, as after
     /// a scroll and on a page moved to.
-    #[cfg(debug_assertions)]
     fn fresh_at_files_frame(self) -> bool {
         matches!(self, FreshCause::Scroll | FreshCause::Navigation)
     }
@@ -288,7 +287,6 @@ impl LiveDashboard {
 
     /// Ends the epoch pending of a scroll or of a page moved to on a page the files draw as the
     /// frame that just ended ends, which drew every chart in view from the files.
-    #[cfg(debug_assertions)]
     pub(crate) fn measure_files_frame_drawn(&mut self) {
         let Some(started) = &self.resume_metrics.started else {
             return;
@@ -331,7 +329,6 @@ impl LiveDashboard {
             return true;
         }
         // A page the files draw ends these epochs as a frame ends, in `measure_files_frame_drawn`.
-        #[cfg(debug_assertions)]
         if started.fresh_cause.fresh_at_files_frame() && self.files_draw_request() {
             return false;
         }
@@ -343,7 +340,6 @@ impl LiveDashboard {
         }
         // A page the files draw reads them in the first frame after a show, rather than wait for
         // a reader or the Store.
-        #[cfg(debug_assertions)]
         if started.fresh_cause == FreshCause::Reading && self.files_draw_request() {
             return self.files_chart_read_since_hidden();
         }

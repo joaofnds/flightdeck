@@ -1,4 +1,4 @@
-//! The recording process of a test build, `collector --files`, which the app starts on a
+//! The recording process, `collector --files`, which the app starts on a
 //! recording of its own, starts again after an exit, and ends at its quit or, through the input
 //! it holds, at its own end however it comes (docs/recording-format.md, How the app runs the
 //! recording process).

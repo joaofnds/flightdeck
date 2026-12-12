@@ -1,6 +1,5 @@
 //! The app as a launch agent: launchd starts it at login and again after a crash, and the app
-//! keeps collection running. Only test builds have it until the switch to the recording
-//! process's files. See "Running from login as a launch agent" in docs/architecture.md.
+//! keeps collection running. See "Running from login as a launch agent" in docs/architecture.md.
 
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;

@@ -182,7 +182,6 @@ fn opens_the_window_at_the_range_the_launch_named() {
     assert_eq!(None, start(&unnamed).named_range);
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn a_launch_that_names_recording_files_hands_them_to_its_window() {
     // Goal: the files `--files` names reach the start of the window, which hands them to its
@@ -197,10 +196,9 @@ fn a_launch_that_names_recording_files_hands_them_to_its_window() {
     assert_eq!(start(&ring).files, None);
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn a_window_over_recording_files_keeps_no_preferences() {
-    // Goal: a test build's window over recording files never reads or writes the user's
+    // Goal: a window over recording files never reads or writes the user's
     // preferences, which live in the folder of the user's own recording.
     // Method: find where a launch with `--files` keeps its preferences.
     let options = options_of(&["--files", "/tmp/files", "--recording", "/tmp/ring"]);

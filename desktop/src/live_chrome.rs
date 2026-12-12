@@ -79,7 +79,6 @@ impl LiveDashboard {
     /// Whether the page holds a reading of the newest second it follows: one the files read where
     /// they draw the page, and the reader's otherwise.
     fn newest_reading_in_hand(&self) -> bool {
-        #[cfg(debug_assertions)]
         if self.files_draw_request() {
             return self.files_anchor().is_some();
         }

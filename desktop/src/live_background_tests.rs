@@ -579,7 +579,6 @@ impl BackgroundHarness {
                 named_range,
                 seconds: None,
                 hardware: false,
-                #[cfg(debug_assertions)]
                 files: None,
             },
             control: None,
