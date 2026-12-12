@@ -17,7 +17,7 @@ fn memory_hover_worker_failure_keeps_the_historical_scalar_without_current_app_l
     cx: &mut TestAppContext,
 ) {
     // Fail the exact Memory worker generation, inspect its resident scalar, then leave.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_route_rankings();
     harness.driver.hover_previous_second_on("live-memory-plot");
 
@@ -60,7 +60,7 @@ fn energy_hover_gap_clears_historical_readings_without_borrowing_the_current_app
     cx: &mut TestAppContext,
 ) {
     // Move from exact historical Energy readings into a true gap, then return to committed data.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_route_rankings();
     harness.driver.hover_previous_second_on("live-energy-plot");
     harness.driver.complete_route_ranked_preview();
@@ -116,7 +116,7 @@ fn historical_memory_app_mouse_activation_preserves_identity_and_resets_offsets(
     cx: &mut TestAppContext,
 ) {
     // Select history through the installed chart keys, then click its resident App rank.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_route_rankings();
     harness
         .driver
@@ -143,7 +143,7 @@ fn historical_energy_app_keyboard_activation_preserves_identity_and_resets_offse
     cx: &mut TestAppContext,
 ) {
     // Focus the historical power App row with the right mouse button, then activate with Enter.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_route_rankings();
     harness
         .driver
@@ -170,7 +170,7 @@ fn memory_hover_loads_exact_app_rankings_and_restores_the_committed_reading(
     cx: &mut TestAppContext,
 ) {
     // Hover the installed Memory chart, deliver its exact response, then leave the plot.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_route_rankings();
     assert!(harness.driver.reading_is_visible("6 GiB app memory"));
 
@@ -227,7 +227,7 @@ fn energy_hover_loads_exact_app_rankings_and_restores_the_committed_reading(
     cx: &mut TestAppContext,
 ) {
     // Hover the installed Energy chart, deliver its exact response, then leave the plot.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_route_rankings();
     assert!(harness.driver.reading_is_visible("9 W"));
 
@@ -282,7 +282,7 @@ fn energy_hover_loads_exact_app_rankings_and_restores_the_committed_reading(
 #[gpui::test]
 fn energy_rankings_show_the_selected_app_power(cx: &mut TestAppContext) {
     // Read the installed Energy card using the existing exact selected-App ranking fixture.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
 
     harness.driver.seed_ranked_overview();
 
@@ -297,7 +297,7 @@ fn energy_rankings_show_the_selected_app_power(cx: &mut TestAppContext) {
 #[gpui::test]
 fn cpu_rankings_show_the_selected_app_cpu(cx: &mut TestAppContext) {
     // Read the installed CPU card without replacing its production row composition.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
 
     harness.driver.seed_ranked_overview();
 
@@ -312,7 +312,7 @@ fn cpu_rankings_show_the_selected_app_cpu(cx: &mut TestAppContext) {
 #[gpui::test]
 fn memory_rankings_show_the_selected_app_resident_memory(cx: &mut TestAppContext) {
     // Read the resident gauge card on Memory, separate from the machine memory summary.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
 
     harness.driver.seed_ranked_overview();
 
@@ -327,7 +327,7 @@ fn memory_rankings_show_the_selected_app_resident_memory(cx: &mut TestAppContext
 #[gpui::test]
 fn overview_rankings_show_each_measures_current_reading(cx: &mut TestAppContext) {
     // Read real production rank nodes after providing one exact shared-response page.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
 
     assert!(
@@ -354,7 +354,7 @@ fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mu
     // read unavailable rather than idle, and an App whose sum overflowed counts as one without
     // a reading. Method: rank two Apps with no reading and one whose sum overflowed on the
     // Overview and read the Disk I/O ranking's empty state.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 2,
         overflowed: 1,
@@ -376,7 +376,7 @@ fn a_ranking_whose_apps_all_lack_a_reading_says_how_many_are_unavailable(cx: &mu
 fn a_ranking_names_one_app_without_a_reading_in_the_singular(cx: &mut TestAppContext) {
     // Goal: the unavailable count reads as English for one App. Method: rank one App with no
     // reading of any metric on the Overview and read the Disk I/O ranking's empty state.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 1,
         overflowed: 0,
@@ -399,7 +399,7 @@ fn a_ranking_whose_only_app_overflowed_reads_unavailable_rather_than_idle(cx: &m
     // Goal: an App whose sum overflowed used the resource, so a ranking left with only it never
     // reads as though no App ran. Method: rank one App whose sum overflowed on the Overview and
     // read the Disk I/O ranking's empty state.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     let unranked = Unranked {
         unavailable: 0,
         overflowed: 1,
@@ -421,7 +421,7 @@ fn a_ranking_whose_only_app_overflowed_reads_unavailable_rather_than_idle(cx: &m
 fn a_ranking_with_no_apps_says_no_app_has_a_reading(cx: &mut TestAppContext) {
     // Goal: a second at which no App ran keeps its own empty state. Method: rank no Apps on
     // the Overview and read the Disk I/O ranking's empty state.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
 
     harness.driver.seed_overview_ranked_by(fixture::empty);
 
@@ -436,7 +436,7 @@ fn a_ranking_with_no_apps_says_no_app_has_a_reading(cx: &mut TestAppContext) {
 #[gpui::test]
 fn ranking_cells_compare_unequal_amounts_with_proportional_fills(cx: &mut TestAppContext) {
     // Measure production GPUI tracks and fills for exact CPU amounts in a four-to-one ratio.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.set_ranked_cpu_amounts(80, 20);
 
@@ -452,7 +452,7 @@ fn ranking_cells_compare_unequal_amounts_with_proportional_fills(cx: &mut TestAp
 #[gpui::test]
 fn ranking_cells_keep_measured_zero_fills_empty(cx: &mut TestAppContext) {
     // An all-zero population has measured values without a fabricated positive comparison bar.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.set_ranked_cpu_amounts(0, 0);
 
@@ -468,7 +468,7 @@ fn ranking_cells_keep_measured_zero_fills_empty(cx: &mut TestAppContext) {
 #[gpui::test]
 fn ranked_metric_help_explains_the_measured_quantity(cx: &mut TestAppContext) {
     // Hover the installed About control and advance GPUI's virtual tooltip clock.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
 
     harness.driver.hover_ranked_help();
@@ -483,7 +483,7 @@ fn ranked_metric_help_explains_the_measured_quantity(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_ranking_only_failure_preserves_the_exact_historical_chart(cx: &mut TestAppContext) {
     // A successful historical snapshot can refuse App ranks while its scalar chart stays usable.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -512,7 +512,7 @@ fn a_ranking_only_failure_preserves_the_exact_historical_chart(cx: &mut TestAppC
 #[gpui::test]
 fn historical_hover_hides_current_ranks_until_its_exact_payload_arrives(cx: &mut TestAppContext) {
     // Keep charts resident while the App payload loads, then restore current ranks on plot exit.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
 
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -559,7 +559,7 @@ fn historical_hover_shows_the_kept_ranks_of_its_second_in_the_frame_of_the_move(
     // Method: keep a sealed recording's window ranks beside a committed Overview, and hover the
     // earlier second, publication one of the same run and boot, whose largest App, App00600,
     // held 600 KiB of resident memory.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.keep_window_ranks(kept_window_ranks());
 
@@ -587,7 +587,7 @@ fn an_arrow_step_to_a_second_whose_ranks_are_kept_shows_them_and_reads_nothing(
     // Method: keep a sealed recording's window ranks beside a committed Overview, step left on
     // the CPU chart to the earlier second, publication one of the same run and boot, whose
     // largest App, App00600, held 600 KiB of resident memory, and tick the step.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.keep_window_ranks(kept_window_ranks());
 
@@ -616,7 +616,7 @@ fn a_hover_that_waits_for_the_pages_app_histories_is_timed_once_they_complete_it
     // and ends it once the ranks they bring complete its readings.
     // Method: hover the earlier second of an Overview whose App histories are pending, then
     // deliver the page's read with the window's kept ranks.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview_reading_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -636,7 +636,7 @@ fn historical_hover_on_a_second_whose_ranks_are_kept_reads_nothing(cx: &mut Test
     // Goal: a hover the kept ranks complete leaves the worker to the page's own reads.
     // Method: keep a sealed recording's window ranks beside a committed Overview, hover the
     // earlier second, publication one of the same run and boot, and tick the hover.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.keep_window_ranks(kept_window_ranks());
 
@@ -656,7 +656,7 @@ fn a_first_hover_on_a_newly_opened_page_shows_the_ranks_its_saved_minutes_keep(
     // Method: open an Overview whose App histories are pending with the ranks the first read of
     // a recording sealed with its App ranks brings, and hover the earlier second, publication
     // one of the same run and boot, whose largest App, App00600, held 600 KiB of resident memory.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview_reading_histories();
     harness.driver.keep_window_ranks(opened_window_ranks());
 
@@ -678,7 +678,7 @@ fn a_first_hover_on_a_newly_opened_page_shows_the_ranks_its_saved_minutes_keep(
 #[gpui::test]
 fn failed_historical_rankings_cannot_restore_current_app_links(cx: &mut TestAppContext) {
     // Deliver a worker error for the exact hover generation and inspect the composed failure.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -705,7 +705,7 @@ fn failed_historical_rankings_cannot_restore_current_app_links(cx: &mut TestAppC
 #[gpui::test]
 fn a_missing_historical_observation_has_no_ranked_app_links(cx: &mut TestAppContext) {
     // A true gap has no identity and cannot borrow App totals from the committed selection.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     let position = harness
         .driver
@@ -730,7 +730,7 @@ fn a_missing_historical_observation_has_no_ranked_app_links(cx: &mut TestAppCont
 #[gpui::test]
 fn a_paused_same_second_rank_link_keeps_the_earlier_observation(cx: &mut TestAppContext) {
     // A later resident sibling must not replace the exact identity captured by the row.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.add_later_ranked_sibling();
 
@@ -745,7 +745,7 @@ fn a_keyboard_inspection_rank_link_commits_its_displayed_historical_identity(
     cx: &mut TestAppContext,
 ) {
     // Dispatch the chart's actual arrow key before opening its selected historical App detail.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_ranked_overview();
     harness.driver.inspect_ranked_history_with_keyboard();
     harness.driver.complete_ranked_selection();
@@ -1261,7 +1261,7 @@ fn memory_shows_interval_resident_leaders_separately_from_current_top_apps(
     cx: &mut TestAppContext,
 ) {
     // Display an interval cohort whose excluded ninth App leads the current sample.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     assert!(
         harness
@@ -1363,7 +1363,7 @@ fn resident_history_hover_keeps_interval_cohort_and_exact_bytes_through_loading_
     cx: &mut TestAppContext,
 ) {
     // Inspect the installed resident plot while exact historical App rankings load beside it.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     let retained = harness.driver.resident_history_anchors();
     assert!(
@@ -1415,7 +1415,7 @@ fn resident_history_hover_keeps_interval_cohort_and_exact_bytes_through_loading_
 #[gpui::test]
 fn resident_history_worker_failure_retains_the_exact_historical_readout(cx: &mut TestAppContext) {
     // Fail the preview worker after inspecting an accepted resident context, then leave the plot.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     harness
         .driver
@@ -1447,7 +1447,7 @@ fn resident_history_worker_failure_retains_the_exact_historical_readout(cx: &mut
 #[gpui::test]
 fn resident_history_missing_second_shows_no_borrowed_residents(cx: &mut TestAppContext) {
     // Move from a measured historical second to a true context gap through the real hitbox.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     harness
         .driver
@@ -1477,7 +1477,7 @@ fn resident_history_and_rankings_share_a_wide_row_and_stack_in_a_narrow_view(
     cx: &mut TestAppContext,
 ) {
     // Compare installed plot and ranking geometry at desktop and narrow window widths.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     harness.driver.assert_resident_attribution_layout(false);
 
@@ -1545,7 +1545,7 @@ impl InputDriver {
 #[gpui::test]
 fn resident_history_same_basename_apps_have_independent_legend_toggles(cx: &mut TestAppContext) {
     // Address two captured bundle paths sharing a basename and toggle each through the UI.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness
         .driver
         .seed_resident_leaders(same_basename_resident_history());
@@ -1576,7 +1576,7 @@ fn resident_history_same_basename_apps_have_independent_legend_toggles(cx: &mut 
 #[gpui::test]
 fn resident_legend_switches_toggle_independently_from_the_keyboard(cx: &mut TestAppContext) {
     // Release Space/Enter on two switches, then restore only the first series.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_interval_resident_leaders();
     harness
         .driver
@@ -1654,7 +1654,7 @@ fn a_resident_charts_maximum_holds_the_reading_that_read_it(cx: &mut TestAppCont
     // Goal: a chart of resident memory names the reading of each point, so its table holds that
     // reading.
     // Method: the Memory page's chart, an App's highest reading held, then what the page asks for.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness
         .driver
         .seed_resident_leaders(same_basename_resident_history());
@@ -1673,7 +1673,7 @@ fn a_resident_charts_maximum_holds_the_reading_that_read_it(cx: &mut TestAppCont
 #[gpui::test]
 fn resident_history_reserved_other_label_has_an_independent_app_toggle(cx: &mut TestAppContext) {
     // Keep the captured executable Other distinct from the sum of noncohort Apps.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     let mut history = interval_resident_history();
     history["cohort"][0]["key"] = json!({"kind":"executable",
         "bytes_hex":"4f74686572","display":"Other"});
@@ -1696,7 +1696,7 @@ fn resident_history_reserved_other_label_has_an_independent_app_toggle(cx: &mut 
 #[gpui::test]
 fn resident_history_identical_display_paths_keep_key_kinds_independent(cx: &mut TestAppContext) {
     // Disambiguate matching displayed paths after two bundle basenames have already collided.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     let mut history = same_basename_resident_history();
     history["cohort"][2]["key"] = json!({"kind":"executable",
         "bytes_hex":"2f412f466f6f2e617070","display":"/A/Foo.app"});

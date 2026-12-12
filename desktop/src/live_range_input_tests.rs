@@ -106,7 +106,7 @@ fn dragging_across_a_chart_zooms_the_charts_to_that_stretch_and_holds_it(cx: &mu
     // Method: follow the live second, drag from a quarter to three quarters of the plot, then
     // read the view, the chart's own window, whether it slides, and the second the reader asks
     // for.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.follow_live();
 
     harness.driver.drag_plot(0.25, 0.75);
@@ -126,7 +126,7 @@ fn dragging_across_a_chart_zooms_the_charts_to_that_stretch_and_holds_it(cx: &mu
 fn dragging_right_to_left_selects_the_same_stretch(cx: &mut TestAppContext) {
     // Goal: the direction of a drag does not change what it selects.
     // Method: drag from three quarters to a quarter of the plot and read the view.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
 
     harness.driver.drag_plot(0.75, 0.25);
 
@@ -144,7 +144,7 @@ fn dragging_right_to_left_selects_the_same_stretch(cx: &mut TestAppContext) {
 fn a_click_or_a_tiny_drag_leaves_the_range_alone(cx: &mut TestAppContext) {
     // Goal: only a deliberate drag changes the range, so a stray click never zooms.
     // Method: press and release on one point, then drag across a few seconds, and read the view.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     let full = harness.driver.view_window();
 
     harness.driver.drag_plot(0.5, 0.5);
@@ -159,7 +159,7 @@ fn the_reset_button_returns_to_the_latest_fifteen_minutes(cx: &mut TestAppContex
     // Goal: one press undoes a zoom and goes back to following the newest second.
     // Method: zoom with a drag, press the reset button, and read the view, the request and
     // whether the chart slides.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.follow_live();
     harness.driver.drag_plot(0.25, 0.75);
 
@@ -180,7 +180,7 @@ fn the_reset_button_returns_to_the_latest_fifteen_minutes(cx: &mut TestAppContex
 fn choosing_a_shorter_range_shows_the_last_minutes_of_history(cx: &mut TestAppContext) {
     // Goal: the range menu offers the last few minutes, ending at the selected second.
     // Method: open the menu, choose the last five minutes, and read the view.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
 
     harness.driver.click_control("time-range-5m");
 
@@ -200,7 +200,7 @@ fn a_short_range_keeps_a_selected_second_with_later_seconds_in_view(cx: &mut Tes
     // shows that second, at its middle.
     // Method: select 999 in a context that runs to 1100, show the last minute, and read the
     // view.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.seed_selection_before_held_seconds(1100);
 
     harness.driver.show_range(Range::Last(60));
@@ -220,7 +220,7 @@ fn choosing_thirty_minutes_or_an_hour_shows_all_the_history_there_is(cx: &mut Te
     // Goal: the longer ranges of the menu can be chosen, and a recording shorter than the range
     // shows what it has. Method: choose 30 minutes and then 60 minutes on a 1000-second
     // recording, and read the view after each.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
 
     for selector in ["time-range-30m", "time-range-60m"] {
         harness.driver.click_control(selector);
@@ -241,7 +241,7 @@ fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) 
     // Goal: the menu ticks the choice of the seconds the charts show, so a range a minute past
     // the hour a page reaches back, as a range kept or named at launch can be, ticks the hour.
     // Method: show the last 61 minutes, open the menu, and find the tick among the choices.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.show_range(Range::Last(3660));
 
     let context = &mut harness.driver.context;
@@ -255,7 +255,7 @@ fn a_range_past_the_hour_a_page_reaches_ticks_the_hour(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
     // Goal: the stepper adds a minute to the default fifteen. Method: press plus once.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
 
     harness.driver.click_control("time-custom-more");
 
@@ -273,7 +273,7 @@ fn the_custom_stepper_goes_beyond_fifteen_minutes(cx: &mut TestAppContext) {
 fn dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(cx: &mut TestAppContext) {
     // Goal: drag-to-zoom works on the longer windows. Method: widen the range to 16 minutes,
     // drag from a quarter to three quarters of the plot, and read the stretch it holds.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.follow_live();
     harness.driver.click_control("time-custom-more");
 

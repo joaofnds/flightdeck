@@ -8,7 +8,7 @@ fn overview_summary_cards_show_selected_resources_and_open_nothing(cx: &mut Test
     // Goal: the summary cards show the selected readings and a click on one changes nothing,
     // since only the sidebar navigates. Method: seed the readings, click the CPU card and read
     // the route.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_summary_readings();
 
     assert!(
@@ -37,7 +37,7 @@ fn overview_summary_cards_show_selected_resources_and_open_nothing(cx: &mut Test
 #[gpui::test]
 fn overview_summary_uses_four_equal_bounded_columns_at_medium_width(cx: &mut TestAppContext) {
     // Measure all installed cards, including the partial second row, at the reference width.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_summary_readings();
     harness.driver.resize_summary_grid(840.0);
 
@@ -49,7 +49,7 @@ fn overview_summary_uses_four_equal_bounded_columns_at_medium_width(cx: &mut Tes
 #[gpui::test]
 fn overview_summary_reflows_through_two_four_and_all_card_columns(cx: &mut TestAppContext) {
     // Cross both exact breakpoints with the same accepted readings and equal grid tracks.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_summary_readings();
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
@@ -74,7 +74,7 @@ fn overview_summary_reflows_through_two_four_and_all_card_columns(cx: &mut TestA
 #[gpui::test]
 fn summary_cards_keep_reference_padding_reading_height_and_note_spacing(cx: &mut TestAppContext) {
     // Read the actual content bounds inside the installed CPU summary card.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_summary_readings();
     harness.driver.resize_summary_grid(1800.0);
     let card = harness
@@ -112,7 +112,7 @@ fn summary_cards_keep_reference_padding_reading_height_and_note_spacing(cx: &mut
 #[gpui::test]
 fn a_wide_cpu_summary_fills_four_equal_tracks(cx: &mut TestAppContext) {
     // The four CPU readings fill the same content width as Overview's six readings.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_summary_readings();
     let cards = [
         "summary-card:CPU:25%",

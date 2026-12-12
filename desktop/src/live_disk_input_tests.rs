@@ -34,7 +34,7 @@ fn disk_ranking_preserves_jointly_measured_interval_bytes_and_rate() {
 #[gpui::test]
 fn storage_disk_ranking_displays_the_selected_observation_interval(cx: &mut TestAppContext) {
     // Render the production Storage route from one bounded App page with a two-second rate.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
 
     assert!(
@@ -48,7 +48,7 @@ fn storage_disk_ranking_displays_the_selected_observation_interval(cx: &mut Test
 #[gpui::test]
 fn storage_hover_waits_for_exact_historical_app_details(cx: &mut TestAppContext) {
     // Dispatch through the installed Storage graph before any exact App preview is delivered.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
 
     harness
@@ -66,7 +66,7 @@ fn storage_hover_waits_for_exact_historical_app_details(cx: &mut TestAppContext)
 #[gpui::test]
 fn storage_disk_hover_uses_exact_ranks_and_restores_live_on_exit(cx: &mut TestAppContext) {
     // Deliver a different historical disk total through the graph's actual hover request.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -103,7 +103,7 @@ fn storage_disk_hover_uses_exact_ranks_and_restores_live_on_exit(cx: &mut TestAp
 #[gpui::test]
 fn storage_disk_link_keeps_its_keyboard_selected_observation(cx: &mut TestAppContext) {
     // Pause through the installed Storage chart key handler, then open the displayed App rank.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -121,7 +121,7 @@ fn storage_disk_link_keeps_its_keyboard_selected_observation(cx: &mut TestAppCon
 #[gpui::test]
 fn storage_disk_reader_failure_never_exposes_live_links(cx: &mut TestAppContext) {
     // A failed exact historical worker read cannot substitute the current App's disk reading.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -145,7 +145,7 @@ fn storage_disk_reader_failure_never_exposes_live_links(cx: &mut TestAppContext)
 #[gpui::test]
 fn storage_disk_rank_failure_never_exposes_live_links(cx: &mut TestAppContext) {
     // Scalar history can arrive successfully while only its exact App totals fail.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -169,7 +169,7 @@ fn storage_disk_rank_failure_never_exposes_live_links(cx: &mut TestAppContext) {
 #[gpui::test]
 fn storage_disk_gap_has_no_current_app_link(cx: &mut TestAppContext) {
     // A second without an observation has no App identity to use for disk attribution.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     let position = harness
         .driver
@@ -258,7 +258,7 @@ fn disk_attribution_follows_the_machine_charts_and_keeps_the_responsive_ranking_
     cx: &mut TestAppContext,
 ) {
     // Read installed cards and physical-device sections across the exact shared breakpoint.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness.driver.assert_disk_attribution_layout(false);
 
@@ -272,7 +272,7 @@ fn disk_attribution_follows_the_machine_charts_and_keeps_the_responsive_ranking_
 #[gpui::test]
 fn disk_attribution_hover_updates_summary_and_waits_for_exact_rankings(cx: &mut TestAppContext) {
     // The captured App plot drives the whole Storage page while exact details arrive separately.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     let retained = harness.driver.disk_attribution_anchor();
 
@@ -331,7 +331,7 @@ fn disk_attribution_failure_keeps_the_captured_rate_without_current_rank_links(
     cx: &mut TestAppContext,
 ) {
     // An unavailable exact worker response cannot replace the historical App interval.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -360,7 +360,7 @@ fn disk_attribution_failure_keeps_the_captured_rate_without_current_rank_links(
 #[gpui::test]
 fn disk_attribution_gap_clears_the_rate_and_plot_exit_restores_it(cx: &mut TestAppContext) {
     // An unobserved second has no App rate or device summary to borrow from another tick.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -398,7 +398,7 @@ fn disk_attribution_tooltip_keeps_the_legend_order_when_a_later_app_reads_higher
     cx: &mut TestAppContext,
 ) {
     // Hover a second where the second App reads higher, and read its row second as in the legend.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -424,7 +424,7 @@ fn disk_attribution_tooltip_keeps_the_legend_order_when_a_later_app_reads_higher
 #[gpui::test]
 fn disk_attribution_tooltip_keeps_rows_for_apps_without_a_reading(cx: &mut TestAppContext) {
     // Hover a second where both Apps lack a reading, and read each in its own legend row.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness.driver.seed_disk_attribution_without_app_readings();
 
@@ -444,7 +444,7 @@ fn disk_attribution_tooltip_keeps_rows_for_apps_without_a_reading(cx: &mut TestA
 #[gpui::test]
 fn disk_attribution_arrow_inspection_preserves_the_ranked_app_target(cx: &mut TestAppContext) {
     // Activate the App reached through the actual new plot's historical keyboard inspection.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness
         .driver
@@ -573,7 +573,7 @@ impl InputDriver {
 #[gpui::test]
 fn disk_attribution_data_keeps_tiny_rates_and_native_legend_switches(cx: &mut TestAppContext) {
     // Inspect nonzero byte-rate statistics, then hide and restore the App through native keys.
-    let mut harness = InputHarness::setup_route(cx, "storage");
+    let mut harness = InputHarness::setup_store_route(cx, "storage");
     harness.driver.seed_disk_storage();
     harness.driver.seed_small_disk_attribution();
     harness

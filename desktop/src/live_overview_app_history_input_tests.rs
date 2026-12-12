@@ -10,7 +10,7 @@ macro_rules! overview_history_width_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Observe independently virtualized history rows at one installed viewport width.
-            let mut harness = InputHarness::setup_route(cx, "overview");
+            let mut harness = InputHarness::setup_store_route(cx, "overview");
             harness.driver.seed_overview_histories($width);
 
             $assertion(&mut harness.driver);
@@ -37,7 +37,7 @@ macro_rules! overview_history_hover_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // A real plot event synchronizes four histories before and after exact details.
-            let mut harness = InputHarness::setup_route(cx, "overview");
+            let mut harness = InputHarness::setup_store_route(cx, "overview");
             harness.driver.seed_overview_histories(1100.0);
             let bounds = harness.driver.chart_bounds($plot);
 
@@ -91,7 +91,7 @@ overview_history_hover_case!(
 #[gpui::test]
 fn overview_history_failure_preserves_captured_readings_until_plot_exit(cx: &mut TestAppContext) {
     // Failed exact details withhold current rankings while the captured cohort remains readable.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
     harness
         .driver
@@ -120,7 +120,7 @@ fn overview_history_failure_preserves_captured_readings_until_plot_exit(cx: &mut
 #[gpui::test]
 fn overview_history_gap_withholds_all_four_selected_readings(cx: &mut TestAppContext) {
     // An unobserved second must not inherit any of the accepted four App histories' readings.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
     let gap = harness
         .driver
@@ -155,7 +155,7 @@ fn overview_history_gap_withholds_all_four_selected_readings(cx: &mut TestAppCon
 #[gpui::test]
 fn overview_late_history_details_never_replace_the_current_hover(cx: &mut TestAppContext) {
     // An earlier request generation cannot install App totals in the four accepted histories.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
     harness
         .driver
@@ -180,7 +180,7 @@ fn overview_late_history_details_never_replace_the_current_hover(cx: &mut TestAp
 #[gpui::test]
 fn overview_wrong_observation_details_preserve_captured_hover_readings(cx: &mut TestAppContext) {
     // A response at the expected second but wrong publication fails locally before install.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
     harness
         .driver
@@ -205,7 +205,7 @@ fn overview_wrong_observation_details_preserve_captured_hover_readings(cx: &mut 
 #[gpui::test]
 fn overview_one_unavailable_history_keeps_the_other_three_cards(cx: &mut TestAppContext) {
     // Refuse only Power's captured context while CPU, resident and disk remain installed.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
 
     harness.driver.refuse_overview_power_history();
@@ -234,7 +234,7 @@ fn overview_one_unavailable_history_keeps_the_other_three_cards(cx: &mut TestApp
 #[gpui::test]
 fn overview_history_data_and_legend_keep_each_resource_reading(cx: &mut TestAppContext) {
     // Installed Data controls and legend toggles must select the Disk adapter in the cohort group.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_histories(1100.0);
 
     harness

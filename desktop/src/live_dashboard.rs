@@ -1894,6 +1894,7 @@ fn status_at_newest(newest: u64, now: SystemTime, refused: bool) -> String {
 
 #[path = "live_files_chart.rs"]
 mod files_chart;
+pub(crate) use files_chart::Clock;
 
 #[path = "live_hold.rs"]
 mod hold;

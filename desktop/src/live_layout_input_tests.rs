@@ -10,7 +10,7 @@ mod memory_layout;
 #[gpui::test]
 fn overview_disk_ranking_activates_the_exact_historical_app(cx: &mut TestAppContext) {
     // Use the installed fourth ranking and its historical App link after real plot input.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_context();
     assert!(
         harness
@@ -36,7 +36,7 @@ macro_rules! overview_context_width_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Compare installed context card bounds at one independently reported viewport width.
-            let mut harness = InputHarness::setup_route(cx, "overview");
+            let mut harness = InputHarness::setup_store_route(cx, "overview");
             harness.driver.seed_overview_context();
             harness.driver.resize_overview_context($width);
 
@@ -68,7 +68,7 @@ fn overview_context_follows_exact_hover_and_gap_while_live_acceptance_advances(
     cx: &mut TestAppContext,
 ) {
     // Keep historical identity during a live acceptance, then leave a true gap to restore Live.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_context();
 
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -113,7 +113,7 @@ fn overview_places_primary_status_before_rankings_and_supplemental_context_after
     cx: &mut TestAppContext,
 ) {
     // Read the composed 3-by-2 primary grid and the retained contextual plots beneath rankings.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1320.0);
 
@@ -125,7 +125,7 @@ fn overview_places_primary_status_before_rankings_and_supplemental_context_after
 #[gpui::test]
 fn chart_cards_use_reference_padding_and_eight_pixel_column_gaps(cx: &mut TestAppContext) {
     // Compare production card edges, headline bounds and Data controls in a real chart row.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1320.0);
     let card = harness.driver.chart_bounds("chart-card:live-cpu");
@@ -147,7 +147,7 @@ fn overview_top_apps_are_a_two_by_two_grid_in_the_prototype_order(cx: &mut TestA
     // Goal: the Overview lists top apps as four compact cards, two to a row, in the
     // prototype's order without the Network and GPU cards Flightdeck records no readings for.
     // Method: read the installed card bounds at the wide layout, then their readings.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_overview_context();
 
     let cards = [
@@ -177,7 +177,7 @@ fn the_energy_page_s_fan_readings_span_the_cooling_charts_above_them(cx: &mut Te
     // thermal charts above it, so no empty half stands beside it now that the area maxima chart
     // that shared its row is gone.
     // Method: open Energy at the wide layout and compare the card's edges with the charts'.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness
         .driver
         .context
@@ -201,7 +201,7 @@ fn chart_tooltips_stay_in_the_window_beside_the_pointer_at_both_plot_edges(
     // and Datadog place theirs, so it neither covers the pointer nor leaves the window. Method:
     // hover a 900-second plot near its left edge, middle and right edge, and compare the
     // tooltip's bounds with the pointer and the window.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1320.0);
     let viewport = harness
@@ -232,7 +232,7 @@ fn chart_tooltips_stay_in_the_window_beside_the_pointer_at_both_plot_edges(
 fn the_pressure_tooltip_names_the_state(cx: &mut TestAppContext) {
     // Goal: the pressure tooltip reads as macOS's verdict, never as its stored code.
     // Method: hover a second recorded as normal pressure and read the tooltip row.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1320.0);
 
@@ -253,7 +253,7 @@ fn the_pressure_tooltip_names_the_state(cx: &mut TestAppContext) {
 #[gpui::test]
 fn memory_charts_and_attribution_precede_the_full_quantity_table(cx: &mut TestAppContext) {
     // Measure the installed page order at both chart layouts without moving its selection.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
     for width in [1320.0, 600.0] {
@@ -292,7 +292,7 @@ fn memory_charts_and_attribution_precede_the_full_quantity_table(cx: &mut TestAp
 #[gpui::test]
 fn overview_charts_reflow_when_the_same_window_crosses_both_breakpoints(cx: &mut TestAppContext) {
     // Render one exact 900-second selection while resizing through the approved 3/2/1 layout.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
@@ -325,7 +325,7 @@ fn regrouping_the_third_overview_chart_ends_hover_outside_the_resized_window(
     cx: &mut TestAppContext,
 ) {
     // Keep the pointer stationary as the hovered third column moves below the first row.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1320.0);
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
@@ -353,7 +353,7 @@ fn regrouping_a_hovered_first_plot_recomputes_its_reading_at_the_stationary_poin
     cx: &mut TestAppContext,
 ) {
     // Cross from three columns to two while the pointer stays inside the first plot.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_rolling_selection();
     harness.driver.resize_charts(1100.0);
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
@@ -395,7 +395,7 @@ macro_rules! temperature_sensor_case {
             // selected second, and Unavailable at a second without a reading.
             // Method: record the sensor at the last two seconds with different readings, then
             // hover the earlier second and a gap on the page's temperature chart.
-            let mut harness = InputHarness::setup_route(cx, $route);
+            let mut harness = InputHarness::setup_store_route(cx, $route);
             harness
                 .driver
                 .seed_temperature_sensors(&[$key], [40.5, 61.5], SummaryOwner::Selected);
@@ -450,7 +450,7 @@ fn cpu_temperature_card_refuses_a_sibling_observations_sensor(cx: &mut TestAppCo
     // Goal: the CPU page's temperature card never shows another observation's sensor as the
     // selected second's.
     // Method: record the sensor in a summary of another publication at the selected second.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
 
     harness
         .driver
@@ -469,7 +469,7 @@ macro_rules! energy_context_width_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Keep all rows mounted to compare one independently reported viewport breakpoint.
-            let mut harness = InputHarness::setup(cx);
+            let mut harness = InputHarness::setup_store(cx);
             harness.driver.seed_energy_layout_selection();
             let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
             harness
@@ -498,7 +498,7 @@ energy_context_width_case!(energy_context_is_one_column_at_600, 600.0, true);
 #[gpui::test]
 fn narrow_headers_keep_selection_controls_inside_the_content(cx: &mut TestAppContext) {
     // Read the production controls' rendered bounds after resizing a paused Overview.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
 
     harness.driver.resize_charts(600.0);
 

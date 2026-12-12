@@ -7,7 +7,7 @@ macro_rules! memory_band_layout_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Measure one installed Memory layout without changing its selected observation.
-            let mut harness = InputHarness::setup_route(cx, "memory");
+            let mut harness = InputHarness::setup_store_route(cx, "memory");
             harness.driver.seed_memory_band($width);
             let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
@@ -58,7 +58,7 @@ memory_band_layout_case!(
 #[gpui::test]
 fn memory_swap_paging_band_regroups_across_1100_in_one_window(cx: &mut TestAppContext) {
     // Cross the breakpoint both ways while keeping the primary pair and selected identity.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_memory_band(1100.0);
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
     assert_memory_primary_pair(&mut harness.driver);
@@ -85,7 +85,7 @@ fn memory_swap_paging_band_hover_keeps_geometry_and_restores_the_exact_selection
     cx: &mut TestAppContext,
 ) {
     // Move a real pointer across a captured second, a gap and plot exit in the three-card band.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_memory_band(1320.0);
     let bounds = harness.driver.chart_bounds("live-swap-flow-plot");
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
@@ -138,7 +138,7 @@ fn memory_pressure_draws_the_prototype_timeline_beside_memory_in_use(cx: &mut Te
     // Goal: the Memory page's pressure is the prototype's full-height labelled timeline, and
     // its caption follows the hovered second.
     // Method: seed two captured seconds, measure the band, then hover the earlier second.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.seed_memory_band(1320.0);
 
     let band = harness.driver.chart_bounds("live-memory-pressure-plot");

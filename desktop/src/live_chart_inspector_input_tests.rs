@@ -6,7 +6,7 @@ use super::{InputDriver, InputHarness, PlotExit};
 #[gpui::test]
 fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppContext) {
     // Open the production Data control and read the composed sample statistics, then dismiss it.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.seed_chart_sample_gaps();
 
     harness.driver.chart_control("chart-data:live-energy");
@@ -25,7 +25,7 @@ fn chart_data_opens_the_visible_series_statistics_and_closes(cx: &mut TestAppCon
 #[gpui::test]
 fn separate_power_plots_share_inspection_and_remove_the_tooltip_on_exit(cx: &mut TestAppContext) {
     // GPU inspection drives the separate system plot at the same timestamp, then clears on exit.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.seed_chart_sample_gaps();
 
     harness
@@ -70,7 +70,7 @@ fn the_tooltip_follows_the_pointer_and_never_covers_it(cx: &mut TestAppContext) 
     // Goal: the tooltip sits beside the pointer, as Grafana and Datadog place theirs, so the
     // lines under the pointer stay visible. Method: move the pointer down within one second and
     // measure the tooltip against the pointer at both heights.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     harness.driver.seed_chart_sample_gaps();
     let upper = harness
         .driver

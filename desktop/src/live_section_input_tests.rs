@@ -10,7 +10,7 @@ macro_rules! disclosure_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: preserve prototype boundaries. Method: click each installed disclosure twice.
-            let mut harness = InputHarness::setup_route(cx, $route);
+            let mut harness = InputHarness::setup_store_route(cx, $route);
             harness.driver.prepare_sections();
             assert!(harness.driver.reading_is_visible($section));
             $(assert!(harness.driver.reading_is_visible($content));)+
@@ -79,7 +79,7 @@ disclosure_case!(
 #[gpui::test]
 fn overview_disclosures_keep_independent_folds_through_updates_and_hover(cx: &mut TestAppContext) {
     // Goal: redraws retain independent folds. Method: accept updates and hover outside the fold.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.prepare_sections();
     harness.driver.click_section("section:overview-histories");
 
@@ -137,7 +137,7 @@ fn overview_primary_context_precedes_rankings_and_survives_supplemental_folds(
     cx: &mut TestAppContext,
 ) {
     // v30 keeps primary pressure, thermal and cooling context above rankings and outside folds.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.prepare_sections();
     let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
 
@@ -166,7 +166,7 @@ fn overview_primary_context_precedes_rankings_and_survives_supplemental_folds(
 #[gpui::test]
 fn disclosure_navigation_resets_folds_only_when_the_route_changes(cx: &mut TestAppContext) {
     // Goal: match v30 navigation lifetime. Method: revisit the same route, then leave and return.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.prepare_sections();
     harness.driver.click_section("section:overview-histories");
 
@@ -192,7 +192,7 @@ fn disclosure_navigation_resets_folds_only_when_the_route_changes(cx: &mut TestA
 #[gpui::test]
 fn disclosure_keeps_keyboard_focus_and_toggles_with_enter_and_space(cx: &mut TestAppContext) {
     // Goal: operate the disclosure without a pointer. Method: retain click focus across key input.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     harness.driver.click_section("section:energy-context");
     assert!(
@@ -229,7 +229,7 @@ fn disclosure_keeps_keyboard_focus_and_toggles_with_enter_and_space(cx: &mut Tes
 #[gpui::test]
 fn disclosure_folding_keeps_the_scrolled_header_in_place(cx: &mut TestAppContext) {
     // Goal: folding does not jump to the top. Method: fold a disclosure in a scrolled viewport.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.prepare_sections();
     harness.driver.scroll_to_section();
     let before = harness.driver.chart_bounds("section:overview-histories");
@@ -256,7 +256,7 @@ fn memory_disclosure_keeps_the_hovered_observation_when_reopened_from_the_keyboa
     cx: &mut TestAppContext,
 ) {
     // Goal: a local fold retains inspected data. Method: reopen while another plot owns hover.
-    let mut harness = InputHarness::setup_route(cx, "memory");
+    let mut harness = InputHarness::setup_store_route(cx, "memory");
     harness.driver.prepare_sections();
     harness.driver.click_section("section:memory-quantities");
     harness.driver.hover_previous_second_on("live-memory-plot");
@@ -280,7 +280,7 @@ fn memory_disclosure_keeps_the_hovered_observation_when_reopened_from_the_keyboa
 #[gpui::test]
 fn energy_disclosure_hides_thermal_context_and_keeps_cooling_visible(cx: &mut TestAppContext) {
     // Goal: fold only prototype details. Method: click the rendered Energy disclosure.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     assert!(
         harness
@@ -469,7 +469,7 @@ fn energy_breakdown_inspects_both_components_and_total_then_clears_gaps_and_rest
     cx: &mut TestAppContext,
 ) {
     // Inspect real rendered readouts so neither the total nor a component can retain live data.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     harness.driver.seed_energy_breakdown();
     harness.driver.assert_energy_breakdown(&BreakdownReading {

@@ -2045,12 +2045,11 @@ pub(super) fn window_from_files_after(
     let window = cx.update(|cx| {
         cx.open_window(gpui::WindowOptions::default(), |_, cx| {
             let worker = Worker::live_unstarted();
+            let clock = Box::new(move || opened);
             cx.new(|_| {
-                let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
+                let mut page =
+                    LiveDashboard::new_from_files(worker, route.into(), None, recording, clock);
                 prepare(&mut page);
-                if let Some(chart) = &mut page.files_chart {
-                    chart.window.clock = Box::new(move || opened);
-                }
                 page
             })
         })
@@ -2573,7 +2572,8 @@ pub(super) fn page_from_files(
     recording: PathBuf,
 ) -> Entity<LiveDashboard> {
     let worker = Worker::live_unstarted();
-    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording))
+    let clock = Box::new(SystemTime::now);
+    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording, clock))
 }
 
 /// Page `route` drawn from `recording`, as `page_from_files` opens it, with its clock at wall
@@ -2587,14 +2587,8 @@ pub(super) fn page_from_files_on(
 ) -> Entity<LiveDashboard> {
     let opened = wall_second(clock_second);
     let worker = Worker::live_unstarted();
-    cx.new(|_| {
-        let mut page = LiveDashboard::new_from_files(worker, route.into(), None, recording);
-        let Some(chart) = &mut page.files_chart else {
-            unreachable!("a page opened from the files draws its charts from them");
-        };
-        chart.window.clock = Box::new(move || opened);
-        page
-    })
+    let clock = Box::new(move || opened);
+    cx.new(|_| LiveDashboard::new_from_files(worker, route.into(), None, recording, clock))
 }
 
 /// Each chart `page` shows, and whether it holds a reading.

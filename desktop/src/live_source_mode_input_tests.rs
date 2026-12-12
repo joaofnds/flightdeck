@@ -18,7 +18,7 @@ fn opening_a_saved_recording_updates_the_existing_window_and_rendered_source_con
 ) {
     // Open a real empty store through the installed File action and platform path response.
     let saved = SavedRecording::new();
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     assert_eq!(harness.driver.source_title(), "Flightdeck · Live");
 
     harness.driver.choose_recording(&saved.root);
@@ -34,7 +34,7 @@ fn opening_a_saved_recording_updates_the_existing_window_and_rendered_source_con
 fn the_window_bar_names_live_diagnostics_on_the_self_page(cx: &mut TestAppContext) {
     // Goal: a live window never says its readings are a captured file, as the prototype does.
     // Method: open the live Self-monitoring page and read the window bar's note.
-    let mut harness = InputHarness::setup_route(cx, "self");
+    let mut harness = InputHarness::setup_store_route(cx, "self");
     assert!(
         harness
             .driver
@@ -47,7 +47,7 @@ fn the_window_bar_names_live_diagnostics_on_the_self_page(cx: &mut TestAppContex
 fn the_window_bar_names_live_system_information_on_the_computer_page(cx: &mut TestAppContext) {
     // Goal: the Computer page, which reads this Mac and no recording, says so in the window bar.
     // Method: open the Computer page and read the window bar's note.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
     assert!(
         harness
             .driver
@@ -61,7 +61,7 @@ fn failing_to_open_a_recording_retains_the_existing_window_source_and_selection(
     cx: &mut TestAppContext,
 ) {
     // A real reader failure must leave the accepted live presentation and window title intact.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     let selected = harness.driver.accepted_selection();
     let missing = unique_root("missing");
 
@@ -84,7 +84,7 @@ fn canceling_the_recording_picker_retains_the_existing_window_source_and_selecti
     cx: &mut TestAppContext,
 ) {
     // Cancel the real installed path prompt before any candidate recording is committed.
-    let mut harness = InputHarness::setup(cx);
+    let mut harness = InputHarness::setup_store(cx);
     let selected = harness.driver.accepted_selection();
 
     harness.driver.open_from_menu();

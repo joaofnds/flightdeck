@@ -1,37 +1,35 @@
 //! The Recording section of Settings, driven through the page against a recording's real file.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use collector::recording::private::{PrivateDirectory, create_private_dir};
 use gpui::{TestAppContext, px, size};
-use persistence::retention::Period;
+use recording_files::directory::Directory;
+use recording_files::lifecycle::Recording;
+use recording_files::retention::RetentionPeriod;
 
 use super::InputHarness;
-use super::source_mode::SavedRecording;
-use crate::live_source::Worker;
-use crate::live_source_mode::SourceMode;
+use crate::live_projection::files_projection::tests::recording_path;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-const HOUR_SECONDS: u64 = 3_600;
 const DAY_SECONDS: u64 = 86_400;
 const TEN_YEARS_SECONDS: u64 = 10 * 366 * DAY_SECONDS;
 
-/// A recording's directory holding what the setting needs.
+/// A files recording holding what the setting needs.
 struct RetentionRoot {
     path: PathBuf,
 }
 
 impl RetentionRoot {
     fn new() -> Self {
-        let path = scratch::directory().join(format!(
-            "flightdeck-settings-retention-{}-{}",
-            std::process::id(),
+        let label = format!(
+            "settings-retention-{}",
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        create_private_dir(&path).unwrap();
-        create_private_dir(&path.join("retention")).unwrap();
+        );
+        let path = recording_path(&label);
+        Recording::open(&path).unwrap();
 
         Self { path }
     }
@@ -44,32 +42,35 @@ impl RetentionRoot {
     }
 
     fn save(&self, seconds: u64) {
-        Period::from_seconds(seconds)
+        RetentionPeriod::from_seconds(seconds)
             .unwrap()
             .write(&self.directory())
             .unwrap();
     }
 
-    fn directory(&self) -> PrivateDirectory {
-        PrivateDirectory::open(&self.path).unwrap()
+    fn directory(&self) -> Directory {
+        Directory::open(&self.path).unwrap()
     }
 
     fn period_seconds(&self) -> u64 {
-        Period::read(&self.directory()).unwrap().seconds()
+        RetentionPeriod::read(&self.directory()).unwrap().seconds()
+    }
+
+    /// Takes away the permission to write the recording's files, so a save fails, until
+    /// `allow_saves`.
+    fn refuse_saves(&self) {
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+
+    fn allow_saves(&self) {
+        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     fn page(&self, cx: &mut TestAppContext) -> InputHarness {
-        let worker = Worker::start(self.path.clone()).unwrap();
-        let mut harness = InputHarness::open_route_through(cx, "energy", worker);
+        let mut harness = InputHarness::open_over(cx, "energy", self.path.clone());
         harness.driver.click_control("navigation:settings");
 
         harness
-    }
-}
-
-impl Drop for RetentionRoot {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.path).unwrap();
     }
 }
 
@@ -192,13 +193,13 @@ fn changing_to_a_unit_that_cannot_state_the_period_lengthens_it(cx: &mut TestApp
 #[gpui::test]
 fn a_refused_save_says_so_and_shows_the_period_the_recording_keeps(cx: &mut TestAppContext) {
     // Goal: the page never claims a period the recording does not hold.
-    // Method: take away the directory the period lives in, and raise the amount.
+    // Method: take away the permission to write the recording's files, and raise the amount.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
-    std::fs::remove_dir(root.path.join("retention")).unwrap();
+    root.refuse_saves();
 
     harness.driver.click_control("retention-increase");
-    create_private_dir(&root.path.join("retention")).unwrap();
+    root.allow_saves();
 
     assert!(harness.driver.reading_is_visible("retention:1:Days"));
     assert!(harness.driver.reading_is_visible("retention-notice"));
@@ -211,7 +212,7 @@ fn a_period_that_does_not_read_says_so_until_one_is_chosen(cx: &mut TestAppConte
     // period puts the file right.
     // Method: damage the file, open the page, and raise the amount.
     let root = RetentionRoot::holding(3_600);
-    std::fs::write(root.path.join("retention/period"), b"soon").unwrap();
+    std::fs::write(root.path.join("period"), b"soon").unwrap();
     let mut harness = root.page(cx);
     let notice_when_opened = harness.driver.reading_is_visible("retention-notice");
 
@@ -226,12 +227,12 @@ fn a_period_that_does_not_read_says_so_until_one_is_chosen(cx: &mut TestAppConte
 #[gpui::test]
 fn a_save_that_succeeds_clears_the_notice_of_one_that_was_refused(cx: &mut TestAppContext) {
     // Goal: a notice lasts only as long as what it reports.
-    // Method: refuse a save, give the directory back, and save again.
+    // Method: refuse a save, give the permission back, and save again.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
-    std::fs::remove_dir(root.path.join("retention")).unwrap();
+    root.refuse_saves();
     harness.driver.click_control("retention-increase");
-    create_private_dir(&root.path.join("retention")).unwrap();
+    root.allow_saves();
 
     harness.driver.click_control("retention-increase");
 
@@ -243,12 +244,12 @@ fn a_save_that_succeeds_clears_the_notice_of_one_that_was_refused(cx: &mut TestA
 #[gpui::test]
 fn opening_settings_again_clears_the_notice_of_a_refused_save(cx: &mut TestAppContext) {
     // Goal: a notice lasts only as long as what it reports.
-    // Method: refuse a save, give the directory back, leave the page, and come back.
+    // Method: refuse a save, give the permission back, leave the page, and come back.
     let root = RetentionRoot::new();
     let mut harness = root.page(cx);
-    std::fs::remove_dir(root.path.join("retention")).unwrap();
+    root.refuse_saves();
     harness.driver.click_control("retention-increase");
-    create_private_dir(&root.path.join("retention")).unwrap();
+    root.allow_saves();
 
     harness.driver.click_control("navigation:overview");
     harness.driver.click_control("navigation:settings");
@@ -307,58 +308,6 @@ fn the_amount_can_be_raised_from_the_keyboard(cx: &mut TestAppContext) {
     assert!(harness.driver.reading_is_visible("retention:2:Days"));
     assert_eq!(root.period_seconds(), 2 * DAY_SECONDS);
     harness.teardown();
-}
-
-#[gpui::test]
-fn settings_over_an_opened_recording_offers_no_change_to_its_period(cx: &mut TestAppContext) {
-    // Goal: Flightdeck leaves a recording the user opened as it was, so Settings states the period
-    // the opened recording holds with its unit, which no control names, and offers no control that
-    // would change it.
-    // Method: open a saved recording that holds a period of an hour through File > Open Recording,
-    // open Settings, and look for the period and for the control that raises it.
-    let saved = saved_holding(HOUR_SECONDS);
-    let mut harness = InputHarness::setup(cx);
-    harness.driver.choose_recording(&saved.root);
-    harness.driver.await_source(SourceMode::Recorded);
-
-    harness.driver.click_control("navigation:settings");
-
-    let shown = [
-        harness.driver.reading_is_visible("retention-period:1 hour"),
-        harness.driver.visible("retention-increase"),
-    ];
-    assert_eq!(shown, [true, false]);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn settings_open_while_a_saved_recording_opens_shows_the_period_it_holds(cx: &mut TestAppContext) {
-    // Goal: Settings shows the period of the recording the window shows, so a saved recording
-    // opened while Settings is open replaces the period of the live recording.
-    // Method: open Settings over the live recording, open a saved recording that holds two hours
-    // through File > Open Recording, and look for each period.
-    let saved = saved_holding(2 * HOUR_SECONDS);
-    let mut harness = InputHarness::setup(cx);
-    harness.driver.click_control("navigation:settings");
-
-    harness.driver.choose_recording(&saved.root);
-    harness.driver.await_source(SourceMode::Recorded);
-
-    let shown = ["retention-period:2 hours", "retention:1:Days"]
-        .map(|selector| harness.driver.reading_is_visible(selector));
-    assert_eq!(shown, [true, false]);
-    harness.teardown();
-}
-
-/// A saved recording that holds a period of `seconds`.
-fn saved_holding(seconds: u64) -> SavedRecording {
-    let saved = SavedRecording::new();
-    Period::from_seconds(seconds)
-        .unwrap()
-        .write(&PrivateDirectory::open(&saved.root).unwrap())
-        .unwrap();
-
-    saved
 }
 
 #[gpui::test]

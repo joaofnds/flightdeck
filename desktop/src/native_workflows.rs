@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity};
 
-use crate::live_dashboard::LiveDashboard;
+use crate::live_dashboard::{Clock, LiveDashboard};
 use crate::live_source::{Request, Snapshot, Update, Worker};
 use crate::native_input::{Field, TextInput};
 
@@ -33,10 +33,11 @@ pub(crate) fn create_dashboard_from_files(
     route: String,
     seconds: Option<u32>,
     recording: PathBuf,
+    clock: Clock,
     cx: &mut gpui::App,
 ) -> Entity<LiveDashboard> {
     create_dashboard_with(cx, move |_| {
-        LiveDashboard::new_from_files(worker, route, seconds, recording)
+        LiveDashboard::new_from_files(worker, route, seconds, recording, clock)
     })
 }
 

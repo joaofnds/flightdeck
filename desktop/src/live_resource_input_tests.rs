@@ -18,7 +18,7 @@ fn battery_hover_updates_selected_details_charging_metadata_and_copy_then_restor
 ) {
     // Goal: every Battery readout and Copy use the same hovered publication as the graph.
     // Method: move over a repeated second, activate the focused Copy control, then leave.
-    let mut harness = InputHarness::setup_route(cx, "battery");
+    let mut harness = InputHarness::setup_store_route(cx, "battery");
     harness.driver.seed_resources(false);
     assert!(harness.driver.reading_is_visible("summary-card:Charge:88%"));
 
@@ -68,7 +68,7 @@ fn battery_hover_updates_selected_details_charging_metadata_and_copy_then_restor
 fn battery_gap_clears_selected_details_charging_and_copied_observation(cx: &mut TestAppContext) {
     // Goal: an unobserved second cannot reuse the prior Battery details or charging state.
     // Method: move from a measured historical second into a true gap through rendered input.
-    let mut harness = InputHarness::setup_route(cx, "battery");
+    let mut harness = InputHarness::setup_store_route(cx, "battery");
     harness.driver.seed_resources(false);
     harness
         .driver
@@ -107,7 +107,7 @@ fn charging_timeline_paints_only_observed_cells_and_names_the_selected_state(
 ) {
     // Goal: sparse charging history leaves unobserved seconds blank in the composed scene.
     // Method: count actual painted state-cell quads and read the compact timeline's caption.
-    let mut harness = InputHarness::setup_route(cx, "battery");
+    let mut harness = InputHarness::setup_store_route(cx, "battery");
     harness.driver.seed_resources(false);
     harness.driver.context.simulate_scale_factor_change(2.0);
     harness.driver.context.run_until_parked();
@@ -131,7 +131,7 @@ fn charging_hover_retains_an_explicitly_selected_earlier_same_second_publication
 ) {
     // Goal: a later same-second publication cannot overwrite the selected charging state.
     // Method: hover the selected second with a conflicting later sibling in resident history.
-    let mut harness = InputHarness::setup_route(cx, "battery");
+    let mut harness = InputHarness::setup_store_route(cx, "battery");
     harness.driver.seed_resources(true);
 
     harness

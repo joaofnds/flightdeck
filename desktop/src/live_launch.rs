@@ -315,6 +315,7 @@ fn create_dashboard_new(
         page,
         start.seconds,
         start.files.clone(),
+        Box::new(std::time::SystemTime::now),
         cx,
     )
 }

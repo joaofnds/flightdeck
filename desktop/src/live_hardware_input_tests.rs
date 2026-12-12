@@ -9,7 +9,7 @@ fn schematic_battery_hover_keeps_historical_values_through_loading_and_exit(
     cx: &mut TestAppContext,
 ) {
     // Goal: the actual schematic projection follows installed plot hover and exact completion.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness
         .driver
         .seed_schematic_battery(json!({"charge_percent":33,"power_watts":-3}));
@@ -45,7 +45,7 @@ fn schematic_battery_hover_keeps_historical_values_through_loading_and_exit(
 #[gpui::test]
 fn schematic_battery_missing_hover_stays_unavailable_after_completion(cx: &mut TestAppContext) {
     // Goal: a real historical observation with no Battery cannot borrow current live values.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_schematic_battery(Value::Null);
 
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -69,7 +69,7 @@ fn schematic_battery_missing_hover_stays_unavailable_after_completion(cx: &mut T
 #[gpui::test]
 fn schematic_battery_missing_hover_stays_unavailable_after_failure(cx: &mut TestAppContext) {
     // Goal: a failed exact lookup retains the missing resident Battery until pointer exit.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_schematic_battery(Value::Null);
 
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -93,7 +93,7 @@ fn schematic_battery_missing_hover_stays_unavailable_after_failure(cx: &mut Test
 #[gpui::test]
 fn schematic_battery_keeps_the_selected_same_second_publication(cx: &mut TestAppContext) {
     // Goal: a later same-second sibling cannot replace the explicitly selected Battery.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness
         .driver
         .seed_schematic_battery(json!({"charge_percent":33,"power_watts":-3}));
@@ -207,7 +207,7 @@ impl InputDriver {
 #[gpui::test]
 fn malformed_battery_keeps_other_schematic_readings_and_a_rendered_error(cx: &mut TestAppContext) {
     // Goal: malformed Battery data reports its error without blanking unrelated HUD values.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_schematic_sensor_context(json!({
         "charge_percent":"broken","power_watts":4
     }));
@@ -223,7 +223,7 @@ fn malformed_battery_keeps_other_schematic_readings_and_a_rendered_error(cx: &mu
 #[gpui::test]
 fn nonfinite_battery_keeps_other_schematic_readings_and_a_rendered_error(cx: &mut TestAppContext) {
     // Goal: nonfinite Battery power leaves valid fan, utilization and memory readings intact.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_schematic_sensor_context(json!({
         "charge_percent":50,"power_watts":"NaN"
     }));
@@ -239,7 +239,7 @@ fn nonfinite_battery_keeps_other_schematic_readings_and_a_rendered_error(cx: &mu
 #[gpui::test]
 fn schematic_battery_populated_hover_keeps_history_after_exact_failure(cx: &mut TestAppContext) {
     // Goal: failed exact details retain the populated resident Battery until pointer exit.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness
         .driver
         .seed_schematic_battery(json!({"charge_percent":33,"power_watts":-3}));

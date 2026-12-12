@@ -4,7 +4,7 @@ use crate::live_app_attribution_history::{AppAttributionHistory, Metric, tests::
 #[gpui::test]
 fn cpu_attribution_hover_updates_the_whole_page_and_reuses_its_cohort(cx: &mut TestAppContext) {
     // Drive the installed rate plot, retain its cohort while exact rankings load, then restore.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     let anchors = harness.driver.attribution_anchors();
 
@@ -52,7 +52,7 @@ fn power_attribution_hover_updates_machine_power_and_exact_process_rankings(
     cx: &mut TestAppContext,
 ) {
     // The process-power history drives machine widgets at the same exact timestamp.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_attribution(Metric::Power);
     assert!(
         harness
@@ -105,7 +105,7 @@ fn attribution_failure_preserves_the_inspected_rate_and_reports_missing_rankings
     cx: &mut TestAppContext,
 ) {
     // A failed exact response keeps captured history and never shows the committed App rank.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_attribution(Metric::Power);
     harness
         .driver
@@ -144,7 +144,7 @@ fn attribution_failure_preserves_the_inspected_rate_and_reports_missing_rankings
 #[gpui::test]
 fn power_summary_withholds_a_reading_in_a_history_gap(cx: &mut TestAppContext) {
     // The installed App plot clears the summary when its selected second has no observation.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_attribution(Metric::Power);
     let gap = harness
         .driver
@@ -169,7 +169,7 @@ fn power_summary_withholds_a_reading_in_a_history_gap(cx: &mut TestAppContext) {
 #[gpui::test]
 fn attribution_gaps_clear_readings_and_plot_exit_removes_the_tooltip(cx: &mut TestAppContext) {
     // Move the production hitbox from a captured interval into an unobserved second, then exit.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness
         .driver
@@ -213,7 +213,7 @@ fn attribution_gaps_clear_readings_and_plot_exit_removes_the_tooltip(cx: &mut Te
 fn a_pending_app_history_is_shown_as_being_read(cx: &mut TestAppContext) {
     // Goal: a newly opened page whose App history is still being read never calls it unavailable.
     // Method: accept a CPU page snapshot that leaves its App histories pending.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
 
     harness.driver.seed_pending_histories();
 
@@ -233,7 +233,7 @@ fn a_hover_while_the_page_reads_its_app_histories_leaves_that_read_running(
     // Goal: a hover asks the reader for nothing while the page reads its App histories, since a
     // hover's read would cancel the page's own.
     // Method: hover the CPU plot of a page whose App histories are pending, then tick the hover.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -251,7 +251,7 @@ fn the_pages_app_histories_arriving_during_a_hover_show_at_the_hovered_second(
     // the hovered second.
     // Method: hover the CPU plot while the App histories are pending, then deliver the page's
     // completed snapshot as the reader publishes it.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -268,7 +268,7 @@ fn app_histories_arriving_during_a_hover_leave_the_hovered_plot_in_place(cx: &mu
     // Goal: the App histories arriving during a hover do not move the hovered plot.
     // Method: hover the CPU temperature plot, below the App history card, while the App
     // histories are pending, then deliver them.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness
         .driver
@@ -288,7 +288,7 @@ fn a_hover_that_outlives_the_pages_app_history_read_ends_on_leaving(cx: &mut Tes
     // leaves the plot.
     // Method: hover the CPU temperature plot while the App histories are pending, deliver
     // them, then move the pointer to the sidebar.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness
         .driver
@@ -310,7 +310,7 @@ fn another_requests_reading_during_a_hover_on_a_loading_page_is_dropped(cx: &mut
     // the wait.
     // Method: hover during the pending read, then deliver a completed snapshot of a later
     // request.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -328,7 +328,7 @@ fn a_failed_app_history_read_during_a_hover_is_reported_in_place_of_the_page(
     // Goal: a page whose App history read fails during a hover reports it as any failed read of
     // the page is reported, rather than leaving the hover waiting for that read.
     // Method: hover during the pending read, then deliver the page's read as failed.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -348,7 +348,7 @@ fn a_hover_reads_what_the_pages_finished_app_histories_leave_out(cx: &mut TestAp
     // totals the page keeps no window of.
     // Method: hover during the pending read, deliver the completed snapshot without ranked
     // seconds, then tick the hover.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_pending_histories();
     harness.driver.hover_previous_second_on("live-cpu-plot");
     harness.driver.finish_pending_histories(Metric::Cpu);
@@ -370,7 +370,7 @@ fn a_step_reads_the_app_totals_the_pages_window_leaves_out(cx: &mut TestAppConte
     // the page has its reply.
     // Method: step left on a page whose App histories are read and whose window keeps no App
     // totals of the earlier second, then tick the step.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.step_left_on("live-cpu-plot");
 
@@ -387,7 +387,7 @@ fn a_selected_step_leaves_the_worker_to_the_selections_read(cx: &mut TestAppCont
     // brings them.
     // Method: step left on a page whose App histories are read and whose window keeps no App
     // totals of the earlier second, press Enter, then tick the step.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.step_left_on("live-cpu-plot");
     harness.driver.press("enter");
@@ -405,7 +405,7 @@ fn a_hover_during_a_selections_read_leaves_the_worker_to_that_read(cx: &mut Test
     // a read of its own would cancel the selection's read.
     // Method: select 1001, which the page holds no readings of, hover a second whose App totals
     // the page keeps no window of, then tick the hover.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.select_second(1001);
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -422,7 +422,7 @@ fn the_reply_to_a_selection_reaches_the_page_under_a_hover(cx: &mut TestAppConte
     // the hover never holds the page at the readings of the second it left.
     // Method: select 1001, hover a second whose App totals the page keeps no window of, tick
     // the hover, then hand the page the reply to its selection.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.select_second(1001);
     harness.driver.hover_previous_second_on("live-cpu-plot");
@@ -441,7 +441,7 @@ fn a_step_on_a_page_that_follows_the_recording_reads_before_its_reply(cx: &mut T
     // leaves out while the page's own read is still out, since that read selects no second.
     // Method: go back to the newest second, step left before the page's reply, then tick the
     // step.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.follow_latest();
     harness.driver.step_left_on("live-cpu-plot");
@@ -459,7 +459,7 @@ fn a_live_reading_arriving_during_a_hover_leaves_the_hovered_second_shown(cx: &m
     // page has read its App histories.
     // Method: hover a page whose App histories are read, then deliver the page's next live
     // snapshot, which gives the hovered second another reading.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.hover_previous_second_on("live-cpu-plot");
 
@@ -474,7 +474,7 @@ fn a_live_reading_arriving_during_a_hover_leaves_the_hovered_second_shown(cx: &m
 #[gpui::test]
 fn cpu_attribution_and_ranking_share_a_wide_row_and_stack_narrow(cx: &mut TestAppContext) {
     // Read installed geometry across the same responsive breakpoint used by resident history.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness.driver.assert_attribution_layout(Metric::Cpu, false);
 
@@ -491,7 +491,7 @@ fn cpu_attribution_and_ranking_share_a_wide_row_and_stack_narrow(cx: &mut TestAp
 #[gpui::test]
 fn power_attribution_and_ranking_share_a_wide_row_and_stack_narrow(cx: &mut TestAppContext) {
     // Energy keeps its captured App chart beside exact ranking at wide widths.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_attribution(Metric::Power);
     harness
         .driver
@@ -514,7 +514,7 @@ fn attribution_legend_accepts_native_keydown_and_keyup_and_data_keeps_rates(
     cx: &mut TestAppContext,
 ) {
     // Exercise installed switches and Data controls rather than directly changing visibility.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.seed_attribution(Metric::Power);
     harness
         .driver
@@ -549,7 +549,7 @@ fn attribution_legend_accepts_native_keydown_and_keyup_and_data_keeps_rates(
 #[gpui::test]
 fn attribution_arrow_inspection_and_app_navigation_keep_the_exact_target(cx: &mut TestAppContext) {
     // Inspect through the installed plot's arrow key and activate its selected historical rank.
-    let mut harness = InputHarness::setup_route(cx, "cpu");
+    let mut harness = InputHarness::setup_store_route(cx, "cpu");
     harness.driver.seed_attribution(Metric::Cpu);
     harness
         .driver
@@ -831,7 +831,7 @@ fn the_energy_page_s_process_power_card_waits_for_its_apps_without_calling_them_
     // it is still loading, not that Flightdeck never captures a reading it records.
     // Method: open Energy on an accepted second that carries no history by App, and read the
     // card's reading and note.
-    let harness = InputHarness::setup_route(cx, "energy");
+    let harness = InputHarness::setup_store_route(cx, "energy");
 
     let card = harness
         .driver

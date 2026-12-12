@@ -3,7 +3,7 @@ use super::*;
 #[gpui::test]
 fn machine_cpu_reference_follows_historical_hover_and_restores_on_exit(cx: &mut TestAppContext) {
     // Installed pointer input must change both the real reference and the App subtotal.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_machine_comparisons();
     assert!(
         harness.driver.reading_is_visible(
@@ -45,7 +45,7 @@ fn machine_disk_reference_follows_historical_hover_without_changing_exact_app_by
     cx: &mut TestAppContext,
 ) {
     // Whole-device MB/s and captured App bytes remain independent through real graph input.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_machine_comparisons();
     assert!(harness.driver.reading_is_visible(
         "chart-legend:live-disk-apps:All disk I/O:6 MB/s · whole-device read + write"
@@ -88,7 +88,7 @@ fn machine_disk_reference_follows_historical_hover_without_changing_exact_app_by
 #[gpui::test]
 fn machine_references_withhold_neighboring_readings_at_a_history_gap(cx: &mut TestAppContext) {
     // Missing wall seconds get no adjacent scalar reference or App subtotal.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_machine_comparisons();
     let gap = harness
         .driver
@@ -121,7 +121,7 @@ fn machine_references_withhold_neighboring_readings_at_a_history_gap(cx: &mut Te
 #[gpui::test]
 fn machine_reference_data_reports_the_selected_reference_value(cx: &mut TestAppContext) {
     // Activate the installed Data control, whose Selected cell uses the shared reference readout.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
     harness.driver.seed_machine_comparisons();
 
     harness
@@ -218,7 +218,7 @@ impl InputDriver {
 #[gpui::test]
 fn machine_reference_preserves_app_bytes_above_float_integer_precision(cx: &mut TestAppContext) {
     // Read installed legends with an App counter that cannot round-trip through f32 or f64.
-    let mut harness = InputHarness::setup_route(cx, "overview");
+    let mut harness = InputHarness::setup_store_route(cx, "overview");
 
     harness
         .driver
@@ -264,7 +264,7 @@ macro_rules! machine_visibility_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // A rolling cohort must not transfer a hidden machine preference to a real App.
-            let mut harness = InputHarness::setup_route(cx, "overview");
+            let mut harness = InputHarness::setup_store_route(cx, "overview");
             harness.driver.seed_machine_comparisons();
             let expected = MachineVisibility {
                 legend: $legend,

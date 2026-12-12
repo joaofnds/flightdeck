@@ -8,7 +8,7 @@ fn computer_model_card_shows_the_prototype_specifications_above_the_reference(
 ) {
     // Goal: the model card reads as the prototype's, with no system details below it.
     // Method: seed this Mac's inventory and read each rendered specification and section.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
 
     harness.driver.seed_computer_inventory("Mac17,8");
 
@@ -34,7 +34,7 @@ fn computer_model_card_shows_the_prototype_specifications_above_the_reference(
 fn computer_reference_shows_the_prototype_assembly_and_airflow_legend(cx: &mut TestAppContext) {
     // Goal: the open schematic reference names its reference assembly and the airflow scale.
     // Method: seed this Mac's inventory and read the reference's heading and legend stops.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
 
     harness.driver.seed_computer_inventory("Mac17,8");
 
@@ -84,7 +84,7 @@ impl InputDriver {
 fn computer_specifications_fit_a_narrow_view(cx: &mut TestAppContext) {
     // Goal: a narrow window keeps every specification inside the model card.
     // Method: resize below the card's width and compare each reading with the card's bounds.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
     harness.driver.seed_computer_inventory("Mac17,8");
 
     harness
@@ -109,7 +109,7 @@ fn a_different_computer_model_keeps_its_reported_identity_without_a_guessed_gene
 ) {
     // Goal: another Mac shows what it reports and no title or generation guessed for it.
     // Method: seed another identifier, chip, core count and memory size and read the card.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
 
     harness.driver.seed_distinct_computer_inventory();
 
@@ -189,7 +189,7 @@ impl InputDriver {
 fn computer_reference_inline_link_opens_its_source_when_clicked(cx: &mut TestAppContext) {
     // Goal: a linked run in the reference text opens its source, as the prototype's links do.
     // Method: click the first characters of the paragraph that opens with Apple's service view.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
     harness.driver.seed_computer_inventory("Mac17,8");
 
     harness
@@ -207,7 +207,7 @@ fn computer_reference_inline_link_opens_its_source_when_clicked(cx: &mut TestApp
 fn computer_reference_plain_text_opens_nothing_when_clicked(cx: &mut TestAppContext) {
     // Goal: only linked runs open a source. Method: click the start of the first paragraph,
     // which links nothing.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
     harness.driver.seed_computer_inventory("Mac17,8");
 
     harness
@@ -237,7 +237,7 @@ impl InputDriver {
 fn computer_header_names_its_snapshot_source_without_time_controls(cx: &mut TestAppContext) {
     // Goal: the Computer header reads as the prototype's, a source and no time selection,
     // since the page shows no recorded second. Method: open Computer and read the header.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
 
     harness.driver.seed_computer_inventory("Mac17,8");
 
@@ -257,7 +257,7 @@ fn computer_header_keeps_its_source_as_far_down_as_on_a_page_with_time_controls(
 ) {
     // Goal: the source pill sits where it does beside the prototype's range picker, 44 px
     // tall. Method: open Computer and measure the header's controls.
-    let mut harness = InputHarness::setup_route(cx, "computer");
+    let mut harness = InputHarness::setup_store_route(cx, "computer");
 
     harness.driver.seed_computer_inventory("Mac17,8");
 

@@ -8,7 +8,7 @@ fn collapsing_the_hover_owner_restores_committed_readings_with_existing_leave_be
 ) {
     // Goal: remove orphaned hover, leaving the page's request alone since no read replaced it.
     // Method: fold its owner before any exact-reading submission.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     harness.driver.seed_energy_breakdown();
     harness.driver.focus_expanded_energy_section();
@@ -45,7 +45,7 @@ fn collapsing_a_submitted_hover_restores_the_base_request_and_ignores_its_late_r
     cx: &mut TestAppContext,
 ) {
     // Goal: retire a hidden hover request. Method: submit exact details, fold, then deliver late.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     harness.driver.seed_energy_breakdown();
     harness.driver.focus_expanded_energy_section();
@@ -76,7 +76,7 @@ fn collapsing_a_superseded_hover_still_restores_the_previously_redirected_worker
     cx: &mut TestAppContext,
 ) {
     // Goal: preserve restoration across targets. Method: supersede a submitted hover before fold.
-    let mut harness = InputHarness::setup_route(cx, "energy");
+    let mut harness = InputHarness::setup_store_route(cx, "energy");
     harness.driver.prepare_sections();
     harness.driver.seed_energy_breakdown();
     harness.driver.focus_expanded_energy_section();
@@ -106,7 +106,7 @@ macro_rules! offscreen_disclosure_case {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: retain a virtualized key handler. Method: focus, scroll away, refresh, type.
-            let mut harness = InputHarness::setup_route(cx, $route);
+            let mut harness = InputHarness::setup_store_route(cx, $route);
             harness.driver.prepare_sections();
             harness.driver.click_section($section);
             harness.driver.click_section($section);

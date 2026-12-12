@@ -124,17 +124,20 @@ mod worker_tests;
 
 impl LiveDashboard {
     /// The page `route` of a window given `--files`, which draws the pages the files draw
-    /// from the files of `recording` while it follows the newest second, as `new` opens a page
-    /// otherwise. It knows its files before its first request, so its reader never reads such a
-    /// page.
+    /// from the files of `recording` while it follows the newest second `clock` gives, as `new`
+    /// opens a page otherwise. It knows its files before its first request, so its reader never
+    /// reads such a page.
     pub(crate) fn new_from_files(
         worker: Worker,
         route: String,
         seconds: Option<u32>,
         recording: PathBuf,
+        clock: Clock,
     ) -> Self {
         let mut dashboard = Self::new_idle(worker, Self::new_request(route), seconds);
-        dashboard.files_chart = Some(FilesChart::new(recording));
+        let mut chart = FilesChart::new(recording);
+        chart.window.clock = clock;
+        dashboard.files_chart = Some(chart);
         dashboard.submit();
 
         dashboard
@@ -790,6 +793,9 @@ pub(super) struct FilesChart {
     error: Option<FilesError>,
 }
 
+/// The wall clock a window the files draw reads the newest second from.
+pub(crate) type Clock = Box<dyn Fn() -> SystemTime>;
+
 /// What the window the files draw keeps whichever recording it shows, which an open of another
 /// recording keeps too.
 struct FilesWindow {
@@ -797,7 +803,7 @@ struct FilesWindow {
     /// no recording the user opened.
     live: PathBuf,
     /// The clock whose second the range of each read ends at while the page follows the Mac.
-    clock: Box<dyn Fn() -> SystemTime>,
+    clock: Clock,
     /// What wakes the page when the files change, none before the app gives it.
     signal: Option<Signal>,
     /// The width of the widest plot the page drew, in the display's pixels, which the charts read
