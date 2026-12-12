@@ -20,6 +20,7 @@ use crate::second::{
     Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, PROCESS_READINGS, ProcessIdentity,
     RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
 };
+use crate::summary::MEASURES;
 use crate::test_files::minute_with_header;
 
 /// 2026-12-01 at 10:00 UTC.
@@ -28,9 +29,11 @@ pub(super) const MORNING: u64 = 1_796_119_200;
 const MIDNIGHT: u64 = MORNING + 14 * HOUR;
 pub(super) const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
-/// The measures of CPU time and resident memory, as indexes into `crate::summary::MEASURES`.
+/// The measures the tests rank under, as indexes into `MEASURES`.
 pub(super) const CPU: usize = 0;
 const MEMORY: usize = 1;
+const DISK: usize = 2;
+const ENERGY: usize = 3;
 const DISK_READ: usize = 4;
 const DISK_WRITTEN: usize = 5;
 pub(super) const STEADY: &str = "/Applications/Steady.app";
@@ -729,6 +732,51 @@ fn an_app_spiking_in_the_open_minute_ranks_first_over_the_last_hour_at_ten_secon
     );
 
     assert_eq!(keys(&apps), [SURGE, STEADY]);
+}
+
+macro_rules! ranks_by_the_mean_cases {
+    ($($name:ident: $measure:expr;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                // Goal: a chart of power or disk by App ranks its Apps by their mean over the
+                // range, as CPU does, so a short burst does not outrank an App that used more
+                // over the range (decision 9, "the mean for CPU, power and disk").
+                // Method: record each of the measure's readings, Steady at 300 million each
+                // second and Surge at a billion for two seconds and nothing otherwise, so
+                // Steady's mean is the higher and Surge's peak the higher. Seal the ended
+                // minutes, and rank ten seconds that hold Surge's burst.
+                let scratch = Scratch::new("read-apps-mean");
+                let path = recording_path(&scratch.0);
+                let mut mac = Mac::booted_at(MORNING);
+                let first = mac.wall_ns / SECOND_NS;
+                let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+                let readings = MEASURES[$measure].readings;
+                record_programs(&mut process, &mut mac, (readings, 0..130, two_apps), |tick| {
+                    let surge = if (75..77).contains(&tick) { SECOND_NS } else { 0 };
+                    [Ran::Using(300_000_000), Ran::Using(surge)]
+                });
+                process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+                let apps = ranked_apps(
+                    &mut Reader::new(),
+                    &path,
+                    first + 70..first + 80,
+                    Level::Second,
+                    $measure,
+                );
+
+                assert_eq!(keys(&apps), [STEADY, SURGE]);
+            }
+        )*
+    };
+}
+
+ranks_by_the_mean_cases! {
+    disk_ranks_by_the_mean_over_the_range: DISK;
+    disk_reads_rank_by_the_mean_over_the_range: DISK_READ;
+    disk_writes_rank_by_the_mean_over_the_range: DISK_WRITTEN;
+    power_ranks_by_the_mean_over_the_range: ENERGY;
 }
 
 #[test]
