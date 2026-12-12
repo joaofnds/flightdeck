@@ -54,10 +54,6 @@ const MINUTE_SECONDS: u64 = 60;
 /// was sealed, rebuilt or deleted after the listing, and the next listing finds what replaced it
 /// (docs/recording-format.md, Which file a reader takes).
 const DAY_LISTINGS: usize = 3;
-/// The threads a read decodes a range's minute files on at most. Eight read an hour of each
-/// App's seconds cold in 22.8 ms at p95 against 108.8 on one (docs/recording-format.md, open
-/// question 4).
-const READ_THREADS: usize = 8;
 
 /// The points of a chart's lines, oldest first: at the second level, each reading, and at a
 /// level of summaries, each span the files hold a reading of.
@@ -732,10 +728,6 @@ impl Points {
 pub struct Reader {
     listing: Listing,
     decoder: FileDecoder,
-    /// What a read's other threads decode minute files through, one each, kept from one read to
-    /// the next as `decoder` is, so a read makes them only where it starts more threads than
-    /// any read before.
-    helpers: Vec<FileDecoder>,
     /// The threads a read decodes a range's minute files on at most.
     decode_threads: usize,
     hour: PeriodFile,
@@ -833,14 +825,24 @@ fn facts_newer(held: &mut Option<(Minute, FileFacts)>, taken: &(Minute, FileFact
     }
 }
 
+/// The threads a read decodes a range's minute files on at most: one for each core macOS reports,
+/// since the files decode apart and a window waits on the read (docs/recording-format.md, open
+/// question 4). Where macOS reports no count, the read decodes on its own thread, which reads the
+/// same points, only more slowly.
+fn read_threads() -> usize {
+    match std::thread::available_parallelism() {
+        Ok(cores) => cores.get(),
+        Err(_) => 1,
+    }
+}
+
 impl Reader {
     #[must_use]
     pub fn new() -> Self {
         Self {
             listing: Listing::new(),
             decoder: FileDecoder::new(),
-            helpers: Vec::new(),
-            decode_threads: READ_THREADS,
+            decode_threads: read_threads(),
             hour: PeriodFile::with_room(Period::Hour),
             day: PeriodFile::with_room(Period::Day),
             open: OpenFileReader::new(),
@@ -1390,12 +1392,13 @@ impl Reader {
             .filter(|listed| listed.kept.is_none())
             .map(|listed| &listed.name)
             .collect();
-        let helpers = unread.len().min(self.decode_threads).saturating_sub(1);
-        while self.helpers.len() < helpers {
-            self.helpers.push(FileDecoder::new());
-        }
+        // A read of many files comes after a long hide or a range switch, so the other threads'
+        // decoders end with it rather than hold a minute's rows each in the app's footprint.
+        let mut helpers: Vec<FileDecoder> = (1..unread.len().min(self.decode_threads))
+            .map(|_| FileDecoder::new())
+            .collect();
         let (decoded, opened) = read_sealed_listed_decoded(
-            (&mut self.decoder, &mut self.helpers[..helpers]),
+            (&mut self.decoder, &mut helpers),
             listing.day,
             &unread,
             (points, readings),

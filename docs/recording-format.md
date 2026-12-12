@@ -1545,11 +1545,18 @@ control, `collector/src/recording`, until the switch deletes that module.
    recording the collector wrote reads the same way, under Reading costs. Settled for threads, by
    those measurements (`backlog/docs/doc-154 - Shape-draw-every-page-from-the-files.md`, unknown 6):
    the app's reader decodes the minute files of each day's listing in a range at the second level
-   on up to eight threads, each taking the next file none has taken rather than an equal share,
-   since a minute of a heavy build takes longer to decode than a quiet one. A file decodes on one
-   thread, so the slowest minute of a range bounds the read. The reader keeps its helper decoders
-   between reads, each holding the rows of the last minute it decoded, which the app's footprint
-   counts. *Measured* on 2026-12-10 at commit `05ed198b`, before each file's open moved onto the
+   on one thread for each core macOS reports, each taking the next file none has taken rather than
+   an equal share, since a minute of a heavy build takes longer to decode than a quiet one. A file
+   decodes on one thread, so the slowest minute of a range bounds the read. The other threads'
+   decoders end with the read, since a read of many files comes only after a long hide or a range
+   switch, and only the reader's own decoder keeps the rows of the last minute it decoded, which
+   the app's footprint counts. Eight threads, the bound before 2026-12-12, were measured against
+   one alone. *Measured* on 2026-12-12 on this Mac's 18 cores, on an hour of minute files the
+   collector wrote, all in the page cache and none kept by the reader, five runs a side: the Apps
+   page's App columns and one App's process groups read in 37.8 to 38.5 ms on eight threads and
+   20.8 to 21.8 on eighteen, and the App columns alone in 32.2 to 32.7 and 17.4 to 18.1 ms. Sixteen
+   threads read them in 21.4 to 21.6 ms, so the efficiency cores add little past the super cores.
+   *Measured* on 2026-12-10 at commit `05ed198b`, before each file's open moved onto the
    decoding threads, on an hour of 25 minute files the collector wrote on this Mac, three of them
    of heavy builds, none kept by the reader and all in the page cache: the Apps page's App columns,
    footprint and process groups read in 143 ms on one thread, 51 ms on eight threads taking equal
