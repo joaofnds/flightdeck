@@ -573,7 +573,3 @@ mod store_tests;
 #[cfg(test)]
 #[path = "live_cpu_history_input_tests.rs"]
 mod input_tests;
-
-#[cfg(test)]
-#[path = "live_cpu_hover_input_tests.rs"]
-mod hover_input_tests;

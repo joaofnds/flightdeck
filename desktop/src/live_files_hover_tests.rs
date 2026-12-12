@@ -702,3 +702,131 @@ fn append_cpus(recording: &Recording, first: u64, cpus: u32) {
     }
     appender.close();
 }
+
+#[gpui::test]
+fn a_chart_hover_replaces_a_step_of_the_heatmap(cx: &mut TestAppContext) {
+    // Goal: a hover on a chart of the CPU page the files draw shows the hovered second though a
+    // step of its heatmap showed another, since the latest of the two inspections is the one the
+    // page shows.
+    // Method: append four seconds ending a second ago, open the CPU page over the files, step
+    // the focused heatmap left from the newest second, rest the pointer on the oldest second of
+    // the CPU chart, and read the second the page shows.
+    let recording = recording_path("files-hover-after-step");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 4,
+        [(50.0, 0); 4],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let newest = newest_second(&page, &context);
+    show_every_chart(&mut context);
+    step_heatmap_left(&page, &mut context);
+
+    hover(&page, &mut context, newest - 3);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(newest - 3));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_without_a_cpu_interval_reads_no_logical_cpus(cx: &mut TestAppContext) {
+    // Goal: a hover on a second the files hold readings of but no CPU interval, as the first
+    // tick of a run, shows that second's other readings and says its logical CPUs are
+    // unavailable, rather than show the bars of a second beside it.
+    // Method: append three seconds ending a second ago, the first a run's first tick, open the
+    // CPU page over the files in a window that shows its bars, rest the pointer on the first
+    // second of its CPU chart, and read its temperature, its bars and the bars' note.
+    let recording = recording_path("files-hover-no-interval");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let oldest = newest_second(&page, &context) - 2;
+    show_every_chart(&mut context);
+    assert!(context.debug_bounds(CPUS_UNAVAILABLE).is_none());
+
+    hover(&page, &mut context, oldest);
+
+    let (celsius, bars) = page.read_with(&context, |page, _| {
+        let cpus = page.shown_cpu_detail().map(|activity| activity.cpus.len());
+        (page.shown_summary()["cpu_celsius"].as_f64(), cpus)
+    });
+    assert_eq!((celsius, bars), (Some(50.0), Some(0)));
+    assert!(context.debug_bounds(CPUS_UNAVAILABLE).is_some());
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn leaving_the_heatmap_for_its_row_labels_shows_the_newest_second(cx: &mut TestAppContext) {
+    // Goal: the pointer leaving the heatmap's cells for its row labels, which lie beside the
+    // cells in the same chart, ends the hover, so the page shows the newest second again.
+    // Method: append three seconds ending a second ago, open the CPU page over the files, rest
+    // the pointer on the heatmap's cell of the middle reading, move it onto the row labels, and
+    // read the second the page shows and the reading it inspects.
+    let recording = recording_path("files-hover-heatmap-labels");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let newest = newest_second(&page, &context);
+    let cell = heatmap_cell_of(&page, &mut context, newest - 1);
+    context.simulate_mouse_move(cell, None, Modifiers::none());
+    context.run_until_parked();
+
+    hover_row_labels(&mut context);
+
+    let shown = page.read_with(&context, |page, _| {
+        (page.shown_second(), page.reading_target().is_none())
+    });
+    assert_eq!(shown, (Some(newest), true));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_heatmap_step_outlasts_the_pointer_leaving_and_enter_holds_it(cx: &mut TestAppContext) {
+    // Goal: a step of the heatmap stays the page's reading when the pointer leaves the heatmap,
+    // since the pointer's leaving ends a hover and not a step, and Enter then holds the second
+    // stepped to.
+    // Method: append four seconds ending a second ago, open the CPU page over the files, step
+    // the focused heatmap left from the newest second, move the pointer onto its row labels,
+    // read the second the page shows, press Enter, and read the held second.
+    let recording = recording_path("files-step-heatmap-leave");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 4,
+        [(50.0, 0); 4],
+    );
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let newest = newest_second(&page, &context);
+    step_heatmap_left(&page, &mut context);
+
+    hover_row_labels(&mut context);
+
+    let shown = page.read_with(&context, |page, _| page.shown_second());
+    assert_eq!(shown, Some(newest - 1));
+    context.simulate_keystrokes("enter");
+    context.run_until_parked();
+    let held = page.read_with(&context, |page, _| page.pinned_second());
+    assert_eq!(held, Some(newest - 1));
+    close_dashboard_window(&mut context, &page);
+}
+
+/// The note the CPU page's bars show for a second whose logical CPUs it has no reading of.
+const CPUS_UNAVAILABLE: &str = "Logical CPU readings unavailable.";
+
+/// Moves the pointer onto the row labels of the CPU page's heatmap, beside its cells.
+fn hover_row_labels(context: &mut VisualTestContext) {
+    let cells = context.debug_bounds("cpu-history-cells").unwrap();
+
+    context.simulate_mouse_move(
+        gpui::point(cells.left() - gpui::px(10.0), cells.center().y),
+        None,
+        Modifiers::none(),
+    );
+    context.run_until_parked();
+}
