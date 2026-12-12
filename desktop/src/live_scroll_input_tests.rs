@@ -3,20 +3,20 @@ use gpui::{TestAppContext, px};
 use super::{InputDriver, InputHarness};
 
 #[gpui::test]
-fn inspecting_a_second_keeps_the_page_where_the_user_scrolled(cx: &mut TestAppContext) {
-    // Goal: choosing a second to inspect never moves the page while its readings load.
-    // Method: scroll Overview to a row, inspect a second, then deliver the reply, and read the
-    // row at the top of the viewport after each step.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
+fn holding_a_second_keeps_the_page_where_the_user_scrolled(cx: &mut TestAppContext) {
+    // Goal: holding a second never moves the page, though every chart then draws that second.
+    // Method: scroll Overview to the row below the charts, pause, and read the row at the top of
+    // the viewport.
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.scroll_rows_to("overview-analysis", px(40.0));
 
-    let generation = harness.driver.inspect_second(999);
-    let loading = harness.driver.scroll_top();
-    harness.driver.deliver_reply(generation);
-    let loaded = harness.driver.scroll_top();
+    harness.driver.pause();
 
-    assert_eq!(loading, ("overview-analysis".into(), px(40.0)));
-    assert_eq!(loaded, ("overview-analysis".into(), px(40.0)));
+    assert!(harness.driver.requested_second().is_some());
+    assert_eq!(
+        harness.driver.scroll_top(),
+        ("overview-analysis".into(), px(40.0))
+    );
     harness.teardown();
 }
 
@@ -25,7 +25,7 @@ fn crossing_a_column_breakpoint_keeps_the_row_at_the_top(cx: &mut TestAppContext
     // Goal: resizing the window never sends the page back to its top.
     // Method: scroll Overview to a row below the charts, narrow the window until the charts
     // take one column, and read the row at the top of the viewport.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.scroll_rows_to("overview-analysis", px(0.0));
 
     harness.driver.resize(gpui::size(px(600.0), px(700.0)));
@@ -41,7 +41,7 @@ fn hovering_a_chart_adds_no_room_past_the_last_row_when_the_page_fills_the_viewp
     // Goal: the page cannot scroll past its last row while a chart's reading is shown, which
     // blank room after the last row would allow. Method: hover the first chart on Energy, whose
     // rows below fill the viewport, and read the rows the page lays out.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness.driver.scroll_rows_to("summary", px(0.0));
 
     harness.driver.hover_previous_second_on("live-energy-plot");
@@ -91,25 +91,6 @@ impl InputDriver {
             let top = dashboard.list.logical_scroll_top();
             (dashboard.rows[top.item_ix].layout_key(), top.offset_in_item)
         })
-    }
-
-    fn inspect_second(&mut self, second: u64) -> u64 {
-        let generation = self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.inspect(second, cx);
-            dashboard.generation
-        });
-        self.context.run_until_parked();
-        generation
-    }
-
-    fn deliver_reply(&mut self, generation: u64) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.receive(crate::live_source::Update::Ready(
-                super::accepted_snapshot(generation)
-            )));
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn resize(&mut self, size: gpui::Size<gpui::Pixels>) {
