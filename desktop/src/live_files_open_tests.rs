@@ -14,15 +14,13 @@ use super::hold_tests::{chart_windows, minute_file, process_started, show_every_
 use super::hover_tests::hover;
 use super::tests::{
     MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, hold_second,
-    recording_each_minute_sealed, window_from_files_on,
+    minute_tick_at, recording_each_minute_sealed, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
 use super::worker_tests::navigate;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::{close_dashboard_window, menu_control_bounds};
-use crate::live_projection::files_projection::tests::{
-    appender_start, cpu_second_at, recording_path,
-};
+use crate::live_projection::files_projection::tests::{appender_start, recording_path};
 use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
@@ -559,18 +557,13 @@ fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut 
     close_dashboard_window(&mut context, &page);
 }
 
-/// Appends a tick of run 1 at the start of each minute from `MORNING`, one for each of
-/// `celsius`, each a minute after the one before on the continuous clock too, so each minute's
-/// file carries its own stamp.
+/// Appends a tick of run 1 at the start of each minute from `MORNING`, as `minute_tick_at` makes
+/// it, one for each of `celsius`.
 fn append_each_minute<const MINUTES: usize>(recording: &Recording, celsius: [f64; MINUTES]) {
     let mut appender = appender_start(recording, [1; 16]);
     let mut second = Second::new();
     for (minute, celsius) in (0..).zip(celsius) {
-        cpu_second_at(&mut second, MORNING + minute * 60, 1);
-        second.tick.tick = minute;
-        second.tick.continuous_ns = (minute * 60 + 1) * SECOND_NS;
-        second.tick.awake_ns = second.tick.continuous_ns;
-        second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
+        minute_tick_at(&mut second, minute);
         second.machine.push(MachineValue {
             series: Series {
                 reading: code("cpu_celsius"),

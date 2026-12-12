@@ -2051,17 +2051,23 @@ pub(super) fn recording_each_minute(label: &str, minutes: u64) -> PathBuf {
     let mut appender = appender_start(&recording, [1; 16]);
     let mut second = Second::new();
     for minute in 0..minutes {
-        // The CPUs of tick 1, a minute after the tick before.
-        cpu_second_at(&mut second, MORNING + minute * 60, 1);
-        second.tick.tick = minute;
-        second.tick.continuous_ns = (minute * 60 + 1) * SECOND_NS;
-        second.tick.awake_ns = second.tick.continuous_ns;
-        second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
+        minute_tick_at(&mut second, minute);
         let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
         assert_eq!(outcome, Outcome::Written);
     }
     appender.close();
     path
+}
+
+/// Makes `second` tick `minute` of run 1, at the start of minute `minute` from `MORNING` and a
+/// minute after the tick before on the continuous clock too, so each minute's file carries its own
+/// stamp, with the CPUs of tick 1.
+pub(super) fn minute_tick_at(second: &mut Second, minute: u64) {
+    cpu_second_at(second, MORNING + minute * 60, 1);
+    second.tick.tick = minute;
+    second.tick.continuous_ns = (minute * 60 + 1) * SECOND_NS;
+    second.tick.awake_ns = second.tick.continuous_ns;
+    second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
 }
 
 /// The recording of `recording_each_minute`, whose minutes the next start of the recording
