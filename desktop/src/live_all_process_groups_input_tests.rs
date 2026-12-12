@@ -123,8 +123,8 @@ fn the_data_table_and_a_legend_toggle_of_the_process_group_charts_keep_their_rea
     // Goal: the Disk chart's Data table gives the worker group's readings, and hiding the
     // group's line on the CPU chart hides it there alone and changes no reading.
     // Method: open the Apps page over Example, whose worker group read 100 MB/s only before the
-    // newest second, open the Disk chart's Data table and read its text, close it, click the worker group's legend on the CPU chart, and read which lines
-    // are hidden and the group's legends.
+    // newest second. Read and close the Disk chart's Data table, click the worker group's
+    // legend on the CPU chart, then check the hidden lines and the group's legends.
     let mut harness = open_example_groups(cx);
     assert!(!harness.driver.reading_is_visible("100 MB/s"));
 
