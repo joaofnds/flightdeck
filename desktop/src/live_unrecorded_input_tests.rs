@@ -1,6 +1,8 @@
 use gpui::TestAppContext;
 
-use super::InputHarness;
+use recording_files::lifecycle::Recording;
+
+use super::{InputHarness, OPENED_SECOND, append_readings};
 
 /// What one page shows of the readings Flightdeck never records.
 struct UnrecordedPage {
@@ -92,7 +94,7 @@ macro_rules! unrecorded_page_cases {
                 #[gpui::test]
                 fn $names(cx: &mut TestAppContext) {
                     // Goal: the page says in one line which readings Flightdeck never records.
-                    // Method: open the page on an accepted second and look for the line.
+                    // Method: open the page over recorded seconds and look for the line.
                     let mut harness = open_page(cx, &$page);
 
                     assert!(harness.driver.reading_is_visible($page.line), "{}", $page.line);
@@ -107,7 +109,7 @@ macro_rules! unrecorded_page_cases {
                 #[gpui::test]
                 fn $names(cx: &mut TestAppContext) {
                     // Goal: no chart, card or row stands empty for a reading never recorded.
-                    // Method: open the page on an accepted second and look for each of them.
+                    // Method: open the page over recorded seconds and look for each of them.
                     let mut harness = open_page(cx, &$page);
 
                     let shown: Vec<&str> = $page
@@ -128,7 +130,7 @@ macro_rules! unrecorded_page_cases {
                 #[gpui::test]
                 fn $names(cx: &mut TestAppContext) {
                     // Goal: leaving out what is never recorded leaves the recorded charts drawn.
-                    // Method: open the page on an accepted second and look for a recorded chart.
+                    // Method: open the page over recorded seconds and look for a recorded chart.
                     let mut harness = open_page(cx, &$page);
 
                     assert!(harness.driver.reading_is_visible($page.drawn), "{}", $page.drawn);
@@ -152,7 +154,7 @@ unrecorded_page_cases! {
 #[gpui::test]
 fn the_paging_chart_draws_no_paged_out_line(cx: &mut TestAppContext) {
     // Goal: the Paging chart draws only the lines Flightdeck records, without Paged out.
-    // Method: open the Memory page on an accepted second and read the chart's line names.
+    // Method: open the Memory page over recorded seconds and read the chart's line names.
     let harness = open_page(cx, &MEMORY);
 
     let lines = harness
@@ -179,21 +181,21 @@ fn the_paging_chart_draws_no_paged_out_line(cx: &mut TestAppContext) {
 fn the_network_errors_chart_draws_a_second_of_no_errors(cx: &mut TestAppContext) {
     // Goal: a recorded chart whose readings are all zero, such as Network errors on a quiet
     // network, still draws its zeros rather than being left out as never recorded.
-    // Method: open the Network page on an accepted second whose trends hold zero receive and
-    // send errors, and read the chart's lines at the selected second.
-    let mut harness = InputHarness::open_route(cx, "network");
-    harness
-        .driver
-        .view
-        .update(&mut harness.driver.context, |dashboard, cx| {
-            let mut snapshot = super::accepted_snapshot(dashboard.generation);
-            snapshot.selection = quiet_network_selection();
-            dashboard.request.second = Some(1000);
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            assert!(dashboard.take_update(crate::live_source::Update::Ready(snapshot)));
-            cx.notify();
-        });
-    harness.driver.context.run_until_parked();
+    // Method: open the Network page over two seconds that each read no receive or send error,
+    // and read the chart's newest point of each line.
+    let recording = InputHarness::recording();
+    let no_errors: &[(&str, u32, f64)] = &[
+        ("interface_receive_errors", 0, 0.0),
+        ("interface_send_errors", 0, 0.0),
+    ];
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        OPENED_SECOND - 2,
+        &[no_errors, no_errors],
+    );
+
+    let mut harness = InputHarness::open_over(cx, "network", recording);
 
     let lines = harness
         .driver
@@ -210,7 +212,6 @@ fn the_network_errors_chart_draws_a_second_of_no_errors(cx: &mut TestAppContext)
                 .map(|line| (line.name.clone(), line.values.last().copied().flatten()))
                 .collect::<Vec<_>>()
         });
-
     assert_eq!(
         lines,
         [
@@ -226,28 +227,12 @@ fn the_network_errors_chart_draws_a_second_of_no_errors(cx: &mut TestAppContext)
     harness.teardown();
 }
 
-/// The accepted second's selection with zero receive and send errors in both of its trends.
-fn quiet_network_selection() -> crate::live_source::Presentation<viewer::Selection> {
-    let identity = serde_json::json!({"run":"00000000000000010000000000000002",
-        "boot":"00000000000000030000000000000004", "publication":2});
-    let trend = |publication: u64, wall_ns: u64| {
-        serde_json::json!({"run":identity["run"],"boot":identity["boot"],
-            "publication":publication,"wall_ns":wall_ns,"segment":0,
-            "network_rx_errors_per_second":0.0,"network_tx_errors_per_second":0.0})
-    };
-    let previous = trend(1, 999_000_000_000);
-    let selected = trend(2, 1_000_000_000_000);
-    crate::live_source::Presentation::Legacy(viewer::Selection::from_json(serde_json::json!({
-        "second":1000,"context_last_second":1000,"selected":identity,
-        "trends":[previous, selected]})))
-}
-
 #[gpui::test]
 fn the_process_group_table_heads_only_the_columns_flightdeck_records(cx: &mut TestAppContext) {
     // Goal: the process group table has no column that would read a dash on every row, so
     // network, GPU time, open files and sockets, which the Apps page's line names as never
     // recorded per process, head no column.
-    // Method: open the Apps page on an accepted second and look for each column's heading.
+    // Method: open the Apps page over recorded seconds and look for each column's heading.
     let mut harness = open_page(cx, &APPS);
 
     let headed: Vec<&str> = [
@@ -281,7 +266,7 @@ fn the_process_group_table_heads_only_the_columns_flightdeck_records(cx: &mut Te
     harness.teardown();
 }
 
-/// Opens `page` on an accepted second, tall enough that every row of the page is drawn.
+/// Opens `page` over recorded seconds, tall enough that every row of the page is drawn.
 fn open_page(cx: &mut TestAppContext, page: &UnrecordedPage) -> InputHarness {
     let harness = InputHarness::setup_route(cx, page.route);
     harness
