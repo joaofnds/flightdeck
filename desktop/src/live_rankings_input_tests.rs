@@ -391,6 +391,31 @@ fn an_app_named_other_has_a_legend_toggle_apart_from_the_other_apps(cx: &mut Tes
     harness.teardown();
 }
 
+#[gpui::test]
+fn the_resident_chart_holds_an_apps_highest_reading(cx: &mut TestAppContext) {
+    // Goal: the resident memory chart by App gives each App's highest reading in its Data table
+    // and holds it (GLOSSARY Peak).
+    // Method: open Memory over six seconds of Steady, reading two GiB in the third and half a
+    // GiB in the rest, pick Steady's highest in the chart's Data table, and read the held second.
+    let peak = Reads {
+        resident_bytes: 1 << 31,
+        ..STEADY_READS
+    };
+    let steady: &[(Owner, Reads)] = &[(STEADY, STEADY_READS)];
+    let ticks = [steady, steady, &[(STEADY, peak)], steady, steady, steady];
+    let mut harness = open_ranked(cx, "memory", &ticks);
+
+    harness
+        .driver
+        .click_control("chart-data:live-memory-app-resident");
+    harness
+        .driver
+        .click_control("chart-maximum:live-memory-app-resident:Steady");
+
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 4));
+    harness.teardown();
+}
+
 /// Three Apps named Foo: the bundles of /A and /B and a bare executable, reading the most
 /// memory in that order.
 const SAME_NAMED: [(Owner, Reads); 3] = [
