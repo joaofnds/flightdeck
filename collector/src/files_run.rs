@@ -56,35 +56,16 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     }
     let timebase = Timebase::read()?;
     let mut out = diagnostics::diagnostic_group();
-    let recording = match Recording::open(path) {
-        Ok(recording) => recording,
-        Err(StartRefusal::Io(error)) => return Err(error),
-        // The message is allocated as the run ends, which the memory rule allows.
-        Err(refusal) => return Err(io::Error::other(refusal.to_string())),
-    };
-    let first_marker = run_report::marker_child().map(|marker| marker.pid);
-    let mut collector = Collector::new(timebase, Duration::ZERO)?;
-    let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
-    let mut meter = Meter::default();
-    collector.read_system(&mut meter)?;
-    let mut facts = vec![0; FACTS_BYTES_MAX];
-    let facts_length = facts_encode_of(&collector, &mut facts);
-    let now = reading(timebase)?;
-    let run = Run {
-        identity: run_identity()?,
-        boot: now.boot,
-        shared: Shared::new(),
-    };
-    let builder = run_builder(path)?;
-    let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
-        .map_err(start_error)?;
-    let dropped_told = sealer_reported(&mut sealer, 0);
-    let start = AppenderStart {
-        retention_offset_ns: sealer.clock().offset_ns(),
-        facts: &facts[..facts_length],
-    };
-    let mut appender = Appender::new(&recording, run, &start)?;
-    let mut acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
+    let Started {
+        recording,
+        first_marker,
+        mut collector,
+        live_at_first_scan,
+        sealer,
+        dropped_told,
+        mut appender,
+        mut acquisition,
+    } = run_start(path, timebase, run_builder)?;
     let sealing = Arc::new(AtomicBool::new(true));
     let seal_thread = run_seal_thread(sealer, timebase, dropped_told, &sealing)?;
     let recorded = acquisition.record(
@@ -114,6 +95,67 @@ pub fn run(options: &FilesOptions) -> io::Result<()> {
     acquisition.report(&mut *out, &collector, timebase, marks)?;
     out.submit();
     Ok(())
+}
+
+/// What a run holds from its start to its end. Its buffers are all allocated as it starts, so
+/// what they reserve bounds the process's memory (docs/coding-style.md, Memory).
+struct Started {
+    recording: Recording,
+    first_marker: io::Result<i32>,
+    collector: Collector,
+    live_at_first_scan: Vec<i32>,
+    sealer: Sealer<ChildBuild>,
+    dropped_told: u64,
+    appender: Appender,
+    acquisition: Acquisition,
+}
+
+/// Opens the recording at `path` and allocates what the run records with, its builder of hour and
+/// day files from `builder`.
+fn run_start(
+    path: &Path,
+    timebase: Timebase,
+    builder: impl FnOnce(&Path) -> io::Result<ChildBuild>,
+) -> io::Result<Started> {
+    let recording = match Recording::open(path) {
+        Ok(recording) => recording,
+        Err(StartRefusal::Io(error)) => return Err(error),
+        // The message is allocated as the run ends, which the memory rule allows.
+        Err(refusal) => return Err(io::Error::other(refusal.to_string())),
+    };
+    let first_marker = run_report::marker_child().map(|marker| marker.pid);
+    let mut collector = Collector::new(timebase, Duration::ZERO)?;
+    let live_at_first_scan = run_report::live_at_first_scan(collector.tracker.last_listing());
+    let mut meter = Meter::default();
+    collector.read_system(&mut meter)?;
+    let mut facts = vec![0; FACTS_BYTES_MAX];
+    let facts_length = facts_encode_of(&collector, &mut facts);
+    let now = reading(timebase)?;
+    let run = Run {
+        identity: run_identity()?,
+        boot: now.boot,
+        shared: Shared::new(),
+    };
+    let builder = builder(path)?;
+    let mut sealer = Sealer::start(&recording, run.clone(), builder, &now, &mut no_steps)
+        .map_err(start_error)?;
+    let dropped_told = sealer_reported(&mut sealer, 0);
+    let start = AppenderStart {
+        retention_offset_ns: sealer.clock().offset_ns(),
+        facts: &facts[..facts_length],
+    };
+    let appender = Appender::new(&recording, run, &start)?;
+    let acquisition = Acquisition::new(&collector, meter, processes::own_pid()?);
+    Ok(Started {
+        recording,
+        first_marker,
+        collector,
+        live_at_first_scan,
+        sealer,
+        dropped_told,
+        appender,
+        acquisition,
+    })
 }
 
 /// The marker children the run started before its first scan and after its last tick, and the
