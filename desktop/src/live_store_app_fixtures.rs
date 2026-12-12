@@ -306,26 +306,6 @@ fn hour_until_used(second: u64) -> [(&'static str, u64); 3] {
     [("A", a), ("B", 250_000_000), ("C", 125_000_000)]
 }
 
-/// The View of `hour()`, in whose two stretches before its live span an executable D also uses
-/// 2 s of CPU and holds 2 GB resident at each second, so D leads the charts by App over the hour
-/// and is absent from its newest fifteen minutes, which hold only A, B and C.
-pub fn hour_led_from_its_older_part() -> View {
-    let (mut view, _) = hour();
-    for stretch in &mut view.stretches[..2] {
-        let first = stretch.stretch * 10;
-        let seconds: Vec<_> = (first..first + 10)
-            .map(|second| {
-                let [a, b, c] = hour_until_used(second);
-                let used = [a, b, c, ("D", 2_000_000_000)];
-                Arc::new(apps_at(&reading_at(second, 0), &used))
-            })
-            .collect();
-        *stretch = Arc::new(AppsStretch::of_seconds(stretch.stretch, &seconds));
-    }
-
-    view
-}
-
 /// `panel` with where it draws each reading given as a wall millisecond rather than as a share
 /// of its span, without its help, which says what it chose its leaders over, and without the
 /// first second of its full-detail readings, which the span it is drawn across sets, so charts
