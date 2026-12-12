@@ -1,6 +1,7 @@
 //! Holding a second of the live Mac with a click, which keeps every chart as it was drawn at
 //! the click and shows the held second's readings until the user lets go.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use collector::recording::identity_text;
@@ -8,7 +9,11 @@ use gpui::{Modifiers, MouseButton, TestAppContext, px};
 
 use model::programs::Program;
 use num_traits::ToPrimitive;
-use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::lifecycle::{
+    Build, BuildRequest, Outcome, Recording, Run, Sealer, Shared, no_steps,
+};
+use recording_files::period::LeftOut;
+use recording_files::retention::ClockReading;
 use recording_files::second::{
     Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, USER_NS, Usage,
 };
@@ -18,7 +23,7 @@ use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 use crate::live_source::{Snapshot, Update};
 use crate::live_store_app_fixtures::{HOUR_NEWEST, apps_at, hour};
-use crate::live_store_fixtures::{reading_at, view};
+use crate::live_store_fixtures::{NANOSECONDS_PER_SECOND, reading_at};
 use crate::live_store_page_fixtures::readings;
 use crate::time_range::Range;
 
@@ -65,9 +70,7 @@ const HELD: u64 = OPENED_SECOND - 11;
 
 /// Twenty seconds of `STEADY` ending the second before the window opens, `BUSY` at `HELD`.
 fn busy_at_held() -> Vec<(u64, Reading)> {
-    (OPENED_SECOND - 20..OPENED_SECOND)
-        .map(|second| (second, if second == HELD { BUSY } else { STEADY }))
-        .collect()
+    steady_with(20, &[(HELD, BUSY)])
 }
 
 /// Opens the window on page `route` over run 1's ticks of `readings`, each a wall second and
@@ -80,6 +83,32 @@ fn open_over_readings(
     let recording = InputHarness::recording();
     append_readings(&Recording::open(&recording).unwrap(), [1; 16], readings);
 
+    open_over_drawn(cx, route, recording)
+}
+
+/// Seals the minutes the runs of `recording` left open, as the recording process does when it
+/// starts again as run 2 at `now`.
+fn seal_left_open(recording: &Recording, now: &ClockReading) {
+    let run = Run {
+        identity: [2; 16],
+        boot: 1,
+        shared: Shared::new(),
+    };
+
+    Sealer::start(recording, run, NoHourEnded, now, &mut no_steps).unwrap();
+}
+
+/// The builder of a recording none of whose hours has ended, so it is never asked to build.
+struct NoHourEnded;
+
+impl Build for NoHourEnded {
+    fn build(&mut self, _: &std::path::Path, _: &BuildRequest<'_>) -> std::io::Result<LeftOut> {
+        unreachable!("no hour of the recording has ended")
+    }
+}
+
+/// Opens the window on page `route` over `recording`, tall enough to draw every chart.
+fn open_over_drawn(cx: &mut TestAppContext, route: &str, recording: PathBuf) -> InputHarness {
     let mut harness = InputHarness::open_over(cx, route, recording);
     harness.driver.resize_window(1536.0, 2600.0);
     harness.driver.draw_next_frame();
@@ -203,7 +232,7 @@ fn a_click_on_a_state_cell_holds_the_reading_that_reached_its_state(cx: &mut Tes
         .collect();
     let mut harness = open_over_readings(cx, "memory", &readings);
     harness.driver.show_range(Range::minutes(60));
-    harness.driver.narrow_to_spans(450.0);
+    harness.driver.draw_at_width(450.0);
 
     harness
         .driver
@@ -359,7 +388,7 @@ fn hiding_and_showing_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAp
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
 
     harness.driver.hide_window();
-    harness.driver.collect_a_second_later();
+    harness.driver.collect_later(&[STEADY]);
     harness.driver.show_window();
 
     assert_eq!(harness.driver.pinned_second(), Some(HELD));
@@ -401,12 +430,10 @@ fn a_hover_beside_a_peak_shows_the_second_under_the_pointer(cx: &mut TestAppCont
     // over 200 seconds of 10% CPU but for one second at 60%, hover eight points before that
     // second, then read the second the CPU chart shows.
     let peak = OPENED_SECOND - 15;
-    let readings: Vec<_> = (OPENED_SECOND - 200..OPENED_SECOND)
-        .map(|second| (second, if second == peak { BUSY } else { STEADY }))
-        .collect();
+    let readings = steady_with(200, &[(peak, BUSY)]);
     let mut harness = open_over_readings(cx, "cpu", &readings);
     harness.driver.show_range(Range::minutes(60));
-    harness.driver.narrow_to_spans(450.0);
+    harness.driver.draw_at_width(450.0);
     let position = harness.driver.position_beside_second("live-cpu-plot", peak);
     let under_the_pointer = harness.driver.second_at_plot_x("live-cpu-plot", position.x);
     assert_ne!(under_the_pointer, Some(peak));
@@ -456,6 +483,313 @@ fn a_process_group_picked_while_a_second_is_held_keeps_the_second_shown_and_the_
     harness.teardown();
 }
 
+#[gpui::test]
+fn the_keyboard_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
+    // Goal: the Data table is the one route to a line's maximum, so it works from the keyboard.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // open the CPU chart's Data table, tab from its close control to the first maximum, press
+    // return there, then read the second the page holds.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.click_control("chart-data:live-cpu");
+
+    harness.driver.press("tab");
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn the_space_key_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
+    // Goal: a button takes space as well as return.
+    // Method: as the keyboard's return, with space pressed on the first maximum.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.click_control("chart-data:live-cpu");
+
+    harness.driver.press("tab");
+    harness.driver.press("space");
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_maximum_can_be_held_during_a_hold_and_after_letting_go(cx: &mut TestAppContext) {
+    // Goal: holding another second and letting go leave a line's maximum as it was, so a peak
+    // seen before a hold can still be held during it and after it.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // click another second on the CPU chart, hold the CPU's maximum, let go, hold it again, and
+    // read the second the page holds after each.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness
+        .driver
+        .hover_second_on("live-cpu-plot", OPENED_SECOND - 3);
+    harness
+        .driver
+        .click_second_on("live-cpu-plot", OPENED_SECOND - 3);
+    assert_eq!(harness.driver.pinned_second(), Some(OPENED_SECOND - 3));
+    harness.driver.hold_cpu_maximum();
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.driver.follow_latest();
+    harness.driver.context.run_until_parked();
+    assert_eq!(harness.driver.pinned_second(), None);
+
+    harness.driver.hold_cpu_maximum();
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
+    // Goal: the row's control says when the maximum was read, so it sits in that column and
+    // leaves the amount its own.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // open the CPU chart's Data table, then read where the control lies against its column's
+    // heading.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+
+    harness.driver.click_control("chart-data:live-cpu");
+
+    let heading = harness
+        .driver
+        .context
+        .debug_bounds("Maximum read at")
+        .unwrap();
+    let control = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-cpu:All cores")
+        .unwrap();
+    assert!(control.left() >= heading.left());
+    assert!(control.right() <= heading.right());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn holding_a_flat_lines_maximum_keeps_the_window_the_charts_show(cx: &mut TestAppContext) {
+    // Goal: a hold keeps the window its charts were drawn in, and a plot paints a reading a hair
+    // before that window, so the earliest reading of a flat line must not be one that moves them.
+    // Method: on Overview over twenty seconds of a flat CPU, hold the CPU's maximum, then read
+    // the window.
+    let flat = steady_with(20, &[]);
+    let mut harness = open_over_readings(cx, "overview", &flat);
+    let drawn = harness.driver.view_window();
+
+    harness.driver.hold_cpu_maximum();
+
+    assert!(harness.driver.pinned_second().is_some());
+    assert_eq!(harness.driver.view_window(), drawn);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_maximum_held_above_a_chart_stays_shown_while_the_pointer_rests(cx: &mut TestAppContext) {
+    // Goal: holding a maximum closes the dialog above the charts, which puts a plot under a
+    // pointer that has not moved. The first frame reports that as a hover, and it must not take
+    // the page from the second the user just picked.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // in a window short enough that the CPU maximum's control lies above the GPU plot, hold the
+    // maximum with the pointer left on it, then read the second the CPU chart shows.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.place_cpu_maximum_above_the_gpu_plot();
+
+    harness.driver.hold_cpu_maximum();
+
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    assert_eq!(shown, Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_move_after_holding_a_maximum_hovers_the_plot_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: the hover a held maximum set aside belongs to a pointer that has not moved, so the
+    // next move over that plot reads as an ordinary hover.
+    // Method: the same hold with the pointer left above the GPU plot, one point's move along the
+    // plot, then the second the CPU chart shows and the second under the pointer.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let control = harness.driver.place_cpu_maximum_above_the_gpu_plot();
+    harness.driver.hold_cpu_maximum();
+    let moved = gpui::point(control.x + px(1.0), control.y);
+    let under_the_pointer = harness
+        .driver
+        .second_at_plot_x("live-gpu-activity-plot", moved.x);
+    assert_ne!(under_the_pointer, Some(HELD));
+
+    harness.driver.hover_position(moved);
+    harness.driver.context.run_until_parked();
+
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    assert_eq!(shown, under_the_pointer);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
+    cx: &mut TestAppContext,
+) {
+    // Goal: the pointer's next move ends what a held maximum set aside, so a plot that scrolls
+    // under it afterwards reads as it ordinarily does.
+    // Method: the same hold, a move to the GPU plot's bottom edge, a scroll that takes the plot
+    // off the pointer and one that brings it back, then the second the CPU chart shows and the
+    // second under the pointer.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.place_cpu_maximum_above_the_gpu_plot();
+    harness.driver.hold_cpu_maximum();
+    let plot = harness.driver.plot_bounds("live-gpu-activity-plot");
+    let pointer = gpui::point(plot.center().x, plot.bottom() - px(1.0));
+    harness.driver.hover_position(pointer);
+    harness.driver.scroll_at(pointer, -2.0);
+
+    harness.driver.scroll_at(pointer, 2.0);
+
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    let under_the_pointer = harness
+        .driver
+        .second_at_plot_x("live-gpu-activity-plot", pointer.x);
+    assert_ne!(under_the_pointer, Some(HELD));
+    assert_eq!(shown, under_the_pointer);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext) {
+    // Goal: narrowing the range is how a second spike is found, so the table keeps to the window
+    // the charts show and a higher reading past that window is no maximum of it.
+    // Method: on Overview over 300 seconds of 10% CPU but for 95% at one second and 60% at a
+    // later one, pick a range that holds the later spike alone, hold the CPU's maximum, then
+    // read the second the page holds.
+    let spike = OPENED_SECOND - 100;
+    let readings = steady_with(
+        300,
+        &[(OPENED_SECOND - 250, cpu_at(95)), (spike, cpu_at(60))],
+    );
+    let mut harness = open_over_readings(cx, "overview", &readings);
+    harness.driver.show_range(Range::Between {
+        first: OPENED_SECOND - 150,
+        last: OPENED_SECOND - 50,
+    });
+
+    harness.driver.hold_cpu_maximum();
+
+    assert_eq!(harness.driver.pinned_second(), Some(spike));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_charts_width_keeps_a_lines_maximum(cx: &mut TestAppContext) {
+    // Goal: a chart's width sets whether its line draws seconds or spans of them, and changes
+    // nothing a table holds.
+    // Method: on Overview at the last hour over 600 seconds of 10% CPU but for 95% at a second
+    // inside a span, their minutes sealed half a second later, inside the hour, as the
+    // recording process seals them when it starts again, hold the CPU's maximum in a window
+    // wide enough to draw seconds, let go, hold it again in a window that draws spans, and
+    // read the second held each time.
+    let peak = OPENED_SECOND - 307;
+    let recording = InputHarness::recording();
+    let opened = Recording::open(&recording).unwrap();
+    append_readings(&opened, [1; 16], &steady_with(600, &[(peak, cpu_at(95))]));
+    let half_a_second = NANOSECONDS_PER_SECOND / 2;
+    let now = ClockReading {
+        boot: 1,
+        continuous_ns: 600 * NANOSECONDS_PER_SECOND + half_a_second,
+        wall_ns: OPENED_SECOND * NANOSECONDS_PER_SECOND - half_a_second,
+    };
+    seal_left_open(&opened, &now);
+    let mut harness = open_over_drawn(cx, "overview", recording);
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.draw_at_width(2_400.0);
+    harness.driver.hold_cpu_maximum();
+    assert_eq!(harness.driver.pinned_second(), Some(peak));
+    harness.driver.follow_latest();
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.draw_at_width(700.0);
+
+    harness.driver.hold_cpu_maximum();
+
+    assert_eq!(harness.driver.pinned_second(), Some(peak));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn readings_collected_under_an_open_table_move_its_maximums(cx: &mut TestAppContext) {
+    // Goal: the table stays true as the recording goes on, so a pick holds what its row says now
+    // rather than what it said when the dialog opened, for a line's maximum and a stack's Total.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // open the CPU chart's Data table, collect two later seconds, the second at 95% CPU, since
+    // a run's first tick reads no CPU, and hold the CPU's maximum. Let go, open the Memory
+    // chart's, collect two more with 12 GiB of App memory at the second, and hold the Total.
+    // Read the second the page holds after each.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.click_control("chart-data:live-cpu");
+    let cpu_peak = harness.driver.collect_later(&[STEADY, cpu_at(95)]) + 1;
+    harness
+        .driver
+        .click_control("chart-maximum:live-cpu:All cores");
+    assert_eq!(harness.driver.pinned_second(), Some(cpu_peak));
+    harness.driver.follow_latest();
+    harness.driver.click_control("chart-data:live-memory");
+    let memory = Reading {
+        app_memory_gib: 12,
+        ..STEADY
+    };
+    let memory_peak = harness.driver.collect_later(&[STEADY, memory]) + 1;
+
+    harness
+        .driver
+        .click_control("chart-maximum:live-memory:Total");
+
+    assert_eq!(harness.driver.pinned_second(), Some(memory_peak));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
+    // Goal: a pick acts on the table as last drawn, and the window can have moved off that
+    // reading before the table is drawn again, where a hold would show a second the charts
+    // no longer do.
+    // Method: on Overview at the last 5 minutes over twenty seconds whose held second reads
+    // busier than the others, open the CPU chart's Data table and keep the reading it names,
+    // collect 300 later seconds, which the window follows past it, pick that reading as its
+    // control does, then read whether the dialog closed and the second the page holds. The
+    // harness draws the table again after every change, before a click can land, so the pick
+    // goes to the page directly.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    harness.driver.show_range(Range::minutes(5));
+    harness.driver.click_control("chart-data:live-cpu");
+    let drawn = harness.driver.cpu_reading_at(HELD);
+    harness.driver.collect_later(&[STEADY; 300]);
+    assert!(!harness.driver.view_window().unwrap().contains(HELD));
+
+    harness.driver.pick_maximum(drawn);
+
+    assert_eq!(
+        harness.driver.context.debug_bounds("chart-data-close"),
+        None
+    );
+    assert_eq!(harness.driver.pinned_second(), None);
+    harness.teardown();
+}
+
+/// `count` seconds of `STEADY` ending the second before the window opens, but for `peaks`, each
+/// a second of them and what it read.
+fn steady_with(count: u64, peaks: &[(u64, Reading)]) -> Vec<(u64, Reading)> {
+    (OPENED_SECOND - count..OPENED_SECOND)
+        .map(|second| {
+            let peak = peaks.iter().find(|(at, _)| *at == second);
+            (second, peak.map_or(STEADY, |(_, reading)| *reading))
+        })
+        .collect()
+}
+
+/// `STEADY` with both CPUs busy `cpu_percent` of their ticks.
+const fn cpu_at(cpu_percent: i64) -> Reading {
+    Reading {
+        cpu_percent,
+        ..STEADY
+    }
+}
+
 /// Opens Overview over two runs: run 1's three seconds of `STEADY` around `older`, and run 2's
 /// `busy_at_held`.
 fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
@@ -467,10 +801,7 @@ fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
     append_readings(&opened, [1; 16], &around);
     append_readings(&opened, [2; 16], &busy_at_held());
 
-    let mut harness = InputHarness::open_over(cx, "overview", recording);
-    harness.driver.resize_window(1536.0, 2600.0);
-    harness.driver.draw_next_frame();
-    harness
+    open_over_drawn(cx, "overview", recording)
 }
 
 /// The View of the hour, at whose second `peak` the CPU reads 95% where it reads 10% elsewhere.
@@ -484,77 +815,6 @@ fn hour_peaking_at(peak: u64) -> viewer::store::View {
             ..viewer::store::MachineSecond::clone(second)
         });
     }
-    view
-}
-
-/// The first second a store holds whole, 1,080 seconds before the hour's newest. Before it a store
-/// keeps what each ten seconds reduced to.
-const STORE_WHOLE_FIRST: u64 = HOUR_NEWEST - 1_080;
-
-/// The View of a store that holds whole every second from `whole_first`, a multiple of ten, and the
-/// two stretches before it, with `read` writing 95 into the reading of the second `peak` and 10
-/// into each other's.
-fn store_reading_at(
-    whole_first: u64,
-    peak: u64,
-    read: fn(&mut viewer::store::MachineSecond, f32),
-) -> viewer::store::View {
-    let second_at = |second: u64| {
-        let mut reading = reading_at(second, 0);
-        read(&mut reading, if second == peak { 95.0 } else { 10.0 });
-        reading
-    };
-    let older: Vec<_> = (whole_first - 20..whole_first).map(second_at).collect();
-    let whole: Vec<_> = (whole_first..=HOUR_NEWEST).map(second_at).collect();
-    let mut view = view(1, &[older[0].clone(), older[10].clone()], &whole);
-    view.stretches = older
-        .chunks(10)
-        .chain(whole[..whole.len() - 1].chunks(10))
-        .zip(whole_first / 10 - 2..)
-        .map(|(seconds, stretch)| store_reading_at_stretch(stretch, seconds))
-        .collect();
-
-    view
-}
-
-/// What a store keeps of the ten `seconds` of `stretch`.
-fn store_reading_at_stretch(
-    stretch: u64,
-    seconds: &[viewer::store::MachineSecond],
-) -> Arc<viewer::store::AppsStretch> {
-    let run = collector::ring::RunIdentity {
-        recording: collector::ring::Identity([1, 1]),
-        run: collector::ring::Identity([1, 2]),
-        boot: collector::ring::Identity([3, 4]),
-    };
-    let apps = [Arc::new(viewer::store::AppsSecond::default())];
-    let mut held = viewer::store::AppsStretch::of_seconds(stretch, &apps);
-    let mut machine = viewer::store::MachineStretch::default();
-    for second in seconds {
-        machine.add(&run, second);
-    }
-    *held.machine = machine;
-
-    Arc::new(held)
-}
-
-/// Writes `value` into the CPU reading of `second`.
-fn read_cpu(second: &mut viewer::store::MachineSecond, value: f32) {
-    second.cpu_percent = Some(f64::from(value));
-}
-
-/// `hour_peaking_at(peak)`, where the CPU also reads 60% at the second `spike`.
-fn hour_with_a_lower_spike_at(peak: u64, spike: u64) -> viewer::store::View {
-    let mut view = hour_peaking_at(peak);
-    let index = view
-        .seconds
-        .iter()
-        .position(|second| second.wall_ns / 1_000_000_000 == spike)
-        .unwrap();
-    view.seconds[index] = Arc::new(viewer::store::MachineSecond {
-        cpu_percent: Some(60.0),
-        ..viewer::store::MachineSecond::clone(&view.seconds[index])
-    });
     view
 }
 
@@ -693,204 +953,6 @@ fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_maximum_can_be_held_during_a_hold_and_after_letting_go(cx: &mut TestAppContext) {
-    // Goal: holding another second and letting go leave a line's maximum as it was, so a peak seen
-    // before a hold can still be held during it and after it.
-    // Method: Overview of an hour whose CPU peaks at one second. Hold another second, hold the
-    // maximum, let go, and hold it again, reading what the page asks the reader for.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-
-    harness
-        .driver
-        .click_second_on("live-cpu-plot", HOUR_HELD + 200);
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD + 200));
-    harness.driver.hold_cpu_maximum();
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
-
-    harness.driver.follow_latest();
-    harness.driver.context.run_until_parked();
-    assert_ne!(harness.driver.requested_second(), Some(HOUR_HELD));
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_maximum_held_above_a_chart_stays_shown_while_the_pointer_rests(cx: &mut TestAppContext) {
-    // Goal: holding a maximum closes the dialog above the charts, which puts a plot under a
-    // pointer that has not moved. The first frame reports that as a hover, and it must not take
-    // the page from the second the user just picked.
-    // Method: Overview of an hour, a window short enough that the maximum's control lies above
-    // the GPU plot, the maximum held with the pointer left on it, then the second a chart reads
-    // out.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.place_cpu_maximum_above_the_gpu_plot();
-
-    harness.driver.hold_cpu_maximum();
-
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    assert_eq!(shown, Some(HOUR_HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_move_after_holding_a_maximum_hovers_the_plot_under_the_pointer(cx: &mut TestAppContext) {
-    // Goal: the hover a held maximum set aside belongs to a pointer that has not moved, so the
-    // next move over that plot reads as an ordinary hover.
-    // Method: the same hold with the pointer left above the GPU plot, one point's move along the
-    // plot, then the second a chart reads out and the second under the pointer.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    let control = harness.driver.place_cpu_maximum_above_the_gpu_plot();
-    harness.driver.hold_cpu_maximum();
-    let moved = gpui::point(control.x + gpui::px(1.0), control.y);
-    let under_the_pointer = harness
-        .driver
-        .second_at_plot_x("live-gpu-activity-plot", moved.x);
-    assert_ne!(under_the_pointer, Some(HOUR_HELD));
-
-    harness.driver.hover_position(moved);
-    harness.driver.context.run_until_parked();
-
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    assert_eq!(shown, under_the_pointer);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_keyboard_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
-    // Goal: the Data table is the one route to a line's maximum, so it works from the keyboard.
-    // Method: Overview of an hour whose CPU peaks at one second, the Data table opened, a tab from
-    // its close control to the first maximum, a return there, then what the page asks for.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-cpu");
-
-    harness.driver.press("tab");
-    harness.driver.press("enter");
-
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the pointer's next move ends what a held maximum set aside, so a plot that scrolls
-    // under it afterwards reads as it ordinarily does.
-    // Method: the hold, a move to the GPU plot's bottom edge, a scroll that takes the plot off the
-    // pointer and one that brings it back, then the second a chart reads out and the second under
-    // the pointer.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.place_cpu_maximum_above_the_gpu_plot();
-    harness.driver.hold_cpu_maximum();
-    let plot = harness.driver.plot_bounds("live-gpu-activity-plot");
-    let pointer = gpui::point(plot.center().x, plot.bottom() - gpui::px(1.0));
-    harness.driver.hover_position(pointer);
-    harness.driver.scroll_at(pointer, -2.0);
-
-    harness.driver.scroll_at(pointer, 2.0);
-
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    let under_the_pointer = harness
-        .driver
-        .second_at_plot_x("live-gpu-activity-plot", pointer.x);
-    assert_ne!(under_the_pointer, Some(HOUR_HELD));
-    assert_eq!(shown, under_the_pointer);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext) {
-    // Goal: narrowing the range is how a second spike is found, so the table keeps to the window
-    // the charts show and a higher reading past that window is no maximum of it.
-    // Method: an hour peaking at one second with a lower spike before it, a range that holds the
-    // lower spike alone, and the maximum held.
-    let spike = HOUR_HELD - 150;
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_lower_spike_at(HOUR_HELD, spike));
-    harness.driver.show_range(Range::Between {
-        first: HOUR_HELD - 200,
-        last: HOUR_HELD - 100,
-    });
-
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.requested_second(), Some(spike));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_wider_window_keeps_a_lines_maximum(cx: &mut TestAppContext) {
-    // Goal: a chart's width changes nothing a table holds.
-    // Method: a peak a store reduced, a window wider than the default, and the maximum held.
-    let peak = HOUR_NEWEST - 1_081;
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(store_reading_at(STORE_WHOLE_FIRST, peak, read_cpu));
-    harness.driver.show_range(Range::Last(3_600));
-    harness.driver.resize_window(2_400.0, 1_000.0);
-
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.requested_second(), Some(peak));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_narrower_window_keeps_a_lines_maximum(cx: &mut TestAppContext) {
-    // Goal: a chart's width changes nothing a table holds.
-    // Method: a peak a store reduced, a window narrower than the default, and the maximum held.
-    let peak = HOUR_NEWEST - 1_081;
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(store_reading_at(STORE_WHOLE_FIRST, peak, read_cpu));
-    harness.driver.show_range(Range::Last(3_600));
-    harness.driver.resize_window(900.0, 1_000.0);
-
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.requested_second(), Some(peak));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn holding_a_flat_lines_maximum_keeps_the_window_the_charts_show(cx: &mut TestAppContext) {
-    // Goal: a hold keeps the window its charts were drawn in, and a plot paints a reading a hair
-    // before that window, so the earliest reading of a flat line must not be one that moves them.
-    // Method: Overview's newest fifteen minutes of a flat CPU, the maximum held, then the window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_NEWEST + 1));
-    let drawn = harness.driver.view_window();
-
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.view_window(), drawn);
-    harness.teardown();
-}
-
-#[gpui::test]
 fn holding_a_maximum_during_a_hold_keeps_to_the_held_window(cx: &mut TestAppContext) {
     // Goal: a hold parks a store View ahead of the hold's last second for as long as it lasts, so
     // a maximum read after that second is none of the held window's.
@@ -1002,121 +1064,6 @@ fn a_hidden_guide_line_keeps_its_stacks_total(cx: &mut TestAppContext) {
         .context
         .debug_bounds("chart-maximum:live-memory:Total");
     assert!(total.is_some());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_new_view_under_an_open_table_moves_a_lines_maximum(cx: &mut TestAppContext) {
-    // Goal: the table stays true as the readings under it change, so a pick holds what its row says
-    // now rather than what it said when the dialog opened.
-    // Method: the CPU table open, a next View whose peak is elsewhere, and the maximum held.
-    let later = HOUR_HELD + 100;
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-cpu");
-    let mut next = hour_peaking_at(later);
-    next.version = 2;
-    harness.driver.show_next_view(next);
-
-    harness
-        .driver
-        .click_control("chart-maximum:live-cpu:All cores");
-
-    assert_eq!(harness.driver.requested_second(), Some(later));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_new_view_under_an_open_table_moves_its_stacks_total(cx: &mut TestAppContext) {
-    // Goal: the table's Total stays true as the readings under it change.
-    // Method: the Memory table open, a next View whose peak is elsewhere, and the Total held.
-    let later = HOUR_HELD + 100;
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    let mut next = hour_with_a_memory_peak_at(later);
-    next.version = 2;
-    harness.driver.show_next_view(next);
-
-    harness
-        .driver
-        .click_control("chart-maximum:live-memory:Total");
-
-    assert_eq!(harness.driver.requested_second(), Some(later));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
-    // Goal: a pick acts on the table as last drawn, and a window can have moved off that reading
-    // since, where a hold past the window's last second stops the app.
-    // Method: a pick of a reading past the window, then whether the dialog closed and what the
-    // page asks for.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-cpu");
-    let past_the_window = crate::data::MachinePlace {
-        wall_ns: (HOUR_NEWEST + 1) * 1_000_000_000,
-        ..crate::data::MachinePlace::default()
-    };
-
-    harness.driver.pick_maximum_at(past_the_window);
-
-    assert_eq!(
-        harness.driver.context.debug_bounds("chart-data-close"),
-        None
-    );
-    assert_eq!(harness.driver.requested_second(), None);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
-    // Goal: the row's control says when the maximum was read, so it sits in that column and leaves
-    // the amount its own.
-    // Method: Overview's CPU table, then where the control lies against its column's heading.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-
-    harness.driver.click_control("chart-data:live-cpu");
-
-    let heading = harness
-        .driver
-        .context
-        .debug_bounds("Maximum read at")
-        .unwrap();
-    let control = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-cpu:All cores")
-        .unwrap();
-    assert!(control.left() >= heading.left());
-    assert!(control.right() <= heading.right());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_space_key_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
-    // Goal: a button takes space as well as return.
-    // Method: the table of a CPU that peaks at one second, a tab to the first maximum, then space.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-cpu");
-
-    harness.driver.press("tab");
-    harness.driver.press("space");
-
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -1339,15 +1286,6 @@ impl InputDriver {
         self.context.run_until_parked();
     }
 
-    /// Gives the page `view`, the store's next.
-    fn show_next_view(&mut self, view: viewer::store::View) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.take_view(Arc::new(view)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     /// Gives the page the store's next ticks, which leave its View parked ahead of a hold.
     fn park_the_store_view(&mut self) {
         for _ in 0..3 {
@@ -1360,15 +1298,6 @@ impl InputDriver {
     fn hold_maximum_of_app_a(&mut self) {
         self.click_control("chart-data:live-cpu-apps");
         self.click_control("chart-maximum:live-cpu-apps:A");
-    }
-
-    /// Picks the maximum the table names at `place`, as its control does.
-    fn pick_maximum_at(&mut self, place: crate::data::MachinePlace) {
-        self.view
-            .update_in(&mut self.context, |dashboard, window, cx| {
-                dashboard.chart_inspector_hold(crate::data::Peak::Place(place), window, cx);
-            });
-        self.context.run_until_parked();
     }
 
     /// Hides the chart's line whose legend key is `key`.
@@ -1587,19 +1516,50 @@ impl InputDriver {
         })
     }
 
-    /// Narrows the window to `width` points, tall enough to draw every chart, so the charts of
-    /// the last hour read ten-second spans.
-    fn narrow_to_spans(&mut self, width: f32) {
+    /// The reading the CPU chart names at its point of `second`.
+    fn cpu_reading_at(&self, second: u64) -> crate::data::Peak {
+        self.view.read_with(&self.context, |dashboard, _| {
+            let cpu = dashboard
+                .panels
+                .iter()
+                .find(|panel| panel.id == "live-cpu")
+                .unwrap();
+            let places = cpu.places.as_ref().unwrap();
+
+            *places
+                .iter()
+                .find(|place| place.second() == second)
+                .unwrap()
+        })
+    }
+
+    /// Picks `reading` as the control of a maximum in the Data table does.
+    fn pick_maximum(&mut self, reading: crate::data::Peak) {
+        self.view
+            .update_in(&mut self.context, |dashboard, window, cx| {
+                dashboard.chart_inspector_hold(reading, window, cx);
+            });
+        self.context.run_until_parked();
+    }
+
+    /// Sizes the window `width` points wide and tall enough to draw every chart, where the
+    /// width sets whether the charts of the last hour read seconds or spans of them.
+    fn draw_at_width(&mut self, width: f32) {
         self.resize_window(width, 3_600.0);
         self.draw_next_frame();
     }
 
-    /// Appends run 3's reading of `STEADY` at the second the window's clock reads, and lets the
-    /// clock pass it.
-    fn collect_a_second_later(&mut self) {
+    /// Appends `readings`, one a second from the second the window's clock reads, as a run of
+    /// their own named by that second, lets the clock pass them, and answers that second.
+    fn collect_later(&mut self, readings: &[Reading]) -> u64 {
+        let first = self.clock_second.get();
+        let mut run = [3; 16];
+        run[..8].copy_from_slice(&first.to_le_bytes());
+        let seconds: Vec<_> = (first..).zip(readings.iter().copied()).collect();
         let recording = Recording::open(&self.shown_recording()).unwrap();
-        append_readings(&recording, [3; 16], &[(self.clock_second.get(), STEADY)]);
+        append_readings(&recording, run, &seconds);
 
-        self.pass_seconds(1);
+        self.pass_seconds(u64::try_from(readings.len()).unwrap());
+        first
     }
 }
