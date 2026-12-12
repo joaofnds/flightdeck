@@ -582,7 +582,3 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "live_cpu_history_store_tests.rs"]
 mod store_tests;
-
-#[cfg(test)]
-#[path = "live_cpu_history_input_tests.rs"]
-mod input_tests;

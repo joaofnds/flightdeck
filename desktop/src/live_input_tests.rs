@@ -77,6 +77,8 @@ mod app_list;
 mod chart_inspector;
 #[path = "live_computer_input_tests.rs"]
 mod computer;
+#[path = "live_cpu_history_input_tests.rs"]
+mod cpu_history;
 #[path = "live_cpu_layout_input_tests.rs"]
 mod cpu_layout;
 #[path = "live_disk_input_tests.rs"]
