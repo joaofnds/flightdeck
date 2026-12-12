@@ -1409,7 +1409,7 @@ fn append_late_readout(recording: &Recording, wall_second: u64, celsius: f64) {
 
 /// Seals the minutes `recording` holds and builds the file of each ended hour, as the recording
 /// process does when it starts at wall second `now`.
-fn process_started(recording: &Recording, now: u64) {
+pub(super) fn process_started(recording: &Recording, now: u64) {
     let run = Run {
         identity: [3; 16],
         boot: 1,
@@ -1455,7 +1455,7 @@ fn recording_of_three_sealed_minutes(label: &str) -> PathBuf {
 }
 
 /// The minute file run `run` sealed of the minute holding `second` in the recording at `path`.
-fn minute_file(path: &Path, run: [u8; 16], second: u64) -> PathBuf {
+pub(super) fn minute_file(path: &Path, run: [u8; 16], second: u64) -> PathBuf {
     let wall_minute = second / 60; // floors, to the minute that holds the second
     let entries = std::fs::read_dir(path).unwrap().map(Result::unwrap);
     let days = entries.filter(|entry| entry.file_type().unwrap().is_dir());

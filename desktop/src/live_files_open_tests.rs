@@ -2,20 +2,27 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
-use recording_files::lifecycle::Recording;
+use recording_files::directory::Directory;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::machine::code;
+use recording_files::names::{FileName, name_parse};
+use recording_files::retention::{Clock, ClockReading, RetentionPeriod};
+use recording_files::second::{MachineValue, Second, Series};
 
 use super::computer_tests::{OTHER_MAC, THIS_MAC, append_ticks};
-use super::hold_tests::{chart_windows, show_every_chart};
+use super::hold_tests::{chart_windows, minute_file, process_started, show_every_chart};
 use super::hover_tests::hover;
 use super::tests::{
-    MORNING, append_at, append_readouts, append_run_readouts, hold_second,
+    MORNING, SECOND_NS, append_at, append_readouts, append_run_readouts, hold_second,
     recording_each_minute_sealed, window_from_files_on,
 };
 use super::watch::tests::{WAIT, signal_channel};
 use super::worker_tests::navigate;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_dashboard::input_tests::close_dashboard_window;
-use crate::live_projection::files_projection::tests::{appender_start, recording_path};
+use crate::live_dashboard::input_tests::{close_dashboard_window, menu_control_bounds};
+use crate::live_projection::files_projection::tests::{
+    appender_start, cpu_second_at, recording_path,
+};
 use crate::live_source_mode::SourceMode;
 
 #[gpui::test]
@@ -493,6 +500,119 @@ fn a_data_table_open_as_a_recording_opens_gives_the_opened_recording_s_readings(
     let highest = ["50 °C", "90 °C"].map(|cell| context.debug_bounds(cell).is_some());
     assert_eq!(highest, [false, true]);
     close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_opened_recording_offers_the_ranges_its_own_period_reaches(cx: &mut TestAppContext) {
+    // Goal: the range picker over an opened recording offers the ranges the opened recording's
+    // own period reaches, not those of the recording the window showed before (TASK-224 AC #4
+    // and #10).
+    // Method: open a recording that keeps ten minutes in a window whose files keep a day, open
+    // the range picker, and look for each quick choice up to an hour.
+    let shown = recording_at("files-open-period-shown", 50.0);
+    let opened = recording_at("files-open-period-opened", 70.0);
+    RetentionPeriod::from_seconds(10 * 60)
+        .unwrap()
+        .write(&Directory::open(&opened).unwrap())
+        .unwrap();
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 3);
+    open(&page, &mut context, opened);
+
+    menu_control_bounds(&mut context, "time-range-5m");
+
+    let offered = [
+        "time-range-5m",
+        "time-range-10m",
+        "time-range-15m",
+        "time-range-30m",
+        "time-range-60m",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(offered, [true, true, false, false, false]);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn an_opened_recording_draws_the_minutes_its_own_period_and_clock_keep(cx: &mut TestAppContext) {
+    // Goal: an opened recording keeps what its own period keeps by its own clock as saved, not by
+    // this Mac's clock, so a recording opened a day after it stopped still draws what it keeps,
+    // and a minute its clock has aged past its period draws nothing before retention deletes it
+    // (TASK-224 AC #10; docs/recording-format.md, Retention).
+    // Method: record one run with a reading at the start of each of three minutes from
+    // `MORNING`, at 50, 60 and 70 degrees, and seal its minutes. Save a period of three minutes
+    // and a clock three minutes past the stamp of the second minute's file, open the recording in
+    // a window whose clock is a day later, and read the temperatures the CPU temperature chart
+    // draws.
+    let opened = recording_path("files-open-own-clock");
+    let recording = Recording::open(&opened).unwrap();
+    append_each_minute(&recording, [50.0, 60.0, 70.0]);
+    process_started(&recording, MORNING + 4 * 60);
+    let second_minute_stamp = stamp_of(&minute_file(&opened, [1; 16], MORNING + 60));
+    retention_saved(&opened, 3 * 60, second_minute_stamp + 3 * 60);
+    let shown = recording_at("files-open-own-clock-shown", 50.0);
+    let (page, mut context) = window_from_files_on(cx, "cpu", shown, MORNING + 86_400);
+    show_every_chart(&mut context);
+
+    open(&page, &mut context, opened);
+
+    assert_eq!(temperatures_drawn(&page, &context), [60.0, 70.0]);
+    close_dashboard_window(&mut context, &page);
+}
+
+/// Appends a tick of run 1 at the start of each minute from `MORNING`, one for each of
+/// `celsius`, each a minute after the one before on the continuous clock too, so each minute's
+/// file carries its own stamp.
+fn append_each_minute<const MINUTES: usize>(recording: &Recording, celsius: [f64; MINUTES]) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+    for (minute, celsius) in (0..).zip(celsius) {
+        cpu_second_at(&mut second, MORNING + minute * 60, 1);
+        second.tick.tick = minute;
+        second.tick.continuous_ns = (minute * 60 + 1) * SECOND_NS;
+        second.tick.awake_ns = second.tick.continuous_ns;
+        second.tick.elapsed_ns = (minute > 0).then_some(60 * SECOND_NS);
+        second.machine.push(MachineValue {
+            series: Series {
+                reading: code("cpu_celsius"),
+                instance: 0,
+            },
+            value: celsius.to_bits().cast_signed(),
+        });
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// Saves a period of `period_seconds` to the recording at `path`, and a clock at `clock_seconds`.
+fn retention_saved(path: &Path, period_seconds: u64, clock_seconds: u64) {
+    let root = Directory::open(path).unwrap();
+    RetentionPeriod::from_seconds(period_seconds)
+        .unwrap()
+        .write(&root)
+        .unwrap();
+    let now = ClockReading {
+        boot: 1,
+        continuous_ns: 0,
+        wall_ns: clock_seconds * SECOND_NS,
+    };
+    Clock::started_at(&now).write(&root).unwrap();
+}
+
+/// The stamp the name of the minute file `file` carries.
+fn stamp_of(file: &Path) -> u64 {
+    let directory = file
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let name = file.file_name().unwrap().to_str().unwrap();
+    match name_parse(directory, name).unwrap() {
+        FileName::Minute { stamp, .. } => stamp,
+        _ => unreachable!("the file named is a minute file"),
+    }
 }
 
 /// A recording of ticks 0 to 2 of run 1 from `MORNING`, each at `celsius` degrees.
