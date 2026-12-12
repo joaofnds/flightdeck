@@ -15,29 +15,25 @@ with the tools `mise.toml` pins, as the repository README describes. The bundle 
 the app, required recorder, collector and persister executables, and artwork; missing helpers fail
 packaging. It can be moved outside the checkout.
 
-Default launch uses `~/Library/Application Support/Flightdeck/flightdeck.recording`.
-It attaches to an advancing existing recording or starts a recorder controller when no
-controller is running. It attaches only to a compatible worker build, and
-otherwise fails with both builds named. A ring states its own layout, which every reader
-checks, so an app opening a recording another build wrote reads it only where the
-layouts agree. A collector counts as running only while it holds the recording's lifetime
-lock, which macOS releases when it exits, so a pid given to another process never
-passes for it. A launch on any page, Computer included, starts collection the same way.
-A recording supplied with `--recording PATH` opens as Recorded and reads on navigation or Refresh, without idle polling. Add
-`--start-collector` to collect into that root and follow Live readings. When a
-collector of the same build already collects there, the app attaches to it rather than
-starting a second one, on whichever page it opens. The app starts the helpers built beside it,
-so after `just bundle`, which builds the app and its helpers into `target/release`, the
-following commands run from the repository root:
+Every launch records through one recording process, the collector, which the app starts as
+`collector --files PATH --until-input-ends`, so the process also ends when the app does. A
+default launch records into `~/Library/Application Support/Flightdeck/recording` and draws every
+page from those files. Only one recording process records a recording at a time. The status
+line says when the recording is starting, paused, restarting after a failure or stopped, and
+offers Retry once it stops. The app starts the helpers built beside it, so after `just bundle`,
+which builds the app and its helpers into `target/release`, the following commands run from the
+repository root:
 
 ```sh
-target/release/flightdeck --start-collector
-target/release/flightdeck --recording /path/to/session.recording
+target/release/flightdeck
+target/release/flightdeck --files /tmp/flightdeck-files
 ```
 
-A recording opened while it records shows through its newest saved minute. The Live control
-in a Recorded window and Refresh pick up the minutes saved since. They do not start a
-collector or acquire shutdown ownership.
+`--files PATH` records into the files PATH names and draws from them, and refuses a path inside
+the user's Flightdeck folder once every link in it is followed. Such a window is not the user's
+own: it quits with its last window, keeps no preferences, and leaves the user's recording alone.
+File > Open Recording opens another recording read-only, and the window opened again after it
+closes shows the live recording.
 
 A build with the `automation` feature can be driven without the screen. With
 `--control SOCKET` the window opens hidden and answers one command
@@ -46,7 +42,7 @@ per line on that Unix socket with one JSON line. `flightdeck-control` sends them
 
 ```sh
 just desktop-automation
-target/debug/flightdeck --start-collector --control /tmp/flightdeck.sock &
+target/debug/flightdeck --files /tmp/flightdeck-files --control /tmp/flightdeck.sock &
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock --command help
 target/debug/flightdeck-control --socket /tmp/flightdeck.sock \
   --command 'navigate battery' --command 'move 500 420' \
@@ -70,71 +66,33 @@ a visible window capture. The socket screenshot waits up to five seconds for the
 reports in `settled` whether they arrived. Builds without the feature refuse `--control`.
 
 Timed interactive live windows accept `--seconds 1..1800`. Run
-`target/release/flightdeck --seconds 900`
+`target/release/flightdeck --files /tmp/flightdeck-files --seconds 900`
 to observe a full fifteen-minute history interval in the window, or use `1800` to
 observe a second interval. When its time is up a timed live window prints one JSON line of
 what it saw, with the `hovers` report under that name, so a build without the `automation`
-feature also shows how long the hovers made in it took.
+feature also shows how long the hovers made in it took. A timed window and a window under the
+control socket each need `--files`, so neither records into the user's own recording.
 
-`--start-collector` writes new observations through the recorder controller. The default
-recording uses the shared `flightdeck` ring; an explicit `--recording PATH` starts an
-isolated ring. The controller owns recovery and the workers retain their own recording
-locks. The status line reports acquisition and durable-recording health separately from
-bounded shared records, even when diagnostic output is unavailable. If the controller
-exits, surviving workers continue and the status says automatic recovery is unavailable.
-Retry, or the next launch on the default recording, starts a controller that verifies surviving
-worker identities before adoption. Closing the window leaves the app running, so opening it
-then only shows the window, and a new launch takes Quit from the menu bar first.
+A default launch ends the recording an older version kept at
+`~/Library/Application Support/Flightdeck/flightdeck.recording`, so one collector reads the Mac.
+It deletes that recording where no recorder of this version appends to it, and otherwise asks
+its recorder to stop and carries the retention period the user saved to it over to the new
+recording.
 
-A launch on a default recording an older version wrote deletes it, with the rings it kept, and
-starts a new recording, so the charts begin empty and the old readings are gone. No writer of
-this version appends to an older recording, so keeping it would keep the app from recording. A
-recording `--recording PATH` names is never deleted, and neither is the default one under a
-timed window or a window under the control socket. A recording a process still uses stays where
-it is, and the status line then says it comes from an older Flightdeck. Once that process has
-ended, Quit from the menu bar and open the app again, since only a launch deletes it and Retry
-does not.
+A default launch keeps running once its window closes, with no Dock icon, so collection goes on
+and no reading is missed. Its item in the menu bar brings the window back, as does opening the
+app again, and a right click or Control-click on the item opens a menu with Quit. Quit asks the
+recording process to stop, so it seals what it holds, and kills it and the programs it started if
+it has not exited within five seconds. A launch with `--files` quits with its last window. The
+Self-monitoring page shows the CPU and memory footprint the recording process spent over time.
 
-Opening a recording read-only grants no start or shutdown authority.
-
-A live launch keeps running
-once its window closes, with no Dock icon, so collection goes on and no reading is
-missed. Its item in the menu bar brings the window back, as does opening the app
-again, and a right click or Control-click on the item opens a menu with Quit. A
-launch that opens a recording read-only, runs for `--seconds` or listens on
-`--control` still quits with its last window. Closing the window leaves recording running.
-Quit on a live launch of the default recording asks that recording to stop and does not wait
-for it, while quitting any other launch leaves its recording running. A recorder asked to stop
-that has not saved its run 115 seconds of awake time later ends the workers it started and exits.
-The next launch saves what was left before it records again, so a launch whose persister cannot
-start records nothing. Its diagnostic socket
-readers close on quit; the workers' bounded diagnostic
-queues handle delivery failure without blocking acquisition or durable health. The Self
-page includes recorder, collector and persister CPU, and individual footprint charges.
-The recorder plus collector share the 256 MiB acquisition ceiling; the persister has its
-own 256 MiB ceiling. CPU intervals cover one full awake minute; an incomplete worker
-interval and its combined percentage remain unavailable. The next complete interval
-can display normally. Missing final footprint samples leave lifetime maxima unavailable;
-the table retains sampled maxima as separate lower bounds.
-
-In a test build, the app can run from login as a launch agent. `just agent-register
-/absolute/path/to/scratch.recording` registers a test build's agent on a recording of its own,
-under the build's identity, and `just agent-unregister` with the same path removes it and stops
-its recorder. Release builds have none of
-it until the release that switches to the recording process's files.
+The app runs from login as a launch agent, which a release registers at any open. A test build's
+agent runs only once `just agent-register /absolute/path/to/scratch-files` registers it,
+recording into files of its own under the build's identity, and `just agent-unregister` removes
+it.
 [Running from login as a launch agent](../docs/architecture.md#running-from-login-as-a-launch-agent)
 gives the design.
 
-To stop a candidate recording explicitly, run the matching build's
-`target/release/recorder --recording /absolute/path/to/session.recording --stop yes`
-from the repository root. The controller stops acquisition and drains eligible tail, and
-recording stays stopped until a Retry or the next launch on that recording. Another build's
-controller refuses this request. A live launch of
-the default recording that finds another build's recorder there, such as one that outlived an
-upgrade, asks it to stop through its control file, waits up to 150 seconds for its workers to
-finish, then starts its own. Where that build cannot be asked or does not finish in time, the
-launch fails naming `pkill -x 'recorder|collector'`, which drains the same way and stays the
-last resort.
 A GUI never signals a process it did not start.
 Xcode and its command-line tools are required. GPUI and its macOS backend come from a
 fork, https://github.com/joaofnds/zed on branch `flightdeck-gpui`, at the revision

@@ -42,8 +42,8 @@ replaced while it runs and the recorder starts a worker again from the new bundl
 that worker: it asks the recording to stop, lets the other worker end its part, and exits with a
 status the app shows as Flightdeck having been replaced, to be quit and opened again. A worker's
 invariant or configuration failure ends the recording the same way, failed rather than stopped.
-Opening a saved recording with `--recording` is read-only unless collection is explicitly
-requested. Collector ownership and window visibility are separate lifecycles.
+A recording opened with File > Open Recording is read-only. Collector ownership and window
+visibility are separate lifecycles.
 
 | Part | Responsibility | Starting point |
 | --- | --- | --- |
@@ -280,21 +280,20 @@ Interactive, and `AbandonProcessGroup`, since launchd kills what is left of a jo
 when the job ends, which would cut short a helper still sealing what it holds. The agent ends its
 helpers itself: at the switch the recording process leads a group of its own and the app ends it
 at its quit. Paths in the plist are absolute, since launchd starts the agent in `/`, and hold no
-control character, which XML forbids or rewrites. In a test build, a registration may name a
-recording with `--recording PATH --start-collector`, so an agent observed by hand never records
-the user's own.
+control character, which XML forbids or rewrites. In a test build, a registration may name
+files with `--files PATH`, so an agent observed by hand never records into the user's own.
 
 **What a launch does.** A launch is decided once, from what it asks of the agent, whether it
 named any argument, and whether it runs from a bundle:
 
 - `--agent` runs as the agent, `--agent-register` registers it and exits, and
-  `--agent-unregister` undoes it and exits. Each is given alone, or the first two with a
-  recording.
+  `--agent-unregister` undoes it and exits. Each is given alone, or the first two with
+  `--files PATH`.
 - A launch that named no argument, as an open from Finder or the Dock does, hands over to the
   agent.
 - Every other launch runs in place, as before there was an agent, and leaves the agent as it
-  was. That covers a launch from outside a bundle and one that asks for a recording, a page, a
-  range or a timed run, which the agent's window would not show.
+  was. That covers a launch from outside a bundle and one that asks for files, a page, a range
+  or a timed run, which the agent's window would not show.
 
 **Registering.** launchd reads a plist only at bootstrap, so the plist on disk is what launchd
 runs only while the file never changes under a loaded job. Registering therefore writes the

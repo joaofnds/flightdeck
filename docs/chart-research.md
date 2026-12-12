@@ -13,8 +13,8 @@ Until the first of the Decisions below, a chart drew one Point per reading (see
 [GLOSSARY.md](../GLOSSARY.md), Point). The collector reads the Mac once a second. Overview's
 default range is the last 15 minutes (`HISTORY_SECONDS = 900` in
 [desktop/src/time_range.rs](../desktop/src/time_range.rs)), and its CPU card's plot is 356 points
-wide and 180 tall in a window 1280 points wide (the `chart_paint` log of the burst test in
-[desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs)), so 900
+wide and 180 tall in a window 1280 points wide (the app's `chart_paint` log, measured before
+every window drew from the recording files), so 900
 readings per line fall on 356 points: 2.5 readings per point, or about 1.3 per device pixel on a
 Retina display. The lab measurements below took a plot 270 points wide, 3.3 readings per point.
 With three CPU lines (All cores, Performance and Super) on one chart, the lines fill most of the
@@ -36,10 +36,12 @@ legend's values, a hover, the Data table, a Peak and a Hold keep the exact readi
 The product has been here before. Commit 316fea1f replaced a drawing that averaged each pixel's
 readings into one point, because a CPU burst reached the line two to six publications after its
 first 100% reading. The drawing of Decision 1 accepts more of that lateness, on the owner's word.
-[desktop/src/live_launch_burst_tests.rs](../desktop/src/live_launch_burst_tests.rs) checks the
-app's part of it on the release build, at the 5 and 15 minute ranges: a steady 10% then bursts of
-100% starting at five places in a span, failing where the line passes 70% before the publication
-that completes the first span whose mean passes it, or not within a tick of the page after it.
+A burst test checked the app's part of it on the release build, at the 5 and 15 minute ranges:
+a steady 10% then bursts of 100% starting at five places in a span, failing where the line passes
+70% before the publication that completes the first span whose mean passes it, or not within a
+tick of the page after it. It measured the in-memory store the windows drew from before they drew
+from the recording files, and went with that store, so no test measures burst lateness on the
+windows that draw from the files.
 
 ## What the evidence supports
 
@@ -259,8 +261,7 @@ These numbers come from a browser lab outside the repository that draws CPU char
 rules as `charts.rs`, including the 2-point straight stretch. Its input was one M5 Pro Mac's 24
 hours of 1 Hz CPU readings (86,459 seconds with no gaps), exported from a recording on
 2026-12-05. They were measured on 2026-12-06 at a 900-second range and a 270-point plot, on the
-All cores line alone. The method below is precise enough to reimplement, and
-`live_launch_burst_tests.rs` measures burst lateness on the app itself.
+All cores line alone. The method below is precise enough to reimplement.
 
 Definitions:
 

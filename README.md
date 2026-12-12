@@ -126,23 +126,13 @@ The build still records the user's own recording, so quit the installed app befo
 Mise acts only for a contributor who trusts the file, and without it the recipes in
 `justfile` run as they are under Rust 1.98.0.
 
-The movable bundle contains four executables, the app and its recorder, collector and
-persister, and schematic artwork.
-Default launch follows the last fifteen minutes of live readings, attaching to an
-existing recording or starting a recorder when none is running, and it deletes a recording an
-older version wrote to start a new one, as the
-[desktop guide](desktop/README.md) describes. Closing the window leaves the
-app in the menu bar and the recorder and its workers running. Quit from the menu bar asks them
-to stop, and they save what they hold and exit on their own, until the app's next launch starts
-them again. A recorder that has not saved everything within about two minutes ends the workers it
-started and exits anyway. The next launch saves what was left before it records again, so a
-launch whose persister cannot start records nothing, and a restart of the Mac before then loses
-those readings. A default launch that finds a recorder another build started asks it to stop the same
-way, waits up to 150 seconds for its workers to finish, then starts its own. Replacing Flightdeck
-while it runs stops its recording, with a message to quit Flightdeck and open it again. To stop them
-without quitting, run `Flightdeck.app/Contents/Helpers/recorder --recording PATH --stop yes`,
-using the recording's path. `--recording PATH` on the app opens a
-recording read-only.
+The movable bundle contains the app, the helper programs it starts, and schematic artwork.
+Default launch follows the last fifteen minutes of live readings and records them through the
+collector, which it starts as its recording process on the recording in the user's Flightdeck
+folder, as the [desktop guide](desktop/README.md) describes. Closing the window leaves the app in
+the menu bar and the recording going. Quit from the menu bar asks the recording process to stop,
+so it seals what it holds, and kills it if it has not exited within five seconds. File > Open
+Recording opens another recording read-only.
 
 The UI uses GPUI's Metal rendering without a browser runtime. Its separate Cargo
 workspace and lockfile keep UI dependencies apart from the recording core.

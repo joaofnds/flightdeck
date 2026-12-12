@@ -1161,21 +1161,20 @@ Retention never compares a file's wall time with the wall clock. It follows toda
 
 ## How the app runs the recording process
 
-In a test build, `flightdeck --files PATH --recording PATH` starts
-`collector --files PATH --until-input-ends` in place of the ring's collector. The window draws
-every page from the files, Self-monitoring included, which shows what the recording process
-spent over time in place of the collector's reports. It still opens its reader and its Store on
-the recording `--recording` names, though no page asks them for a reading, so that neither opens
-the user's own. The app refuses either path where it lies in the user's own Flightdeck folder
-once every link in it is followed, which looks up names and opens nothing there, and gives the
-process the path it checked.
+Every launch starts `collector --files PATH --until-input-ends` as its recording process. The
+user's own launch gives it the recording in the user's Flightdeck folder, and a launch with
+`--files PATH` the files it names, which every timed window and every window under the control
+socket names, so none of them records into the user's own. The window draws every page from the
+files, Self-monitoring included, which shows what the recording process spent over time. The app
+refuses a path `--files` names where it lies in the user's own Flightdeck folder once every link
+in it is followed, which looks up names and opens nothing there, and gives the process the path
+it checked.
 Such a window keeps out of the user's preferences, so a test build never touches the user's
-recording. It refuses `--files` beside a reference, a probe, a check or a smoke run, which would
-ignore it. The app finds the collector as every program of
-Flightdeck finds the programs it starts (`collector::helpers`): in the bundle's `Contents/Helpers`
-for a packaged app, and beside its own executable otherwise, where a build of both workspaces
-puts every program of one profile. `just desktop-files FILES RECORDING` builds them in one
-profile and runs the window.
+recording. It refuses `--files` beside a check, which would ignore it. The app finds the
+collector as every program of Flightdeck finds the programs it starts (`collector::helpers`): in
+the bundle's `Contents/Helpers` for a packaged app, and beside its own executable otherwise,
+where a build of both workspaces puts every program of one profile. `just desktop-files FILES`
+builds them in one profile and runs the window.
 
 - **What the process tells the app.** One line on its standard output at each change, each at
   most 512 bytes with its newline (`PIPE_BUF`), laid out on the stack and written at once, so it

@@ -372,23 +372,22 @@ is excluded. Start a fresh benchmark process for each nonzero-gap sample. Withou
 For native samples:
 
 ```console
-flightdeck --recording FIXTURE --attach-live --control SOCKET --minutes 15 --seconds 120
+flightdeck --files FILES --control SOCKET --minutes 15 --seconds 120
 flightdeck-control --socket SOCKET --command show --command profile-resume \
   --command 'range 5' --command profile-cycle
 ```
 
-`--attach-live` exists only in automation builds and attaches the actual live readers
-without starting a collector. `profile-cycle` waits for the hidden Store to park,
-shows the real window and returns after a new measurement epoch completes. Every show the
+`--control` exists only in automation builds, and the window it opens records into `FILES`,
+a new directory outside the Flightdeck folder. `profile-cycle` waits for the hidden window to
+park, shows the real window and returns after a new measurement epoch completes. Every show the
 app makes, that of `show`, of `profile-cycle` or of a click on the menu bar icon, runs the
 one show of the window the app has, which starts its epoch as it shows the window, since a
 frame may draw before macOS reports the show, and that report starts no second epoch. A
 show the app did not make starts its epoch at macOS's report of it.
 
-A page the files draw opens only in a test build launched with `--files FILES --recording
-RECORDING`, since files mode ships with the switch to the new recording. Build it at the
-release profile's optimization with debug assertions on, since a dev build times unoptimized
-app code, with the recording process and its builder beside it:
+Every page draws from the files. Build the app at the release profile's optimization with
+debug assertions on, since a dev build times unoptimized app code, with the recording process
+and its builder beside it:
 
 ```console
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
@@ -418,7 +417,7 @@ owner, then launch with a `--seconds` deadline longer than the run, since the ap
 when it elapses:
 
 ```console
-flightdeck --recording FIXTURE --attach-live --control SOCKET --minutes 15 --seconds 600
+flightdeck --files FILES --control SOCKET --minutes 15 --seconds 600
 flightdeck-control --socket SOCKET --command show --command profile-resume
 flightdeck-control --socket SOCKET --command 'profile-range 60'
 flightdeck-control --socket SOCKET --command 'navigate cpu'
