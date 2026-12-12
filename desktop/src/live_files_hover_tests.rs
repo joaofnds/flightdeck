@@ -2,19 +2,25 @@ use std::time::Instant;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
-use recording_files::lifecycle::Recording;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{RESIDENT_BYTES, Second, USER_NS};
 
+use super::apps_tests::recording_of_apps;
 use super::hold_tests::newest_second;
 use super::tests::{
-    SECOND_NS, append_readouts, now_second, set_mode, wall_second, window_from_files_after,
-    window_from_files_on,
+    MORNING, SECOND_NS, append_readouts, append_run_readouts, narrowed_to_spans, now_second,
+    set_mode, wall_second, window_from_files_after, window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_hover::Target;
 use crate::live_hover::timings::tests::TimedHover;
-use crate::live_projection::files_projection::tests::recording_path;
+use crate::live_projection::files_projection::tests::{
+    appender_start, files_value, recording_path, tick_at,
+};
+use crate::live_resident_history::PANEL_ID as RESIDENT;
+use crate::time_range::Range;
 
 #[gpui::test]
 fn a_hovered_second_s_readouts_read_that_second_of_the_files(cx: &mut TestAppContext) {
@@ -397,13 +403,7 @@ pub(super) fn heatmap_cell_of(
 
 /// Rests the pointer on `second` of the CPU chart of `page`, as a person hovers it.
 pub(super) fn hover(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
-    let window = page.read_with(context, |page, _| page.view_window().unwrap());
-    let plot = crate::charts::plot_bounds(context.debug_bounds("live-cpu-plot").unwrap());
-    let fraction = window.fraction_of(second).unwrap();
-    let position = gpui::point(plot.left() + plot.size.width * fraction, plot.center().y);
-
-    context.simulate_mouse_move(position, None, Modifiers::none());
-    context.run_until_parked();
+    hover_on(page, context, "live-cpu-plot", second);
 }
 
 /// Moves the pointer off the CPU chart, to the window's left edge beside it.
@@ -422,4 +422,283 @@ pub(super) fn leave_chart(context: &mut VisualTestContext) {
 pub(super) fn point_of(panel: &crate::data::Panel, second: u64) -> Option<usize> {
     let places = panel.places.as_ref()?;
     places.iter().position(|place| place.second() == second)
+}
+
+#[gpui::test]
+fn a_hovered_second_s_hardware_figure_reads_that_second(cx: &mut TestAppContext) {
+    // Goal: a hover on the Overview the files draw shows the hovered second's CPU temperature and
+    // use in its hardware figure, as it shows the newest second's without one.
+    // Method: append three seconds ending a second ago, whose CPU temperature and use change
+    // each second, open Overview over the files, rest the pointer on the middle second of its
+    // CPU chart, and read the figure's CPU temperature and use.
+    let recording = recording_path("files-hover-hardware");
+    append_readouts(
+        &Recording::open(&recording).unwrap(),
+        now_second() - 3,
+        [(50.0, 0), (55.0, 1), (61.5, 2)],
+    );
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, now_second());
+    let middle = newest_second(&page, &context) - 1;
+
+    hover(&page, &mut context, middle);
+
+    let figure = page.read_with(&context, |page, _| {
+        let (readings, _) = page.live_hardware_readings();
+        (readings.temperatures[0], readings.utilization[0])
+    });
+    assert_eq!(figure, (Some(55.0), Some(15.0)));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_s_top_apps_rank_the_apps_of_that_second(cx: &mut TestAppContext) {
+    // Goal: a hover on the Overview the files draw ranks the Apps of the hovered second in its
+    // Top apps cards, rather than the newest second's.
+    // Method: append ticks 0 to 5, Steady's process at half a core each tick and Surge's at two
+    // cores in ticks 4 and 5 alone, open Overview over the files, rest the pointer on tick 3 of
+    // its CPU chart, and read the Apps its CPU card ranks and the second it ranks them at.
+    let recording = recording_of_apps(
+        ("files-hover-top-apps", 6),
+        USER_NS,
+        [SECOND_NS / 2, 2 * SECOND_NS],
+    );
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 6);
+
+    hover(&page, &mut context, MORNING + 3);
+
+    let ranked = page.read_with(&context, |page, _| {
+        let (top, target) = page.ranking_reading().unwrap();
+        let names: Vec<_> = top.metrics[0]
+            .entries
+            .iter()
+            .map(|entry| entry.app.name.clone())
+            .collect();
+        (names, target.second)
+    });
+    assert_eq!(ranked, (vec!["Steady".to_owned()], MORNING + 3));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_is_the_reading_of_the_chart_by_app(cx: &mut TestAppContext) {
+    // Goal: a hover on a chart of the Overview the files draw shows its chart of resident memory
+    // by App at the hovered second, as it shows every other chart there.
+    // Method: append ticks 0 to 5, Steady's process resident at half a GiB each tick and Surge's
+    // at two GiB in ticks 4 and 5 alone, open Overview over the files, rest the pointer on tick
+    // 3 of its CPU chart, and read the chart by App as macOS's accessibility reads it.
+    let recording = recording_of_apps(
+        ("files-hover-chart-by-app", 6),
+        RESIDENT_BYTES,
+        [1 << 29, 1 << 31],
+    );
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 6);
+    show_every_chart(&mut context);
+
+    hover(&page, &mut context, MORNING + 3);
+
+    assert_eq!(
+        chart_reading(&page, &context, RESIDENT),
+        (Some(MORNING + 3), "512 MiB all Apps".to_owned())
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_step_shows_the_chart_by_app_at_the_second_stepped_to(cx: &mut TestAppContext) {
+    // Goal: an arrow step on a chart of the Overview the files draw shows its chart of resident
+    // memory by App at the second stepped to, as a hover of that second does.
+    // Method: append ticks 0 to 5 as the hover's test does, open Overview over the files, focus
+    // its CPU chart and step left twice from tick 5, and read the chart by App as macOS's
+    // accessibility reads it.
+    let recording = recording_of_apps(
+        ("files-step-chart-by-app", 6),
+        RESIDENT_BYTES,
+        [1 << 29, 1 << 31],
+    );
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, MORNING + 6);
+    show_every_chart(&mut context);
+    let plot = context.debug_bounds("live-cpu-plot").unwrap();
+    context.simulate_mouse_down(plot.center(), gpui::MouseButton::Right, Modifiers::none());
+    context.simulate_mouse_up(plot.center(), gpui::MouseButton::Right, Modifiers::none());
+
+    context.simulate_keystrokes("left left");
+    context.run_until_parked();
+
+    assert_eq!(
+        chart_reading(&page, &context, RESIDENT),
+        (Some(MORNING + 3), "512 MiB all Apps".to_owned())
+    );
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_s_cpu_bars_read_that_second(cx: &mut TestAppContext) {
+    // Goal: a hover on the CPU page the files draw shows the logical CPUs of the hovered second
+    // in its bars, every one of them on a Mac with more than a page of the heatmap's.
+    // Method: append three seconds ending a second ago of 40 logical CPUs, each CPU busier than
+    // the one before and each second busier than the one before, open the CPU page over the
+    // files, rest the pointer on the middle second of its CPU chart, and read each CPU's busy
+    // share in the bars.
+    let recording = recording_path("files-hover-bars");
+    append_cpus(&Recording::open(&recording).unwrap(), now_second() - 3, 40);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, now_second());
+    let middle = newest_second(&page, &context) - 1;
+
+    hover(&page, &mut context, middle);
+
+    let bars = page.read_with(&context, |page, _| {
+        let cpus = page.shown_cpu_detail().map(|activity| activity.cpus.iter());
+        cpus.into_iter()
+            .flatten()
+            .map(|cpu| cpu.busy_percent)
+            .collect::<Vec<_>>()
+    });
+    let expected: Vec<_> = (0_u16..40).map(|cpu| Some(f32::from(cpu) + 1.0)).collect();
+    assert_eq!(bars, expected);
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_hovered_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
+    // Goal: where the charts read spans, a hover shows the point of the span that holds the
+    // hovered second, so the chart shows the mean of its span (GLOSSARY Point).
+    // Method: append one reading 3,000 seconds back, in a span of its own, and three seconds
+    // ending at a span's end, open the CPU page over the files with the range at an hour in a
+    // window 450 points wide, which reads ten-second spans, so its CPU chart draws two points,
+    // rest the pointer on a second inside the older reading's span, and read which point the
+    // chart shows.
+    let recording = recording_path("files-hover-span-point");
+    let opened = Recording::open(&recording).unwrap();
+    let clock = now_second() / 10 * 10;
+    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
+    append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(60), cx);
+    });
+    narrowed_to_spans(&page, &mut context, 450.0);
+
+    hover(&page, &mut context, clock - 3_000 + 5);
+
+    let (shown, points) = page.read_with(&context, |page, _| {
+        let cpu = page
+            .panels
+            .iter()
+            .find(|panel| panel.id == "live-cpu")
+            .unwrap();
+        let points = cpu.positions.as_ref().map(Vec::len);
+        (page.chart_look(cpu).index, points)
+    });
+    assert_eq!((shown, points), (Some(0), Some(2)));
+    close_dashboard_window(&mut context, &page);
+}
+
+macro_rules! span_mean_cases {
+    ($(
+        $name:ident, $route:literal, $plot:literal, $reading:expr, $values:expr, $row:literal;
+    )*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: where the charts read spans, a hover over a chart by App shows what each App
+            // used over the span its point stands for, the mean the chart draws there, rather
+            // than one second of it (GLOSSARY Point).
+            // Method: append 30 ticks, Steady's process at one reading each second and Surge's
+            // at four times it in the last two alone, open the page over the files with the
+            // range at an hour in a window 450 points wide, which reads ten-second spans, rest
+            // the pointer on the newest span of the chart by App, and look for Surge's row in
+            // its tooltip.
+            let recording = recording_of_apps((stringify!($name), 30), $reading, $values);
+            let (page, mut context) = window_from_files_on(cx, $route, recording, MORNING + 30);
+            page.update(&mut context, |page, cx| {
+                page.set_range(Range::minutes(60), cx);
+            });
+            narrowed_to_spans(&page, &mut context, 450.0);
+
+            context.simulate_resize(gpui::size(gpui::px(450.0), gpui::px(9_000.0)));
+            context.run_until_parked();
+            hover_on(&page, &mut context, $plot, MORNING + 25);
+
+            assert!(context.debug_bounds($row).is_some(), "no {}", $row);
+            close_dashboard_window(&mut context, &page);
+        }
+    )*};
+}
+
+span_mean_cases! {
+    a_hovered_span_of_the_overview_s_cpu_by_app_reads_each_app_s_mean, "overview",
+        "live-cpu-apps-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
+        "chart-tooltip-row:live-cpu-apps:2:Surge:40%";
+    a_hovered_span_of_the_cpu_page_s_cpu_by_app_reads_each_app_s_mean, "cpu",
+        "live-cpu-apps-plot", USER_NS, [SECOND_NS / 2, 2 * SECOND_NS],
+        "chart-tooltip-row:live-cpu-apps:2:Surge:40%";
+    a_hovered_span_of_the_overview_s_memory_by_app_reads_each_app_s_mean, "overview",
+        "live-memory-app-resident-plot", RESIDENT_BYTES, [1 << 29, 1 << 31],
+        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB";
+    a_hovered_span_of_the_memory_page_s_memory_by_app_reads_each_app_s_mean, "memory",
+        "live-memory-app-resident-plot", RESIDENT_BYTES, [1 << 29, 1 << 31],
+        "chart-tooltip-row:live-memory-app-resident:1:Surge:410 MiB";
+}
+
+/// Rests the pointer on `second` of the chart whose plot is `plot`, as a person hovers it.
+fn hover_on(
+    page: &Entity<LiveDashboard>,
+    context: &mut VisualTestContext,
+    plot: &'static str,
+    second: u64,
+) {
+    let window = page.read_with(context, |page, _| page.view_window().unwrap());
+    let bounds = crate::charts::plot_bounds(context.debug_bounds(plot).unwrap());
+    let fraction = window.fraction_of(second).unwrap();
+    let position = gpui::point(
+        bounds.left() + bounds.size.width * fraction,
+        bounds.center().y,
+    );
+
+    context.simulate_mouse_move(position, None, Modifiers::none());
+    context.run_until_parked();
+}
+
+/// Makes the window tall enough to show every chart of the page, since the files read no chart
+/// out of view.
+fn show_every_chart(context: &mut VisualTestContext) {
+    context.simulate_resize(gpui::size(gpui::px(1_320.0), gpui::px(3_600.0)));
+    context.run_until_parked();
+}
+
+/// The second chart `id` of `page` names and the end of its reading, after the second, as
+/// macOS's accessibility reads them.
+fn chart_reading(
+    page: &Entity<LiveDashboard>,
+    context: &VisualTestContext,
+    id: &str,
+) -> (Option<u64>, String) {
+    page.read_with(context, |page, _| {
+        let chart = page.panels.iter().find(|panel| panel.id == id).unwrap();
+        let (second, reading) = page.chart_accessibility_reading(chart);
+        (second, reading.rsplit("; ").next().unwrap().to_owned())
+    })
+}
+
+/// Appends three ticks of run 1 a second apart from wall second `first`, each reading `cpus`
+/// logical CPUs, where CPU `n` spends `n + 1` of the 100 ticks of its clock busy in the second
+/// tick and twice that in the third, as `cpu_second_at` reads each tick's own.
+fn append_cpus(recording: &Recording, first: u64, cpus: u32) {
+    let mut appender = appender_start(recording, [1; 16]);
+    let mut second = Second::new();
+    for (tick, share) in (0..).zip([0.0, 1.0, 2.0]) {
+        tick_at(&mut second, first + tick, tick);
+        for cpu in 0..cpus {
+            let busy = f64::from(cpu + 1) * share;
+            second.machine.extend([
+                files_value("cpu_user_ticks", cpu, busy),
+                files_value("cpu_system_ticks", cpu, 0.0),
+                files_value("cpu_nice_ticks", cpu, 0.0),
+                files_value("cpu_idle_ticks", cpu, 100.0 - busy),
+            ]);
+        }
+        second.machine.sort_by_key(|value| value.series);
+        let outcome = appender.append(&second, |_| unreachable!("no process is appended"));
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
 }
