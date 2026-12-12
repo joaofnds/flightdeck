@@ -1,9 +1,14 @@
+use std::path::{Path, PathBuf};
+
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
+use recording_files::column::ColumnFile;
 use recording_files::lifecycle::{
     InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
 };
 use recording_files::machine::code;
+use recording_files::minute::{MINUTE_MAGIC, ids};
+use recording_files::names::{FileName, name_parse};
 use recording_files::read::ReadingName;
 use recording_files::retention::ClockReading;
 use recording_files::second::{MachineValue, Second, Series, USER_NS};
@@ -1159,6 +1164,63 @@ fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppCont
     close_dashboard_window(&mut context, &page);
 }
 
+#[gpui::test]
+fn a_held_second_of_a_minute_file_cut_short_shows_no_reading(cx: &mut TestAppContext) {
+    // Goal: a minute file cut short, as a disk that lost its tail leaves it, draws as a gap that
+    // a hold shows, no reading, rather than a panic or a reading of a second beside it (TASK-224
+    // AC #9; decision.md decision 10).
+    // Method: seal three minutes, each of its own run, cut the middle one's file in half, open
+    // the CPU page over the files, hold the middle second of that minute, and read the second
+    // the page shows, its temperature and its CPU share.
+    let recording = recording_of_three_sealed_minutes("files-hold-cut-short");
+    truncated(&minute_file(&recording, [2; 16], MORNING + 60));
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 4 * 60);
+
+    hold(&page, &mut context, MORNING + 61);
+
+    let shown = page.read_with(&context, |page, _| {
+        let summary = page.shown_summary();
+        let readings = [
+            summary["cpu_celsius"].as_f64(),
+            summary["cpu_percent"].as_f64(),
+        ];
+        (page.shown_second(), readings)
+    });
+    assert_eq!(shown, (Some(MORNING + 61), [None, None]));
+    close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_held_second_whose_column_is_damaged_shows_no_reading_of_it(cx: &mut TestAppContext) {
+    // Goal: a damaged column of a minute file draws as a gap of what it holds alone, which a hold
+    // shows as no reading, rather than a panic or a reading of a second beside it (TASK-224 AC
+    // #9; decision.md decision 10).
+    // Method: seal three minutes, each of its own run, flip a byte of the CPU temperature's
+    // column in the middle one's file, open the CPU page over the files, hold the middle second
+    // of that minute, and read the second the page shows, its temperature and its CPU share,
+    // which another column holds.
+    let recording = recording_of_three_sealed_minutes("files-hold-column-damaged");
+    let temperature = ids::machine(Series {
+        reading: code("cpu_celsius"),
+        instance: 0,
+    });
+    column_damaged(&minute_file(&recording, [2; 16], MORNING + 60), temperature);
+    let (page, mut context) = window_from_files_on(cx, "cpu", recording, MORNING + 4 * 60);
+
+    hold(&page, &mut context, MORNING + 61);
+
+    let shown = page.read_with(&context, |page, _| {
+        let summary = page.shown_summary();
+        let readings = [
+            summary["cpu_celsius"].as_f64(),
+            summary["cpu_percent"].as_f64(),
+        ];
+        (page.shown_second(), readings)
+    });
+    assert_eq!(shown, (Some(MORNING + 61), [None, Some(15.0)]));
+    close_dashboard_window(&mut context, &page);
+}
+
 macro_rules! one_file_hold_cases {
     ($($name:ident: $route:literal;)*) => {$(
         #[gpui::test]
@@ -1377,6 +1439,73 @@ fn pick_highest(context: &mut VisualTestContext, data: &'static str, maximum: &'
 }
 
 /// Holds `second` on `page`, as a click on a chart does.
+/// A recording of run 1's three seconds at 50, 55 and 60 degrees from `MORNING`, run 2's at 70,
+/// 75 and 80 a minute later and run 4's at 85, 90 and 95 a minute after that, every minute sealed
+/// as the recording process seals them when it starts four minutes after `MORNING`.
+fn recording_of_three_sealed_minutes(label: &str) -> PathBuf {
+    let path = recording_path(label);
+    let recording = Recording::open(&path).unwrap();
+    append_readouts(&recording, MORNING, [(50.0, 0), (55.0, 0), (60.0, 0)]);
+    let readouts = [(70.0, 0), (75.0, 0), (80.0, 0)];
+    append_run_readouts(&recording, [2; 16], MORNING + 60, readouts);
+    let readouts = [(85.0, 0), (90.0, 0), (95.0, 0)];
+    append_run_readouts(&recording, [4; 16], MORNING + 120, readouts);
+    process_started(&recording, MORNING + 4 * 60);
+    path
+}
+
+/// The minute file run `run` sealed of the minute holding `second` in the recording at `path`.
+fn minute_file(path: &Path, run: [u8; 16], second: u64) -> PathBuf {
+    let wall_minute = second / 60; // floors, to the minute that holds the second
+    let entries = std::fs::read_dir(path).unwrap().map(Result::unwrap);
+    let days = entries.filter(|entry| entry.file_type().unwrap().is_dir());
+    let files = days.flat_map(|day| {
+        let directory = day.file_name().into_string().unwrap();
+        let files = std::fs::read_dir(day.path()).unwrap();
+        files.map(move |file| (directory.clone(), file.unwrap()))
+    });
+    let found: Vec<PathBuf> = files
+        .filter(|(directory, file)| {
+            let name = file.file_name().into_string().unwrap();
+            matches!(
+                name_parse(directory, &name),
+                Ok(FileName::Minute { wall_minute: minute, run: named, .. })
+                    if minute == wall_minute && named == run
+            )
+        })
+        .map(|(_, file)| file.path())
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "the minute files of run {run:?} holding {second}"
+    );
+    found[0].clone()
+}
+
+/// Cuts the file at `path` in half.
+fn truncated(path: &Path) {
+    let bytes = std::fs::read(path).unwrap();
+    std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+}
+
+/// Flips a byte of column `id` of the minute file `file`, so the column's CRC no longer matches
+/// its bytes and the file's header still does.
+fn column_damaged(file: &Path, id: u64) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let mut columns = ColumnFile::new();
+    columns.read(bytes.as_slice(), MINUTE_MAGIC).unwrap();
+    let entry = columns
+        .entries()
+        .iter()
+        .find(|entry| entry.id == id)
+        .copied()
+        .unwrap();
+    let damaged = usize::try_from(entry.offset + entry.stored_bytes / 2).unwrap();
+    bytes[damaged] ^= 1;
+    std::fs::write(file, bytes).unwrap();
+}
+
 fn hold(page: &Entity<LiveDashboard>, context: &mut VisualTestContext, second: u64) {
     page.update(context, |page, cx| page.pin_second(second, cx));
     context.run_until_parked();
