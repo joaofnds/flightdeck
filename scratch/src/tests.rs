@@ -124,6 +124,28 @@ fn a_new_process_removes_the_lock_of_one_killed_before_its_directory() {
 }
 
 #[test]
+fn a_new_process_keeps_the_lock_file_of_a_running_one_yet_to_lock_it() {
+    // Goal: a test process starting never removes the lock file of a running one caught between
+    // making the file and taking its lock, which the kernel does one after the other, so the
+    // running one is never left without its lock.
+    // Method: a child makes its lock file without taking the lock, as a process does in that
+    // moment, while another child runs to its exit.
+    if child_role() {
+        return;
+    }
+    let parent =
+        Parent::new("tests::a_new_process_keeps_the_lock_file_of_a_running_one_yet_to_lock_it");
+    let (mut making, lock_path) = parent.started_with("unlocked", &[]);
+
+    let mut next = parent.started("exit");
+
+    assert!(next.wait().unwrap().success());
+    assert!(lock_path.is_file());
+    drop(making.stdin.take());
+    assert!(making.wait().unwrap().success());
+}
+
+#[test]
 fn a_new_process_keeps_the_directory_of_a_running_one() {
     // Goal: a test process starting never removes what a running one still uses.
     // Method: run a child while another holds its directory, then let the holder exit.
@@ -281,17 +303,22 @@ fn a_new_process_removes_the_enterable_directory_a_killed_one_left() {
 /// Whether this process is a child a test above started, run again as that test in the role
 /// `ROLE` names, in which case it has acted out that ending of a test process: made its
 /// directory, or its enterable directory where the role starts with `enterable-`, written a file
-/// in it and named it on stdout, then ended as the role says.
+/// in it and named it on stdout, then ended as the role says. The roles `locked` and `unlocked`
+/// make only a lock file, holding its lock or not, name it and wait.
 fn child_role() -> bool {
     let role = match std::env::var(ROLE) {
         Ok(role) => role,
         Err(std::env::VarError::NotPresent) => return false,
         Err(error) => panic!("invalid child role: {error}"),
     };
-    if role == "locked" {
+    if role == "locked" || role == "unlocked" {
         let lock_path =
             std::env::temp_dir().join(format!("flightdeck-test-{}-1.lock", std::process::id()));
-        let _lock = super::lock_created(&lock_path).unwrap();
+        let _lock = if role == "locked" {
+            super::lock_created(&lock_path).unwrap()
+        } else {
+            std::fs::File::create_new(&lock_path).unwrap()
+        };
         println!("\n{DIRECTORY_LINE}{}", lock_path.display());
         std::io::stdout().flush().unwrap();
         let mut line = String::new();

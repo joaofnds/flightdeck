@@ -10,7 +10,8 @@
 //! A directory goes through these states, and each one a process can be stopped in is one a
 //! later sweep ends:
 //! - a lock file without its directory, from a process stopped between making the two, which a
-//!   sweep removes since nothing holds the lock;
+//!   sweep removes once no process has the pid in its name, since the kernel makes the file
+//!   before it takes the lock, so a process still making it may not hold the lock yet;
 //! - the directory beside its held lock, which no sweep touches while its process lives;
 //! - the directory, whole or partly removed, beside a lock nobody holds, which a sweep removes
 //!   whatever modes the test left on it, the lock file last, so a sweep stopped partway leaves
@@ -49,6 +50,8 @@ const O_NONBLOCK: i32 = 0x4;
 const O_NOFOLLOW: i32 = 0x100;
 /// `errno.h`'s error for a link `O_NOFOLLOW` refused to follow.
 const ELOOP: i32 = 62;
+/// `errno.h`'s error for a pid no process has.
+const ESRCH: i32 = 3;
 
 /// The entries one removal walks at most, far above what any test's directory holds, so a
 /// directory that keeps growing under the walk ends it.
@@ -56,6 +59,7 @@ const REMOVAL_ENTRIES_MAX: u64 = 1 << 24;
 
 unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 static DIRECTORY: OnceLock<Held> = OnceLock::new();
@@ -109,8 +113,9 @@ fn held(parent: &Path, mode: u32, removal: extern "C" fn()) -> Held {
     held
 }
 
-/// Makes the lock file already locked, so no sweep ever finds it free while this process lives,
-/// then the directory beside it, of mode `mode` whatever the process's umask.
+/// Makes the lock file and takes its lock, then the directory beside it, of mode `mode`
+/// whatever the process's umask, so a sweep that finds the lock free and the directory there
+/// knows this process has ended.
 fn held_made(parent: &Path, mode: u32) -> io::Result<Held> {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -128,13 +133,14 @@ fn held_made(parent: &Path, mode: u32) -> io::Result<Held> {
     })
 }
 
-/// Creates the lock file at `path`, holding its lock from the moment it exists.
+/// Creates the lock file at `path` and takes its lock, waiting while a sweep holds it, since
+/// the kernel makes the file before it takes the lock and a sweep may open the file between.
 fn lock_created(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .custom_flags(O_EXLOCK | O_NONBLOCK)
+        .custom_flags(O_EXLOCK)
         .open(path)
 }
 
@@ -192,7 +198,7 @@ fn sweep(parent: &Path) {
             Ok(entry) => entry.path(),
             Err(error) => panic!("cannot list {}: {error}", parent.display()),
         };
-        let Some(path) = sweep_directory_of(&lock_path) else {
+        let Some((path, pid)) = sweep_directory_of(&lock_path) else {
             continue;
         };
         let _lock = match sweep_lock_taken(&lock_path) {
@@ -203,9 +209,17 @@ fn sweep(parent: &Path) {
                 continue;
             }
         };
-        let emptied = match removed(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => fs::remove_file(&lock_path),
+        let emptied = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if sweep_process_running(pid) {
+                    continue;
+                }
+                fs::remove_file(&lock_path)
+            }
+            _ => match removed(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => fs::remove_file(&lock_path),
+            },
         };
         match emptied {
             Ok(()) => {}
@@ -216,18 +230,31 @@ fn sweep(parent: &Path) {
     }
 }
 
-/// The directory whose lock file `lock_path` is, where it is named as one,
-/// `<PREFIX><pid>-<seconds><LOCK_SUFFIX>`.
-fn sweep_directory_of(lock_path: &Path) -> Option<PathBuf> {
+/// The directory whose lock file `lock_path` is, and the pid of the process that made it, where
+/// it is named as one, `<PREFIX><pid>-<seconds><LOCK_SUFFIX>`.
+fn sweep_directory_of(lock_path: &Path) -> Option<(PathBuf, i32)> {
     let name = lock_path.file_name()?.to_str()?.strip_suffix(LOCK_SUFFIX)?;
     let (pid, since) = name.strip_prefix(PREFIX)?.split_once('-')?;
     let digits = |text: &str, radix: u32| {
         !text.is_empty() && text.chars().all(|character| character.is_digit(radix))
     };
     if digits(pid, 10) && digits(since, 16) {
-        Some(lock_path.with_file_name(name))
+        let pid = pid.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+        Some((lock_path.with_file_name(name), pid))
     } else {
         None
+    }
+}
+
+/// Whether a process may hold `pid`, as it does unless `kill` answers that no process does. A
+/// process of another user answers with a refusal, and it still runs.
+fn sweep_process_running(pid: i32) -> bool {
+    // SAFETY: signal 0 sends nothing and only asks after the process.
+    let answer = unsafe { kill(pid, 0) };
+    if answer == 0 {
+        true
+    } else {
+        io::Error::last_os_error().raw_os_error() != Some(ESRCH)
     }
 }
 
