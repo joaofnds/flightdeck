@@ -3,7 +3,7 @@
 //! before of the run and gauges as read. Each table takes its room at startup, in zeroed memory
 //! macOS gives untouched, so a run touches the pages of what it reads and allocates nothing after.
 use model::apps::{Creation, ProgramRead, Unavailable, derive_app_attribution};
-use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_COALITIONS_MAX, SECOND_EVENTS_MAX};
+use recording_files::bounds::{LABEL_TEXT_BYTES_MAX, SECOND_EVENTS_MAX};
 use recording_files::facts::{Facts, Level, facts_encode};
 use recording_files::machine::{
     CORE_STATE_STRIDE, DISKS_MAX, DisksScan, INTERFACES_MAX, STATES_MAX, code,
@@ -15,6 +15,7 @@ use recording_files::second::{
     SYSTEM_NS, Second, SecondCoalition, SecondEvent, SecondProcess, Series, Tick, USER_NS, Usage,
 };
 
+use crate::coalitions::Coalition;
 use crate::collector::Collector;
 use crate::ioreport::ACTIVE_STATES_MAX;
 use crate::processes::{Process, Unreadable};
@@ -68,6 +69,8 @@ pub struct SecondFill {
     event_number: u64,
     /// The process rows of the tick past the second's room or a pid past macOS's bound.
     process_rows_left_out: u64,
+    /// The coalitions of the tick past the second's room.
+    coalition_rows_left_out: u64,
     /// The pid of the process that records, whose own row is what the recording costs.
     recording_pid: i32,
 }
@@ -158,7 +161,6 @@ impl SecondFill {
 
     #[must_use]
     pub fn with_room(room: Room, recording_pid: i32) -> Self {
-        assert!(room.coalitions <= SECOND_COALITIONS_MAX);
         assert!(recording_pid >= 0);
         assert!(recording_pid <= crate::processes::PID_MAX);
         // A state's instance holds the most states the IOReport reader reads. The two bounds
@@ -187,6 +189,7 @@ impl SecondFill {
             coalitions_at: 0,
             event_number: 0,
             process_rows_left_out: 0,
+            coalition_rows_left_out: 0,
             recording_pid,
         }
     }
@@ -228,7 +231,7 @@ impl SecondFill {
             listing: collector.tracker.last_listing(),
         };
         self.fill_processes(second, &read, tick, &program_number);
-        self.fill_coalitions(second, collector, tick);
+        self.fill_coalitions(second, &collector.coalitions.readings, tick);
         let recording_left_out = self.fill_recording(second, tick);
         let mut machine = MachineValues {
             second,
@@ -239,6 +242,11 @@ impl SecondFill {
             code("process_rows_left_out"),
             0,
             Some(self.process_rows_left_out),
+        );
+        machine.gauge(
+            code("coalition_rows_left_out"),
+            0,
+            Some(self.coalition_rows_left_out),
         );
         let left_out = machine.left_out;
         machine.gauge(code("machine_values_left_out"), 0, Some(left_out));
@@ -593,6 +601,12 @@ impl SecondFill {
         self.process_rows_left_out
     }
 
+    /// The coalitions of the last tick filled that the second had no room for.
+    #[cfg(test)]
+    pub(crate) fn coalition_rows_left_out(&self) -> u64 {
+        self.coalition_rows_left_out
+    }
+
     /// The processes the fill keeps state for at once.
     #[cfg(test)]
     pub(crate) fn process_entries_count(&self) -> usize {
@@ -832,10 +846,15 @@ impl SecondFill {
     }
 
     /// Each coalition's totals, as changes since the tick before for a coalition read then.
-    fn fill_coalitions(&mut self, second: &mut Second, collector: &Collector, tick: u64) {
-        let readings = &collector.coalitions.readings;
+    pub(crate) fn fill_coalitions(
+        &mut self,
+        second: &mut Second,
+        readings: &[Coalition],
+        tick: u64,
+    ) {
         assert!(readings.len() <= self.coalitions_next.capacity());
         self.coalitions_next.clear();
+        self.coalition_rows_left_out = 0;
         for coalition in readings {
             self.coalitions_next.push(CoalitionSlot {
                 id: coalition.id,
@@ -855,6 +874,10 @@ impl SecondFill {
         self.coalitions_next.sort_unstable_by_key(|slot| slot.id);
         let baseline = self.coalitions_at != 0 && self.coalitions_at == tick;
         for now in &self.coalitions_next {
+            if second.coalitions.len() == second.coalitions.capacity() {
+                self.coalition_rows_left_out += 1;
+                continue;
+            }
             let before = self
                 .coalitions
                 .binary_search_by_key(&now.id, |slot| slot.id)

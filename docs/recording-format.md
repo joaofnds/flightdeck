@@ -822,6 +822,7 @@ past one: it opens a new file with the next part, or it leaves something out and
 | Process rows in a minute file, over all its seconds | 131,072 | A new part before passing it. |
 | Coalition rows in a minute file, the same | 131,072 | The same. |
 | Processes or coalitions in a file's tables | 131,072 | Held by the rows' bound. |
+| Process or coalition rows in a second | 28,384 each | The rows past it are left out and counted. |
 | Programs in a minute file | 16,384, and 4 MiB of names | A new part before passing it.* |
 | Apps and process groups in a minute file | 16,384 each | Held by the programs' bound. |
 | Whole-Mac series in a minute file | 16,384 | A new part before passing it; a seal refuses an open file naming more. |
@@ -845,7 +846,9 @@ past one: it opens a new file with the next part, or it leaves something out and
 out, and their processes count as ungrouped.
 
 A tick holds at most 12,000 live processes on this Mac (`kern.maxproc`) and 16,384 events, 28,384
-rows, so one second always fits a new file. *Computed:* 1,000 processes fill 60,000 process rows a
+rows, so one second always fits a new file. On a Mac whose `kern.maxproc` is higher, a second keeps
+28,384 process rows and 28,384 coalition rows, and counts the rest in `process_rows_left_out` and
+`coalition_rows_left_out`. *Computed:* 1,000 processes fill 60,000 process rows a
 minute, and 1,000 forks a second, each seen in one or two seconds, add about 90,000, so a minute
 under that load opens a new part about every 50 seconds.
 

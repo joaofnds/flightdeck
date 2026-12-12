@@ -863,6 +863,7 @@ fn machine_fill(second: &mut Second, tick: u64) {
         ("dropped_exits", 0),
         ("machine_values_left_out", 0),
         ("process_rows_left_out", 0),
+        ("coalition_rows_left_out", 0),
         ("recording_cpu_ns", 4_000_000 + signed(random % 2_000_000)),
         ("recording_footprint_bytes", 60 << 20),
     ] {

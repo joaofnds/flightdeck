@@ -1,4 +1,4 @@
-use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_PROCESSES_MAX};
+use recording_files::bounds::{RUN_PROGRAMS_MAX, SECOND_COALITIONS_MAX, SECOND_PROCESSES_MAX};
 use recording_files::machine::code;
 use recording_files::second::{
     Absence, Attribution, PROGRAM_UNREAD, ProgramUnavailable, SOURCE_BATTERY, Second, SecondProcess,
@@ -7,6 +7,7 @@ use recording_files::second::{
 use super::fill::ProcessesRead;
 use super::{FilesDictionary, Room, SecondFill};
 use crate::battery::{Battery, READ_INTERVAL_NS};
+use crate::coalitions::Coalition;
 use crate::processes::{Process, Task, Usage};
 use crate::programs::ProgramDictionary;
 use crate::publication::tests::StubBattery;
@@ -500,6 +501,46 @@ fn rows_past_the_second_s_room_are_counted() {
 
     assert_eq!(second.processes.len(), SECOND_PROCESSES_MAX);
     assert_eq!(fill.process_rows_left_out(), 1);
+}
+
+#[test]
+fn coalition_rows_past_the_second_s_room_are_counted() {
+    // Goal: a run on a Mac whose process limit gives more coalitions than a second holds fills
+    // its seconds, leaving out and counting a coalition the second has no room for, as it does a
+    // process row.
+    // Method: fill a tick of one more coalition than a second holds, with room for all of them.
+    let coalitions = SECOND_COALITIONS_MAX + 1;
+    let room = Room {
+        cpus: 1,
+        coalitions,
+        processes: 1,
+    };
+    let mut fill = SecondFill::with_room(room, RECORDING_PID);
+    let readings: Vec<Coalition> = (1..=coalitions)
+        .map(|id| coalition(u64::try_from(id).unwrap()))
+        .collect();
+    let mut second = Second::new();
+
+    fill.fill_coalitions(&mut second, &readings, 1);
+
+    assert_eq!(second.coalitions.len(), SECOND_COALITIONS_MAX);
+    assert_eq!(fill.coalition_rows_left_out(), 1);
+}
+
+/// A coalition `id` that has done nothing.
+fn coalition(id: u64) -> Coalition {
+    Coalition {
+        id,
+        tasks_started: 0,
+        tasks_exited: 0,
+        cpu_ns: 0,
+        interrupt_wakeups: 0,
+        idle_wakeups: 0,
+        disk_read_bytes: 0,
+        disk_written_bytes: 0,
+        gpu_ns: 0,
+        energy_nj: 0,
+    }
 }
 
 #[test]
