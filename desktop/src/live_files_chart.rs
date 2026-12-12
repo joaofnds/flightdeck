@@ -1096,7 +1096,8 @@ impl FilesChart {
     }
 
     /// Draws the charts of page `route` of the points read, over wall seconds `seconds`, with the
-    /// charts by owner `apps`. Whether they changed.
+    /// charts by owner `apps`. Whether they changed. Charts that did not change stay the charts
+    /// the page holds, since a plot draws again for a chart that is not the one it drew.
     fn draw_panels(
         &mut self,
         route: &'static str,
@@ -1112,7 +1113,9 @@ impl FilesChart {
         )
         .map_err(FilesError::Chart)?;
         let changed = self.panels != panels;
-        self.panels = panels;
+        if changed {
+            self.panels = panels;
+        }
         self.panels_seconds = seconds;
         Ok(changed)
     }

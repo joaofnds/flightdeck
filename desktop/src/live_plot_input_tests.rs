@@ -25,7 +25,7 @@ fn hovering_a_line_chart_draws_no_chart_again(cx: &mut TestAppContext) {
     // Goal: a hover draws the cursor and the readouts over the plots already drawn, since a
     // line chart draws the same readings whatever second is selected. Method: draw the Energy
     // page, move the pointer onto an earlier second of its chart, and count the plots' renders.
-    let mut harness = InputHarness::setup_store(cx);
+    let mut harness = InputHarness::setup(cx);
     let drawn = harness.driver.draws();
 
     harness.driver.hover_previous_second();
