@@ -7,10 +7,6 @@ use super::{HeldSecond, Origin, Preview, Target};
 use crate::live_dashboard::{ChartHover, LiveDashboard, Picker};
 use crate::live_source::{ExactInspection, PointsKeeping, Snapshot, Update};
 
-#[cfg(test)]
-#[path = "live_hover_input_tests.rs"]
-mod input_tests;
-
 /// Where the pointer was last seen. A hover listener trusts a hit test only `InsideWindow`, and
 /// the next move of the pointer inside the window makes it so again. GPUI keeps the last pointer
 /// position after the pointer leaves the window, and a frame reports a plot a closed dialog

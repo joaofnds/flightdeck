@@ -83,6 +83,8 @@ mod disk_attribution;
 mod hardware;
 #[path = "live_hold_input_tests.rs"]
 mod hold;
+#[path = "live_hover_input_tests.rs"]
+mod hover;
 #[path = "live_layout_input_tests.rs"]
 mod layout;
 #[path = "live_loading_input_tests.rs"]
