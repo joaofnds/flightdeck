@@ -6,229 +6,231 @@ use std::sync::Arc;
 use collector::recording::identity_text;
 use gpui::{Modifiers, MouseButton, TestAppContext, px};
 
-use super::range::cpu_by_app_lines_drawing;
-use super::{InputDriver, InputHarness, PlotExit};
+use model::programs::Program;
+use num_traits::ToPrimitive;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{
+    Attribution, PROCESS_READINGS, ProcessIdentity, Second, SecondProcess, USER_NS, Usage,
+};
+
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
-use crate::live_hover::{Preview, Target};
+use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
 use crate::live_source::{Snapshot, Update};
 use crate::live_store_app_fixtures::{HOUR_NEWEST, apps_at, hour};
 use crate::live_store_fixtures::{reading_at, view};
-use crate::live_store_page_fixtures::{readings, summary_selection, texts};
-use crate::live_views::summary;
+use crate::live_store_page_fixtures::readings;
 use crate::time_range::Range;
 
 /// The second the tests hold, 800 seconds before the newest, inside the newest fifteen minutes
 /// but outside the newest seven and a half, so a window centred on it would move.
-const HELD: u64 = HOUR_NEWEST - 800;
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
-/// The first second of the stretch of the older tail that `recording_peaking_in_its_older_tail`
-/// peaks in, and the reading the chart draws for that stretch.
-const OLDER_STRETCH: u64 = HOUR_NEWEST - 2_000;
-/// The second of the peak in that stretch, which the chart draws no point of.
-const OLDER_PEAK: u64 = OLDER_STRETCH + 8;
-/// The window of the newest fifteen minutes the page draws before the click.
-const DRAWN: TimeWindow = TimeWindow {
-    first: HOUR_NEWEST - 899,
-    span: 900,
+const HOUR_HELD: u64 = HOUR_NEWEST - 800;
+/// The Apps a hold's recording runs, each by its executable and its bundle, one process each.
+const APPS: [(&[u8], &[u8]); 3] = [
+    (b"a", b"/Applications/A.app"),
+    (b"b", b"/Applications/B.app"),
+    (b"c", b"/Applications/C.app"),
+];
+
+/// What one second of a hold's recording reads: both CPUs busy `cpu_percent` of their ticks, App
+/// memory of `app_memory_gib`, the memory pressure `pressure`, 0 normal to 2 critical, and the
+/// CPU time each App of `APPS` spent in the second, in milliseconds.
+#[derive(Clone, Copy)]
+struct Reading {
+    cpu_percent: i64,
+    app_memory_gib: i64,
+    pressure: i64,
+    apps_cpu_ms: [i64; 3],
+}
+
+/// A second of 10% CPU, 4 GiB of App memory at normal pressure, and the three Apps at half, a
+/// quarter and an eighth of a core.
+const STEADY: Reading = Reading {
+    cpu_percent: 10,
+    app_memory_gib: 4,
+    pressure: 0,
+    apps_cpu_ms: [500, 250, 125],
 };
 
-/// The worker's reply following the newest second of a recording whose older tail reads 10% CPU,
-/// with a stretch at `OLDER_STRETCH` that reaches 95% at `OLDER_PEAK`. The reply's own readings
-/// read 33%, which no read of the peak may show.
-fn recording_peaking_in_its_older_tail() -> Box<Snapshot> {
-    let run = identity_text(collector::ring::Identity([1, 2])).to_string();
-    let boot = identity_text(collector::ring::Identity([3, 4])).to_string();
-    // The older tail stops before the first full-detail second, as the session writes it.
-    let mut older: Vec<serde_json::Value> = (OLDER_STRETCH - 1_500
-        ..viewer::tail_limit_second(HOUR_NEWEST))
-        .step_by(10)
-        .map(|second| {
-            serde_json::json!({"run": run, "boot": boot, "segment": 0, "publication": second,
-                "wall_ns": second * NANOSECONDS_PER_SECOND, "cpu_percent": 10.0})
-        })
-        .collect();
-    older[150]["reach"] = serde_json::json!({
-        "leaves": {"cpu_percent": [10.0, 95.0, 1]},
-        "places": [
-            [run, boot, OLDER_STRETCH, OLDER_STRETCH * NANOSECONDS_PER_SECOND],
-            [run, boot, OLDER_PEAK, OLDER_PEAK * NANOSECONDS_PER_SECOND],
-        ],
-    });
-    let mut reply = readings(&[reading_at(HOUR_NEWEST - 1, 0), reading_at(HOUR_NEWEST, 0)]);
-    let selection = reply.selection.legacy_mut().unwrap();
-    selection["earlier_stride_seconds"] = serde_json::json!(10);
-    selection["earlier_trends"] = serde_json::json!(older);
-    selection["summary"] = selection["selected"].clone();
-    selection["summary"]["cpu_percent"] = serde_json::json!(33.0);
-    selection.trends_edit(|points| {
-        for trend in points.as_array_mut().unwrap() {
-            trend["cpu_percent"] = serde_json::json!(33.0);
-        }
-    });
+/// `STEADY` with the CPUs at 60%, the memory pressure at warning and A at nine tenths of a core.
+const BUSY: Reading = Reading {
+    cpu_percent: 60,
+    pressure: 1,
+    apps_cpu_ms: [900, 250, 125],
+    ..STEADY
+};
 
-    reply
+/// The second the tests hold, ten seconds before the newest second the recordings hold.
+const HELD: u64 = OPENED_SECOND - 11;
+
+/// Twenty seconds of `STEADY` ending the second before the window opens, `BUSY` at `HELD`.
+fn busy_at_held() -> Vec<(u64, Reading)> {
+    (OPENED_SECOND - 20..OPENED_SECOND)
+        .map(|second| (second, if second == HELD { BUSY } else { STEADY }))
+        .collect()
 }
 
-#[gpui::test]
-fn leaving_the_chart_after_a_click_shows_the_held_second(cx: &mut TestAppContext) {
-    // Goal: the page shows the held second once the pointer leaves the chart, with the value
-    // the chart read under the pointer, rather than the newest second it showed before the
-    // click. Method: click 800 seconds before the newest on the CPU page's chart by App, whose
-    // value there differs from its newest, move the pointer off it, then the second the CPU
-    // chart reads and what the chart by App reads.
-    let mut harness = InputHarness::open_route(cx, "cpu");
-    harness.driver.show_hour_at_fifteen_minutes();
-    let newest = harness.driver.cpu_apps_value();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    let hovered = harness.driver.cpu_apps_value();
-    assert_ne!(hovered, newest);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
-
-    harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
-    harness.driver.context.run_until_parked();
-
-    assert_eq!(harness.driver.cpu_shown_second(), Some(HELD));
-    assert_eq!(harness.driver.cpu_apps_value(), hovered);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_end_of_a_hover_while_a_second_is_held_shows_the_held_second_without_reading(
+/// Opens the window on page `route` over run 1's ticks of `readings`, each a wall second and
+/// what it read, in a window tall enough to draw every chart.
+fn open_over_readings(
     cx: &mut TestAppContext,
-) {
-    // Goal: a hover of another second while the page holds one shows the held second again
-    // when it ends, and asks the reader for nothing to show it. Method: click 800 seconds before
-    // the newest on the CPU page's chart by App and answer the read of it, hover 700 seconds
-    // before the newest and let it read its second, leave the chart, then the second the CPU
-    // chart reads and the commands the reader was sent.
-    let mut harness = InputHarness::open_route(cx, "cpu");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.answer_held_read();
-    harness
-        .driver
-        .hover_second_on("live-cpu-apps-plot", HELD + 100);
-    harness.driver.tick_hover();
-    assert_eq!(harness.driver.hover_reads(), 1);
-    let commands = harness.driver.reader_commands();
+    route: &str,
+    readings: &[(u64, Reading)],
+) -> InputHarness {
+    let recording = InputHarness::recording();
+    append_readings(&Recording::open(&recording).unwrap(), [1; 16], readings);
 
+    let mut harness = InputHarness::open_over(cx, route, recording);
+    harness.driver.resize_window(1536.0, 2600.0);
+    harness.driver.draw_next_frame();
     harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
-    harness.driver.context.run_until_parked();
+}
 
-    assert_eq!(harness.driver.cpu_shown_second(), Some(HELD));
-    assert_eq!(harness.driver.reader_commands(), commands);
-    harness.teardown();
+/// Appends a tick of run `run` for each of `readings`, a wall second and what it read.
+fn append_readings(recording: &Recording, run: [u8; 16], readings: &[(u64, Reading)]) {
+    let mut appender = appender_start(recording, run);
+    let mut second = Second::new();
+
+    for (tick, &(wall_second, reading)) in (0..).zip(readings) {
+        tick_at(&mut second, wall_second, tick);
+        reading_write(&mut second, reading);
+        let outcome = appender.append(&second, |program| {
+            let (executable_name, app_path) = APPS[usize::try_from(program).unwrap()];
+            Program {
+                executable_name,
+                app_path: Some(app_path),
+            }
+        });
+        assert_eq!(outcome, Outcome::Written);
+    }
+    appender.close();
+}
+
+/// Writes what `reading` reads into `second`, whose tick is set.
+fn reading_write(second: &mut Second, reading: Reading) {
+    const GIBIBYTE: i64 = 1 << 30;
+    let busy = reading.cpu_percent;
+    for cpu in 0..2 {
+        second.machine.extend([
+            files_value("cpu_user_ticks", cpu, busy.to_f64().unwrap()),
+            files_value("cpu_system_ticks", cpu, 0.0),
+            files_value("cpu_nice_ticks", cpu, 0.0),
+            files_value("cpu_idle_ticks", cpu, (100 - busy).to_f64().unwrap()),
+        ]);
+    }
+    let memory = [
+        ("memory_total_bytes", 32 * GIBIBYTE),
+        ("memory_wired_bytes", 2 * GIBIBYTE),
+        ("memory_compressed_bytes", GIBIBYTE),
+        ("memory_anonymous_bytes", reading.app_memory_gib * GIBIBYTE),
+        ("memory_purgeable_bytes", 0),
+        ("memory_pressure", reading.pressure),
+    ];
+    for (name, value) in memory {
+        second
+            .machine
+            .push(files_value(name, 0, value.to_f64().unwrap()));
+    }
+    second.machine.sort_by_key(|value| value.series);
+    for (program, milliseconds) in (0..).zip(reading.apps_cpu_ms) {
+        let mut readings = [0; PROCESS_READINGS];
+        readings[USER_NS] = milliseconds * 1_000_000;
+        second.processes.push(SecondProcess {
+            identity: ProcessIdentity {
+                pid: 100 + i32::try_from(program).unwrap(),
+                unique_id: 100 + u64::from(program),
+                pid_version: 0,
+                start_awake_ns: 0,
+            },
+            program,
+            usage: Usage::read(readings),
+            attribution: Attribution::App,
+        });
+    }
 }
 
 #[gpui::test]
-fn leaving_overviews_chart_after_a_click_shows_the_held_second_on_the_readouts(
-    cx: &mut TestAppContext,
-) {
-    // Goal: Overview's readouts, which the store's View draws, show the held second once the
-    // pointer leaves the chart, rather than the View's newest second. Method: click 800 seconds
-    // before the newest on Overview's CPU chart by App, move the pointer off it, then the text of
-    // each summary readout against those of the held second's readings, the second the top Apps
-    // read, and the second the CPU chart reads.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
+fn leaving_a_chart_after_a_click_shows_the_held_second_everywhere(cx: &mut TestAppContext) {
+    // Goal: once the pointer leaves the charts, the page shows the second a click held, though
+    // a hover of another second came between: the charts' readings, the readouts and the top
+    // Apps, rather than the newest second they showed before the click.
+    // Method: on Overview over twenty seconds whose held second reads busier than the others,
+    // hover and click the held second on the CPU chart by App, hover the second before the
+    // newest, leave for the sidebar, then read the second each chart shows, what the chart by
+    // App reads, the memory pressure readout and the second the top Apps rank.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
     harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
+    let held = harness.driver.cpu_apps_value();
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
+    harness
+        .driver
+        .hover_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
 
     harness
         .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
+        .leave_plot("live-cpu-apps-plot", PlotExit::Sidebar);
     harness.driver.context.run_until_parked();
 
-    let expected = summary::cards(
-        "overview",
-        &crate::live_store_fixtures::selection_of_json(&summary_selection(&reading_at(HELD, 0))),
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    let shown = ["live-cpu", "live-cpu-apps"]
+        .map(|panel| harness.driver.chart_accessibility_reading(panel).0);
+    assert_eq!(shown, [Some(HELD); 2]);
+    assert_eq!(harness.driver.cpu_apps_value(), held);
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("summary-card:Memory pressure:Warning")
     );
-    assert_eq!(harness.driver.readout_texts(), texts(&expected));
     assert_eq!(harness.driver.ranked_second(), HELD);
-    assert_eq!(harness.driver.cpu_shown_second(), Some(HELD));
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_click_on_a_state_cell_holds_the_reading_that_reached_its_state(cx: &mut TestAppContext) {
-    // Goal: a stretch's cells show the worst state of its ten seconds, so a click holds the reading
-    // that read it and the page does not read Normal under a Critical cell.
-    // Method: the Memory page over the last hour, a stretch that read Critical at its peak, and a
-    // click on one of its cells.
-    let mut harness = InputHarness::open_recorded_route(cx, "memory");
-    let mut reply = recording_peaking_in_its_older_tail();
-    let older = &mut reply.selection.legacy_mut().unwrap()["earlier_trends"][150];
-    older["pressure"] = serde_json::json!(0);
-    older["reach"]["leaves"] = serde_json::json!({"pressure": [0.0, 2.0, 1]});
-    harness.driver.show_reply_at_the_hour(reply);
-    let position = harness
-        .driver
-        .held_second_position("live-memory-pressure-plot", OLDER_STRETCH + 4);
-    harness.driver.hover_position(position);
-    harness.driver.context.run_until_parked();
+    // Goal: a cell of a chart of states that covers ten seconds shows the highest state among
+    // them, so a click on it holds the reading that reached that state rather than the second
+    // under the pointer, and the page does not read Normal under a Critical cell.
+    // Method: on the Memory page at the last hour, narrowed until its charts read ten-second
+    // spans, over a minute of normal pressure but for one critical second, hover and click the
+    // pressure chart at another second of that second's span, then read the second the page
+    // holds.
+    let critical = OPENED_SECOND - 15;
+    let readings: Vec<_> = (OPENED_SECOND - 60..OPENED_SECOND)
+        .map(|second| {
+            let pressure = if second == critical { 2 } else { 0 };
+            (second, Reading { pressure, ..STEADY })
+        })
+        .collect();
+    let mut harness = open_over_readings(cx, "memory", &readings);
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.narrow_to_spans(450.0);
 
     harness
         .driver
-        .context
-        .simulate_click(position, Modifiers::none());
-    harness.driver.context.run_until_parked();
+        .hover_second_on("live-memory-pressure-plot", OPENED_SECOND - 13);
+    harness
+        .driver
+        .click_second_on("live-memory-pressure-plot", OPENED_SECOND - 13);
 
-    let identity = harness.driver.requested_identity().unwrap();
-    assert_eq!(harness.driver.reader_asked_second(), Some(OLDER_PEAK));
-    assert_eq!(identity["publication"], serde_json::json!(OLDER_PEAK));
+    assert_eq!(harness.driver.pinned_second(), Some(critical));
     harness.teardown();
 }
 
 #[gpui::test]
-fn a_hover_where_a_peak_was_read_shows_the_second_under_the_pointer(cx: &mut TestAppContext) {
-    // Goal: nothing on a plot stands for a peak, so no unseen target takes a hover from the second
-    // under the pointer.
-    // Method: the CPU page over the last hour, a hover eight points before a stretch's peak, then
-    // the second the chart reads out, the reading of the older tail's ten seconds that holds the
-    // second under the pointer.
-    let mut harness = InputHarness::open_recorded_route(cx, "cpu");
-    harness
-        .driver
-        .show_reply_at_the_hour(recording_peaking_in_its_older_tail());
-    let position = harness
-        .driver
-        .position_beside_second("live-cpu-plot", OLDER_PEAK);
-    let under_the_pointer = harness.driver.second_at_plot_x("live-cpu-plot", position.x);
-    assert_ne!(under_the_pointer, Some(OLDER_PEAK));
-
-    harness.driver.hover_position(position);
-    harness.driver.context.run_until_parked();
-
-    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    assert_eq!(
-        shown,
-        under_the_pointer.map(|second| second - second % viewer::EARLIER_STRIDE_SECONDS)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_step_past_the_first_second_of_a_held_window_on_overview_stays_at_that_second(
-    cx: &mut TestAppContext,
-) {
+fn a_step_past_the_first_second_of_a_held_window_stays_at_that_second(cx: &mut TestAppContext) {
     // Goal: a keyboard step while a second is held stops at the first second of the window the
-    // charts were drawn in, since the page holds no readings of the seconds before it that the
-    // charts show. Method: click the second after the first of Overview's window on its CPU
-    // chart by App, step a second left on that chart and then another, then the second the
-    // page's readings show and the page's window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
+    // charts were drawn in, as a hover does, and leaves that window as it was.
+    // Method: on Overview, click the second after the first of the window its charts show on the
+    // CPU chart by App, step a second left on that chart and then another, then read the second
+    // the page shows and the window.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let drawn = harness.driver.view_window().unwrap();
     harness
         .driver
-        .hover_second_on("live-cpu-apps-plot", DRAWN.first + 1);
+        .hover_second_on("live-cpu-apps-plot", drawn.first + 1);
     harness
         .driver
-        .click_second_on("live-cpu-apps-plot", DRAWN.first + 1);
+        .click_second_on("live-cpu-apps-plot", drawn.first + 1);
     harness
         .driver
         .leave_plot("live-cpu-apps-plot", PlotExit::Top);
@@ -236,34 +238,33 @@ fn a_step_past_the_first_second_of_a_held_window_on_overview_stays_at_that_secon
 
     harness.driver.press("left");
 
-    assert_eq!(harness.driver.shown_reading_second(), Some(DRAWN.first));
-    assert_eq!(harness.driver.view_window(), Some(DRAWN));
+    assert_eq!(harness.driver.shown_reading_second(), Some(drawn.first));
+    assert_eq!(harness.driver.view_window(), Some(drawn));
     harness.teardown();
 }
 
 #[gpui::test]
 fn a_click_inside_a_window_laid_around_the_held_second_keeps_that_window(cx: &mut TestAppContext) {
     // Goal: a click while a second is held keeps the window the charts show, also where a range
-    // picked while held laid the window around the held second, since the window ending where
-    // the charts were drawn left it out. Method: Overview over the View of the hour at the last
-    // 60 minutes, a click 1,800 seconds before the newest on its CPU chart, the last 5 minutes,
-    // a click 100 seconds later inside the window that range shows, then the page's window.
-    let held = HOUR_NEWEST - 1_800;
-    let clicked = held + 100;
+    // picked while held laid the window around the held second, which the window ending at the
+    // newest second would leave out. Method: over a run 1,800 seconds back and a recent run, at
+    // the last hour on Overview, click a second of the older run on its CPU chart, pick the
+    // last 5 minutes, click 100 seconds later inside the window that range shows, then read the
+    // window.
+    let held = OPENED_SECOND - 1_800;
+    let mut harness = open_over_runs(cx, held);
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.hover_second_on("live-cpu-plot", held);
+    harness.driver.click_second_on("live-cpu-plot", held);
+    harness.driver.show_range(Range::minutes(5));
     let laid = TimeWindow {
         first: held - 149,
         span: 300,
     };
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.show_range(Range::Last(3_600));
-    harness.driver.hover_second_on("live-cpu-plot", held);
-    harness.driver.click_second_on("live-cpu-plot", held);
-    harness.driver.show_range(Range::Last(300));
     assert_eq!(harness.driver.view_window(), Some(laid));
-    harness.driver.hover_second_on("live-cpu-plot", clicked);
+    harness.driver.hover_second_on("live-cpu-plot", held + 100);
 
-    harness.driver.click_second_on("live-cpu-plot", clicked);
+    harness.driver.click_second_on("live-cpu-plot", held + 100);
 
     assert_eq!(harness.driver.view_window(), Some(laid));
     harness.teardown();
@@ -273,33 +274,23 @@ fn a_click_inside_a_window_laid_around_the_held_second_keeps_that_window(cx: &mu
 fn a_range_picked_after_a_second_click_is_laid_against_the_second_held_last(
     cx: &mut TestAppContext,
 ) {
-    // Goal: a range picked while a second is held shows the second held last, rather than the
-    // second the window was laid against before it. Method: Overview over the View of the hour
-    // at the last 60 minutes, a click 1,800 seconds before the newest on its CPU chart, a click
-    // 100 seconds before the newest, the last 5 minutes, then the page's window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.show_range(Range::Last(3_600));
-    harness
-        .driver
-        .hover_second_on("live-cpu-plot", HOUR_NEWEST - 1_800);
-    harness
-        .driver
-        .click_second_on("live-cpu-plot", HOUR_NEWEST - 1_800);
-    harness
-        .driver
-        .hover_second_on("live-cpu-plot", HOUR_NEWEST - 100);
-    harness
-        .driver
-        .click_second_on("live-cpu-plot", HOUR_NEWEST - 100);
+    // Goal: a range picked while a second is held is laid against the second held last, rather
+    // than the second held before it. Method: over a run 1,800 seconds back and a recent run,
+    // at the last hour on Overview, click a second of the older run on its CPU chart, then the
+    // held second of the recent run, pick the last 5 minutes, then read the window.
+    let older = OPENED_SECOND - 1_800;
+    let mut harness = open_over_runs(cx, older);
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.hover_second_on("live-cpu-plot", older);
+    harness.driver.click_second_on("live-cpu-plot", older);
+    harness.driver.hover_second_on("live-cpu-plot", HELD);
+    harness.driver.click_second_on("live-cpu-plot", HELD);
 
-    harness.driver.show_range(Range::Last(300));
+    harness.driver.show_range(Range::minutes(5));
 
-    let newest = TimeWindow {
-        first: HOUR_NEWEST - 299,
-        span: 300,
-    };
-    assert_eq!(harness.driver.view_window(), Some(newest));
+    let window = harness.driver.view_window().unwrap();
+    assert!(window.contains(HELD), "{window:?}");
+    assert!(!window.contains(older), "{window:?}");
     harness.teardown();
 }
 
@@ -308,23 +299,21 @@ fn the_custom_stepper_while_a_second_is_held_steps_from_the_minutes_the_charts_s
     cx: &mut TestAppContext,
 ) {
     // Goal: the range menu's Custom minutes step from the window the charts show while a second
-    // is held, which a window laid around the held second would cut at the loaded hour's oldest
-    // second. Method: Overview over the View of the hour at the last 60 minutes, a click 3,500
-    // seconds before the newest on its CPU chart, Custom's minus, then the page's window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.show_range(Range::Last(3_600));
-    harness
-        .driver
-        .hover_second_on("live-cpu-plot", HOUR_NEWEST - 3_500);
-    harness
-        .driver
-        .click_second_on("live-cpu-plot", HOUR_NEWEST - 3_500);
+    // is held, rather than from a window laid around the held second.
+    // Method: over a run 3,500 seconds back and a recent run, at the last hour on Overview,
+    // click a second of the older run on its CPU chart, press Custom's minus, then read the
+    // window.
+    let held = OPENED_SECOND - 3_500;
+    let mut harness = open_over_runs(cx, held);
+    harness.driver.show_range(Range::minutes(60));
+    let hour = harness.driver.view_window().unwrap();
+    harness.driver.hover_second_on("live-cpu-plot", held);
+    harness.driver.click_second_on("live-cpu-plot", held);
 
     harness.driver.click_control("time-custom-less");
 
     let fifty_nine_minutes = TimeWindow {
-        first: HOUR_NEWEST - 3_539,
+        first: hour.first + 60,
         span: 3_540,
     };
     assert_eq!(harness.driver.view_window(), Some(fifty_nine_minutes));
@@ -333,14 +322,13 @@ fn the_custom_stepper_while_a_second_is_held_steps_from_the_minutes_the_charts_s
 
 #[gpui::test]
 fn a_rank_link_while_a_second_is_held_holds_the_second_it_names(cx: &mut TestAppContext) {
-    // Goal: a rank link of a second the page shows over a held one opens the App's page holding
-    // the second the link names, in the window the charts were drawn in, rather than marking
-    // that second over the held second's readings. Method: click 800 seconds before the newest
-    // on the CPU page's chart by App, step a second left on that chart, whose top Apps the
-    // store's View holds, click the App the CPU ranking leads with, then the second the page's
-    // readings show and the page's window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
+    // Goal: a rank link of a second a step shows over a held one opens the App's page holding
+    // the second the link names, in the window the charts were drawn in.
+    // Method: on Overview, click the held second on the CPU chart by App, step a second left on
+    // that chart, click the App the CPU ranking leads with, then read the second the page holds
+    // and shows, and the window.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let drawn = harness.driver.view_window();
     harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
     harness
@@ -348,109 +336,141 @@ fn a_rank_link_while_a_second_is_held_holds_the_second_it_names(cx: &mut TestApp
         .leave_plot("live-cpu-apps-plot", PlotExit::Top);
     harness.driver.step_left_on_cpu_apps();
 
-    harness.driver.click_ranked_app("ranking:CPU:A:59.0%");
+    harness.driver.click_ranked_app("ranking:CPU:A:50.0%");
 
+    assert_eq!(harness.driver.pinned_second(), Some(HELD - 1));
     assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
-    assert_eq!(harness.driver.requested_second(), Some(HELD - 1));
-    assert_eq!(harness.driver.view_window(), Some(DRAWN));
+    assert_eq!(harness.driver.view_window(), drawn);
     harness.teardown();
 }
 
 #[gpui::test]
-fn an_executable_pick_while_a_second_is_held_holds_the_second_shown_and_keeps_the_charts(
-    cx: &mut TestAppContext,
-) {
-    // Goal: an executable picked while the page shows a second over a held one holds the shown
-    // second in the held one's place and keeps the page's readings and charts, rather than
-    // clearing the page to read it again. Method: click 800 seconds before the newest on
-    // Overview's CPU chart by App, step a second left on that chart and note its value there,
-    // pick an executable as the executables table does, then the second the page's readings
-    // show, the value the chart reads and the page's window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
-    harness
-        .driver
-        .leave_plot("live-cpu-apps-plot", PlotExit::Top);
-    harness.driver.step_left_on_cpu_apps();
-    let stepped = harness.driver.cpu_apps_value();
-
-    harness.driver.pick_executable("hex:61");
-
-    assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
-    assert_eq!(harness.driver.cpu_apps_value(), stepped);
-    assert_eq!(harness.driver.view_window(), Some(DRAWN));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn hiding_and_showing_the_window_over_a_complete_hold_keeps_the_held_page_and_reads_nothing(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a window macOS hides and shows again while a second is held, whose reading the
-    // store's View completes, keeps the held second over the charts and readings drawn at the
-    // click and sends the reader nothing, since the page shows all it holds. Method: Overview
-    // over the View of the hour at the newest fifteen minutes, the reader rested, a hover and a
-    // click 800 seconds before the newest on the CPU chart by App, the page's steps for a window
-    // macOS hid and showed again, then the second the reader was asked for since it rested, the
-    // page's window, and the text of each summary readout against those of the held second's
-    // readings.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.rest_reader();
+fn hiding_and_showing_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAppContext) {
+    // Goal: a window macOS hides and shows again while a second is held keeps the held second
+    // and the window its charts were drawn in, though the recording went on collecting.
+    // Method: on Overview, click the held second on the CPU chart by App, hide the window as
+    // macOS does, append a newer second, show the window again, then read the second the page
+    // holds, the window, the second the CPU chart shows and the lines of the chart by App.
+    let readings = busy_at_held();
+    let mut harness = open_over_readings(cx, "overview", &readings);
+    let drawn = harness.driver.view_window();
+    let lines = harness.driver.cpu_by_app_lines();
     harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
 
     harness.driver.hide_window();
+    harness.driver.collect_a_second_later();
     harness.driver.show_window();
 
-    assert_eq!(harness.driver.reader_asked_second(), None);
-    assert_eq!(harness.driver.view_window(), Some(DRAWN));
-    let expected = summary::cards(
-        "overview",
-        &crate::live_store_fixtures::selection_of_json(&summary_selection(&reading_at(HELD, 0))),
-    );
-    assert_eq!(harness.driver.readout_texts(), texts(&expected));
-    assert_eq!(
-        harness.driver.cpu_by_app_lines(),
-        Some(cpu_by_app_lines_drawing(&["A", "B", "C"]))
-    );
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    assert_eq!(harness.driver.view_window(), drawn);
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    assert_eq!(shown, Some(HELD));
+    assert_eq!(harness.driver.cpu_by_app_lines(), lines);
     harness.teardown();
 }
 
 #[gpui::test]
-fn closing_and_opening_the_window_over_a_complete_hold_keeps_the_held_page_and_reads_nothing(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a window closed and opened again while a second is held, whose reading the store's
-    // View completes, keeps the held second over the charts and readings drawn at the click and
-    // sends the reader nothing, as a window macOS hid and showed again does. Method: Overview
-    // over the View of the hour at the newest fifteen minutes, the reader rested, a hover and a
-    // click 800 seconds before the newest on the CPU chart by App, the window closed and opened
-    // from what the app keeps of it, then the second the reader was asked for since it rested,
-    // the page's window, the text of each summary readout against those of the held second's
-    // readings, and the lines the CPU chart by App draws.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_hour_at_fifteen_minutes();
-    harness.driver.rest_reader();
+fn closing_and_opening_the_window_over_a_hold_keeps_the_held_page(cx: &mut TestAppContext) {
+    // Goal: a window closed and opened again while a second is held keeps the held second and
+    // the window its charts were drawn in, as a window macOS hid and showed again does.
+    // Method: on Overview, click the held second on the CPU chart by App, close the window and
+    // open it from what the app keeps of it, then read the second the page holds, the window,
+    // the second the CPU chart shows and the lines of the chart by App.
+    let mut harness = open_over_readings(cx, "overview", &busy_at_held());
+    let drawn = harness.driver.view_window();
+    let lines = harness.driver.cpu_by_app_lines();
     harness.driver.hover_second_on("live-cpu-apps-plot", HELD);
     harness.driver.click_second_on("live-cpu-apps-plot", HELD);
 
     harness.driver.close_and_open_window();
 
-    assert_eq!(harness.driver.reader_asked_second(), None);
-    assert_eq!(harness.driver.view_window(), Some(DRAWN));
-    let expected = summary::cards(
-        "overview",
-        &crate::live_store_fixtures::selection_of_json(&summary_selection(&reading_at(HELD, 0))),
-    );
-    assert_eq!(harness.driver.readout_texts(), texts(&expected));
-    assert_eq!(
-        harness.driver.cpu_by_app_lines(),
-        Some(cpu_by_app_lines_drawing(&["A", "B", "C"]))
-    );
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    assert_eq!(harness.driver.view_window(), drawn);
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    assert_eq!(shown, Some(HELD));
+    assert_eq!(harness.driver.cpu_by_app_lines(), lines);
     harness.teardown();
+}
+
+#[gpui::test]
+fn a_hover_beside_a_peak_shows_the_second_under_the_pointer(cx: &mut TestAppContext) {
+    // Goal: nothing on a plot stands for a peak, so where the charts read spans no unseen
+    // target takes a hover from the second under the pointer.
+    // Method: on the CPU page at the last hour, narrowed until its charts read ten-second spans,
+    // over 200 seconds of 10% CPU but for one second at 60%, hover eight points before that
+    // second, then read the second the CPU chart shows.
+    let peak = OPENED_SECOND - 15;
+    let readings: Vec<_> = (OPENED_SECOND - 200..OPENED_SECOND)
+        .map(|second| (second, if second == peak { BUSY } else { STEADY }))
+        .collect();
+    let mut harness = open_over_readings(cx, "cpu", &readings);
+    harness.driver.show_range(Range::minutes(60));
+    harness.driver.narrow_to_spans(450.0);
+    let position = harness.driver.position_beside_second("live-cpu-plot", peak);
+    let under_the_pointer = harness.driver.second_at_plot_x("live-cpu-plot", position.x);
+    assert_ne!(under_the_pointer, Some(peak));
+
+    harness.driver.hover_position(position);
+    harness.driver.context.run_until_parked();
+
+    let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
+    assert_eq!(shown, under_the_pointer);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_process_group_picked_while_a_second_is_held_keeps_the_second_shown_and_the_charts(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a process group picked while the page shows a second over a held one keeps that
+    // second, the App's readings of it and the window the charts were drawn in.
+    // Method: on the Apps page, click the held second on the App's CPU chart, step a second left
+    // on that chart and read its value there, click the row of A's process group, then read the
+    // group the page picked, the second it shows, the chart's value and the window.
+    let mut harness = open_over_readings(cx, "apps", &busy_at_held());
+    let drawn = harness.driver.view_window();
+    harness.driver.hover_second_on("live-app-cpu-plot", HELD);
+    harness.driver.click_second_on("live-app-cpu-plot", HELD);
+    harness
+        .driver
+        .leave_plot("live-app-cpu-plot", PlotExit::Top);
+    harness.driver.step_on_apps("live-app-cpu-plot", "left");
+    let stepped = harness.driver.chart_accessibility_reading("live-app-cpu");
+
+    harness
+        .driver
+        .click_control("executable-disk:hex:61:0.0 B/s");
+
+    let picked = harness
+        .driver
+        .view
+        .read_with(&harness.driver.context, |dashboard, _| {
+            dashboard.request.executable.clone()
+        });
+    assert_eq!(picked.as_deref(), Some("hex:61"));
+    assert_eq!(harness.driver.shown_reading_second(), Some(HELD - 1));
+    let shown = harness.driver.chart_accessibility_reading("live-app-cpu");
+    assert_eq!(shown, stepped);
+    assert_eq!(harness.driver.view_window(), drawn);
+    harness.teardown();
+}
+
+/// Opens Overview over two runs: run 1's three seconds of `STEADY` around `older`, and run 2's
+/// `busy_at_held`.
+fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
+    let recording = InputHarness::recording();
+    let opened = Recording::open(&recording).unwrap();
+    let around: Vec<_> = (older - 1..=older + 1)
+        .map(|second| (second, STEADY))
+        .collect();
+    append_readings(&opened, [1; 16], &around);
+    append_readings(&opened, [2; 16], &busy_at_held());
+
+    let mut harness = InputHarness::open_over(cx, "overview", recording);
+    harness.driver.resize_window(1536.0, 2600.0);
+    harness.driver.draw_next_frame();
+    harness
 }
 
 /// The View of the hour, at whose second `peak` the CPU reads 95% where it reads 10% elsewhere.
@@ -660,14 +680,14 @@ fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppCo
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_brief_app_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_brief_app_at(HOUR_HELD));
     let drawn = harness.driver.chart_line_names("live-cpu-apps");
     assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
     assert!(!drawn.iter().any(|name| name == "Brief"), "{drawn:?}");
 
     harness.driver.hold_cpu_maximum();
 
-    assert_eq!(harness.driver.ranked_second(), HELD);
+    assert_eq!(harness.driver.ranked_second(), HOUR_HELD);
     assert_eq!(harness.driver.leading_cpu_app(), "Brief");
     harness.teardown();
 }
@@ -681,19 +701,21 @@ fn a_maximum_can_be_held_during_a_hold_and_after_letting_go(cx: &mut TestAppCont
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
 
-    harness.driver.click_second_on("live-cpu-plot", HELD + 200);
-    assert_eq!(harness.driver.requested_second(), Some(HELD + 200));
+    harness
+        .driver
+        .click_second_on("live-cpu-plot", HOUR_HELD + 200);
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD + 200));
     harness.driver.hold_cpu_maximum();
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
 
     harness.driver.follow_latest();
     harness.driver.context.run_until_parked();
-    assert_ne!(harness.driver.requested_second(), Some(HELD));
+    assert_ne!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.driver.hold_cpu_maximum();
 
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -708,13 +730,13 @@ fn a_maximum_held_above_a_chart_stays_shown_while_the_pointer_rests(cx: &mut Tes
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.place_cpu_maximum_above_the_gpu_plot();
 
     harness.driver.hold_cpu_maximum();
 
     let (shown, _) = harness.driver.chart_accessibility_reading("live-cpu");
-    assert_eq!(shown, Some(HELD));
+    assert_eq!(shown, Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -727,14 +749,14 @@ fn a_move_after_holding_a_maximum_hovers_the_plot_under_the_pointer(cx: &mut Tes
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     let control = harness.driver.place_cpu_maximum_above_the_gpu_plot();
     harness.driver.hold_cpu_maximum();
     let moved = gpui::point(control.x + gpui::px(1.0), control.y);
     let under_the_pointer = harness
         .driver
         .second_at_plot_x("live-gpu-activity-plot", moved.x);
-    assert_ne!(under_the_pointer, Some(HELD));
+    assert_ne!(under_the_pointer, Some(HOUR_HELD));
 
     harness.driver.hover_position(moved);
     harness.driver.context.run_until_parked();
@@ -752,13 +774,13 @@ fn the_keyboard_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-cpu");
 
     harness.driver.press("tab");
     harness.driver.press("enter");
 
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -774,7 +796,7 @@ fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.place_cpu_maximum_above_the_gpu_plot();
     harness.driver.hold_cpu_maximum();
     let plot = harness.driver.plot_bounds("live-gpu-activity-plot");
@@ -788,7 +810,7 @@ fn a_move_after_holding_a_maximum_lets_a_plot_scrolled_under_the_pointer_hover(
     let under_the_pointer = harness
         .driver
         .second_at_plot_x("live-gpu-activity-plot", pointer.x);
-    assert_ne!(under_the_pointer, Some(HELD));
+    assert_ne!(under_the_pointer, Some(HOUR_HELD));
     assert_eq!(shown, under_the_pointer);
     harness.teardown();
 }
@@ -799,14 +821,14 @@ fn a_narrowed_range_gives_the_highest_reading_inside_it(cx: &mut TestAppContext)
     // the charts show and a higher reading past that window is no maximum of it.
     // Method: an hour peaking at one second with a lower spike before it, a range that holds the
     // lower spike alone, and the maximum held.
-    let spike = HELD - 150;
+    let spike = HOUR_HELD - 150;
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_lower_spike_at(HELD, spike));
+        .show_view_at_fifteen_minutes(hour_with_a_lower_spike_at(HOUR_HELD, spike));
     harness.driver.show_range(Range::Between {
-        first: HELD - 200,
-        last: HELD - 100,
+        first: HOUR_HELD - 200,
+        last: HOUR_HELD - 100,
     });
 
     harness.driver.hold_cpu_maximum();
@@ -877,7 +899,9 @@ fn holding_a_maximum_during_a_hold_keeps_to_the_held_window(cx: &mut TestAppCont
     harness
         .driver
         .show_view_ahead_of_the_readings(hour_whose_app_peaks_at(HOUR_NEWEST));
-    harness.driver.click_second_on("live-cpu-apps-plot", HELD);
+    harness
+        .driver
+        .click_second_on("live-cpu-apps-plot", HOUR_HELD);
     harness.driver.park_the_store_view();
     let window = harness.driver.view_window().unwrap();
 
@@ -896,20 +920,21 @@ fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
     // two runs read its wall second, and the page shows the chart's readings of it at once.
     // Method: A's peak at a wall second another run read after it, A's maximum held, then the run
     // and publication the page asks for and what the chart by App reads out.
-    let view = hour_with_a_second_reading_of(hour_whose_app_peaks_at(HELD), HELD, 900_000);
+    let view =
+        hour_with_a_second_reading_of(hour_whose_app_peaks_at(HOUR_HELD), HOUR_HELD, 900_000);
     let mut harness = InputHarness::open_route(cx, "overview");
     harness.driver.show_view_at_fifteen_minutes(view);
 
     harness.driver.hold_maximum_of_app_a();
 
     let identity = harness.driver.requested_identity().unwrap();
-    assert_eq!(identity["publication"], HELD);
+    assert_eq!(identity["publication"], HOUR_HELD);
     assert_eq!(
         identity["run"],
         identity_text(collector::ring::Identity([1, 2])).to_string()
     );
     let (shown, reading) = harness.driver.chart_accessibility_reading("live-cpu-apps");
-    assert_eq!(shown, Some(HELD));
+    assert_eq!(shown, Some(HOUR_HELD));
     assert!(!reading.contains("Unavailable"), "{reading}");
     harness.teardown();
 }
@@ -923,17 +948,17 @@ fn holding_a_stacks_total_holds_the_reading_it_names(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
 
     harness
         .driver
         .click_control("chart-maximum:live-memory:Total");
 
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     assert_eq!(
         harness.driver.requested_identity().unwrap()["publication"],
-        HELD
+        HOUR_HELD
     );
     harness.teardown();
 }
@@ -946,7 +971,7 @@ fn a_stack_with_a_line_hidden_has_no_total(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.hide_line("live-memory\tCompressed");
 
     harness.driver.click_control("chart-data:live-memory");
@@ -967,7 +992,7 @@ fn a_hidden_guide_line_keeps_its_stacks_total(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.hide_line("live-memory\tInstalled");
 
     harness.driver.click_control("chart-data:live-memory");
@@ -985,11 +1010,11 @@ fn a_new_view_under_an_open_table_moves_a_lines_maximum(cx: &mut TestAppContext)
     // Goal: the table stays true as the readings under it change, so a pick holds what its row says
     // now rather than what it said when the dialog opened.
     // Method: the CPU table open, a next View whose peak is elsewhere, and the maximum held.
-    let later = HELD + 100;
+    let later = HOUR_HELD + 100;
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-cpu");
     let mut next = hour_peaking_at(later);
     next.version = 2;
@@ -1007,11 +1032,11 @@ fn a_new_view_under_an_open_table_moves_a_lines_maximum(cx: &mut TestAppContext)
 fn a_new_view_under_an_open_table_moves_its_stacks_total(cx: &mut TestAppContext) {
     // Goal: the table's Total stays true as the readings under it change.
     // Method: the Memory table open, a next View whose peak is elsewhere, and the Total held.
-    let later = HELD + 100;
+    let later = HOUR_HELD + 100;
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     let mut next = hour_with_a_memory_peak_at(later);
     next.version = 2;
@@ -1034,7 +1059,7 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-cpu");
     let past_the_window = crate::data::MachinePlace {
         wall_ns: (HOUR_NEWEST + 1) * 1_000_000_000,
@@ -1059,7 +1084,7 @@ fn a_maximums_control_stands_under_its_heading(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
 
     harness.driver.click_control("chart-data:live-cpu");
 
@@ -1085,13 +1110,13 @@ fn the_space_key_holds_a_maximum_from_the_data_table(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_peaking_at(HELD));
+        .show_view_at_fifteen_minutes(hour_peaking_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-cpu");
 
     harness.driver.press("tab");
     harness.driver.press("space");
 
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -1104,13 +1129,13 @@ fn a_shift_tab_from_the_close_control_reaches_the_last_maximum(cx: &mut TestAppC
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
 
     harness.driver.press("shift-tab");
     harness.driver.press("enter");
 
-    assert_eq!(harness.driver.requested_second(), Some(HELD));
+    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
     harness.teardown();
 }
 
@@ -1122,7 +1147,7 @@ fn a_tab_past_the_last_maximum_returns_to_the_close_control(cx: &mut TestAppCont
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
 
     harness.driver.press("shift-tab");
@@ -1145,7 +1170,7 @@ fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAp
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     harness.driver.resize_window(1000.0, 300.0);
 
@@ -1170,7 +1195,7 @@ fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestApp
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     harness.driver.resize_window(400.0, 1300.0);
 
@@ -1196,7 +1221,7 @@ fn a_wheel_scrolls_a_table_wider_than_the_window_sideways(cx: &mut TestAppContex
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     harness.driver.resize_window(400.0, 1300.0);
     let name = "chart-maximum:live-memory:Total";
@@ -1226,7 +1251,7 @@ fn a_tab_back_to_the_close_control_brings_it_into_view(cx: &mut TestAppContext) 
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     harness.driver.resize_window(1000.0, 300.0);
     harness.driver.press("shift-tab");
@@ -1253,7 +1278,7 @@ fn a_tab_moves_nothing_in_a_dialog_that_fits(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.click_control("chart-data:live-memory");
     let before = harness.driver.context.debug_bounds("chart-data-close");
 
@@ -1275,7 +1300,7 @@ fn a_tab_passes_over_the_row_of_a_hidden_line(cx: &mut TestAppContext) {
     let mut harness = InputHarness::open_route(cx, "overview");
     harness
         .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HELD));
+        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
     harness.driver.hide_line("live-memory\tApp memory");
     harness.driver.click_control("chart-data:live-memory");
 
@@ -1284,38 +1309,11 @@ fn a_tab_passes_over_the_row_of_a_hidden_line(cx: &mut TestAppContext) {
 
     let asked = harness.driver.requested_second();
     assert!(asked.is_some());
-    assert_ne!(asked, Some(HELD));
+    assert_ne!(asked, Some(HOUR_HELD));
     harness.teardown();
 }
 
 impl InputDriver {
-    /// Shows the page over the View of the hour and the worker's reply to its request, the
-    /// readings of the hour's newest two seconds, following the newest second at the newest
-    /// fifteen minutes.
-    fn show_hour_at_fifteen_minutes(&mut self) {
-        self.show_hour_at_fifteen_minutes_up_to(HOUR_NEWEST);
-    }
-
-    /// Shows the page over the View of the hour and the worker's reply to its request, the
-    /// readings of the two seconds up to `newest`, following that second at the newest fifteen
-    /// minutes.
-    fn show_hour_at_fifteen_minutes_up_to(&mut self, newest: u64) {
-        let reply = readings(&[reading_at(newest - 1, 0), reading_at(newest, 0)]);
-        self.show_hour_at_fifteen_minutes_answered(reply);
-    }
-
-    /// Shows the page over the View of the hour and `reply`, the worker's reply to its request,
-    /// following the newest second of `reply` at the newest fifteen minutes.
-    fn show_hour_at_fifteen_minutes_answered(&mut self, reply: Box<Snapshot>) {
-        let (view, _) = hour();
-        self.show_reply_at_fifteen_minutes(reply);
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.take_view(Arc::new(view)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     /// Shows the page over `view` and the worker's reply to its request, the readings of the
     /// hour's newest two seconds, following the newest second at the newest fifteen minutes.
     fn show_view_at_fifteen_minutes(&mut self, view: viewer::store::View) {
@@ -1441,12 +1439,6 @@ impl InputDriver {
         self.show_reply(reply);
     }
 
-    /// Shows the page over `reply`, following its newest second over the last hour.
-    fn show_reply_at_the_hour(&mut self, reply: Box<Snapshot>) {
-        self.show_range(Range::Last(3_600));
-        self.show_reply(reply);
-    }
-
     /// Hands the page `reply`, the worker's reply to its request, in a window that fits its charts.
     fn show_reply(&mut self, mut reply: Box<Snapshot>) {
         self.view.update(&mut self.context, |dashboard, cx| {
@@ -1489,11 +1481,10 @@ impl InputDriver {
     }
 
     /// Closes the window and opens it again from what the app keeps of a closed window, its
-    /// state and its resting reader.
+    /// state.
     fn close_and_open_window(&mut self) {
         self.view.update(&mut self.context, |dashboard, cx| {
-            // The app hands the reader over before it records the window's state.
-            let worker = dashboard.worker.hand_over().unwrap().unwrap();
+            let worker = crate::live_source::Worker::live_unstarted();
             let state = dashboard.window_state();
             let native = std::mem::take(&mut dashboard.native);
             *dashboard = crate::live_dashboard::LiveDashboard::restore(worker, state, cx);
@@ -1501,20 +1492,6 @@ impl InputDriver {
             cx.notify();
         });
         self.context.run_until_parked();
-    }
-
-    /// Runs the page's step that rests the reader while it draws a page from the store's View,
-    /// and answers whether the reader rests.
-    fn offer_rest(&mut self) -> bool {
-        self.view.update(&mut self.context, |dashboard, _| {
-            dashboard.tick_rest();
-            dashboard.reader_rested()
-        })
-    }
-
-    /// Rests the reader, as the page does while it draws a page from the store's View.
-    fn rest_reader(&mut self) {
-        assert!(self.offer_rest());
     }
 
     /// Rests the pointer on `second` of the chart whose plot is `plot`.
@@ -1543,22 +1520,6 @@ impl InputDriver {
         self.second_position(plot, window.fraction_of(second).unwrap())
     }
 
-    /// Hands the page the reader's answer to its last command, the read of a second, with that
-    /// second's readings as the page's readings hold them.
-    fn answer_held_read(&mut self) {
-        let generation = self.reader_commands();
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let request = dashboard.worker.sent_request().unwrap();
-            let target = Target::of_shown(request.second.unwrap(), request.identity.clone());
-            let snapshot = dashboard.snapshot.as_deref().unwrap();
-            let mut reply = Preview::resident(snapshot, &request, target).reading;
-            reply.generation = generation;
-            assert!(dashboard.take_update(Update::Ready(reply)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     /// Focuses the CPU page's chart by App with a right press, which selects no second, and
     /// steps it a second left.
     fn step_left_on_cpu_apps(&mut self) {
@@ -1574,16 +1535,6 @@ impl InputDriver {
         self.context
             .simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::none());
         self.press(key);
-        self.context.run_until_parked();
-    }
-
-    /// Picks the executable `key` as a click on its row of the executables table does.
-    fn pick_executable(&mut self, key: &str) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.select_executable(Some(key.into()));
-            dashboard.rebuild();
-            cx.notify();
-        });
         self.context.run_until_parked();
     }
 
@@ -1636,16 +1587,19 @@ impl InputDriver {
         })
     }
 
-    /// How many commands the window has sent the reader.
-    fn reader_commands(&self) -> u64 {
-        self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.worker.commands_sent()
-        })
+    /// Narrows the window to `width` points, tall enough to draw every chart, so the charts of
+    /// the last hour read ten-second spans.
+    fn narrow_to_spans(&mut self, width: f32) {
+        self.resize_window(width, 3_600.0);
+        self.draw_next_frame();
     }
 
-    /// The second the window's last command asked the reader for.
-    fn reader_asked_second(&self) -> Option<u64> {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.worker.sent_second())
+    /// Appends run 3's reading of `STEADY` at the second the window's clock reads, and lets the
+    /// clock pass it.
+    fn collect_a_second_later(&mut self) {
+        let recording = Recording::open(&self.shown_recording()).unwrap();
+        append_readings(&recording, [3; 16], &[(self.clock_second.get(), STEADY)]);
+
+        self.pass_seconds(1);
     }
 }

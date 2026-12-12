@@ -503,12 +503,6 @@ impl Worker {
         self.mailbox().unwrap().generation
     }
 
-    /// The second the window's last command asked the reader for.
-    #[cfg(test)]
-    pub(crate) fn sent_second(&self) -> Option<u64> {
-        self.sent_request()?.second
-    }
-
     /// The request of the window's last command.
     #[cfg(test)]
     pub(crate) fn sent_request(&self) -> Option<Request> {

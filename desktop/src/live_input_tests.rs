@@ -609,28 +609,6 @@ fn hovering_while_a_second_is_pinned_shows_the_hovered_reading(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn leaving_a_chart_while_a_second_is_pinned_shows_the_pinned_reading(cx: &mut TestAppContext) {
-    // Goal: the end of a hover shows the pinned second again, where live it shows the latest.
-    // Method: pin 999, whose reading is 60 °C, hover 1000, whose reading is 40 °C, move the
-    // pointer onto the sidebar, and read which readings the page shows.
-    let mut harness = InputHarness::setup_store(cx);
-    harness.driver.seed_repeated_second();
-    harness.driver.pin_previous_second();
-    harness
-        .driver
-        .hover_selected_second_on("live-gpu-power-plot");
-
-    harness
-        .driver
-        .leave_plot("live-gpu-power-plot", PlotExit::Sidebar);
-
-    assert!(harness.driver.reading_is_visible("60 °C"));
-    assert!(!harness.driver.reading_is_visible("40 °C"));
-    assert_eq!(harness.driver.pinned_second(), Some(999));
-    harness.teardown();
-}
-
-#[gpui::test]
 fn a_pinned_second_keeps_its_band_on_every_chart(cx: &mut TestAppContext) {
     // Goal: every chart keeps the band a press draws over the pinned second, through a hover
     // of another. Method: pin 999, hover 1000, and find each chart's band across the 999th
@@ -1195,14 +1173,6 @@ impl InputHarness {
         let root =
             scratch::directory().join(format!("flightdeck-input-contract-{}", std::process::id()));
         Self::open_route_through(cx, route, Worker::start(root).unwrap())
-    }
-
-    /// Opens the window on `route` of a saved recording with the page's first reading still to
-    /// come.
-    fn open_recorded_route(cx: &mut TestAppContext, route: &str) -> Self {
-        let root =
-            scratch::directory().join(format!("flightdeck-input-contract-{}", std::process::id()));
-        Self::open_route_through(cx, route, Worker::start_recorded(root).unwrap())
     }
 
     /// Opens the window on `route`, reading through `worker`.

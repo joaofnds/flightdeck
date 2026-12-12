@@ -274,13 +274,3 @@ fn dragging_across_a_range_longer_than_fifteen_minutes_selects_inside_it(cx: &mu
     );
     harness.teardown();
 }
-
-/// The lines of Overview's CPU chart by App where it draws `apps` on lines of their own: the
-/// rest of the Apps together, each of `apps`, and all the CPU time.
-pub(super) fn cpu_by_app_lines_drawing(apps: &[&str]) -> Vec<String> {
-    let mut lines = vec!["Other".to_string()];
-    lines.extend(apps.iter().map(ToString::to_string));
-    lines.push("All CPU".into());
-
-    lines
-}
