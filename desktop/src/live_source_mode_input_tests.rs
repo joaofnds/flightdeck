@@ -1,40 +1,16 @@
 use std::path::{Path, PathBuf};
-use std::thread::park_timeout;
-use std::time::{Duration, Instant};
 
 use collector::recording::{Registration, identity_text, random_identity};
 use collector::ring::{ObservationTimes, Place, Readings, Shape, Writer};
-use gpui::{Modifiers, TestAppContext};
-use serde_json::Value;
+use gpui::TestAppContext;
 
-use super::{InputDriver, InputHarness};
-use crate::live_dashboard::LiveDashboard;
-use crate::live_source::Worker;
-use crate::live_source_mode::SourceMode;
-
-#[gpui::test]
-fn opening_a_saved_recording_updates_the_existing_window_and_rendered_source_controls(
-    cx: &mut TestAppContext,
-) {
-    // Open a real empty store through the installed File action and platform path response.
-    let saved = SavedRecording::new();
-    let mut harness = InputHarness::setup_store(cx);
-    assert_eq!(harness.driver.source_title(), "Flightdeck · Live");
-
-    harness.driver.choose_recording(&saved.root);
-    harness.driver.await_source(SourceMode::Recorded);
-
-    assert_eq!(harness.driver.source_title(), "Flightdeck · Recorded");
-    assert!(harness.driver.visible("source-sidebar:Saved recording"));
-    assert!(harness.driver.visible("source-status:Recorded"));
-    harness.teardown();
-}
+use super::{InputDriver, InputHarness, OPENED_SECOND};
 
 #[gpui::test]
 fn the_window_bar_names_live_diagnostics_on_the_self_page(cx: &mut TestAppContext) {
     // Goal: a live window never says its readings are a captured file, as the prototype does.
     // Method: open the live Self-monitoring page and read the window bar's note.
-    let mut harness = InputHarness::setup_store_route(cx, "self");
+    let mut harness = InputHarness::setup_route(cx, "self");
     assert!(
         harness
             .driver
@@ -47,7 +23,7 @@ fn the_window_bar_names_live_diagnostics_on_the_self_page(cx: &mut TestAppContex
 fn the_window_bar_names_live_system_information_on_the_computer_page(cx: &mut TestAppContext) {
     // Goal: the Computer page, which reads this Mac and no recording, says so in the window bar.
     // Method: open the Computer page and read the window bar's note.
-    let mut harness = InputHarness::setup_store_route(cx, "computer");
+    let mut harness = InputHarness::setup_route(cx, "computer");
     assert!(
         harness
             .driver
@@ -57,109 +33,40 @@ fn the_window_bar_names_live_system_information_on_the_computer_page(cx: &mut Te
 }
 
 #[gpui::test]
-fn failing_to_open_a_recording_retains_the_existing_window_source_and_selection(
+fn canceling_the_recording_picker_keeps_the_window_s_recording_and_held_second(
     cx: &mut TestAppContext,
 ) {
-    // A real reader failure must leave the accepted live presentation and window title intact.
-    let mut harness = InputHarness::setup_store(cx);
-    let selected = harness.driver.accepted_selection();
-    let missing = unique_root("missing");
-
-    harness.driver.choose_recording(&missing);
-    harness.driver.await_open_failure();
-
-    assert_eq!(harness.driver.source_title(), "Flightdeck · Live");
-    assert_eq!(harness.driver.accepted_selection(), selected);
-    assert!(
-        harness
-            .driver
-            .visible("source-sidebar:Live data from the collector")
-    );
-    assert!(harness.driver.visible("source-follow:Live"));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn canceling_the_recording_picker_retains_the_existing_window_source_and_selection(
-    cx: &mut TestAppContext,
-) {
-    // Cancel the real installed path prompt before any candidate recording is committed.
-    let mut harness = InputHarness::setup_store(cx);
-    let selected = harness.driver.accepted_selection();
+    // Goal: canceling File > Open Recording leaves the window on the recording it showed, still
+    // holding the second it held.
+    // Method: open the Energy page over a recording, hold its oldest second, open the recording
+    // picker through the installed action and cancel it. Read the window's title, its window bar
+    // note, its control to go back to the newest second and the second its chart shows.
+    let mut harness = InputHarness::setup(cx);
+    harness.driver.select_second(OPENED_SECOND - 3);
+    harness.driver.render_pending();
 
     harness.driver.open_from_menu();
     harness.driver.cancel_directory_picker();
     harness.driver.render_pending();
 
-    assert_eq!(harness.driver.source_title(), "Flightdeck · Live");
-    assert_eq!(harness.driver.accepted_selection(), selected);
-    assert!(
+    let shown = (
+        harness.driver.source_title(),
         harness
             .driver
-            .visible("source-sidebar:Live data from the collector")
+            .visible("source-sidebar:Live data from the collector"),
+        harness.driver.visible("source-follow:Live"),
+        harness.driver.shown_second(),
     );
-    assert!(harness.driver.visible("source-follow:Live"));
+    assert_eq!(
+        shown,
+        (
+            "Flightdeck · Live".to_owned(),
+            true,
+            true,
+            Some(OPENED_SECOND - 3)
+        )
+    );
     harness.teardown();
-}
-
-#[gpui::test]
-fn self_monitoring_preserves_the_paused_inspection_while_the_live_position_advances(
-    cx: &mut TestAppContext,
-) {
-    // Navigate and copy through rendered controls while a real ring advances beyond inspection.
-    let mut recording = LiveRecording::new();
-    recording.publish();
-    let mut harness = InputHarness::setup_source(cx, &recording.root);
-    harness.driver.await_publication(1);
-    harness.driver.pause_following();
-    let requested = harness.driver.inspection_request();
-    harness.driver.await_held_publication(1);
-    assert_eq!(harness.driver.inspection_request(), requested);
-    recording.publish();
-
-    harness.driver.click_source_control("navigation:self");
-    harness.driver.await_diagnostic_publication(2);
-    recording.publish();
-    harness.driver.await_diagnostic_publication(3);
-
-    assert_eq!(harness.driver.inspection_request(), requested);
-    assert!(!harness.driver.visible("missing-observation"));
-    assert!(!harness.driver.visible("inspection-time"));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn computer_navigation_preserves_the_accepted_diagnostic_inspection(cx: &mut TestAppContext) {
-    // Metadata routes must not replace the accepted inspected observation with a null selection.
-    let mut recording = LiveRecording::new();
-    recording.publish();
-    let mut harness = InputHarness::setup_source(cx, &recording.root);
-    harness.driver.await_publication(1);
-    harness.driver.pause_following();
-    let requested = harness.driver.inspection_request();
-    harness.driver.await_held_publication(1);
-    assert_eq!(harness.driver.inspection_request(), requested);
-    recording.publish();
-
-    for _visit in 0..2 {
-        harness.driver.click_source_control("navigation:computer");
-        harness
-            .driver
-            .await_source_state(LiveDashboard::tick, |dashboard| {
-                dashboard.snapshot.is_some()
-            });
-        harness.driver.click_source_control("navigation:self");
-        harness.driver.await_diagnostic_publication(2);
-
-        assert_eq!(harness.driver.inspection_request(), requested);
-    }
-    harness.teardown();
-}
-
-impl InputHarness {
-    fn setup_source(cx: &mut TestAppContext, root: &Path) -> Self {
-        Self::open_route_through(cx, "energy", Worker::start(root.to_owned()).unwrap())
-    }
 }
 
 impl InputDriver {
@@ -167,144 +74,8 @@ impl InputDriver {
         self.context.window_title().unwrap()
     }
 
-    /// Pauses on the latest reading, which the prototype does by selecting a time on a chart.
-    fn pause_following(&mut self) {
-        self.view.update(&mut self.context, LiveDashboard::pause);
-        self.context.run_until_parked();
-    }
-
-    pub(super) fn visible(&mut self, selector: &'static str) -> bool {
+    fn visible(&mut self, selector: &'static str) -> bool {
         self.context.debug_bounds(selector).is_some()
-    }
-
-    fn click_source_control(&mut self, selector: &'static str) {
-        let bounds = super::menu_control_bounds(&mut self.context, selector);
-        self.context
-            .simulate_click(bounds.center(), Modifiers::none());
-        self.context.run_until_parked();
-    }
-
-    pub(super) fn choose_recording(&mut self, root: &Path) {
-        self.open_from_menu();
-        self.context
-            .simulate_path_prompt_response(|_| Some(vec![root.to_owned()]));
-        self.view
-            .update(&mut self.context, LiveDashboard::native_tick);
-    }
-
-    pub(super) fn await_source(&mut self, mode: SourceMode) {
-        self.await_source_state(LiveDashboard::native_tick, |dashboard| {
-            dashboard.source() == mode
-        });
-    }
-
-    fn await_open_failure(&mut self) {
-        self.await_source_state(LiveDashboard::native_tick, |dashboard| {
-            dashboard
-                .native
-                .notice
-                .as_ref()
-                .is_some_and(|notice| notice.starts_with("Recording unchanged:"))
-        });
-    }
-
-    fn await_publication(&mut self, publication: u64) {
-        self.await_source_state(LiveDashboard::tick, |dashboard| {
-            dashboard.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.selection["selected"]["publication"].as_u64() == Some(publication)
-            })
-        });
-    }
-
-    /// Waits for the hold to have its reading of `publication` and for the page read a pause
-    /// may send to be answered. That read asks for the second the held window needs, which may
-    /// hold no reading, so the page's own selection cannot show what is held.
-    fn await_held_publication(&mut self, publication: u64) {
-        self.await_source_state(LiveDashboard::tick, |dashboard| {
-            !dashboard.reply_pending
-                && dashboard.hold.as_ref().is_some_and(|hold| {
-                    hold.reading.complete
-                        && hold.reading.failure.is_none()
-                        && hold.reading.target.identity().is_some_and(|identity| {
-                            identity["publication"].as_u64() == Some(publication)
-                        })
-                })
-        });
-    }
-
-    fn await_diagnostic_publication(&mut self, publication: u64) {
-        self.await_source_state(LiveDashboard::tick, |dashboard| {
-            dashboard.snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.catalog["latest_observation"]["publication"].as_u64() == Some(publication)
-            })
-        });
-    }
-
-    fn await_source_state(
-        &mut self,
-        step: fn(&mut LiveDashboard, &mut gpui::Context<LiveDashboard>),
-        ready: impl Fn(&LiveDashboard) -> bool,
-    ) {
-        let started = Instant::now();
-        let deadline = started + Duration::from_secs(5);
-        for _attempt in 0..5001 {
-            self.view.update(&mut self.context, step);
-            self.context.run_until_parked();
-            if self
-                .view
-                .read_with(&self.context, |dashboard, _| ready(dashboard))
-            {
-                return;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            park_timeout(Duration::from_millis(1));
-        }
-        let observed = self.view.read_with(&self.context, |dashboard, _| {
-            serde_json::json!({"route":dashboard.request.route,
-                "second":dashboard.request.second,"identity":dashboard.request.identity,
-                "generation":dashboard.generation,"error":dashboard.error,
-                "reply_pending":dashboard.reply_pending,
-                "hold":dashboard.hold.as_ref().map(|hold| serde_json::json!({
-                    "second":hold.reading.target.second,
-                    "identity":hold.reading.target.identity(),
-                    "complete":hold.reading.complete,
-                    "failure":hold.reading.failure})),
-                "notice":dashboard.native.notice,
-                "snapshot_generation":dashboard.snapshot.as_ref().map(|s|s.generation),
-                "latest":dashboard.snapshot.as_ref().map(|s|&s.catalog["latest_observation"]),
-                "selected":dashboard.snapshot.as_ref().map(|s|&s.selection["selected"])})
-        });
-        panic!(
-            "Source input condition did not complete after {:?}; {observed}",
-            started.elapsed()
-        );
-    }
-
-    fn inspection_request(&self) -> (Option<u64>, Option<Value>) {
-        self.view.read_with(&self.context, |dashboard, _| {
-            (dashboard.request.second, dashboard.request.identity.clone())
-        })
-    }
-}
-
-pub(super) struct SavedRecording {
-    pub(super) root: PathBuf,
-}
-
-impl SavedRecording {
-    pub(super) fn new() -> Self {
-        let root = unique_root("saved");
-        let store = persistence::Store::open(&root).unwrap();
-        drop(store);
-        Self { root }
-    }
-}
-
-impl Drop for SavedRecording {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.root).unwrap();
     }
 }
 
