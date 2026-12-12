@@ -7,8 +7,6 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_source::tests::rankings::app_parts::kept_window_parts;
 use crate::live_source::{AppKey, Snapshot, Update, Worker};
 
-#[path = "live_app_list_input_tests.rs"]
-mod list;
 #[path = "live_process_history_input_tests.rs"]
 mod process_history;
 

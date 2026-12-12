@@ -71,6 +71,8 @@ pub(crate) fn menu_control_bounds(
 
 #[path = "live_app_disk_input_tests.rs"]
 mod app_disk;
+#[path = "live_app_list_input_tests.rs"]
+mod app_list;
 #[path = "live_chart_inspector_input_tests.rs"]
 mod chart_inspector;
 #[path = "live_computer_input_tests.rs"]
