@@ -1243,7 +1243,7 @@ fn every_page_the_files_draw_lays_out_a_row_of_cards_but_the_computer_s(cx: &mut
 }
 
 #[test]
-fn every_page_the_files_draw_opens_each_file_once() {
+fn every_page_the_files_draw_opens_each_file_once_for_its_charts() {
     // Goal: at a range whose charts read seconds, every reading a page shows of the files, its
     // charts, its summary cards, and on the CPU page its heatmap and bars, comes of one read, so
     // a file opens once however many of them show it (TASK-224 AC #5). Where the charts read
@@ -1836,6 +1836,32 @@ moved_to_with_no_tick_cases! {
     an_apps_page_moved_to_draws_from_the_files_with_no_tick, "apps";
     a_computer_page_moved_to_draws_from_the_files_with_no_tick, "computer";
     a_self_page_moved_to_draws_from_the_files_with_no_tick, "self";
+}
+
+#[gpui::test]
+fn a_page_moved_to_that_draws_no_chart_reads_nothing_for_its_next_frame(cx: &mut TestAppContext) {
+    // Goal: a page that draws no chart, as the Computer page, reads the files once when moved
+    // to, and a frame after that, which asks for nothing new, reads none, though the charts
+    // last drawn are the page it left's.
+    // Method: draw the Overview of a recording holding every reading in a window, move to the
+    // Computer page and let the window draw what that asks for, then ask for one more frame and
+    // count the files the page opens for it.
+    let recording = recording_of_every_reading("files-moved-to-no-chart");
+    let (page, mut context) = window_from_files(cx, recording, now_second());
+    page.update(&mut context, |page, cx| page.navigate("computer", cx));
+    context.run_until_parked();
+    let opened = |context: &mut gpui::VisualTestContext| {
+        page.read_with(context, |page, _| {
+            page.files_chart.as_ref().map(page_files_read)
+        })
+    };
+    let before = opened(&mut context);
+
+    page.update(&mut context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    assert_eq!(opened(&mut context), before);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]

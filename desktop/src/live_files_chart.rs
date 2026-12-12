@@ -370,7 +370,7 @@ impl LiveDashboard {
             }
         }
 
-        cx.defer_in(window, Self::files_chart_drawn);
+        cx.defer_in(window, Self::files_chart_measure_drawn);
     }
 
     /// Has the files read for the charts the frame that just ended drew, those in view, and for
@@ -378,7 +378,7 @@ impl LiveDashboard {
     /// they were read for others, so a chart that came into view draws its readings in the next
     /// frame, which nothing else may ask for. A frame that drew no chart, such as one of the
     /// settings, and a width no pixel count holds leave what the files are read for.
-    fn files_chart_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn files_chart_measure_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let route = self.files_page_route();
         let Some(chart) = &mut self.files_chart else {
             return;
@@ -793,6 +793,15 @@ struct FilesWindow {
     timings: FilesTimings,
 }
 
+impl FilesWindow {
+    /// The charts the last frame that drew one drew of page `route`, none where it drew another
+    /// page's, since those name none of this page's charts, and every chart of it then reads.
+    fn drawn_of(&self, route: &str) -> Option<&BTreeSet<String>> {
+        let drawn = self.shown.as_ref().filter(|drawn| drawn.route == route);
+        drawn.map(|drawn| &drawn.ids)
+    }
+}
+
 /// The charts a frame drew of one page, by their ids. Pages that draw the same chart give it the
 /// same id, as the Overview and the GPU page do GPU activity, so the ids alone name no page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1089,10 +1098,7 @@ impl FilesChart {
     /// frame drew and its plot width, and reads how far back the files keep readings.
     fn read_for(&mut self, route: &'static str, chosen: &Chosen<'_>) -> Result<(), FilesError> {
         self.read_route(route);
-        // The charts a frame drew of another page name none of this one's.
-        let drawn = self.window.shown.as_ref();
-        let drawn_here = drawn.filter(|drawn| drawn.route == route);
-        self.read_shown = drawn_here.map(|drawn| drawn.ids.clone());
+        self.read_shown = self.window.drawn_of(route).cloned();
         self.read_pixels = self.window.plot_pixels;
         self.read_app = chosen.app.cloned();
         self.read_executable = chosen.executable.map(str::to_owned);
@@ -1291,9 +1297,10 @@ impl FilesChart {
     }
 
     /// The Apps the Apps page lists at reading `shown`, none where it shows none, read apart from
-    /// its charts, which read the chosen App alone. The seconds read already hold that reading
-    /// once the page listed the newest seconds before its charts read, unless a tick landed
-    /// between the two reads, and then the list reads no file.
+    /// its charts, which read the chosen App alone. Where the page listed the newest seconds
+    /// before its charts read, the seconds read already hold that reading and the list reads no
+    /// file. A tick that landed between the two reads leaves them without it, and the list then
+    /// reads that second.
     fn app_list_read(&mut self, shown: Option<ReadingName>) -> Result<Option<AppList>, FilesError> {
         let Some(reading) = shown else {
             return Ok(None);
@@ -1590,14 +1597,11 @@ impl FilesChart {
     /// what the page `chosen`. A read for more charts than the frame drew serves it, since each
     /// chart it drew holds its readings, and so does one for every chart of the frame's page.
     fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
-        let charts_read = match &self.window.shown {
-            Some(drawn) => {
-                drawn.route == self.route
-                    && self
-                        .read_shown
-                        .as_ref()
-                        .is_none_or(|read| drawn.ids.is_subset(read))
-            }
+        let charts_read = match self.window.drawn_of(self.route) {
+            Some(drawn) => self
+                .read_shown
+                .as_ref()
+                .is_none_or(|read| drawn.is_subset(read)),
             None => self.read_shown.is_none(),
         };
         charts_read
