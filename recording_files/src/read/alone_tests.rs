@@ -77,6 +77,49 @@ alone_cases! {
         |_| MORNING + 57 * MINUTE..MORNING + 60 * MINUTE, Level::Minute;
 }
 
+#[test]
+fn an_app_of_two_groups_draws_the_seconds_of_a_sealed_minute_its_open_minute_drew() {
+    // Goal: a sealed minute draws an App of two process groups as the open minute that held the
+    // same seconds drew it, each second the sum of its groups' sums, known members and unknown
+    // members, since the open minute sums the App's processes without the groups' seconds.
+    // Method: record Steady's main process at 0.05 s of CPU each second and its helper at 0.9 s
+    // for five seconds, its change withheld in the second before them, read Steady over ten of
+    // those seconds from the open minute, seal it, and read them again.
+    let scratch = Scratch::new("read-app-groups-summed");
+    let path = recording_path(&scratch.0);
+    let mut mac = Mac::booted_at(MORNING);
+    let first = mac.wall_ns / SECOND_NS;
+    let mut process = Process::start(&path, &mac, [1; 16], &mut no_steps).unwrap();
+    record_programs(
+        &mut process,
+        &mut mac,
+        (&[USER_NS], 0..130, two_groups),
+        helper_withheld_surge,
+    );
+    let steady = (KeyKind::Bundle, STEADY.as_bytes().to_vec());
+    let seconds = first + 70..first + 80;
+    let drawn = |path: &std::path::Path| {
+        let mut points = Points::with_app_alone(&[], steady.clone(), &[CPU]);
+        Reader::new()
+            .read_at(path, seconds.clone(), Level::Second, &mut points)
+            .unwrap();
+        let drawn = drawn_and_other(
+            &points
+                .app_points(CPU, std::slice::from_ref(&steady))
+                .unwrap(),
+        );
+        drawn
+            .into_iter()
+            .map(|(second, drawn, _)| (second, drawn))
+            .collect::<Vec<_>>()
+    };
+    let open = drawn(&path);
+
+    process.sealer.pass(&mac.reading(), &mut no_steps).unwrap();
+
+    assert_eq!(drawn(&path), open);
+}
+
 /// What Steady's main process, its helper and Surge read in tick `tick`: the main process 0.05 s
 /// of CPU, the helper 0.9 s in ticks 75 to 79, its change withheld in tick 74 and none in the
 /// others, and Surge 0.01 s.

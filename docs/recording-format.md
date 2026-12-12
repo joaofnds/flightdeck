@@ -769,13 +769,15 @@ recordings need not be read (owner, 2026-11-02).
   (recording-research.md, A minute file read cold, one column at a time or loaded). An hour or day
   file still reads its columns apart. A page reads its Apps in the read of its lines, from each
   file as that read takes it, so the page opens each file once (`Points::with_apps`). A page that
-  draws one App over its range reads that App alone: it checks each groups' seconds column whole,
-  as every read does, but sums and keeps only that App's groups' seconds, and takes only its own
-  summary rows (`Points::with_app_alone`). The Apps page reads its chosen App so and lists every App apart, at
-  the seconds it shows: on 2026-12-12, on 18 cores, an hour recorded on an M5 Pro of the chosen
-  App and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App.
-  A file whose
-  App columns fail their checks adds no App to the page, and its lines read as they would.
+  draws one App over its range reads that App alone: it decodes each groups' seconds column only
+  up to the App's last group, checking each segment it decodes as every read does but not that
+  the column ends where its last group's segment does, sums and keeps only that App's groups'
+  seconds, and takes only its own summary rows (`Points::with_app_alone`). The column's CRC still
+  covers all of it. The Apps page reads its chosen App so and lists every App apart, at the
+  seconds it shows: on 2026-12-12, on 18 cores, an hour recorded on an M5 Pro of the chosen App
+  and its process groups read in 10.3 to 11.3 ms alone and in 16.4 to 18.9 ms with every App. A
+  file whose App columns fail their checks adds no App to the page, and its lines read as they
+  would.
 - **An open file read again.** A reader keeps what it read of each open file its last read
   listed that is its run's newest part, up to the file's last whole second, and its next read of
   the file decodes only the seconds appended since, so each reader of a chart that follows the
@@ -880,9 +882,9 @@ It checks, before any value is used:
   second index against the second count and never going back, and every per-second column's
   count against the second count;
 - each process group's seconds against the file: one group's segment for each group of the group
-  table and the column consumed exactly, each set bit of a bitmap under the second count, each
-  second's members at least one and at most 28,384, a second's process bound, and each sum within
-  the minute's sum bound;
+  table and the column consumed exactly where a read decodes every group, each set bit of a bitmap
+  under the second count, each second's members at least one and at most 28,384, a second's
+  process bound, and each sum within the minute's sum bound;
 - every index against its table: process, program, coalition, interface, disk, state, App, process
   group and run;
 - second offsets never decreasing and under 60, and tick numbers increasing within a run;
