@@ -2,9 +2,7 @@
 //! the click and shows the held second's readings until the user lets go.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use collector::recording::identity_text;
 use gpui::{Modifiers, MouseButton, TestAppContext, px};
 
 use model::programs::Program;
@@ -21,31 +19,31 @@ use recording_files::second::{
 use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, files_value, tick_at};
-use crate::live_source::{Snapshot, Update};
-use crate::live_store_app_fixtures::{HOUR_NEWEST, apps_at, hour};
-use crate::live_store_fixtures::{NANOSECONDS_PER_SECOND, reading_at};
-use crate::live_store_page_fixtures::readings;
+use crate::live_store_fixtures::NANOSECONDS_PER_SECOND;
 use crate::time_range::Range;
 
-/// The second the tests hold, 800 seconds before the newest, inside the newest fifteen minutes
-/// but outside the newest seven and a half, so a window centred on it would move.
-const HOUR_HELD: u64 = HOUR_NEWEST - 800;
-/// The Apps a hold's recording runs, each by its executable and its bundle, one process each.
-const APPS: [(&[u8], &[u8]); 3] = [
+/// The Apps a hold's recording may run, each by its executable and its bundle, one process each.
+const APPS: [(&[u8], &[u8]); 9] = [
     (b"a", b"/Applications/A.app"),
     (b"b", b"/Applications/B.app"),
     (b"c", b"/Applications/C.app"),
+    (b"d", b"/Applications/D.app"),
+    (b"e", b"/Applications/E.app"),
+    (b"f", b"/Applications/F.app"),
+    (b"g", b"/Applications/G.app"),
+    (b"h", b"/Applications/H.app"),
+    (b"brief", b"/Applications/Brief.app"),
 ];
 
 /// What one second of a hold's recording reads: both CPUs busy `cpu_percent` of their ticks, App
 /// memory of `app_memory_gib`, the memory pressure `pressure`, 0 normal to 2 critical, and the
-/// CPU time each App of `APPS` spent in the second, in milliseconds.
+/// CPU time each App of `APPS` spent in the second, in milliseconds, none where it did not run.
 #[derive(Clone, Copy)]
 struct Reading {
     cpu_percent: i64,
     app_memory_gib: i64,
     pressure: i64,
-    apps_cpu_ms: [i64; 3],
+    apps_cpu_ms: [Option<i64>; APPS.len()],
 }
 
 /// A second of 10% CPU, 4 GiB of App memory at normal pressure, and the three Apps at half, a
@@ -54,14 +52,34 @@ const STEADY: Reading = Reading {
     cpu_percent: 10,
     app_memory_gib: 4,
     pressure: 0,
-    apps_cpu_ms: [500, 250, 125],
+    apps_cpu_ms: [
+        Some(500),
+        Some(250),
+        Some(125),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ],
 };
 
 /// `STEADY` with the CPUs at 60%, the memory pressure at warning and A at nine tenths of a core.
 const BUSY: Reading = Reading {
     cpu_percent: 60,
     pressure: 1,
-    apps_cpu_ms: [900, 250, 125],
+    apps_cpu_ms: [
+        Some(900),
+        Some(250),
+        Some(125),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ],
     ..STEADY
 };
 
@@ -161,7 +179,12 @@ fn reading_write(second: &mut Second, reading: Reading) {
             .push(files_value(name, 0, value.to_f64().unwrap()));
     }
     second.machine.sort_by_key(|value| value.series);
-    for (program, milliseconds) in (0..).zip(reading.apps_cpu_ms) {
+    let running = (0..)
+        .zip(reading.apps_cpu_ms)
+        .filter_map(|(program, milliseconds)| {
+            milliseconds.map(|milliseconds| (program, milliseconds))
+        });
+    for (program, milliseconds) in running {
         let mut readings = [0; PROCESS_READINGS];
         readings[USER_NS] = milliseconds * 1_000_000;
         second.processes.push(SecondProcess {
@@ -758,7 +781,7 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
     harness.driver.show_range(Range::minutes(5));
     harness.driver.click_control("chart-data:live-cpu");
     let drawn = harness.driver.cpu_reading_at(HELD);
-    harness.driver.collect_later(&[STEADY; 300]);
+    harness.driver.collect_later(&vec![STEADY; 300]);
     assert!(!harness.driver.view_window().unwrap().contains(HELD));
 
     harness.driver.pick_maximum(drawn);
@@ -1030,6 +1053,94 @@ fn memory_peak_at_held() -> Vec<(u64, Reading)> {
     steady_with(20, &[(HELD, peak)])
 }
 
+#[gpui::test]
+fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppContext) {
+    // Goal: an App that ran for the one second of a peak is found from the peak, though its mean
+    // over the range puts it on no line of a chart by App.
+    // Method: on Overview over twenty seconds of eight Apps at half a core each, but for the held
+    // second, where the CPU reads 95%, the eight a tenth of a core, and Brief, which ran then
+    // alone, three tenths. Read the lines of the chart by App, hold the CPU's maximum, then read
+    // the second the top Apps rank and the App the CPU ranking leads with.
+    let mut harness = open_over_readings(cx, "overview", &brief_app_at_held());
+    let drawn = harness.driver.chart_line_names("live-cpu-apps");
+    assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
+    assert!(!drawn.iter().any(|name| name == "Brief"), "{drawn:?}");
+
+    harness.driver.hold_cpu_maximum();
+
+    assert_eq!(harness.driver.ranked_second(), HELD);
+    assert_eq!(harness.driver.leading_cpu_app(), "Brief");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn holding_a_maximum_during_a_hold_keeps_to_the_held_window(cx: &mut TestAppContext) {
+    // Goal: a hold keeps the window its charts were drawn in while the recording goes on, so a
+    // maximum collected after that window is none of the held window's.
+    // Method: on the CPU page over twenty seconds where A reads nine tenths of a core at the held
+    // second, click the second after the newest-but-one on the chart by App, collect two later
+    // seconds where A reads a whole core, hold A's maximum, then read the second the page holds.
+    let mut harness = open_over_readings(cx, "cpu", &busy_at_held());
+    harness
+        .driver
+        .hover_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
+    harness
+        .driver
+        .click_second_on("live-cpu-apps-plot", OPENED_SECOND - 2);
+    let mut whole_core = STEADY;
+    whole_core.apps_cpu_ms[0] = Some(1_000);
+    harness.driver.collect_later(&[STEADY, whole_core]);
+
+    harness.driver.hold_maximum_of_app_a();
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
+    cx: &mut TestAppContext,
+) {
+    // Goal: a chart by App names the reading of each point, so its maximum holds that reading where
+    // two runs read its wall second, and the page shows the chart's readings of it at once.
+    // Method: on Overview over run 1's seconds up to the held second, where A reads nine tenths
+    // of a core, and run 2's from the held second on, whose first tick reads no App's rates,
+    // hold A's maximum, then read the second the chart by App shows and what it reads there.
+    let recording = InputHarness::recording();
+    let opened = Recording::open(&recording).unwrap();
+    let readings = busy_at_held();
+    let (first_run, second_run) = readings.split_at(readings.len() - 10);
+    append_readings(&opened, [1; 16], first_run);
+    let again: Vec<_> = std::iter::once((HELD, STEADY))
+        .chain(second_run.iter().copied())
+        .collect();
+    append_readings(&opened, [2; 16], &again);
+    let mut harness = open_over_drawn(cx, "overview", recording);
+
+    harness.driver.hold_maximum_of_app_a();
+
+    let (shown, reading) = harness.driver.chart_accessibility_reading("live-cpu-apps");
+    assert_eq!(shown, Some(HELD));
+    assert!(!reading.contains("Unavailable"), "{reading}");
+    harness.teardown();
+}
+
+/// Twenty seconds ending the second before the window opens of eight Apps of `APPS` at half a
+/// core each and the CPUs at 10%, but for `HELD`, where the CPUs read 95%, the eight a tenth of a
+/// core, and Brief, which ran then alone, three tenths.
+fn brief_app_at_held() -> Vec<(u64, Reading)> {
+    let mut steady = cpu_at(10);
+    steady.apps_cpu_ms = [Some(500); APPS.len()];
+    steady.apps_cpu_ms[8] = None;
+    let mut peak = cpu_at(95);
+    peak.apps_cpu_ms = [Some(100); APPS.len()];
+    peak.apps_cpu_ms[8] = Some(300);
+
+    (OPENED_SECOND - 20..OPENED_SECOND)
+        .map(|second| (second, if second == HELD { peak } else { steady }))
+        .collect()
+}
+
 /// `count` seconds of `STEADY` ending the second before the window opens, but for `peaks`, each
 /// a second of them and what it read.
 fn steady_with(count: u64, peaks: &[(u64, Reading)]) -> Vec<(u64, Reading)> {
@@ -1063,221 +1174,7 @@ fn open_over_runs(cx: &mut TestAppContext, older: u64) -> InputHarness {
     open_over_drawn(cx, "overview", recording)
 }
 
-/// The View of the hour, at whose second `peak` the CPU reads 95% where it reads 10% elsewhere.
-fn hour_peaking_at(peak: u64) -> viewer::store::View {
-    let (mut view, _) = hour();
-    for second in &mut view.seconds {
-        let wall_second = second.wall_ns / 1_000_000_000;
-        let cpu = if wall_second == peak { 95.0 } else { 10.0 };
-        *second = Arc::new(viewer::store::MachineSecond {
-            cpu_percent: Some(cpu),
-            ..viewer::store::MachineSecond::clone(second)
-        });
-    }
-    view
-}
-
-/// The View of the hour, where `A` reads past every other App's reading at the second `peak`.
-fn hour_whose_app_peaks_at(peak: u64) -> viewer::store::View {
-    let (mut view, _) = hour();
-    let index = view
-        .seconds
-        .iter()
-        .position(|second| second.wall_ns / 1_000_000_000 == peak)
-        .unwrap();
-    view.apps.replace(
-        index,
-        Arc::new(apps_at(
-            &view.seconds[index],
-            &[("A", 900_000_000), ("B", 250_000_000), ("C", 125_000_000)],
-        )),
-    );
-    view
-}
-
-/// `view` with another run having read the wall second `peak` after the reading of it the View
-/// holds, a second of 10% whose tick is `publication`, and every second after it.
-fn hour_with_a_second_reading_of(
-    mut view: viewer::store::View,
-    peak: u64,
-    publication: u64,
-) -> viewer::store::View {
-    let index = view
-        .seconds
-        .iter()
-        .position(|second| second.wall_ns / 1_000_000_000 == peak)
-        .unwrap();
-    let read_again = viewer::store::MachineSecond {
-        cpu_percent: Some(10.0),
-        ..viewer::store::MachineSecond::clone(&view.seconds[index])
-    };
-    view.seconds.insert(index + 1, Arc::new(read_again));
-    let mut apps: Vec<_> = view.apps.stored_seconds().cloned().collect();
-    apps.insert(index + 1, Arc::clone(&apps[index]));
-    view.apps = apps.into_iter().collect();
-    for (read, at) in (publication..).zip(index + 1..view.seconds.len()) {
-        let second = viewer::store::MachineSecond {
-            run: [7, 8],
-            publication: read,
-            segment: view.seconds[at].segment + 1,
-            ..viewer::store::MachineSecond::clone(&view.seconds[at])
-        };
-        let mut apps = apps_at(&second, &[]);
-        let observation = apps.observation.as_mut().unwrap();
-        observation.stamp.run = [7, 8];
-        observation.stamp.publication = read;
-        view.seconds[at] = Arc::new(second);
-        view.apps.replace(at, Arc::new(apps));
-    }
-    view
-}
-
-/// An hour whose CPU peaks at `peak`, with `Brief`, which ran at `peak` alone and led that second
-/// with 300 ms, and eight Apps that each spent 100 ms of that second and 500 ms of every other. A
-/// chart by App compares means over the seconds that measured an App, so those eight fill its
-/// lines, and a short-lived App that led its second by more than they read would have one.
-fn hour_with_a_brief_app_at(peak: u64) -> viewer::store::View {
-    const STEADY: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
-
-    let mut view = hour_peaking_at(peak);
-    let apps_of = |second: &viewer::store::MachineSecond| {
-        let at_peak = second.wall_ns / 1_000_000_000 == peak;
-        let steady = if at_peak { 100_000_000 } else { 500_000_000 };
-        let mut apps: Vec<(&str, u64)> = STEADY.iter().map(|name| (*name, steady)).collect();
-        if at_peak {
-            apps.push(("Brief", 300_000_000));
-        }
-        apps.sort_unstable();
-        Arc::new(apps_at(second, &apps))
-    };
-    view.apps = view.seconds.iter().map(|second| apps_of(second)).collect();
-    let rebuilt: Vec<_> = view
-        .stretches
-        .iter()
-        .map(|held| {
-            let seconds: Vec<_> = view
-                .seconds
-                .iter()
-                .zip(view.apps.stored_seconds())
-                .filter(|(second, _)| second.wall_ns / 10_000_000_000 == held.stretch)
-                .map(|(_, apps)| Arc::clone(apps))
-                .collect();
-            if seconds.is_empty() {
-                return Arc::clone(held);
-            }
-            let mut stretch = viewer::store::AppsStretch::of_seconds(held.stretch, &seconds);
-            *stretch.machine = *held.machine;
-            Arc::new(stretch)
-        })
-        .collect();
-    view.stretches = rebuilt;
-    view
-}
-
-#[gpui::test]
-fn holding_a_maximum_ranks_the_short_lived_app_no_chart_draws(cx: &mut TestAppContext) {
-    // Goal: an App that ran for the one second of a peak is found from the peak, though its mean
-    // over the range puts it on no line of a chart by App.
-    // Method: Overview of an hour whose CPU peaks at one second, whose Apps that second are led
-    // by one no other second holds. Read the chart by App, hold the maximum, read the top Apps.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_brief_app_at(HOUR_HELD));
-    let drawn = harness.driver.chart_line_names("live-cpu-apps");
-    assert!(drawn.iter().any(|name| name == "A"), "{drawn:?}");
-    assert!(!drawn.iter().any(|name| name == "Brief"), "{drawn:?}");
-
-    harness.driver.hold_cpu_maximum();
-
-    assert_eq!(harness.driver.ranked_second(), HOUR_HELD);
-    assert_eq!(harness.driver.leading_cpu_app(), "Brief");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn holding_a_maximum_during_a_hold_keeps_to_the_held_window(cx: &mut TestAppContext) {
-    // Goal: a hold parks a store View ahead of the hold's last second for as long as it lasts, so
-    // a maximum read after that second is none of the held window's.
-    // Method: as above with a second held first, then A's maximum held, and the second asked for.
-    let mut harness = InputHarness::open_route(cx, "cpu");
-    harness
-        .driver
-        .show_view_ahead_of_the_readings(hour_whose_app_peaks_at(HOUR_NEWEST));
-    harness
-        .driver
-        .click_second_on("live-cpu-apps-plot", HOUR_HELD);
-    harness.driver.park_the_store_view();
-    let window = harness.driver.view_window().unwrap();
-
-    harness.driver.hold_maximum_of_app_a();
-
-    let asked = harness.driver.requested_second().unwrap();
-    assert!(asked < window.first + window.span);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a chart by App names the reading of each point, so its maximum holds that reading where
-    // two runs read its wall second, and the page shows the chart's readings of it at once.
-    // Method: A's peak at a wall second another run read after it, A's maximum held, then the run
-    // and publication the page asks for and what the chart by App reads out.
-    let view =
-        hour_with_a_second_reading_of(hour_whose_app_peaks_at(HOUR_HELD), HOUR_HELD, 900_000);
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness.driver.show_view_at_fifteen_minutes(view);
-
-    harness.driver.hold_maximum_of_app_a();
-
-    let identity = harness.driver.requested_identity().unwrap();
-    assert_eq!(identity["publication"], HOUR_HELD);
-    assert_eq!(
-        identity["run"],
-        identity_text(collector::ring::Identity([1, 2])).to_string()
-    );
-    let (shown, reading) = harness.driver.chart_accessibility_reading("live-cpu-apps");
-    assert_eq!(shown, Some(HOUR_HELD));
-    assert!(!reading.contains("Unavailable"), "{reading}");
-    harness.teardown();
-}
-
 impl InputDriver {
-    /// Shows the page over `view` and the worker's reply to its request, the readings of the
-    /// hour's newest two seconds, following the newest second at the newest fifteen minutes.
-    fn show_view_at_fifteen_minutes(&mut self, view: viewer::store::View) {
-        let reply = readings(&[reading_at(HOUR_NEWEST - 1, 0), reading_at(HOUR_NEWEST, 0)]);
-        self.show_reply_at_fifteen_minutes(reply);
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.take_view(Arc::new(view)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Shows the page over `view` and the worker's reply to its request, the readings of the two
-    /// seconds five seconds before the hour's newest, following the newest of them.
-    fn show_view_ahead_of_the_readings(&mut self, view: viewer::store::View) {
-        let newest = HOUR_NEWEST - 5;
-        let reply = readings(&[reading_at(newest - 1, 0), reading_at(newest, 0)]);
-        self.show_reply_at_fifteen_minutes(reply);
-        self.view.update(&mut self.context, |dashboard, cx| {
-            assert!(dashboard.take_view(Arc::new(view)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Gives the page the store's next ticks, which leave its View parked ahead of a hold.
-    fn park_the_store_view(&mut self) {
-        for _ in 0..3 {
-            self.tick_presence();
-            self.context.run_until_parked();
-        }
-    }
-
     /// Opens the Data table of the CPU chart by App and holds the highest reading of `A`.
     fn hold_maximum_of_app_a(&mut self) {
         self.click_control("chart-data:live-cpu-apps");
@@ -1336,42 +1233,6 @@ impl InputDriver {
         let fraction = f32::from(x - bounds.left()) / f32::from(bounds.size.width);
 
         self.view_window()?.second_at(fraction)
-    }
-
-    /// The identity of the observation the page's request names.
-    fn requested_identity(&self) -> Option<serde_json::Value> {
-        self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.request.identity.clone()
-        })
-    }
-
-    /// Shows the page over `reply`, the worker's reply to its request, following the newest
-    /// second of `reply` at the newest fifteen minutes.
-    fn show_reply_at_fifteen_minutes(&mut self, reply: Box<Snapshot>) {
-        self.show_range(Range::History);
-        self.show_reply(reply);
-    }
-
-    /// Hands the page `reply`, the worker's reply to its request, in a window that fits its charts.
-    fn show_reply(&mut self, mut reply: Box<Snapshot>) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            reply.generation = dashboard.generation;
-            assert!(dashboard.take_update(Update::Ready(reply)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context
-            .simulate_resize(gpui::size(gpui::px(1536.0), gpui::px(2600.0)));
-        self.context.run_until_parked();
-    }
-
-    /// Runs the page's step that keeps the View only while the page follows the live Mac or
-    /// holds a second.
-    fn tick_presence(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.tick_presence(cx);
-        });
-        self.context.run_until_parked();
     }
 
     /// Reports the window hidden as macOS does, then runs the page's step for it, which rests
