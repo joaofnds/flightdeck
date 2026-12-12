@@ -3,7 +3,9 @@ use recording_files::second::{Absence, Attribution, DISK_WRITTEN_BYTES, PROCESS_
 
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{SURGE, recording_of_processes, recording_of_usages};
-use super::tests::{MORNING, SECOND_NS, window_from_files_after, window_from_files_on};
+use super::tests::{
+    MORNING, SECOND_NS, narrowed_to_spans, window_from_files_after, window_from_files_on,
+};
 use crate::live_dashboard::LiveDashboard;
 use crate::live_dashboard::input_tests::close_dashboard_window;
 use crate::live_source::app_key_bytes_hex;
@@ -67,9 +69,9 @@ fn the_app_s_disk_chart_of_spans_notes_a_subtotal_without_counting_processes(
     // processes the files did not know the bytes of as a subtotal, and counts no processes,
     // since the files keep no count of a span's processes (TASK-224.7 N7).
     // Method: append ticks 0 to 5 of Surge's two processes, the second of which exec'd so the
-    // collector withheld its counters, open the Apps page over the files, pick six hours, which
-    // draws a point for each span of several seconds, and look for the disk chart's legend and
-    // headline readings.
+    // collector withheld its counters, open the Apps page over the files, pick an hour in a
+    // window 650 points wide, which draws a point for each ten seconds, and look for the disk
+    // chart's legend and headline readings.
     let processes = [
         (101, 1, SECOND_NS, Attribution::App),
         (102, 1, SECOND_NS, Attribution::WithheldAcrossExec),
@@ -77,10 +79,10 @@ fn the_app_s_disk_chart_of_spans_notes_a_subtotal_without_counting_processes(
     let recording = recording_of_processes("the_app_s_disk_chart_of_spans", &processes);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
 
-    page_shown_whole(&page, &mut context);
+    narrowed_to_spans(&page, &mut context, 650.0);
 
     let readings = [
         "chart-legend:live-app-disk:Disk I/O:0 B/s · known subtotal",
@@ -98,16 +100,16 @@ fn the_app_s_disk_chart_of_spans_notes_no_subtotal_where_the_files_knew_every_pr
     // Goal: where the Apps page's disk chart reads spans, it reads a point whose processes the
     // files knew the bytes of as the App's whole bytes, with no note of a subtotal.
     // Method: append ticks 0 to 5 of Surge's one process, open the Apps page over the files,
-    // pick six hours, which draws a point for each span of several seconds, and look for the
-    // disk chart's legend readings.
+    // pick an hour in a window 650 points wide, which draws a point for each ten seconds, and
+    // look for the disk chart's legend readings.
     let processes = [(101, 1, SECOND_NS, Attribution::App)];
     let recording = recording_of_processes("the_app_s_disk_chart_of_spans_known", &processes);
     let (page, mut context) = window_from_files_on(cx, "apps", recording, MORNING + 6);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
 
-    page_shown_whole(&page, &mut context);
+    narrowed_to_spans(&page, &mut context, 650.0);
 
     let legends = [
         "chart-legend:live-app-disk:Disk I/O:0 B/s",

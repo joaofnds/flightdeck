@@ -368,44 +368,56 @@ fn the_files_chart_shows_the_range_the_page_picked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_day_picked_on_a_page_drawn_from_the_files_draws_a_reading_a_day_back(cx: &mut TestAppContext) {
-    // Goal: on a page drawn from files that keep a day, the default retention period, a day's
-    // range shows the day and draws a reading 23 hours back (TASK-224 AC #4).
-    // Method: append a run of three seconds 23 hours back and one ending a second ago, open
-    // Overview over the files, pick a day, and tick it. A day draws a point a minute, so the
-    // charts end where the minute of the newest second ends.
-    let path = recording_path("files-chart-day");
+fn a_range_past_an_hour_on_a_page_the_files_draw_shows_the_hour(cx: &mut TestAppContext) {
+    // Goal: a page the files draw shows at most the last hour, however wide the range kept or
+    // stepped to, since ranges past an hour wait on their own work (TASK-224 AC #4, #463) and a
+    // range of 69 minutes read a point a second, past the 4,096 a chart paints.
+    // Method: append a run 69 minutes back and one ending three seconds ago in files that keep a
+    // day, open Overview over them in a window, pick 69 minutes, and read the CPU chart's seconds
+    // once the window has painted.
+    let path = recording_path("files-chart-past-the-hour");
     let recording = Recording::open(&path).unwrap();
-    let newest = now_second() - 1;
-    append_run(&recording, [1; 16], newest - 23 * HOUR_SECONDS);
-    append_run(&recording, [2; 16], newest - 2);
-    let page = page_from_files(cx, "overview", path);
-    page.update(cx, |page, cx| page.set_range(Range::minutes(1440), cx));
+    let clock = now_second();
+    append_run(&recording, [1; 16], clock - 69 * 60);
+    append_run(&recording, [2; 16], clock - 3);
+    let (page, mut context) = window_from_files_on(cx, "overview", path, clock);
 
-    page.update(cx, LiveDashboard::tick);
-
-    let (window, oldest_drawn) = page.read_with(cx, |page, _| {
-        let cpu = page
-            .panels
-            .iter()
-            .find(|panel| panel.id == "live-cpu")
-            .unwrap();
-        let positions = cpu.positions.as_ref().unwrap();
-        let drawn = cpu.lines[0].values.iter().zip(positions);
-        let oldest_drawn = drawn
-            .filter(|(value, _)| value.is_some())
-            .map(|(_, &at)| at);
-        (cpu.window, oldest_drawn.reduce(f32::min))
+    page.update(&mut context, |page, cx| {
+        page.set_range(Range::minutes(69), cx);
     });
-    let end = (newest / 60 + 1) * 60;
-    assert_eq!(
-        window,
-        Some(TimeWindow {
-            first: end - DAY_SECONDS,
-            span: DAY_SECONDS
-        })
-    );
-    assert!(oldest_drawn.is_some_and(|at| at < 0.05), "{oldest_drawn:?}");
+    context.run_until_parked();
+
+    let span = page.read_with(&context, |page, _| {
+        let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
+        cpu.and_then(|cpu| cpu.window).map(|window| window.span)
+    });
+    assert_eq!(span, Some(HOUR_SECONDS));
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_page_the_files_draw_offers_no_range_past_an_hour(cx: &mut TestAppContext) {
+    // Goal: the range picker of a page the files draw offers 5, 10, 15, 30 and 60 minutes, and
+    // none past an hour, though the files keep a day (TASK-224 AC #4).
+    // Method: open Overview over files that keep a day, the default, open the range picker, and
+    // look for each quick choice up to a day.
+    let (recording, newest) = recording_ending_now_at("files-chart-offered-ranges");
+    let (page, mut context) = window_from_files_on(cx, "overview", recording, newest + 1);
+
+    crate::live_dashboard::input_tests::menu_control_bounds(&mut context, "time-range-5m");
+
+    let offered = [
+        "time-range-5m",
+        "time-range-10m",
+        "time-range-15m",
+        "time-range-30m",
+        "time-range-60m",
+        "time-range-360m",
+        "time-range-1440m",
+    ]
+    .map(|selector| context.debug_bounds(selector).is_some());
+    assert_eq!(offered, [true, true, true, true, true, false, false]);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]
@@ -414,14 +426,14 @@ fn a_range_of_spans_shows_the_newest_second_the_files_hold(cx: &mut TestAppConte
     // hold, not the end of the span that holds it, which lies ahead of the clock until the span
     // ends, so the page neither reads "Clock changed" nor shows a second still to come.
     // Method: append three seconds at the start of a minute, open Overview over the files with
-    // the clock a second past them, pick six hours, which draws a point for each span of several
-    // seconds, and read the second the page shows and its status.
+    // the clock a second past them, pick an hour in a window 450 points wide, which draws a point
+    // for each ten seconds, and read the second the page shows and its status.
     let (recording, newest) = recording_of_a_morning_run("files-chart-span-newest");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     let shown = page.read_with(&context, |page, _| {
         let status = page.status_at(wall_second(newest + NEWEST_TRAIL_SECONDS));
@@ -437,15 +449,16 @@ fn a_hovered_range_of_spans_follows_the_newest_second_the_files_hold(cx: &mut Te
     // newest second the files hold, not the end of the span that holds it, so its status does
     // not read "Clock changed" while the readouts read the hovered second.
     // Method: append three seconds at the start of a minute, open the CPU page over the files
-    // with the clock a second past them, pick six hours, rest the pointer on the CPU chart at
-    // the oldest of the three, and read the second the page shows and its status.
+    // with the clock a second past them, pick an hour in a window 450 points wide, which draws a
+    // point for each ten seconds, rest the pointer on the CPU chart at the oldest of the three,
+    // and read the second the page shows and its status.
     let (recording, newest) = recording_of_a_morning_run("files-chart-span-hover");
     let clock = newest + NEWEST_TRAIL_SECONDS;
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     hover(&page, &mut context, newest - 2);
 
@@ -462,14 +475,15 @@ fn pausing_a_range_of_spans_the_files_sealed_holds_their_newest_second(cx: &mut 
     // holds the newest second the files hold, the one the readouts show, not the end of the span,
     // which may hold no reading (GLOSSARY Hold).
     // Method: record a second at the start of each of three minutes and seal them, open Overview
-    // over the files, pick six hours, pause, and read the second the page holds.
+    // over the files, pick an hour in a window 450 points wide, which draws a point for each ten
+    // seconds, pause, and read the second the page holds.
     let recording = recording_each_minute_sealed("files-chart-span-sealed-pause", 3);
     let newest = MORNING + 2 * 60;
     let (page, mut context) = window_from_files(cx, recording, newest + 60);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     page.update(&mut context, LiveDashboard::pause);
     context.run_until_parked();
@@ -487,14 +501,15 @@ fn pausing_a_range_of_spans_the_files_sealed_on_a_page_of_charts_by_app_holds_th
     // App read spans holds the newest second the files hold, as the Overview does, though the
     // minute file keeps the Apps of every span of its minute.
     // Method: record a second at the start of each of three minutes and seal them, open the
-    // Memory page over the files, pick six hours, pause, and read the second the page holds.
+    // Memory page over the files, pick an hour in a window 450 points wide, which draws a point
+    // for each ten seconds, pause, and read the second the page holds.
     let recording = recording_each_minute_sealed("files-chart-span-sealed-apps-pause", 3);
     let newest = MORNING + 2 * 60;
     let (page, mut context) = window_from_files_on(cx, "memory", recording, newest + 60);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     page.update(&mut context, LiveDashboard::pause);
     context.run_until_parked();
@@ -512,15 +527,16 @@ fn pausing_a_hovered_range_of_spans_the_files_sealed_holds_their_newest_second(
     // leaves, Pause holds the newest second the files hold, as it does without the hover, not the
     // end of the span, which may hold no reading (GLOSSARY Hold).
     // Method: record a second at the start of each of three minutes and seal them, open the CPU
-    // page over the files, pick six hours, rest the pointer on the CPU chart at the oldest
-    // second, pause, and read the second the page holds.
+    // page over the files, pick an hour in a window 450 points wide, which draws a point for each
+    // ten seconds, rest the pointer on the CPU chart at the oldest second, pause, and read the
+    // second the page holds.
     let recording = recording_each_minute_sealed("files-chart-span-sealed-hover-pause", 3);
     let newest = MORNING + 2 * 60;
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, newest + 60);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(360), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
     hover(&page, &mut context, MORNING);
 
     page.update(&mut context, LiveDashboard::pause);
@@ -529,35 +545,6 @@ fn pausing_a_hovered_range_of_spans_the_files_sealed_holds_their_newest_second(
     let held = page.read_with(&context, |page, _| page.request.second);
     assert_eq!(held, Some(newest));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn a_page_drawn_from_files_that_keep_a_week_shows_a_week(cx: &mut TestAppContext) {
-    // Goal: a page drawn from the files reaches back as far as their retention period keeps,
-    // so a week's range shows a week where the files keep a week (TASK-224 AC #4).
-    // Method: keep a week in a recording of three seconds ending a second ago, open Overview
-    // over its files, pick a week, and tick it. A week draws a point each ten minutes, so the
-    // charts end where the ten minutes of the newest second end.
-    let (recording, newest) = recording_ending_now_at("files-chart-week");
-    let week = RetentionPeriod::from_seconds(7 * DAY_SECONDS).unwrap();
-    week.write(&Directory::open(&recording).unwrap()).unwrap();
-    let page = page_from_files(cx, "overview", recording);
-    page.update(cx, |page, cx| page.set_range(Range::minutes(7 * 1440), cx));
-
-    page.update(cx, LiveDashboard::tick);
-
-    let window = page.read_with(cx, |page, _| {
-        let cpu = page.panels.iter().find(|panel| panel.id == "live-cpu");
-        cpu.and_then(|cpu| cpu.window)
-    });
-    let end = (newest / 600 + 1) * 600;
-    assert_eq!(
-        window,
-        Some(TimeWindow {
-            first: end - 7 * DAY_SECONDS,
-            span: 7 * DAY_SECONDS
-        })
-    );
 }
 
 #[gpui::test]
@@ -1153,14 +1140,16 @@ fn a_watch_that_cannot_begin_leaves_the_files_drawn(cx: &mut TestAppContext) {
 fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
     // Goal: the readouts of a range whose newest point spans an hour read the newest minute of
     // it rather than every minute the hour holds, since the newest second lies in that minute.
-    // Method: keep 30 days in a recording of a reading at the start of each of 30 minutes, read
-    // it over 30 days as the newest of them ends, and count the files the readouts opened.
+    // Method: read a recording of a reading at the start of each of 30 minutes over an hour on
+    // a plot one pixel wide, which draws the hour as one point, as the newest of them ends, and
+    // count the files the readouts opened.
     let path = recording_each_minute("files-chart-hour-readouts", 30);
     let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = 1;
 
     let read = chart.read(
         "overview",
-        Laid::Newest(Range::minutes(43_200)),
+        Laid::Newest(Range::minutes(60)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -1174,14 +1163,15 @@ fn a_readout_of_a_point_that_spans_an_hour_reads_its_newest_minute() {
 fn a_readout_whose_newest_minute_is_empty_reads_the_whole_span() {
     // Goal: the readouts of a point that spans an hour find its newest reading where the newest
     // minute up to now holds none, as when the run stopped.
-    // Method: keep 30 days in a recording of a reading at the start of each of 30 minutes, and
-    // read it over 30 days 20 minutes after the newest of them.
+    // Method: read a recording of a reading at the start of each of 30 minutes over an hour on a
+    // plot one pixel wide, which draws the hour as one point, 20 minutes after the newest of them.
     let path = recording_each_minute("files-chart-hour-readouts-stopped", 30);
     let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = 1;
 
     let read = chart.read(
         "overview",
-        Laid::Newest(Range::minutes(43_200)),
+        Laid::Newest(Range::minutes(60)),
         wall_second(MORNING + 49 * 60),
         &app_chosen(None),
     );
@@ -1196,10 +1186,12 @@ fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newes
     // newest minute alone, without the 900 seconds its heatmap draws while it follows the
     // newest, since the readouts, the heatmap and the bars then read the hovered second.
     // Method: read a recording of a reading at the start of each of 20 minutes on the CPU page
-    // over six hours with its oldest second hovered, and count the files the readouts opened,
-    // one for the newest minute and one for the hovered second.
+    // over an hour on a plot 100 pixels wide, which reads ten-second spans, with its oldest
+    // second hovered, and count the files the readouts opened, one for the newest minute and one
+    // for the hovered second.
     let path = recording_each_minute("files-chart-hover-newest-minute", 20);
     let mut chart = FilesChart::new(path);
+    chart.window.plot_pixels = 100;
     let hovered = Chosen {
         second: Some(MORNING),
         ..app_chosen(None)
@@ -1207,7 +1199,7 @@ fn a_hovered_read_of_spans_on_the_cpu_page_finds_the_newest_reading_in_the_newes
 
     let read = chart.read(
         "cpu",
-        Laid::Newest(Range::minutes(360)),
+        Laid::Newest(Range::minutes(60)),
         wall_second(MORNING + 19 * 60),
         &hovered,
     );
@@ -1306,18 +1298,18 @@ fn a_cpu_page_whose_recording_holds_no_reading_lets_go_of_its_heatmap_and_bars()
 }
 
 #[test]
-fn a_narrow_plot_reads_a_day_at_ten_minutes() {
-    // Goal: a chart reads the widest span no wider than one pixel's time of its own plot, so a
-    // day over a plot 100 pixels wide reads ten-minute spans where 568 pixels read minutes.
-    // Method: read a day of a recording of 30 minutes as its newest second ends, over a plot
-    // measured at 100 pixels.
+fn a_narrow_plot_reads_an_hour_at_ten_minutes() {
+    // Goal: a chart reads the widest span no wider than one pixel's time of its own plot, so an
+    // hour over a plot 4 pixels wide reads ten-minute spans where 568 pixels read seconds.
+    // Method: read an hour of a recording of 30 minutes as its newest second ends, over a plot
+    // measured at 4 pixels.
     let path = recording_each_minute("files-chart-narrow-plot", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_pixels = 100;
+    chart.window.plot_pixels = 4;
 
     let read = chart.read(
         "overview",
-        Laid::Newest(Range::minutes(1440)),
+        Laid::Newest(Range::minutes(60)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -1330,15 +1322,15 @@ fn a_narrow_plot_reads_a_day_at_ten_minutes() {
 fn a_range_that_cuts_a_span_draws_the_spans_it_holds_whole() {
     // Goal: a range need not be a whole number of its level's spans, since the user picks or
     // drags any length, and a span the chart's edge cuts draws nothing.
-    // Method: read 1,435 minutes over a plot 100 pixels wide, which reads ten-minute spans, so
-    // the range's first second cuts a span in half.
+    // Method: read 55 minutes over a plot 4 pixels wide, which reads ten-minute spans, so the
+    // range's first second cuts a span in half.
     let path = recording_each_minute("files-chart-cut-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_pixels = 100;
+    chart.window.plot_pixels = 4;
 
     let read = chart.read(
         "overview",
-        Laid::Newest(Range::minutes(1435)),
+        Laid::Newest(Range::minutes(55)),
         wall_second(MORNING + 29 * 60),
         &app_chosen(None),
     );
@@ -1682,17 +1674,17 @@ fn a_count_of_processes_past_what_a_card_counts_is_refused_as_the_files_bytes() 
 fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
     // Goal: a range dragged to end inside a span draws the spans before it, though the read
     // gives a point for the span the range's last second lies in.
-    // Method: read a range of about 19 hours that ends five minutes into the third ten-minute
-    // span of a recording of 30 minutes, over a plot 100 pixels wide.
+    // Method: read a range of 50 minutes that ends five minutes into the third ten-minute span
+    // of a recording of 30 minutes, over a plot 4 pixels wide.
     let path = recording_each_minute("files-chart-cut-last-span", 30);
     let mut chart = FilesChart::new(path);
-    chart.window.plot_pixels = 100;
+    chart.window.plot_pixels = 4;
     let last = MORNING + 25 * 60;
 
     let read = chart.read(
         "overview",
         Laid::Newest(Range::Between {
-            first: last - 70_000,
+            first: last - 3_000,
             last,
         }),
         wall_second(MORNING + 29 * 60),
@@ -1928,6 +1920,26 @@ pub(super) fn window_from_files_on(
     clock_second: u64,
 ) -> (Entity<LiveDashboard>, gpui::VisualTestContext) {
     window_from_files_after(cx, route, recording, clock_second, |_| {})
+}
+
+/// Narrows the window of `page` to `width` points, as a person narrows it until its widest plot
+/// holds fewer than 360 pixels, so the charts read an hour at ten-second spans, and makes it tall
+/// enough to show every chart, then asserts they read those spans, since the width that takes
+/// differs from page to page.
+pub(super) fn narrowed_to_spans(
+    page: &Entity<LiveDashboard>,
+    context: &mut gpui::VisualTestContext,
+    width: f32,
+) {
+    context.simulate_resize(gpui::size(gpui::px(width), gpui::px(3_600.0)));
+    context.run_until_parked();
+    page.update(context, |_, cx| cx.notify());
+    context.run_until_parked();
+
+    let level = page.read_with(context, |page, _| {
+        page.files_chart.as_ref().map(|chart| chart.points.level())
+    });
+    assert_eq!(level, Some(Level::TenSeconds), "at {width} points wide");
 }
 
 /// The window opened again from `state`, what a window the user closed kept, once it drew its

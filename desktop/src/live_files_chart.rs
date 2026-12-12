@@ -35,7 +35,7 @@ use crate::live_projection::{
 use crate::live_rankings::TopApps;
 use crate::live_source::{AppKey, Presentation, Request, Worker};
 use crate::live_source_mode::SourceMode;
-use crate::time_range::{Anchor, LOADED_SECONDS, Range};
+use crate::time_range::{Anchor, Range};
 use app_list::{AppList, second_app_list};
 use cores::{CoresDrawn, FilesCores};
 use executables::{readout_group_measures, second_executables};
@@ -47,6 +47,18 @@ const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 /// How far the files' newest reading trails the clock's second while they follow the Mac, since
 /// the tick of a second lands in them during the next.
 const NEWEST_TRAIL_SECONDS: u64 = 1;
+/// The most seconds up to the newest a page the files draw reaches back, an hour, since a page
+/// shows the recent past. A range this wide read a point a second still fits a chart, which paints
+/// fewer than `LIVE_SAMPLE_LIMIT` points.
+const REACH_SECONDS_MAX: u64 = 3600;
+#[expect(
+    clippy::as_conversions,
+    reason = "`From` is not const, and the first assert makes the widening lossless"
+)]
+const _: () = {
+    assert!(usize::BITS <= u64::BITS);
+    assert!(REACH_SECONDS_MAX < crate::data::LIVE_SAMPLE_LIMIT as u64);
+};
 
 #[path = "live_files_app_list.rs"]
 mod app_list;
@@ -1623,10 +1635,12 @@ impl FilesChart {
         first..first + span
     }
 
-    /// How many seconds up to the newest they hold the files reach back: their retention period,
-    /// or the hour the viewer loads before it reads.
+    /// How many seconds up to the newest a page the files draw reaches back: their retention
+    /// period, or an hour before it is read, and never more than an hour.
     fn reach_seconds(&self) -> u64 {
-        self.retention_seconds.unwrap_or(LOADED_SECONDS)
+        self.retention_seconds
+            .unwrap_or(REACH_SECONDS_MAX)
+            .min(REACH_SECONDS_MAX)
     }
 
     /// Times the second the last changed read drew to the frame that draws it at `rendered`.

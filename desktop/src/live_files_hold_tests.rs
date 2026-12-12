@@ -1,12 +1,9 @@
-use std::path::Path;
-
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use recording_files::lifecycle::{
     InProcessBuild, Outcome, Recording, Run, Sealer, Shared, no_steps,
 };
 use recording_files::machine::code;
-use recording_files::names::{FileName, name_parse};
 use recording_files::read::ReadingName;
 use recording_files::retention::ClockReading;
 use recording_files::second::{MachineValue, Second, Series, USER_NS};
@@ -16,8 +13,8 @@ use super::apps_tests::{STEADY, app_process, recording_of_apps};
 use super::groups_tests::{Readings, cpu, recording_of_programs_running, steady_groups};
 use super::hover_tests::{heatmap_cell_of, leave_chart, point_of, step_heatmap_left};
 use super::tests::{
-    HOUR_SECONDS, MORNING, SECOND_NS, append_at, append_machine, append_readouts,
-    append_run_readouts, now_second, page_files_read, recording_each_minute_sealed,
+    MORNING, SECOND_NS, append_at, append_machine, append_readouts, append_run_readouts,
+    narrowed_to_spans, now_second, page_files_read, recording_each_minute_sealed,
     recording_of_every_reading, wall_second, window_from_files_on,
 };
 use super::worker_tests::reads_a_page;
@@ -258,22 +255,23 @@ fn a_span_s_highest_picked_in_the_data_table_holds_the_reading_the_files_named(
     // Goal: where the charts read spans, picking a line's highest in the Data table holds the
     // second and run the files named for it and shows its value, even where another run read
     // the same second (GLOSSARY Peak; TASK-224.7 scenario 6).
-    // Method: append run 3's reading 30,000 seconds back, so the files reach that far, run 1's
+    // Method: append run 3's reading 3,000 seconds back, so the files reach that far, run 1's
     // three seconds ending at a span's end at 50, 90 and 50 degrees, and run 2's reading of the
     // middle second at 60 degrees, which sorts after run 1's. Open the CPU page over the files
-    // with the range at 30,000 seconds, which reads ten-second spans, pick the CPU line's highest
-    // in the temperature chart's Data table, and read the second shown and its temperature.
+    // with the range at an hour in a window 450 points wide, which reads ten-second spans, pick
+    // the CPU line's highest in the temperature chart's Data table, and read the second shown and
+    // its temperature.
     let recording = recording_path("files-hold-span-highest");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second() / 10 * 10;
-    append_run_readouts(&opened, [3; 16], clock - 30_000, [(40.0, 0)]);
+    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
     append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
     append_run_readouts(&opened, [2; 16], clock - 2, [(60.0, 0)]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::Last(30_000), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     pick_highest(
         &mut context,
@@ -348,22 +346,23 @@ fn a_held_second_is_the_span_the_chart_shows(cx: &mut TestAppContext) {
     // Goal: where the charts read spans, a held second shows the point of the span that holds
     // it, so the chart shows the mean of the held second's span (GLOSSARY Point; TASK-224.7
     // scenario 2).
-    // Method: append one reading 30,000 seconds back, so the files reach that far, and three
-    // seconds ending at a span's end, open the CPU page over the files with the range at 30,000
-    // seconds, which reads ten-second spans, so its CPU chart draws two points, hold a second
-    // inside the older reading's span, and read which point the chart shows.
+    // Method: append one reading 3,000 seconds back, so the files reach that far, and three
+    // seconds ending at a span's end, open the CPU page over the files with the range at an hour
+    // in a window 450 points wide, which reads ten-second spans, so its CPU chart draws two
+    // points, hold a second inside the older reading's span, and read which point the chart
+    // shows.
     let recording = recording_path("files-hold-span-point");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second() / 10 * 10;
-    append_run_readouts(&opened, [3; 16], clock - 30_000, [(40.0, 0)]);
+    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
     append_readouts(&opened, clock - 3, [(50.0, 0), (90.0, 1), (50.0, 2)]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::Last(30_000), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
-    hold(&page, &mut context, clock - 30_000 + 5);
+    hold(&page, &mut context, clock - 3_000 + 5);
 
     let (shown, points) = page.read_with(&context, |page, _| {
         let cpu = page
@@ -945,20 +944,21 @@ fn a_held_second_s_heatmap_draws_every_second_the_charts_show_where_they_read_sp
     // Goal: where the charts read spans, the CPU page's heatmap keeps drawing the seconds up to
     // the newest the charts show while a second is held, though the page reads the held second
     // apart from them (GLOSSARY Hold).
-    // Method: append one reading 30,000 seconds back, so the files reach that far, and three
+    // Method: append one reading 3,000 seconds back, so the files reach that far, and three
     // seconds ending a second ago, whose two logical CPUs grow busier each tick, open the CPU
-    // page over the files with the range at 30,000 seconds, which reads ten-second spans, hold
-    // the middle second, and read each CPU's busy share in the heatmap's rows.
+    // page over the files with the range at an hour in a window 450 points wide, which reads
+    // ten-second spans, hold the middle second, and read each CPU's busy share in the heatmap's
+    // rows.
     let recording = recording_path("files-hold-heatmap-spans");
     let opened = Recording::open(&recording).unwrap();
     let clock = now_second();
-    append_run_readouts(&opened, [3; 16], clock - 30_000, [(40.0, 0)]);
+    append_run_readouts(&opened, [3; 16], clock - 3_000, [(40.0, 0)]);
     append_readouts(&opened, clock - 3, [(50.0, 0); 3]);
     let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
     page.update(&mut context, |page, cx| {
-        page.set_range(Range::Last(30_000), cx);
+        page.set_range(Range::minutes(60), cx);
     });
-    context.run_until_parked();
+    narrowed_to_spans(&page, &mut context, 450.0);
 
     hold(&page, &mut context, clock - 2);
 
@@ -1074,40 +1074,6 @@ fn a_range_picked_while_a_second_is_held_is_laid_against_that_second(cx: &mut Te
 }
 
 #[gpui::test]
-fn a_range_dragged_over_a_day_reaches_the_oldest_second_the_files_keep(cx: &mut TestAppContext) {
-    // Goal: a range dragged over a page the files draw reaches as far back as the files keep
-    // readings, rather than the hour the worker loads (TASK-224 AC #4; TASK-224.7 scenario 7).
-    // Method: append run 1's three seconds 20 hours back and run 2's three seconds ending a second
-    // ago, in a recording that keeps a day, the default. Open the CPU page over the files, pick a
-    // day, drag across the CPU chart from its left edge to two hours after run 1, and read the
-    // seconds the chart shows and whether it draws a reading in view.
-    let recording = recording_path("files-hold-range-dragged");
-    let opened = Recording::open(&recording).unwrap();
-    let clock = now_second();
-    let oldest = clock - 20 * 3_600;
-    append_readouts(&opened, oldest, [(50.0, 0); 3]);
-    append_run_readouts(&opened, [2; 16], clock - 3, [(45.0, 0); 3]);
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
-    page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(1_440), cx);
-    });
-    context.run_until_parked();
-
-    drag_from_left_edge(&page, &mut context, oldest + 2 * 3_600);
-
-    let cpu = page.read_with(&context, |page, _| {
-        let panel = page.panels.iter().find(|panel| panel.id == "live-cpu");
-        panel.map(|panel| (panel.window, highest_in_view(panel)))
-    });
-    let Some((Some(window), highest)) = cpu else {
-        panic!("the CPU chart is drawn against the clock: {cpu:?}");
-    };
-    assert!(window.first <= oldest, "{window:?} starts after {oldest}");
-    assert!(highest.is_some(), "the chart draws no reading in view");
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
 fn a_held_second_the_files_hold_no_reading_of_shows_no_reading(cx: &mut TestAppContext) {
     // Goal: a hold of a second in a gap shows the gap, no reading, rather than a reading of a
     // second beside it (GLOSSARY Tick; TASK-224.7 scenario 9).
@@ -1190,42 +1156,6 @@ fn a_held_reading_the_files_no_longer_hold_shows_no_reading(cx: &mut TestAppCont
         page.shown_summary()["cpu_celsius"].as_f64()
     });
     assert_eq!(celsius, None);
-    close_dashboard_window(&mut context, &page);
-}
-
-#[gpui::test]
-fn a_held_highest_whose_minute_expired_shows_the_value_its_hour_keeps(cx: &mut TestAppContext) {
-    // Goal: picking a line's highest in the Data table where retention deleted the minute file
-    // that held it, while the file of its hour still keeps the hour's summaries, shows the
-    // highest the summary keeps (docs/recording-format.md, An hour outlives its minutes).
-    // Method: append run 2's reading at 70 degrees at an hour's start and run 1's three seconds
-    // two minutes later at 50, 90 and 50, seal them and build their hour as the recording
-    // process does when it starts in the next hour, delete run 1's minute file as retention
-    // does, open the CPU page over a day, pick the CPU line's highest in the temperature chart's
-    // Data table, and read the temperature shown.
-    let recording = recording_path("files-hold-expired-minute");
-    let opened = Recording::open(&recording).unwrap();
-    let clock = MORNING + HOUR_SECONDS + 10;
-    append_run_readouts(&opened, [2; 16], MORNING, [(70.0, 0)]);
-    append_readouts(&opened, MORNING + 120, [(50.0, 0), (90.0, 1), (50.0, 2)]);
-    process_started(&opened, clock);
-    minute_deleted(&recording, MORNING + 120);
-    let (page, mut context) = window_from_files_on(cx, "cpu", recording, clock);
-    page.update(&mut context, |page, cx| {
-        page.set_range(Range::minutes(1_440), cx);
-    });
-    context.run_until_parked();
-
-    pick_highest(
-        &mut context,
-        "chart-data:live-cpu-temperature",
-        "chart-maximum:live-cpu-temperature:CPU",
-    );
-
-    let celsius = page.read_with(&context, |page, _| {
-        page.shown_summary()["cpu_celsius"].as_f64()
-    });
-    assert_eq!(celsius, Some(90.0));
     close_dashboard_window(&mut context, &page);
 }
 
@@ -1430,32 +1360,6 @@ fn process_started(recording: &Recording, now: u64) {
     };
 
     Sealer::start(recording, run, InProcessBuild, &now, &mut no_steps).unwrap();
-}
-
-/// Deletes the minute files of the minute of wall second `second` from the recording at `path`,
-/// as retention deletes an expired minute.
-fn minute_deleted(path: &Path, second: u64) {
-    let wall_minute = second / 60; // floors, to the minute that holds the second
-    let entries = std::fs::read_dir(path).unwrap().map(Result::unwrap);
-    let days = entries.filter(|entry| entry.file_type().unwrap().is_dir());
-    let files = days.flat_map(|day| {
-        let directory = day.file_name().into_string().unwrap();
-        let files = std::fs::read_dir(day.path()).unwrap();
-        files.map(move |file| (directory.clone(), file.unwrap()))
-    });
-    let mut deleted = 0;
-    for (directory, file) in files {
-        let name = file.file_name().into_string().unwrap();
-        let of_minute = matches!(
-            name_parse(&directory, &name),
-            Ok(FileName::Minute { wall_minute: minute, .. }) if minute == wall_minute
-        );
-        if of_minute {
-            std::fs::remove_file(file.path()).unwrap();
-            deleted += 1;
-        }
-    }
-    assert!(deleted > 0, "the recording holds a minute file of {second}");
 }
 
 /// Opens a chart's Data table through its control `data` and picks a line's highest reading
