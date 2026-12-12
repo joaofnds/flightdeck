@@ -1,510 +1,208 @@
-use super::*;
-use crate::live_process_history::ProcessHistory;
-use crate::process_history_tests::payload;
+use gpui::TestAppContext;
+use recording_files::lifecycle::{Outcome, Recording};
+use recording_files::second::{PROCESS_READINGS, RESIDENT_BYTES, Second, USER_NS};
+
+use super::all_groups::{GROUPS_CPU_PLOT, open_example_groups};
+use super::apps_layout::{example_process, example_program};
+use super::{InputDriver, OPENED_SECOND, PlotExit};
+use crate::live_projection::files_projection::tests::{appender_start, tick_at};
 
 #[gpui::test]
-fn named_process_history_selection_loads_distinct_panels_before_app_totals_and_instances(
+fn a_named_process_group_reads_its_charts_and_the_app_s_at_the_hovered_second(
     cx: &mut TestAppContext,
 ) {
-    // Select a real installed group row and inspect the composed order after its worker response.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
-
-    harness.driver.assert_named_process_order();
-    harness.driver.assert_named_captured_current();
-    assert!(
-        harness
-            .driver
-            .text_is_visible("chart-reading:live-process-group-cpu:240%")
-    );
-    assert!(
-        harness
-            .driver
-            .text_is_visible("chart-reading:live-app-cpu:87%")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn named_process_history_data_reports_captured_sample_availability(cx: &mut TestAppContext) {
-    // Inspect the named chart's own samples independently of App totals and page layout.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
+    // Goal: the charts of a named process group read the group at the hovered second and the
+    // newest, and the App's charts below them read the whole App at the same second.
+    // Method: open the Apps page over Example, name its worker group with the picker, read the
+    // group's and the App's chart readings, hover the second before the newest on the group's
+    // CPU chart and read them again, then leave for the sidebar and read them a third time.
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
+    harness.driver.expect_readings(&NAMED_NEWEST_READINGS);
 
     harness
         .driver
-        .process_history_control("chart-data:live-process-group-cpu");
+        .hover_second_on(NAMED_CPU_PLOT, OPENED_SECOND - 2);
 
-    assert!(harness.driver.text_is_visible("Available samples"));
-    assert!(harness.driver.text_is_visible("2 / 2"));
+    harness.driver.expect_readings(&NAMED_HOVERED_READINGS);
+    harness.driver.leave_plot(NAMED_CPU_PLOT, PlotExit::Sidebar);
+    harness.driver.expect_readings(&NAMED_NEWEST_READINGS);
     harness.teardown();
 }
 
 #[gpui::test]
-fn named_process_history_stacks_before_app_totals_at_narrow_width(cx: &mut TestAppContext) {
-    // Reflow an installed named selection and compare every section boundary at 639 pixels.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
+fn a_named_process_group_s_data_table_counts_the_seconds_it_read(cx: &mut TestAppContext) {
+    // Goal: the Data table of a named group's chart says how many of the seconds it draws read
+    // the group, so a second the recording missed counts as one without a reading.
+    // Method: open the Apps page over Example, whose recording read the worker group at three
+    // of the four seconds its CPU chart draws, name the group with the picker, open the CPU
+    // chart's Data table and read its samples column.
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
 
-    harness.driver.assert_named_process_narrow_order();
+    harness.driver.click("chart-data:live-process-group-cpu");
 
+    assert!(harness.driver.reading_is_visible("Available samples"));
+    assert!(harness.driver.reading_is_visible("3 / 4"));
     harness.teardown();
 }
 
-macro_rules! process_refusal_case {
-    ($name:ident, $kind:ident, $diagnostic:literal, $raw:literal) => {
-        #[gpui::test]
-        fn $name(cx: &mut TestAppContext) {
-            // Refuse only the named history through acceptance and inspect the installed App page.
-            let mut harness = AppHoverHarness::setup(cx);
-            harness.driver.resize_process_history();
-            harness.driver.choose_named_process();
-            harness.driver.deliver_named_process_history();
+#[gpui::test]
+fn a_named_process_group_stays_named_and_drawn_after_its_processes_exit(cx: &mut TestAppContext) {
+    // Goal: a named group whose processes have all exited stays named, and its charts keep
+    // drawing the seconds the group ran.
+    // Method: open the Apps page over Example, name its worker group with the picker, append
+    // two later seconds of a restarted collector in which only the helper runs, let the
+    // clock pass them, and read the page's named group and its CPU chart's line.
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
 
-            harness
-                .driver
-                .deliver_process_refusal(ProcessRefusal::$kind);
+    harness.driver.collect_helper_alone(2);
 
-            harness.driver.assert_process_refusal($diagnostic, $raw);
-            harness.teardown();
-        }
-    };
-}
-
-process_refusal_case!(
-    named_process_history_failure_keeps_app_totals_and_instances,
-    Source,
-    "process-history-state:Unavailable: Captured group read refused",
-    0
-);
-process_refusal_case!(
-    named_process_history_projection_refusal_keeps_app_totals_and_instances,
-    Projection,
-    "process-history-state:Unavailable: Invalid live chart quantity",
-    0
-);
-process_refusal_case!(
-    named_process_history_rejects_prevalidated_context_for_another_app,
-    App,
-    "process-history-state:Unavailable: Process history belongs to another selected group",
-    0
-);
-process_refusal_case!(
-    named_process_history_rejects_prevalidated_context_for_another_name,
-    Name,
-    "process-history-state:Unavailable: Process history belongs to another selected group",
-    2
-);
-
-#[derive(Clone, Copy)]
-enum ProcessRefusal {
-    Source,
-    Projection,
-    App,
-    Name,
+    assert_eq!(harness.driver.named_group().as_deref(), Some(WORKER_FILTER));
+    let drawn = harness
+        .driver
+        .panel_reading("live-process-group-cpu", |panel| {
+            panel.lines[0].values.clone()
+        });
+    assert!(drawn.contains(&Some(240.0)), "{drawn:?}");
+    harness.teardown();
 }
 
 #[gpui::test]
-fn named_process_history_survives_current_instance_disappearance(cx: &mut TestAppContext) {
-    // Remove the current group from detail while retaining its requested captured history.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
+fn the_process_group_picker_names_a_group_by_name(cx: &mut TestAppContext) {
+    // Goal: the picker above the charts lists the App's groups by name and names the one a
+    // person picks, as the prototype's does.
+    // Method: open the Apps page over Example, read the picker, open it, pick the helper group,
+    // and read the page's named group, the picker and whether its list stays open.
+    let mut harness = open_example_groups(cx);
+    assert!(
+        harness
+            .driver
+            .reading_is_visible("process-group-picker:All process groups")
+    );
 
-    harness.driver.deliver_absent_named_process();
+    harness.driver.name_group("helper");
 
     assert_eq!(
-        harness.driver.named_process_selection().as_deref(),
-        Some("hex:61")
+        harness.driver.named_group().as_deref(),
+        Some("hex:68656c706572")
     );
     assert!(
         harness
             .driver
-            .text_is_visible("chart-reading:live-process-group-cpu:240%")
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_process_group_picker_selects_a_group_by_name(cx: &mut TestAppContext) {
-    // Goal: the picker above the histories lists the App's groups by name and selects one,
-    // as the prototype's does.
-    // Method: open the picker, choose the helper group, and read the selected group.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    assert!(
-        harness
-            .driver
-            .text_is_visible("process-group-picker:All process groups")
-    );
-
-    harness
-        .driver
-        .process_history_control("process-group-picker");
-    harness
-        .driver
-        .process_history_control("process-group-option:Accepted helper");
-
-    assert_eq!(
-        harness.driver.named_process_selection().as_deref(),
-        Some("hex:62")
-    );
-    assert!(
-        harness
-            .driver
-            .text_is_visible("process-group-picker:Accepted helper")
+            .reading_is_visible("process-group-picker:helper")
     );
     assert!(
         !harness
             .driver
-            .text_is_visible("process-group-option:Accepted worker")
+            .reading_is_visible("process-group-option:worker")
     );
     harness.teardown();
 }
 
 #[gpui::test]
-fn all_process_groups_clears_the_named_history_and_instance_filter(cx: &mut TestAppContext) {
-    // The All control clears both selection roles without substituting App totals as group charts.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
+fn every_process_group_in_the_picker_clears_the_named_group(cx: &mut TestAppContext) {
+    // Goal: picking every group clears the named group, so the page draws its charts of every
+    // group again in place of the named group's, and the App's charts stay.
+    // Method: open the Apps page over Example, name its worker group with the picker, then pick
+    // every group in the picker and read the page's named group and which charts it draws.
+    let mut harness = open_example_groups(cx);
+    harness.driver.name_group("worker");
 
-    harness
-        .driver
-        .process_history_control("process-group-picker");
-    harness.driver.process_history_control("all-process-groups");
-    harness.driver.deliver_all_processes();
+    harness.driver.click("process-group-picker");
+    harness.driver.click("all-process-groups");
 
-    assert_eq!(harness.driver.named_process_selection(), None);
-    assert!(
-        !harness
-            .driver
-            .text_is_visible("live-process-group-cpu-plot")
-    );
-    assert!(harness.driver.text_is_visible("live-app-cpu-plot"));
+    assert_eq!(harness.driver.named_group(), None);
+    assert!(!harness.driver.reading_is_visible(NAMED_CPU_PLOT));
+    assert!(harness.driver.reading_is_visible(GROUPS_CPU_PLOT));
+    assert!(harness.driver.reading_is_visible("live-app-cpu-plot"));
     harness.teardown();
 }
 
 #[gpui::test]
-fn named_process_history_preview_reuses_the_accepted_context(cx: &mut TestAppContext) {
-    // Actual plot hover drives exact App details without requesting the group context again.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness.driver.choose_named_process();
-    harness.driver.deliver_named_process_history();
-    let retained = harness.driver.named_process_context();
+fn the_process_group_table_keeps_its_cells_in_the_order_of_its_columns(cx: &mut TestAppContext) {
+    // Goal: a group's row of the process group table gives its idle wakeups before its
+    // threads, on the row's own line, and gives no page-ins.
+    // Method: open the Apps page over Example, whose worker group wakes 12 times a second, runs
+    // 14 threads and pages in 8 pages a second at the newest second, and compare the bounds of
+    // the worker row's cells.
+    let mut harness = open_example_groups(cx);
 
-    harness.driver.hover_named_process_history();
+    let row = harness.driver.chart_bounds(WORKER_ROW);
+    let wakeups = harness.driver.chart_bounds("12.0");
+    let threads = harness.driver.chart_bounds("14");
 
-    assert!(
-        harness
-            .driver
-            .text_is_visible("chart-reading:live-process-group-cpu:120%")
-    );
-    harness.driver.assert_named_captured_historical();
-    harness.driver.assert_named_preview_context(&retained);
-    harness.driver.deliver_historical_details();
-    assert!(harness.driver.text_is_visible("Historical worker"));
-    assert!(
-        harness
-            .driver
-            .text_is_visible("chart-reading:live-process-group-cpu:120%")
-    );
-    harness.driver.assert_named_captured_historical();
-    harness.driver.leave_history();
-    harness.driver.context.run_until_parked();
-    harness.driver.assert_named_captured_current();
+    assert_eq!(wakeups.center().y, row.center().y);
+    assert_eq!(threads.center().y, row.center().y);
+    assert!(wakeups.right() <= threads.left());
+    assert!(!harness.driver.reading_is_visible("8 pages/s"));
     harness.teardown();
 }
 
-impl AppHoverDriver {
-    fn resize_process_history(&mut self) {
-        self.context
-            .simulate_resize(gpui::size(gpui::px(1536.0), gpui::px(8000.0)));
-        self.context.run_until_parked();
+/// The plot of the named process group's CPU chart.
+const NAMED_CPU_PLOT: &str = "live-process-group-cpu-plot";
+
+/// The page's filter of the worker group.
+const WORKER_FILTER: &str = "hex:776f726b6572";
+
+/// The disk reading of the worker group's row of the process group table at the newest second.
+const WORKER_ROW: &str = "executable-disk:hex:776f726b6572:50.0 MB/s";
+
+/// The named worker group's readings and Example's CPU at the newest second.
+const NAMED_NEWEST_READINGS: [&str; 5] = [
+    "chart-reading:live-process-group-cpu:240%",
+    "chart-reading:live-process-group-wakeups:12 /s",
+    "chart-reading:live-process-group-pageins:8 pages/s",
+    "chart-reading:live-process-group-threads:14 threads",
+    "chart-reading:live-app-cpu:245%",
+];
+
+/// The named worker group's readings and Example's CPU the second before the newest.
+const NAMED_HOVERED_READINGS: [&str; 5] = [
+    "chart-reading:live-process-group-cpu:120%",
+    "chart-reading:live-process-group-wakeups:6 /s",
+    "chart-reading:live-process-group-pageins:4 pages/s",
+    "chart-reading:live-process-group-threads:8 threads",
+    "chart-reading:live-app-cpu:125%",
+];
+
+impl InputDriver {
+    /// Names the App's group `name` with the picker above its charts, as a person does.
+    fn name_group(&mut self, name: &str) {
+        self.click("process-group-picker");
+        let option: &'static str = Box::leak(format!("process-group-option:{name}").into());
+        self.click(option);
     }
 
-    fn process_history_control(&mut self, selector: &'static str) {
-        let bounds = self.context.debug_bounds(selector).unwrap();
-        self.context
-            .simulate_click(bounds.center(), Modifiers::none());
-        self.context.run_until_parked();
-    }
-
-    fn choose_named_process(&mut self) {
-        self.process_history_control("executable-disk:hex:61:— *");
-        assert_eq!(self.named_process_selection().as_deref(), Some("hex:61"));
-    }
-
-    fn deliver_named_process_history(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
-            snapshot.process_history = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(std::sync::Arc::new(
-                    ProcessHistory::prepare(payload(), &dashboard.request, &snapshot.selection),
-                )),
-            ));
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    fn deliver_process_refusal(&mut self, refusal: ProcessRefusal) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
-            let mut value = payload();
-            if let ProcessRefusal::Projection = refusal {
-                value["points"][0]["cpu_percent_one_core"] = json!(true);
-            }
-            let history = match refusal {
-                ProcessRefusal::Source => {
-                    ProcessHistory::Unavailable("Captured group read refused".into())
-                }
-                _ => ProcessHistory::prepare(value, &dashboard.request, &snapshot.selection),
-            };
-            match refusal {
-                ProcessRefusal::App => {
-                    dashboard.request.app.as_mut().unwrap().bytes_hex = "42".into();
-                    snapshot.detail.as_mut().unwrap().legacy_mut().unwrap()["app"]["key"]
-                        ["bytes_hex"] = json!("42");
-                }
-                ProcessRefusal::Name => dashboard.request.executable = Some("hex:62".into()),
-                _ => {}
-            }
-            snapshot.process_history = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(std::sync::Arc::new(history)),
-            ));
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    fn assert_process_refusal(&mut self, diagnostic: &'static str, raw_index: usize) {
-        assert!(self.text_is_visible(diagnostic));
-        assert!(!self.text_is_visible("live-process-group-cpu-plot"));
-        for selector in [
-            "live-app-cpu-plot",
-            "live-app-resident-plot",
-            "live-app-power-plot",
-            "live-app-disk-plot",
-        ] {
-            assert!(self.text_is_visible(selector), "{selector}");
-        }
-        assert!(self.text_is_visible("chart-reading:live-app-cpu:87%"));
-        assert!(self.text_is_visible("summary-card:Process power:9 W"));
-        let expected = if raw_index == 2 { "hex:62" } else { "hex:61" };
-        assert_eq!(self.named_process_selection().as_deref(), Some(expected));
-    }
-
-    fn deliver_absent_named_process(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let retained = dashboard.snapshot.as_ref().unwrap().process_history.clone();
-            let mut snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
-            snapshot.detail.as_mut().unwrap().legacy_mut().unwrap()["processes"] = json!([]);
-            snapshot.process_history = retained;
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    fn deliver_all_processes(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    fn named_process_selection(&self) -> Option<String> {
+    /// The page's filter of the process group it names, none where it names none.
+    fn named_group(&self) -> Option<String> {
         self.view.read_with(&self.context, |dashboard, _| {
             dashboard.request.executable.clone()
         })
     }
 
-    fn assert_named_process_order(&mut self) {
-        let group = self
-            .context
-            .debug_bounds("executable-disk:hex:61:— *")
-            .unwrap();
-        let history = self
-            .context
-            .debug_bounds("live-process-group-cpu-plot")
-            .unwrap();
-        let last = self
-            .context
-            .debug_bounds("live-process-group-disk-plot")
-            .unwrap();
-        let total = self.context.debug_bounds("live-app-cpu-plot").unwrap();
-        assert!(group.bottom() < history.top());
-        assert!(last.bottom() < total.top());
+    fn expect_readings(&mut self, readings: &[&'static str]) {
+        for reading in readings {
+            assert!(self.reading_is_visible(reading), "{reading}");
+        }
     }
 
-    fn assert_named_process_narrow_order(&mut self) {
-        self.context
-            .simulate_resize(gpui::size(gpui::px(639.0), gpui::px(8000.0)));
-        self.context.run_until_parked();
-        let cpu = self
-            .context
-            .debug_bounds("chart-card:live-process-group-cpu")
-            .unwrap();
-        let resident = self
-            .context
-            .debug_bounds("chart-card:live-process-group-resident")
-            .unwrap();
-        assert_eq!(cpu.left(), resident.left());
-        assert!(cpu.bottom() < resident.top());
-        self.assert_named_process_order();
-    }
-
-    fn named_process_context(
-        &self,
-    ) -> std::sync::Arc<crate::live_source::Presentation<ProcessHistory>> {
-        self.view.read_with(&self.context, |dashboard, _| {
-            std::sync::Arc::clone(
-                dashboard
-                    .snapshot
-                    .as_ref()
-                    .unwrap()
-                    .process_history
-                    .as_ref()
-                    .unwrap(),
-            )
-        })
-    }
-
-    fn hover_named_process_history(&mut self) {
-        let bounds = self
-            .context
-            .debug_bounds("live-process-group-cpu-plot")
-            .unwrap();
-        let plot = crate::charts::plot_bounds(bounds);
-        self.context.simulate_mouse_move(
-            gpui::point(
-                plot.left() + plot.size.width * (898.5 / 900.0),
-                plot.center().y,
-            ),
-            None,
-            Modifiers::none(),
-        );
-        self.context.run_until_parked();
-    }
-
-    fn assert_named_preview_context(
-        &self,
-        retained: &std::sync::Arc<crate::live_source::Presentation<ProcessHistory>>,
-    ) {
-        self.view.read_with(&self.context, |dashboard, _| {
-            let preview = dashboard.preview.as_ref().unwrap();
-            assert!(!preview.request.load_process_history);
-            assert!(std::sync::Arc::ptr_eq(
-                retained,
-                preview.reading.process_history.as_ref().unwrap()
-            ));
-        });
-    }
-}
-
-impl AppHoverDriver {
-    fn assert_named_captured_historical(&mut self) {
-        assert!(self.text_is_visible("chart-reading:live-process-group-wakeups:5 /s"));
-        assert!(self.text_is_visible("chart-reading:live-process-group-pageins:3 pages/s"));
-        assert!(self.text_is_visible("chart-reading:live-process-group-threads:8 threads"));
-        assert!(self.text_is_visible(concat!(
-            "chart-legend:live-process-group-wakeups:Accepted worker:",
-            "5 /s · 5 wakeups / interval",
-        )));
-        assert!(self.text_is_visible(concat!(
-            "chart-legend:live-process-group-pageins:Accepted worker:",
-            "3 pages/s · 3 page-ins / interval",
-        )));
-        assert!(
-            self.text_is_visible(
-                "chart-legend:live-process-group-threads:Accepted worker:8 threads"
-            )
-        );
-    }
-
-    fn assert_named_captured_current(&mut self) {
-        assert!(self.text_is_visible("chart-reading:live-process-group-wakeups:11 /s"));
-        assert!(self.text_is_visible("chart-reading:live-process-group-pageins:7 pages/s"));
-        assert!(self.text_is_visible("chart-reading:live-process-group-threads:13 threads"));
-        assert!(self.text_is_visible(concat!(
-            "chart-legend:live-process-group-wakeups:Accepted worker:",
-            "11 /s · 11 wakeups / interval",
-        )));
-        assert!(self.text_is_visible(concat!(
-            "chart-legend:live-process-group-pageins:Accepted worker:",
-            "7 pages/s · 7 page-ins / interval",
-        )));
-        assert!(
-            self.text_is_visible(
-                "chart-legend:live-process-group-threads:Accepted worker:13 threads"
-            )
-        );
-    }
-}
-
-#[gpui::test]
-fn captured_process_table_cells_keep_metric_order_and_exact_thread_counts(cx: &mut TestAppContext) {
-    // Read actual cells in the grouped and instance rows, independently of chart legends.
-    let mut harness = AppHoverHarness::setup(cx);
-    harness.driver.resize_process_history();
-    harness
-        .driver
-        .view
-        .update(&mut harness.driver.context, |dashboard, cx| {
-            let mut snapshot = AppEpoch::Accepted.snapshot(dashboard.generation);
-            let second =
-                &mut snapshot.detail.as_mut().unwrap().legacy_mut().unwrap()["processes"][1];
-            second["idle_wakeups"] = json!({"known":2,"unavailable":null});
-            second["pageins"] = json!({"known":1,"unavailable":null});
-            second["threads"] = json!({"known":3,"unavailable":null});
-            second["idle_wakeups_per_second"] = json!(2.0);
-            second["pageins_per_second"] = json!(1.0);
-            let helper =
-                &mut snapshot.detail.as_mut().unwrap().legacy_mut().unwrap()["processes"][2];
-            helper["idle_wakeups"] = json!({"known":42,"unavailable":null});
-            helper["pageins"] = json!({"known":43,"unavailable":null});
-            helper["threads"] = json!({"known":44,"unavailable":null});
-            helper["idle_wakeups_per_second"] = json!(42.0);
-            helper["pageins_per_second"] = json!(43.0);
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-    harness.driver.context.run_until_parked();
-
-    harness.driver.assert_captured_group_table_cells();
-    harness.teardown();
-}
-
-impl AppHoverDriver {
-    fn assert_captured_group_table_cells(&mut self) {
-        let anchor = self
-            .context
-            .debug_bounds("executable-disk:hex:61:— *")
-            .unwrap();
-        let wakeups = self.context.debug_bounds("8.0").unwrap();
-        let threads = self.context.debug_bounds("11").unwrap();
-        assert_eq!(wakeups.center().y, anchor.center().y);
-        assert_eq!(threads.center().y, anchor.center().y);
-        assert!(wakeups.right() <= threads.left());
-        assert!(self.context.debug_bounds("5 pages/s").is_none());
+    /// Appends `seconds` from the window's clock through a restarted collector, in which only
+    /// Example's helper runs, and lets the clock pass them.
+    fn collect_helper_alone(&mut self, seconds: u64) {
+        let recording = Recording::open(&self.shown_recording()).unwrap();
+        let mut appender = appender_start(&recording, [2; 16]);
+        let mut second = Second::new();
+        let mut helper = [0; PROCESS_READINGS];
+        helper[USER_NS] = 50_000_000;
+        helper[RESIDENT_BYTES] = 1 << 28;
+        for tick in 0..seconds {
+            tick_at(&mut second, self.clock_second.get() + tick, tick);
+            second.processes.push(example_process(12, 1, helper));
+            assert_eq!(appender.append(&second, example_program), Outcome::Written);
+        }
+        appender.close();
+        self.pass_seconds(seconds);
     }
 }

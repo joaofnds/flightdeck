@@ -7,9 +7,6 @@ use crate::live_dashboard::LiveDashboard;
 use crate::live_source::tests::rankings::app_parts::kept_window_parts;
 use crate::live_source::{AppKey, Snapshot, Update, Worker};
 
-#[path = "live_process_history_input_tests.rs"]
-mod process_history;
-
 #[gpui::test]
 fn hovering_an_app_replaces_current_details_with_the_exact_historical_page(
     cx: &mut TestAppContext,

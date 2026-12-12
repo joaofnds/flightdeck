@@ -174,7 +174,7 @@ fn the_process_group_charts_stack_as_the_prototypes_areas(cx: &mut TestAppContex
 }
 
 /// The plot of the CPU chart of the App's process groups.
-const GROUPS_CPU_PLOT: &str = "live-process-groups-cpu-plot";
+pub(super) const GROUPS_CPU_PLOT: &str = "live-process-groups-cpu-plot";
 
 /// The eight charts of the App's process groups.
 const GROUP_CHARTS: [&str; 8] = [
@@ -288,7 +288,7 @@ const fn worker_readings(
 
 /// Opens the Apps page over Example's recording and lays it out wide and tall enough to show
 /// every chart of its process groups.
-fn open_example_groups(cx: &mut TestAppContext) -> InputHarness {
+pub(super) fn open_example_groups(cx: &mut TestAppContext) -> InputHarness {
     let recording = InputHarness::recording();
     append_example_groups(&Recording::open(&recording).unwrap());
     let mut harness = InputHarness::open_over(cx, "apps", recording);
@@ -323,7 +323,11 @@ fn append_example_groups(recording: &Recording) {
 
 impl InputDriver {
     /// What `read` reads of the page's chart `id`.
-    fn panel_reading<T>(&self, id: &str, read: impl FnOnce(&crate::data::Panel) -> T) -> T {
+    pub(super) fn panel_reading<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&crate::data::Panel) -> T,
+    ) -> T {
         self.view.read_with(&self.context, |dashboard, _| {
             read(
                 dashboard

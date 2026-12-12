@@ -99,6 +99,8 @@ mod layout;
 mod loading;
 #[path = "live_plot_input_tests.rs"]
 mod plot;
+#[path = "live_process_history_input_tests.rs"]
+mod process_history;
 #[path = "live_range_input_tests.rs"]
 mod range;
 #[path = "live_rankings_input_tests.rs"]
