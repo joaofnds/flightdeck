@@ -1554,10 +1554,15 @@ impl FilesChart {
         self.read_shown.as_ref().map_or(Shown::Every, Shown::Drawn)
     }
 
-    /// Whether the last read read for the charts and the plot width the last frame drew, and for
-    /// what the page `chosen`.
+    /// Whether the last read read for every chart and the plot width the last frame drew, and for
+    /// what the page `chosen`. A read for more charts than the frame drew serves it, since each
+    /// chart it drew holds its readings.
     fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
-        self.read_shown == self.window.shown
+        let charts_read = match (&self.read_shown, &self.window.shown) {
+            (Some(read), Some(shown)) => shown.is_subset(read),
+            (read, shown) => read == shown,
+        };
+        charts_read
             && self.read_pixels == self.window.plot_pixels
             && self.read_app.as_ref() == chosen.app
             && self.read_executable.as_deref() == chosen.executable

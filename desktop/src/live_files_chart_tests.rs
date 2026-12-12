@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -1437,6 +1438,30 @@ fn all_cores_drawn(chart: &FilesChart) -> Vec<Option<f32>> {
 }
 
 #[test]
+fn a_read_for_the_charts_a_frame_drew_is_the_read_for_a_frame_that_draws_some_of_them() {
+    // Goal: a frame that draws only some of the charts the last read was for, as one does once a
+    // scroll takes charts out of view, asks for no read, since each chart it draws holds its
+    // readings, and a read for fewer charts changes nothing on screen yet decodes every file in
+    // range again (TASK-224 AC #5; decision.md decision 6).
+    // Method: read the Overview of a morning run for its CPU and memory charts, then have a
+    // frame draw only its CPU chart at the same plot width.
+    let (path, newest) = recording_of_a_morning_run("files-chart-fewer-shown");
+    let mut chart = FilesChart::new(path);
+    chart.window.shown = Some(BTreeSet::from(["live-cpu".into(), "live-memory".into()]));
+    let read = chart.read(
+        "overview",
+        Laid::Newest(Range::History),
+        wall_second(newest + NEWEST_TRAIL_SECONDS),
+        &app_chosen(None),
+    );
+    assert_eq!(read, Ok(true));
+
+    chart.window.shown = Some(BTreeSet::from(["live-cpu".into()]));
+
+    assert!(chart.read_for_frame(&app_chosen(None)));
+}
+
+#[test]
 fn a_read_that_fails_is_the_read_for_the_frame_it_was_asked_for() {
     // Goal: a frame asks for a read only where the last read was not for what it drew, so a read
     // that fails waits for the next tick or wake rather than being asked for again at every
@@ -1647,7 +1672,8 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     // charts, scroll its list to the last chart, the thermal state, in one update, as a scroll
     // wheel does, let the window draw what that asks for and nothing more, and read whether the
     // thermal state drew from the files before and after, and how many files the scroll opened,
-    // here the open file once for the charts and once for the readouts.
+    // here the open file once, since the frame after the one that showed the thermal state draws
+    // only some of the charts that one read for.
     let (recording, newest) = recording_of_a_morning_run("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
@@ -1681,7 +1707,7 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
 
     let (after, read_after) = thermal_drawn(&mut context);
     assert_eq!((before, after), (vec![false], vec![true]));
-    assert_eq!(read_after - read_before, 2);
+    assert_eq!(read_after - read_before, 1);
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
@@ -1920,7 +1946,7 @@ fn recording_ending_now_at(label: &str) -> (PathBuf, u64) {
 
 /// A recording of one run of three seconds from `MORNING`, all in one minute, and its newest
 /// second.
-fn recording_of_a_morning_run(label: &str) -> (PathBuf, u64) {
+pub(super) fn recording_of_a_morning_run(label: &str) -> (PathBuf, u64) {
     let path = recording_path(label);
     append_run(&Recording::open(&path).unwrap(), [1; 16], MORNING);
     (path, MORNING + 2)
