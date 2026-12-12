@@ -11,6 +11,9 @@ use collector::processes::Unreadable;
 use collector::ring::{IdentityUnavailable, ProcessCreation};
 use collector::tracker::{Event, EventCreation, EventIdentity};
 
+#[path = "../incident_manifest.rs"]
+mod manifest;
+
 const ROW_LIMIT: usize = 32_768;
 
 struct Sample {
@@ -157,17 +160,17 @@ impl Probe {
 }
 
 fn workload_children(jobs: &str) -> io::Result<Vec<(i32, ProcessCreation)>> {
-    const HEADER: &str = concat!(
-        "pid\tname\tcohort\tbirth_ns\twork_start_ns\twork_end_ns",
-        "\texit_ns\treap_ns\tuser_us\tsystem_us\tunique_id\tpid_version\n"
-    );
     let invalid = || io::Error::other("invalid or incomplete incident manifest");
     if jobs.len() > 8192 || !jobs.ends_with('\n') {
         return Err(invalid());
     }
     let mut children = Vec::with_capacity(16);
     let mut counts = [0; 6];
-    for line in jobs.strip_prefix(HEADER).ok_or_else(invalid)?.lines() {
+    for line in jobs
+        .strip_prefix(manifest::HEADER)
+        .ok_or_else(invalid)?
+        .lines()
+    {
         let mut fields = line.split('\t');
         let pid = fields
             .next()

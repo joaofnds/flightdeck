@@ -10,6 +10,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+#[path = "../incident_manifest.rs"]
+mod manifest;
+
 #[cfg(test)]
 #[path = "incident_workload/tests.rs"]
 mod tests;
@@ -128,13 +131,7 @@ fn run_lanes(directory: &Path, [first, second]: &[Lane; 2]) -> io::Result<()> {
         fs::copy(&source, directory.join(second.name))?;
     }
 
-    writeln!(
-        io::stdout(),
-        concat!(
-            "pid\tname\tcohort\tbirth_ns\twork_start_ns\twork_end_ns",
-            "\texit_ns\treap_ns\tuser_us\tsystem_us\tunique_id\tpid_version"
-        )
-    )?;
+    io::stdout().write_all(manifest::HEADER.as_bytes())?;
     io::stdout().flush()?;
     let sweep = first_sweep()?;
     // The late child lives into the next second, past the next early child's launch.
