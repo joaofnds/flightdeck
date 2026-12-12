@@ -1,43 +1,18 @@
 use gpui::{Bounds, Pixels, TestAppContext, px};
 use num_traits::ToPrimitive;
-use serde_json::json;
+use recording_files::lifecycle::Recording;
 
-use super::{InputDriver, InputHarness, accepted_snapshot};
+use super::{InputDriver, InputHarness, OPENED_SECOND, append_readings};
 
 #[path = "live_memory_layout_input_tests.rs"]
 mod memory_layout;
-
-#[gpui::test]
-fn overview_disk_ranking_activates_the_exact_historical_app(cx: &mut TestAppContext) {
-    // Use the installed fourth ranking and its historical App link after real plot input.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_overview_context();
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:Disk I/O:Current:80 B/s")
-    );
-
-    harness.driver.select_second(999);
-    harness.driver.complete_ranked_selection();
-    harness
-        .driver
-        .leave_plot("live-cpu-plot", super::PlotExit::Sidebar);
-    harness
-        .driver
-        .click_ranked_app("ranking:Disk I/O:Historical:20 B/s");
-
-    harness.driver.assert_ranked_app_request(999, 1, "42");
-    harness.teardown();
-}
 
 macro_rules! overview_context_width_case {
     ($name:ident, $width:literal, $assertion:ident) => {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Compare installed context card bounds at one independently reported viewport width.
-            let mut harness = InputHarness::setup_store_route(cx, "overview");
-            harness.driver.seed_overview_context();
+            let mut harness = InputHarness::setup_overview_context(cx);
             harness.driver.resize_overview_context($width);
 
             harness.driver.$assertion();
@@ -67,9 +42,12 @@ overview_context_width_case!(
 fn overview_context_follows_exact_hover_and_gap_while_live_acceptance_advances(
     cx: &mut TestAppContext,
 ) {
-    // Keep historical identity during a live acceptance, then leave a true gap to restore Live.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_overview_context();
+    // Goal: the Overview's context cards keep the hovered second's readings while a later second
+    // arrives, read none for a second the recording lacks, and read the newest once the pointer
+    // leaves.
+    // Method: open Overview over two seconds of the SoC, fans and battery, hover the older on the
+    // CPU chart, let a later second arrive, hover a second before the recording, then leave.
+    let mut harness = InputHarness::setup_overview_context(cx);
 
     harness.driver.hover_previous_second_on("live-cpu-plot");
     harness.driver.assert_overview_context([
@@ -78,7 +56,12 @@ fn overview_context_follows_exact_hover_and_gap_while_live_acceptance_advances(
         "overview-context:fan1:1,100 rpm",
         "overview-context:charge:80.0%",
     ]);
-    harness.driver.advance_overview_context();
+    harness.driver.collect_later_readings(&[&[
+        ("soc_celsius", 0, 70.0),
+        ("fan_rpm", 0, 3_000.0),
+        ("battery_charge_current", 0, 45.0),
+        ("battery_charge_maximum", 0, 100.0),
+    ]]);
     harness.driver.assert_overview_context([
         "overview-context:soc:40.0 °C",
         "overview-context:fan0:1,000 rpm",
@@ -113,8 +96,7 @@ fn overview_places_primary_status_before_rankings_and_supplemental_context_after
     cx: &mut TestAppContext,
 ) {
     // Read the composed 3-by-2 primary grid and the retained contextual plots beneath rankings.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_charts(1320.0);
 
     harness.driver.assert_overview_primary_grid();
@@ -125,13 +107,12 @@ fn overview_places_primary_status_before_rankings_and_supplemental_context_after
 #[gpui::test]
 fn chart_cards_use_reference_padding_and_eight_pixel_column_gaps(cx: &mut TestAppContext) {
     // Compare production card edges, headline bounds and Data controls in a real chart row.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_charts(1320.0);
     let card = harness.driver.chart_bounds("chart-card:live-cpu");
     let adjacent = harness.driver.chart_bounds("chart-card:live-gpu-activity");
     let next_row = harness.driver.chart_bounds("chart-card:live-power");
-    let headline = harness.driver.chart_bounds("chart-reading:live-cpu:0%");
+    let headline = harness.driver.chart_bounds("chart-reading:live-cpu:40%");
     let data = harness.driver.chart_bounds("chart-data:live-cpu");
 
     assert_eq!(adjacent.left() - card.right(), px(8.0));
@@ -147,8 +128,8 @@ fn overview_top_apps_are_a_two_by_two_grid_in_the_prototype_order(cx: &mut TestA
     // Goal: the Overview lists top apps as four compact cards, two to a row, in the
     // prototype's order without the Network and GPU cards Flightdeck records no readings for.
     // Method: read the installed card bounds at the wide layout, then their readings.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_overview_context();
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.resize_overview_context(1320.0);
 
     let cards = [
         "ranking-card:CPU",
@@ -163,11 +144,7 @@ fn overview_top_apps_are_a_two_by_two_grid_in_the_prototype_order(cx: &mut TestA
         assert_eq!(row[1].left() - row[0].right(), px(12.0));
     }
     assert_eq!(cards[2].top() - cards[0].bottom(), px(12.0));
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("ranking:CPU:Current:80.0%")
-    );
+    assert!(harness.driver.reading_is_visible("ranking:CPU:Every:0.6%"));
     harness.teardown();
 }
 
@@ -177,7 +154,7 @@ fn the_energy_page_s_fan_readings_span_the_cooling_charts_above_them(cx: &mut Te
     // thermal charts above it, so no empty half stands beside it now that the area maxima chart
     // that shared its row is gone.
     // Method: open Energy at the wide layout and compare the card's edges with the charts'.
-    let mut harness = InputHarness::setup_store_route(cx, "energy");
+    let mut harness = InputHarness::setup_route(cx, "energy");
     harness
         .driver
         .context
@@ -201,8 +178,7 @@ fn chart_tooltips_stay_in_the_window_beside_the_pointer_at_both_plot_edges(
     // and Datadog place theirs, so it neither covers the pointer nor leaves the window. Method:
     // hover a 900-second plot near its left edge, middle and right edge, and compare the
     // tooltip's bounds with the pointer and the window.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_charts(1320.0);
     let viewport = harness
         .driver
@@ -231,15 +207,22 @@ fn chart_tooltips_stay_in_the_window_beside_the_pointer_at_both_plot_edges(
 #[gpui::test]
 fn the_pressure_tooltip_names_the_state(cx: &mut TestAppContext) {
     // Goal: the pressure tooltip reads as macOS's verdict, never as its stored code.
-    // Method: hover a second recorded as normal pressure and read the tooltip row.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    // Method: open Overview over two seconds recorded at normal pressure, hover the older and
+    // read the tooltip row.
+    let recording = InputHarness::recording();
+    let normal = [("memory_pressure", 0, 0.0)];
+    append_readings(
+        &Recording::open(&recording).unwrap(),
+        [1; 16],
+        OPENED_SECOND - 2,
+        &[&normal, &normal],
+    );
+    let mut harness = InputHarness::open_over(cx, "overview", recording);
     harness.driver.resize_charts(1320.0);
 
-    let position = harness
+    harness
         .driver
-        .second_position("live-memory-pressure-plot", 0.5);
-    harness.driver.hover_position(position);
+        .hover_previous_second_on("live-memory-pressure-plot");
     harness.driver.context.run_until_parked();
 
     assert!(
@@ -252,9 +235,8 @@ fn the_pressure_tooltip_names_the_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn memory_charts_and_attribution_precede_the_full_quantity_table(cx: &mut TestAppContext) {
-    // Measure the installed page order at both chart layouts without moving its selection.
-    let mut harness = InputHarness::setup_store_route(cx, "memory");
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+    // Measure the installed page order at both chart layouts.
+    let mut harness = InputHarness::setup_route(cx, "memory");
 
     for width in [1320.0, 600.0] {
         harness
@@ -264,13 +246,13 @@ fn memory_charts_and_attribution_precede_the_full_quantity_table(cx: &mut TestAp
         harness.driver.context.run_until_parked();
         let quantities = harness
             .driver
-            .chart_bounds("overview-context:memory-pressure:Unavailable");
+            .chart_bounds("overview-context:memory-pressure:Critical");
         let ranking = harness
             .driver
             .chart_bounds("ranking-heading:Resident memory");
         let history = harness
             .driver
-            .chart_bounds("memory-attribution-unavailable");
+            .chart_bounds("chart-card:live-memory-app-resident");
         let rank_card = harness.driver.chart_bounds("memory-attribution-ranking");
 
         assert!(harness.driver.chart_bounds("live-memory-plot").bottom() < quantities.top());
@@ -282,19 +264,13 @@ fn memory_charts_and_attribution_precede_the_full_quantity_table(cx: &mut TestAp
             assert_eq!(rank_card.top() - history.bottom(), px(8.0));
         }
     }
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
 #[gpui::test]
 fn overview_charts_reflow_when_the_same_window_crosses_both_breakpoints(cx: &mut TestAppContext) {
-    // Render one exact 900-second selection while resizing through the approved 3/2/1 layout.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+    // Render one window over the files while resizing through the approved 3/2/1 layout.
+    let mut harness = InputHarness::setup_route(cx, "overview");
 
     harness.driver.resize_charts(1320.0);
     harness.driver.assert_overview_columns(3);
@@ -313,10 +289,6 @@ fn overview_charts_reflow_when_the_same_window_crosses_both_breakpoints(cx: &mut
     harness.driver.resize_charts(1320.0);
 
     harness.driver.assert_overview_columns(3);
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
@@ -325,10 +297,8 @@ fn regrouping_the_third_overview_chart_ends_hover_outside_the_resized_window(
     cx: &mut TestAppContext,
 ) {
     // Keep the pointer stationary as the hovered third column moves below the first row.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    let mut harness = InputHarness::setup_route(cx, "overview");
     harness.driver.resize_charts(1320.0);
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
     harness.driver.hover_previous_second_on("live-memory-plot");
     assert!(harness.driver.cursor_is_visible("live-memory-plot"));
     let pointer = harness.driver.pointer_position();
@@ -341,10 +311,6 @@ fn regrouping_the_third_overview_chart_ends_hover_outside_the_resized_window(
     assert_eq!(harness.driver.pointer_position(), pointer);
     assert!(!harness.driver.cursor_is_visible("live-memory-plot"));
     assert!(!harness.driver.cursor_is_visible("live-cpu-plot"));
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
     harness.teardown();
 }
 
@@ -352,11 +318,10 @@ fn regrouping_the_third_overview_chart_ends_hover_outside_the_resized_window(
 fn regrouping_a_hovered_first_plot_recomputes_its_reading_at_the_stationary_pointer(
     cx: &mut TestAppContext,
 ) {
-    // Cross from three columns to two while the pointer stays inside the first plot.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
-    harness.driver.seed_rolling_selection();
+    // Cross from three columns to two while the pointer stays inside the first plot of a range
+    // whose every second reads the CPU busy at its offset from the range's first, modulo 100.
+    let mut harness = InputHarness::setup_rolling_cpu(cx);
     harness.driver.resize_charts(1100.0);
-    let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
     let original = harness.driver.plot_bounds("live-cpu-plot");
     harness.driver.resize_charts(1099.0);
     let resized = harness.driver.plot_bounds("live-cpu-plot");
@@ -367,7 +332,9 @@ fn regrouping_a_hovered_first_plot_recomputes_its_reading_at_the_stationary_poin
     harness.driver.resize_charts(1100.0);
     assert_eq!(harness.driver.plot_bounds("live-cpu-plot"), original);
     harness.driver.hover_position(pointer);
-    harness.driver.assert_cpu_inspection(551, "51%");
+    harness
+        .driver
+        .assert_cpu_inspection(OPENED_SECOND - 900 + 450, "50%");
 
     harness
         .driver
@@ -377,13 +344,11 @@ fn regrouping_a_hovered_first_plot_recomputes_its_reading_at_the_stationary_poin
     assert!(plot.contains(&pointer));
     assert_eq!(harness.driver.pointer_position(), pointer);
     let fraction = f32::from(pointer.x - plot.left()) / f32::from(plot.size.width);
-    let second = 101 + (fraction * 900.0).floor().to_u64().unwrap();
-    assert_eq!(second, 364);
-    harness.driver.assert_cpu_inspection(second, "64%");
-    assert_eq!(
-        harness.driver.accepted_selection().unwrap()["selected"],
-        selected
-    );
+    let offset = (fraction * 900.0).floor().to_u64().unwrap();
+    assert_eq!(offset, 263);
+    harness
+        .driver
+        .assert_cpu_inspection(OPENED_SECOND - 900 + offset, "63%");
     harness.teardown();
 }
 
@@ -395,10 +360,15 @@ macro_rules! temperature_sensor_case {
             // selected second, and Unavailable at a second without a reading.
             // Method: record the sensor at the last two seconds with different readings, then
             // hover the earlier second and a gap on the page's temperature chart.
-            let mut harness = InputHarness::setup_store_route(cx, $route);
-            harness
-                .driver
-                .seed_temperature_sensors(&[$key], [40.5, 61.5], SummaryOwner::Selected);
+            let recording = InputHarness::recording();
+            append_readings(
+                &Recording::open(&recording).unwrap(),
+                [1; 16],
+                OPENED_SECOND - 2,
+                &[&[($key, 0, 40.5)], &[($key, 0, 61.5)]],
+            );
+            let mut harness = InputHarness::open_over(cx, $route, recording);
+            harness.driver.resize_overview_context(1320.0);
             assert!(
                 harness
                     .driver
@@ -437,41 +407,12 @@ temperature_sensor_case!(
     "live-gpu-temperature-plot"
 );
 
-/// Which observation the seeded summary belongs to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SummaryOwner {
-    Selected,
-    /// Another publication at the same second, whose readings the card must not show.
-    Sibling,
-}
-
-#[gpui::test]
-fn cpu_temperature_card_refuses_a_sibling_observations_sensor(cx: &mut TestAppContext) {
-    // Goal: the CPU page's temperature card never shows another observation's sensor as the
-    // selected second's.
-    // Method: record the sensor in a summary of another publication at the selected second.
-    let mut harness = InputHarness::setup_store_route(cx, "cpu");
-
-    harness
-        .driver
-        .seed_temperature_sensors(&["cpu_celsius"], [40.5, 61.5], SummaryOwner::Sibling);
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("overview-context:temperature:Unavailable")
-    );
-    harness.teardown();
-}
-
 macro_rules! energy_context_width_case {
     ($name:ident, $width:literal, $narrow:literal) => {
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Keep all rows mounted to compare one independently reported viewport breakpoint.
-            let mut harness = InputHarness::setup_store(cx);
-            harness.driver.seed_energy_layout_selection();
-            let selected = harness.driver.accepted_selection().unwrap()["selected"].clone();
+            let mut harness = InputHarness::setup(cx);
             harness
                 .driver
                 .context
@@ -479,11 +420,6 @@ macro_rules! energy_context_width_case {
             harness.driver.context.run_until_parked();
 
             harness.driver.assert_energy_layout($narrow);
-
-            assert_eq!(
-                harness.driver.accepted_selection().unwrap()["selected"],
-                selected
-            );
             harness.teardown();
         }
     };
@@ -498,7 +434,8 @@ energy_context_width_case!(energy_context_is_one_column_at_600, 600.0, true);
 #[gpui::test]
 fn narrow_headers_keep_selection_controls_inside_the_content(cx: &mut TestAppContext) {
     // Read the production controls' rendered bounds after resizing a paused Overview.
-    let mut harness = InputHarness::setup_store_route(cx, "overview");
+    let mut harness = InputHarness::setup_route(cx, "overview");
+    harness.driver.select_second(OPENED_SECOND - 2);
 
     harness.driver.resize_charts(600.0);
 
@@ -516,74 +453,6 @@ fn narrow_headers_keep_selection_controls_inside_the_content(cx: &mut TestAppCon
 }
 
 impl InputDriver {
-    fn seed_overview_context(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.request.second = None;
-            dashboard.request.identity = None;
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    let points = points.as_array_mut().unwrap();
-                    points[0]["soc_celsius"] = json!(40);
-                    points[0]["fan_rpm"] = json!([1000, 1100]);
-                    points[0]["battery"] = json!({"charge_percent":80});
-                    points[1]["soc_celsius"] = json!(60);
-                    points[1]["fan_rpm"] = json!([2000, 2100]);
-                    points[1]["battery"] = json!({"charge_percent":50});
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            snapshot.rankings = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(overview_context_rankings(&snapshot)),
-            ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.resize_overview_context(1320.0);
-    }
-
-    fn seed_temperature_sensors(
-        &mut self,
-        keys: &[&'static str],
-        readings: [f64; 2],
-        summary: SummaryOwner,
-    ) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.request.second = None;
-            dashboard.request.identity = None;
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            for key in keys {
-                snapshot
-                    .selection
-                    .legacy_mut()
-                    .unwrap()
-                    .trends_edit(|points| points[0][*key] = json!(readings[0]));
-                snapshot
-                    .selection
-                    .legacy_mut()
-                    .unwrap()
-                    .trends_edit(|points| points[1][*key] = json!(readings[1]));
-            }
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            if summary == SummaryOwner::Sibling {
-                let publication = snapshot.selection["selected"]["publication"]
-                    .as_u64()
-                    .unwrap();
-                snapshot.selection.legacy_mut().unwrap()["summary"]["publication"] =
-                    json!(publication + 1);
-            }
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.resize_overview_context(1320.0);
-    }
-
     fn resize_overview_context(&mut self, width: f32) {
         self.context
             .simulate_resize(gpui::size(px(width), px(7000.0)));
@@ -639,31 +508,6 @@ impl InputDriver {
         }
     }
 
-    fn advance_overview_context(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot.selection.legacy_mut().unwrap()["second"] = json!(1001);
-            snapshot.selection.legacy_mut().unwrap()["context_last_second"] = json!(1001);
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] = json!(3);
-            let mut point = snapshot.selection.trends_json()[1].clone();
-            point["publication"] = json!(3);
-            point["wall_ns"] = json!(1_001_000_000_000_u64);
-            point["soc_celsius"] = json!(70);
-            point["fan_rpm"] = json!([3000, null]);
-            point["battery"] = json!({"charge_percent":45});
-            snapshot.selection.legacy_mut().unwrap()["summary"] = point.clone();
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points.as_array_mut().unwrap().push(point));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
     fn assert_overview_primary_grid(&mut self) {
         let first = [
             self.chart_bounds("chart-card:live-cpu"),
@@ -694,34 +538,8 @@ impl InputDriver {
         assert!(accessible.starts_with(&crate::live_presentation::clock(second, true)));
         assert!(accessible.ends_with(headline));
         assert!(self.context.debug_bounds(headline).is_some());
-        let offset = u16::try_from(second - 101).unwrap();
+        let offset = u16::try_from(second - (OPENED_SECOND - 900)).unwrap();
         self.assert_cursor_tracks_fraction("live-cpu-plot", f32::from(offset) / 900.0);
-    }
-
-    fn seed_rolling_selection(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            let points: Vec<_> = (101_u64..=1000)
-                .map(|second| {
-                    json!({"run":snapshot.selection["selected"]["run"],
-                        "boot":snapshot.selection["selected"]["boot"],
-                        "publication":second,"wall_ns":second * 1_000_000_000,
-                        "segment":0,"cpu_percent":second % 100,
-                        "power_watts":8,"gpu_watts":2,"soc_celsius":40,"pressure":0})
-                })
-                .collect();
-            snapshot.selection.legacy_mut().unwrap()["selected"]["publication"] = json!(1000);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|trends| *trends = json!(points));
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn resize_charts(&mut self, width: f32) {
@@ -737,38 +555,6 @@ impl InputDriver {
             self.chart_bounds("chart-card:live-memory"),
         ];
         assert_chart_columns(&bounds, columns);
-    }
-
-    fn seed_energy_layout_selection(&mut self) {
-        use crate::live_app_attribution_history::{AppAttributionHistory, Metric, tests::fixture};
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = accepted_snapshot(dashboard.generation);
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| {
-                    for (index, point) in points.as_array_mut().unwrap().iter_mut().enumerate() {
-                        point["soc_celsius"] = json!([20.0, 40.0][index]);
-                        point["fan_rpm"] = json!([[1000.0], [1200.0]][index]);
-                    }
-                });
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[1].clone();
-            let history = AppAttributionHistory::prepare(
-                Metric::Power,
-                &fixture(Metric::Power),
-                &snapshot.selection,
-            );
-            assert!(history.panel().is_some(), "{}", history.coverage(None));
-            snapshot.app_attribution_history = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(std::sync::Arc::new(history)),
-            ));
-            dashboard.accept(snapshot);
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
     }
 
     fn assert_energy_layout(&mut self, narrow: bool) {
@@ -809,21 +595,6 @@ impl InputDriver {
     }
 }
 
-fn overview_context_rankings(
-    snapshot: &crate::live_source::Snapshot,
-) -> std::sync::Arc<crate::live_rankings::Rankings> {
-    std::sync::Arc::new(crate::live_rankings::fixture::current_only(
-        &snapshot.selection["selected"],
-        [
-            (80, Some(80.0)),
-            (80, None),
-            (80, Some(0.5)),
-            (80, Some(80.0)),
-            (250_000_000, Some(25.0)),
-        ],
-    ))
-}
-
 fn assert_chart_columns(bounds: &[Bounds<Pixels>; 3], columns: usize) {
     let first_row = bounds
         .iter()
@@ -837,5 +608,65 @@ fn assert_chart_columns(bounds: &[Bounds<Pixels>; 3], columns: usize) {
         } else {
             assert!(adjacent[0].bottom() < adjacent[1].top());
         }
+    }
+}
+
+impl InputHarness {
+    /// Opens Overview over two seconds before the window's clock, wide enough for its context
+    /// cards to share a row: the older with the chip at 40 °C, fans at 1,000 and 1,100 rpm and the
+    /// battery at 80%, and the newest at 60 °C, 2,000 and 2,100 rpm and 50%.
+    fn setup_overview_context(cx: &mut TestAppContext) -> Self {
+        let context = |celsius, fans: [f64; 2], charge| {
+            [
+                ("soc_celsius", 0, celsius),
+                ("fan_rpm", 0, fans[0]),
+                ("fan_rpm", 1, fans[1]),
+                ("battery_charge_current", 0, charge),
+                ("battery_charge_maximum", 0, 100.0),
+            ]
+        };
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 2,
+            &[
+                &context(40.0, [1_000.0, 1_100.0], 80.0),
+                &context(60.0, [2_000.0, 2_100.0], 50.0),
+            ],
+        );
+
+        let mut harness = Self::open_over(cx, "overview", recording);
+        harness.driver.resize_overview_context(1320.0);
+        harness
+    }
+
+    /// Opens Overview over the 900 seconds before the window's clock, its range, each reading two
+    /// CPUs busy for the second's offset from the range's first, modulo 100, in percent.
+    fn setup_rolling_cpu(cx: &mut TestAppContext) -> Self {
+        let seconds: Vec<_> = (0_u32..900)
+            .map(|offset| {
+                let busy = f64::from(offset % 100);
+                [0, 1].map(|cpu| {
+                    [
+                        ("cpu_user_ticks", cpu, busy),
+                        ("cpu_system_ticks", cpu, 0.0),
+                        ("cpu_nice_ticks", cpu, 0.0),
+                        ("cpu_idle_ticks", cpu, 100.0 - busy),
+                    ]
+                })
+            })
+            .map(|cpus| cpus.concat())
+            .collect();
+        let seconds: Vec<_> = seconds.iter().map(Vec::as_slice).collect();
+        let recording = Self::recording();
+        append_readings(
+            &Recording::open(&recording).unwrap(),
+            [1; 16],
+            OPENED_SECOND - 900,
+            &seconds,
+        );
+
+        Self::open_over(cx, "overview", recording)
     }
 }

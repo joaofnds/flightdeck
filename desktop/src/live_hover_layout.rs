@@ -268,10 +268,6 @@ impl LiveDashboard {
             return;
         }
 
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            return;
-        };
-
         let fraction =
             f32::from(window.mouse_position().x - bounds.left()) / f32::from(bounds.size.width);
         let Some(second) = self
@@ -280,8 +276,10 @@ impl LiveDashboard {
         else {
             return;
         };
+        let Some(target) = self.hover_target_of_second(second) else {
+            return;
+        };
 
-        let target = super::Target::regular(snapshot, second);
         self.hover_reading_target(source.clone(), target, hovered_at, cx);
     }
 

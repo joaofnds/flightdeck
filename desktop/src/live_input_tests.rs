@@ -1370,16 +1370,33 @@ impl InputDriver {
     /// Appends three seconds of every reading from the window's clock through a later run, as
     /// a restarted collector writes them, and lets the clock pass them.
     fn collect_three_later_seconds(&mut self) {
-        let recording = self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.files_shown_recording().unwrap().to_owned()
-        });
         append_every_reading(
-            &Recording::open(&recording).unwrap(),
+            &Recording::open(&self.shown_recording()).unwrap(),
             [2; 16],
             self.clock_second.get(),
         );
 
         self.pass_seconds(3);
+    }
+
+    /// Appends `seconds` from the window's clock through a later run, as `append_readings`
+    /// appends them, and lets the clock pass them.
+    fn collect_later_readings(&mut self, seconds: &[&[(&str, u32, f64)]]) {
+        append_readings(
+            &Recording::open(&self.shown_recording()).unwrap(),
+            [2; 16],
+            self.clock_second.get(),
+            seconds,
+        );
+
+        self.pass_seconds(u64::try_from(seconds.len()).unwrap());
+    }
+
+    /// The recording the window's files draw from.
+    fn shown_recording(&self) -> PathBuf {
+        self.view.read_with(&self.context, |dashboard, _| {
+            dashboard.files_shown_recording().unwrap().to_owned()
+        })
     }
 
     fn resize_with_retained_pointer(

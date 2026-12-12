@@ -505,18 +505,24 @@ impl LiveDashboard {
         cx: &mut Context<Self>,
     ) {
         if let Some(second) = second {
-            let target = if self.files_draw_request() {
-                crate::live_hover::Target::of_second(second)
-            } else {
-                let Some(snapshot) = self.snapshot.as_deref() else {
-                    return;
-                };
-                self.hover_target(snapshot, second)
+            let Some(target) = self.hover_target_of_second(second) else {
+                return;
             };
             self.hover_reading_target(source.clone(), target, hovered_at, cx);
         } else {
             self.clear_reading_target(source, cx);
         }
+    }
+
+    /// The target of a chart's hover of `second`: the second itself where the files draw the
+    /// page, and otherwise the worker's, none before the worker's first reading.
+    pub(crate) fn hover_target_of_second(&self, second: u64) -> Option<crate::live_hover::Target> {
+        if self.files_draw_request() {
+            return Some(crate::live_hover::Target::of_second(second));
+        }
+
+        let snapshot = self.snapshot.as_deref()?;
+        Some(self.hover_target(snapshot, second))
     }
 
     /// The target of a hover of `second`: where the page draws from the store's View, the second
