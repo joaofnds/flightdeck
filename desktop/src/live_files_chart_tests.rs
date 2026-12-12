@@ -1640,11 +1640,14 @@ fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) {
     // Goal: only the charts on screen read the files, and a chart out of view reads once it
-    // comes into view (TASK-224 AC #5; decision.md decision 6).
+    // comes into view and draws its readings with no frame asked for but the scroll's, since
+    // nothing else asks for one while the window shows the same second (TASK-224 AC #5 and #13;
+    // decision.md decision 6).
     // Method: draw the Overview of the files in a window short enough to show only its first
-    // charts, and read whether its last chart, the thermal state, drew from the files before
-    // and after the list scrolls to it, and how many files the scroll opened, here the open file
-    // once for the charts and once for the readouts.
+    // charts, scroll its list to the last chart, the thermal state, in one update, as a scroll
+    // wheel does, let the window draw what that asks for and nothing more, and read whether the
+    // thermal state drew from the files before and after, and how many files the scroll opened,
+    // here the open file once for the charts and once for the readouts.
     let (recording, newest) = recording_of_a_morning_run("files-chart-scrolled-into-view");
     let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
     context.simulate_resize(gpui::size(gpui::px(1320.0), gpui::px(500.0)));
@@ -1674,8 +1677,6 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
         });
         cx.notify();
     });
-    context.run_until_parked();
-    page.update(&mut context, |_, cx| cx.notify());
     context.run_until_parked();
 
     let (after, read_after) = thermal_drawn(&mut context);
