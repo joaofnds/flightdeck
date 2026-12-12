@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext, Entity, TestAppContext};
-use num_traits::ToPrimitive;
 use recording_files::ReadError;
 use recording_files::directory::Directory;
 use recording_files::level::Level;
@@ -1678,31 +1677,6 @@ fn a_dragged_range_that_ends_inside_a_span_leaves_that_span_out() {
 
     assert_eq!(read, Ok(true));
     assert_eq!(chart.points.level(), Level::TenMinutes);
-}
-
-#[gpui::test]
-fn a_frame_measures_the_plot_the_files_chart_reads_for(cx: &mut TestAppContext) {
-    // Goal: the files' charts read for the widest plot the page drew, in the display's pixels,
-    // so a level's span is no wider than one pixel's time of any chart on screen.
-    // Method: draw a page of the files in a window, and compare the width the chart reads for
-    // with the widest plot the frame measured, at the window's scale.
-    let (recording, newest) = recording_of_a_morning_run("files-chart-measured-plot");
-    let (page, mut context) = window_from_files(cx, recording, newest + NEWEST_TRAIL_SECONDS);
-
-    let (read_for, widest, scale) = context.update(|window, cx| {
-        let page = page.read(cx);
-        let chart = page.files_chart.as_ref().unwrap();
-        (
-            chart.window.plot_pixels,
-            page.plots.widest(cx),
-            window.scale_factor(),
-        )
-    });
-
-    let widest = f32::from(widest.unwrap());
-    assert!(widest > 0.0);
-    assert_eq!(Some(read_for), (widest * scale).round().to_u32());
-    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
 #[gpui::test]

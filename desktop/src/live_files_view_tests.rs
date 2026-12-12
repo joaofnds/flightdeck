@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use num_traits::ToPrimitive;
 
 use super::super::{LiveDashboard, Presence};
 use super::NEWEST_TRAIL_SECONDS;
@@ -82,6 +83,45 @@ scrolled_into_view_cases! {
     an_energy_page_chart_reads_when_it_scrolls_into_view, "energy";
     a_network_page_chart_reads_when_it_scrolls_into_view, "network";
     a_battery_page_chart_reads_when_it_scrolls_into_view, "battery";
+}
+
+macro_rules! measured_plot_cases {
+    ($($name:ident, $route:literal;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: on every page with charts, the files' charts read for the widest plot the
+            // page drew, in the display's pixels, so a level's span is no wider than one pixel's
+            // time of any chart on screen (TASK-224 AC #3).
+            // Method: draw the page of a morning run in a window, and compare the width the
+            // charts read for with the widest plot the frame measured, at the window's scale.
+            let (recording, newest) =
+                recording_of_a_morning_run(concat!("files-view-measured-", $route));
+            let clock_second = newest + NEWEST_TRAIL_SECONDS;
+            let (page, mut context) = window_from_files_on(cx, $route, recording, clock_second);
+
+            let (read_for, widest, scale) = context.update(|window, cx| {
+                let page = page.read(cx);
+                let read_for = page.files_chart.as_ref().map(|chart| chart.window.plot_pixels);
+                (read_for, page.plots.widest(cx), window.scale_factor())
+            });
+
+            let widest = widest.map(f32::from);
+            assert!(widest.is_some_and(|widest| widest > 0.0));
+            assert_eq!(read_for, widest.and_then(|widest| (widest * scale).round().to_u32()));
+            close_dashboard_window(&mut context, &page);
+        }
+    )*};
+}
+
+measured_plot_cases! {
+    an_overview_reads_for_its_widest_plot, "overview";
+    a_cpu_page_reads_for_its_widest_plot, "cpu";
+    a_memory_page_reads_for_its_widest_plot, "memory";
+    a_gpu_page_reads_for_its_widest_plot, "gpu";
+    a_storage_page_reads_for_its_widest_plot, "storage";
+    an_energy_page_reads_for_its_widest_plot, "energy";
+    a_network_page_reads_for_its_widest_plot, "network";
+    a_battery_page_reads_for_its_widest_plot, "battery";
 }
 
 /// The height of a window too short to show every chart of a page.
