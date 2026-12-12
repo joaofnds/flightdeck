@@ -772,6 +772,232 @@ fn a_maximum_the_window_has_left_holds_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn holding_a_stacks_total_holds_the_reading_it_names(cx: &mut TestAppContext) {
+    // Goal: a stack's Total is the one place that says how far the whole stack reached, so its
+    // control holds that reading.
+    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
+    // the Memory chart's Data table, pick the Total row's control, then read the second the
+    // page holds.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+
+    harness
+        .driver
+        .click_control("chart-maximum:live-memory:Total");
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_stack_with_a_line_hidden_has_no_total(cx: &mut TestAppContext) {
+    // Goal: with a layer hidden the chart no longer stacks what the total adds up, so the table
+    // gives no total the chart does not draw.
+    // Method: on Overview over twenty seconds whose App memory peaks at the held second, hide
+    // the Memory chart's Compressed layer, open its Data table, then look for the Total row.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.hide_line("live-memory\tCompressed");
+
+    harness.driver.click_control("chart-data:live-memory");
+
+    let total = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-memory:Total");
+    assert_eq!(total, None);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_hidden_guide_line_keeps_its_stacks_total(cx: &mut TestAppContext) {
+    // Goal: Installed only marks a height on the Memory chart, so hiding it leaves the stack whole
+    // and its total standing.
+    // Method: as with a layer hidden, with the Installed line hidden instead.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.hide_line("live-memory\tInstalled");
+
+    harness.driver.click_control("chart-data:live-memory");
+
+    let total = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-memory:Total");
+    assert!(total.is_some());
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_shift_tab_from_the_close_control_reaches_the_last_maximum(cx: &mut TestAppContext) {
+    // Goal: the dialog keeps the focus inside it in both directions, so backward from its first
+    // control is its last, the stack's total.
+    // Method: on Overview over twenty seconds whose App memory peaks at the held second, open
+    // the Memory chart's Data table, press shift tab and return, then read the second the page
+    // holds. Only the total and App memory peak there.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+
+    harness.driver.press("shift-tab");
+    harness.driver.press("enter");
+
+    assert_eq!(harness.driver.pinned_second(), Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tab_past_the_last_maximum_returns_to_the_close_control(cx: &mut TestAppContext) {
+    // Goal: the dialog keeps the focus inside it in both directions.
+    // Method: the Memory chart's Data table, a shift tab to its last control, a tab back past
+    // it, a return, then whether the dialog closed holding nothing.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+
+    harness.driver.press("shift-tab");
+    harness.driver.press("tab");
+    harness.driver.press("enter");
+
+    assert_eq!(
+        harness.driver.context.debug_bounds("chart-data-close"),
+        None
+    );
+    assert_eq!(harness.driver.pinned_second(), None);
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tab_passes_over_the_row_of_a_hidden_line(cx: &mut TestAppContext) {
+    // Goal: a hidden line has no row, so the keyboard has no stop there to lose the focus on.
+    // Method: on Overview over twenty seconds whose App memory peaks at the held second, hide
+    // App memory, the Memory chart's first line, open its Data table, press tab and return,
+    // then read whether the page holds a second other than the one App memory peaks at.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.hide_line("live-memory\tApp memory");
+    harness.driver.click_control("chart-data:live-memory");
+
+    harness.driver.press("tab");
+    harness.driver.press("enter");
+
+    let held = harness.driver.pinned_second();
+    assert!(held.is_some());
+    assert_ne!(held, Some(HELD));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAppContext) {
+    // Goal: the focus stays on screen where the table is taller than the window.
+    // Method: the Memory chart's Data table in a short window, a shift tab to its last control,
+    // then where that control lies against the window.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+    harness.driver.resize_window(1000.0, 300.0);
+
+    harness.driver.press("shift-tab");
+    harness.driver.draw_next_frame();
+
+    let control = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-memory:Total")
+        .unwrap();
+    assert!(control.top() >= px(0.0));
+    assert!(control.bottom() <= px(300.0));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestAppContext) {
+    // Goal: the focus stays on screen where the table is wider than the window.
+    // Method: the Memory chart's Data table in a narrow window, a shift tab to its last
+    // control, then where that control lies against the window.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+    harness.driver.resize_window(400.0, 1300.0);
+
+    harness.driver.press("shift-tab");
+    harness.driver.draw_next_frame();
+
+    let control = harness
+        .driver
+        .context
+        .debug_bounds("chart-maximum:live-memory:Total")
+        .unwrap();
+    assert!(control.left() >= px(0.0));
+    assert!(control.right() <= px(400.0));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_wheel_scrolls_a_table_wider_than_the_window_sideways(cx: &mut TestAppContext) {
+    // Goal: a pointer reaches the columns past the window's side with the wheel, as the keyboard
+    // does with Tab.
+    // Method: the Memory chart's Data table in a narrow window, the wheel turned sideways over
+    // it, then where a control lies before and after.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+    harness.driver.resize_window(400.0, 1300.0);
+    let name = "chart-maximum:live-memory:Total";
+    let before = harness.driver.context.debug_bounds(name).unwrap();
+
+    harness
+        .driver
+        .context
+        .simulate_event(gpui::ScrollWheelEvent {
+            position: gpui::point(px(200.0), before.center().y),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-100.0), px(0.0))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+    harness.driver.draw_next_frame();
+
+    let after = harness.driver.context.debug_bounds(name).unwrap();
+    assert_eq!(after.left(), before.left() - px(100.0));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tab_back_to_the_close_control_brings_it_into_view(cx: &mut TestAppContext) {
+    // Goal: the way out of the dialog stays on screen after the table scrolled.
+    // Method: the Memory chart's Data table in a short window, a shift tab to its last control,
+    // a tab past it to Close, then where Close lies against the window.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+    harness.driver.resize_window(1000.0, 300.0);
+    harness.driver.press("shift-tab");
+    harness.driver.draw_next_frame();
+
+    harness.driver.press("tab");
+    harness.driver.draw_next_frame();
+
+    let close = harness
+        .driver
+        .context
+        .debug_bounds("chart-data-close")
+        .unwrap();
+    assert!(close.top() >= px(0.0));
+    assert!(close.bottom() <= px(300.0));
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_tab_moves_nothing_in_a_dialog_that_fits(cx: &mut TestAppContext) {
+    // Goal: a table the window holds whole stays where the reader found it.
+    // Method: the Memory chart's Data table in a tall window, then where Close lies before and
+    // after a shift tab to the table's last control.
+    let mut harness = open_over_readings(cx, "overview", &memory_peak_at_held());
+    harness.driver.click_control("chart-data:live-memory");
+    let before = harness.driver.context.debug_bounds("chart-data-close");
+
+    harness.driver.press("shift-tab");
+    harness.driver.draw_next_frame();
+
+    assert_eq!(
+        harness.driver.context.debug_bounds("chart-data-close"),
+        before
+    );
+    harness.teardown();
+}
+
+#[gpui::test]
 fn an_open_data_table_keeps_its_readings_where_its_chart_leaves_the_view(cx: &mut TestAppContext) {
     // Goal: the Data dialog draws its chart's readings, so they stay in the table though a
     // narrower window lays the chart's plot out of view behind the dialog.
@@ -866,22 +1092,6 @@ fn hour_whose_app_peaks_at(peak: u64) -> viewer::store::View {
             &[("A", 900_000_000), ("B", 250_000_000), ("C", 125_000_000)],
         )),
     );
-    view
-}
-
-/// The View of the hour, whose App memory reads a further eight gibibytes at the second `peak`
-/// alone, past what the climb of its other seconds reaches.
-fn hour_with_a_memory_peak_at(peak: u64) -> viewer::store::View {
-    let (mut view, _) = hour();
-    let index = view
-        .seconds
-        .iter()
-        .position(|second| second.wall_ns / 1_000_000_000 == peak)
-        .unwrap();
-    let mut second = viewer::store::MachineSecond::clone(&view.seconds[index]);
-    let memory = second.memory.as_mut().unwrap();
-    memory.app_bytes = memory.app_bytes.map(|bytes| bytes + (1 << 33));
-    view.seconds[index] = Arc::new(second);
     view
 }
 
@@ -1031,265 +1241,6 @@ fn holding_an_apps_maximum_holds_its_run_where_another_read_the_same_second(
     let (shown, reading) = harness.driver.chart_accessibility_reading("live-cpu-apps");
     assert_eq!(shown, Some(HOUR_HELD));
     assert!(!reading.contains("Unavailable"), "{reading}");
-    harness.teardown();
-}
-
-#[gpui::test]
-fn holding_a_stacks_total_holds_the_reading_it_names(cx: &mut TestAppContext) {
-    // Goal: a stack's Total is the one place that says how far the whole stack reached, so its
-    // control holds that reading.
-    // Method: Overview over an hour whose memory peaks at one second, then the Total row's control
-    // of the Memory chart picked, and what the page asks for.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness
-        .driver
-        .click_control("chart-maximum:live-memory:Total");
-
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
-    assert_eq!(
-        harness.driver.requested_identity().unwrap()["publication"],
-        HOUR_HELD
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_stack_with_a_line_hidden_has_no_total(cx: &mut TestAppContext) {
-    // Goal: with a layer hidden the chart no longer stacks what the total adds up, so the table
-    // gives no total the chart does not draw.
-    // Method: Overview's Memory chart with one layer hidden, then its table.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.hide_line("live-memory\tCompressed");
-
-    harness.driver.click_control("chart-data:live-memory");
-
-    let total = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total");
-    assert_eq!(total, None);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_hidden_guide_line_keeps_its_stacks_total(cx: &mut TestAppContext) {
-    // Goal: Installed only marks a height on the Memory chart, so hiding it leaves the stack whole
-    // and its total standing.
-    // Method: the Memory chart with that line hidden, then its table.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.hide_line("live-memory\tInstalled");
-
-    harness.driver.click_control("chart-data:live-memory");
-
-    let total = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total");
-    assert!(total.is_some());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_shift_tab_from_the_close_control_reaches_the_last_maximum(cx: &mut TestAppContext) {
-    // Goal: the dialog keeps the focus inside it in both directions, so backward from its first
-    // control is its last, the stack's total.
-    // Method: the Memory table of an hour whose memory peaks at one second, a shift tab, a return,
-    // then what the page asks for. Only the total and App memory peak there.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness.driver.press("shift-tab");
-    harness.driver.press("enter");
-
-    assert_eq!(harness.driver.requested_second(), Some(HOUR_HELD));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_tab_past_the_last_maximum_returns_to_the_close_control(cx: &mut TestAppContext) {
-    // Goal: the dialog keeps the focus inside it in both directions.
-    // Method: the Memory table, a shift tab to its last control, a tab back past it, a return,
-    // and whether the dialog closed holding nothing.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness.driver.press("shift-tab");
-    harness.driver.press("tab");
-    harness.driver.press("enter");
-
-    assert_eq!(
-        harness.driver.context.debug_bounds("chart-data-close"),
-        None
-    );
-    assert_eq!(harness.driver.requested_second(), None);
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_shift_tab_brings_a_maximum_below_the_dialogs_fold_into_view(cx: &mut TestAppContext) {
-    // Goal: the focus stays on screen where the table is taller than the window.
-    // Method: the Memory table in a short window, a shift tab to its last control, then where
-    // that control lies against the window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    harness.driver.resize_window(1000.0, 300.0);
-
-    harness.driver.press("shift-tab");
-    harness.driver.draw_next_frame();
-
-    let control = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total")
-        .unwrap();
-    assert!(control.top() >= px(0.0));
-    assert!(control.bottom() <= px(300.0));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_shift_tab_brings_a_maximum_past_the_dialogs_side_into_view(cx: &mut TestAppContext) {
-    // Goal: the focus stays on screen where the table is wider than the window.
-    // Method: the Memory table in a narrow window, a shift tab to its last control, then where
-    // that control lies against the window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    harness.driver.resize_window(400.0, 1300.0);
-
-    harness.driver.press("shift-tab");
-    harness.driver.draw_next_frame();
-
-    let control = harness
-        .driver
-        .context
-        .debug_bounds("chart-maximum:live-memory:Total")
-        .unwrap();
-    assert!(control.left() >= px(0.0));
-    assert!(control.right() <= px(400.0));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_wheel_scrolls_a_table_wider_than_the_window_sideways(cx: &mut TestAppContext) {
-    // Goal: a pointer reaches the columns past the window's side with the wheel, as the keyboard
-    // does with Tab.
-    // Method: the Memory table in a narrow window, the wheel turned sideways over it, then where
-    // a control lies before and after.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    harness.driver.resize_window(400.0, 1300.0);
-    let name = "chart-maximum:live-memory:Total";
-    let before = harness.driver.context.debug_bounds(name).unwrap();
-
-    harness
-        .driver
-        .context
-        .simulate_event(gpui::ScrollWheelEvent {
-            position: gpui::point(px(200.0), before.center().y),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-100.0), px(0.0))),
-            modifiers: Modifiers::none(),
-            touch_phase: gpui::TouchPhase::Moved,
-        });
-    harness.driver.draw_next_frame();
-
-    let after = harness.driver.context.debug_bounds(name).unwrap();
-    assert_eq!(after.left(), before.left() - px(100.0));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_tab_back_to_the_close_control_brings_it_into_view(cx: &mut TestAppContext) {
-    // Goal: the way out of the dialog stays on screen after the table scrolled.
-    // Method: the Memory table in a short window, a shift tab to its last control, a tab past it
-    // to Close, then where Close lies against the window.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    harness.driver.resize_window(1000.0, 300.0);
-    harness.driver.press("shift-tab");
-    harness.driver.draw_next_frame();
-
-    harness.driver.press("tab");
-    harness.driver.draw_next_frame();
-
-    let close = harness
-        .driver
-        .context
-        .debug_bounds("chart-data-close")
-        .unwrap();
-    assert!(close.top() >= px(0.0));
-    assert!(close.bottom() <= px(300.0));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_tab_moves_nothing_in_a_dialog_that_fits(cx: &mut TestAppContext) {
-    // Goal: a table the window holds whole stays where the reader found it.
-    // Method: the Memory table in a tall window, then where Close lies before and after a shift
-    // tab to the table's last control.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.click_control("chart-data:live-memory");
-    let before = harness.driver.context.debug_bounds("chart-data-close");
-
-    harness.driver.press("shift-tab");
-    harness.driver.draw_next_frame();
-
-    assert_eq!(
-        harness.driver.context.debug_bounds("chart-data-close"),
-        before
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn a_tab_passes_over_the_row_of_a_hidden_line(cx: &mut TestAppContext) {
-    // Goal: a hidden line has no row, so the keyboard has no stop there to lose the focus on.
-    // Method: the Memory table with App memory, its first line, hidden, a tab, a return, then
-    // whether the page asked for a second other than the one App memory peaks at.
-    let mut harness = InputHarness::open_route(cx, "overview");
-    harness
-        .driver
-        .show_view_at_fifteen_minutes(hour_with_a_memory_peak_at(HOUR_HELD));
-    harness.driver.hide_line("live-memory\tApp memory");
-    harness.driver.click_control("chart-data:live-memory");
-
-    harness.driver.press("tab");
-    harness.driver.press("enter");
-
-    let asked = harness.driver.requested_second();
-    assert!(asked.is_some());
-    assert_ne!(asked, Some(HOUR_HELD));
     harness.teardown();
 }
 
