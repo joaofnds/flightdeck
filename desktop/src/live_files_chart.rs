@@ -301,6 +301,14 @@ impl LiveDashboard {
             .is_some_and(|chart| chart.read_since_hidden)
     }
 
+    /// Whether the files' last read was for page `route`, whether or not it succeeded, since a
+    /// read that failed waits for the next tick or wake.
+    fn files_chart_read_for(&self, route: &'static str) -> bool {
+        self.files_chart
+            .as_ref()
+            .is_some_and(|chart| chart.route == route)
+    }
+
     /// Takes macOS's report that it hid the window, after which the charts hold the seconds of
     /// the files before the hide until the files are read again.
     pub(crate) fn files_chart_hidden(&mut self) {
@@ -347,13 +355,17 @@ impl LiveDashboard {
 
     /// Reads the files before this frame draws the charts where they were not read since the
     /// window last hid, or never read, as in a window opened again, so no frame of a window that
-    /// shows draws seconds older than those the files held when it showed. A frame is drawn only
-    /// while macOS presents the window, which may be before its report of the show arrives. A
-    /// frame of the settings draws no chart, so it reads none, and the page's next tick reads
-    /// them. Once this frame ends, has the files read for the charts it drew.
+    /// shows draws seconds older than those the files held when it showed, and where they were
+    /// last read for another page, so a page moved to draws its readings in its first frame. A
+    /// page whose rows the read lists, as the Apps page lists its Apps, draws no chart until it
+    /// was read. A frame is drawn only while macOS presents the window, which may be before its
+    /// report of the show arrives. A frame of the settings draws no chart, so it reads none, and
+    /// the page's next tick reads them. Once this frame ends, has the files read for the charts
+    /// it drew.
     pub(crate) fn files_chart_measure(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(route) = self.files_page_route() {
-            if !self.settings.open && !self.files_chart_read_since_hidden() {
+            let read = self.files_chart_read_since_hidden() && self.files_chart_read_for(route);
+            if !self.settings.open && !read {
                 self.files_chart_read_page(route);
             }
         }

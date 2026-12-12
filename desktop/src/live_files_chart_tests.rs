@@ -1801,6 +1801,43 @@ fn a_page_moved_to_draws_its_charts_from_the_files_with_no_tick(cx: &mut TestApp
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
+macro_rules! moved_to_with_no_tick_cases {
+    ($($name:ident, $route:literal;)*) => {$(
+        #[gpui::test]
+        fn $name(cx: &mut TestAppContext) {
+            // Goal: every page the files draw, moved to from the Overview, draws from the files
+            // with no tick, so none waits up to a second for the page's next tick, including a
+            // page whose charts the files' read itself lists, as the Apps page lists its Apps.
+            // Method: draw the Overview of a recording holding every reading in a window, move to
+            // the page as a click on its link does, let the window draw what that asks for with
+            // the clock stopped, so no tick comes, and read which page the files drew.
+            let recording = recording_of_every_reading(concat!("files-moved-no-tick-", $route));
+            let (page, mut context) = window_from_files(cx, recording, now_second());
+
+            page.update(&mut context, |page, cx| page.navigate($route, cx));
+            context.run_until_parked();
+
+            let drawn = page.read_with(&context, |page, _| {
+                page.files_chart_shown().map(|chart| chart.route)
+            });
+            assert_eq!(drawn, Some($route));
+            crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+        }
+    )*};
+}
+
+moved_to_with_no_tick_cases! {
+    a_cpu_page_moved_to_draws_from_the_files_with_no_tick, "cpu";
+    a_memory_page_moved_to_draws_from_the_files_with_no_tick, "memory";
+    a_storage_page_moved_to_draws_from_the_files_with_no_tick, "storage";
+    an_energy_page_moved_to_draws_from_the_files_with_no_tick, "energy";
+    a_network_page_moved_to_draws_from_the_files_with_no_tick, "network";
+    a_battery_page_moved_to_draws_from_the_files_with_no_tick, "battery";
+    an_apps_page_moved_to_draws_from_the_files_with_no_tick, "apps";
+    a_computer_page_moved_to_draws_from_the_files_with_no_tick, "computer";
+    a_self_page_moved_to_draws_from_the_files_with_no_tick, "self";
+}
+
 #[gpui::test]
 fn a_frame_that_draws_no_chart_keeps_the_charts_the_page_drew(cx: &mut TestAppContext) {
     // Goal: a frame that draws no chart, such as one of the settings, leaves the files read for
