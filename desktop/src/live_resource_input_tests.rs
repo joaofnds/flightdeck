@@ -112,26 +112,14 @@ impl InputHarness {
     /// health after 30 cycles, giving 3 W, and the newest not charging at 88% and 99% health
     /// after 40 cycles, taking 8 W.
     fn setup_battery(cx: &mut TestAppContext) -> Self {
-        let battery = |charge, current_ma, charging, full, cycles| {
-            [
-                ("battery_charge_current", 0, charge),
-                ("battery_charge_maximum", 0, 100.0),
-                ("battery_current_ma", 0, current_ma),
-                ("battery_voltage_mv", 0, 4_000.0),
-                ("battery_charging", 0, charging),
-                ("battery_full_charge_capacity", 0, full),
-                ("battery_design_capacity", 0, 4_000.0),
-                ("battery_cycle_count", 0, cycles),
-            ]
-        };
         let recording = Self::recording();
         append_readings(
             &Recording::open(&recording).unwrap(),
             [1; 16],
             OPENED_SECOND - 2,
             &[
-                &battery(33.0, -750.0, 1.0, 4_160.0, 30.0),
-                &battery(88.0, 2_000.0, 0.0, 3_960.0, 40.0),
+                &battery_readings(33.0, -750.0, 1.0, 4_160.0, 30.0),
+                &battery_readings(88.0, 2_000.0, 0.0, 3_960.0, 40.0),
             ],
         );
 
@@ -143,6 +131,28 @@ impl InputHarness {
         harness.driver.context.run_until_parked();
         harness
     }
+}
+
+/// The readings of a battery at `charge` percent of its maximum of 100, carrying `current_ma`
+/// at 4 V, charging where `charging` is 1, holding `full` of its design's 4000 after `cycles`
+/// charge cycles.
+pub(super) fn battery_readings(
+    charge: f64,
+    current_ma: f64,
+    charging: f64,
+    full: f64,
+    cycles: f64,
+) -> [(&'static str, u32, f64); 8] {
+    [
+        ("battery_charge_current", 0, charge),
+        ("battery_charge_maximum", 0, 100.0),
+        ("battery_current_ma", 0, current_ma),
+        ("battery_voltage_mv", 0, 4_000.0),
+        ("battery_charging", 0, charging),
+        ("battery_full_charge_capacity", 0, full),
+        ("battery_design_capacity", 0, 4_000.0),
+        ("battery_cycle_count", 0, cycles),
+    ]
 }
 
 impl InputDriver {
