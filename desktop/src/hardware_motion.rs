@@ -105,6 +105,7 @@ impl HardwareState {
         );
     }
 
+    #[cfg(test)]
     pub fn paint_count(&self) -> u64 {
         self.paints.get()
     }

@@ -94,13 +94,13 @@ From the repository root, run this while leaving the measured window exposed:
 
 ```sh
 mkdir -p desktop/measurements
-target/release/flightdeck --reference > desktop/measurements/app.log 2>&1 &
+target/release/flightdeck --recording "$recording" > desktop/measurements/app.log 2>&1 &
 measured_pid=$!
 sleep 20
 target/release/process_watch --pid "$measured_pid" --seconds 15 > desktop/measurements/idle.jsonl
 kill -TERM "$measured_pid"
 ```
 
-Record the binary hash, source revision, window size, visibility, range and input
-state. Repeat the same workload before interpreting small differences. A live
-observation is a different workload and must identify its recording and producer.
+Set `recording` to a recording no collector is writing, so every run reads the same
+readings. Record the binary hash, source revision, recording, window size, visibility,
+range and input state. Repeat the same workload before interpreting small differences.

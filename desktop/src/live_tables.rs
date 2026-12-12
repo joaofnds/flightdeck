@@ -2,7 +2,7 @@ use gpui::{AnyElement, Context, IntoElement, div, prelude::*, px, rgb};
 use serde_json::Value;
 
 use crate::charts::MUTED;
-use crate::dashboard::control;
+use crate::live_controls::control;
 use crate::live_dashboard::{LiveDashboard, Picker, toggle};
 use crate::live_views::chrome::select;
 use crate::live_views::text;

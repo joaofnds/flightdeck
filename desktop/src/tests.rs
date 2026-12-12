@@ -1,55 +1,5 @@
 use crate::charts::{Inspection, domain};
-use crate::data::{Capture, Catalog, Panel};
-
-#[test]
-fn keeps_captured_missing_samples_unavailable() {
-    // Decode the actual bundled observations and check that absent readings survive.
-    let capture = Capture::load().expect("valid captured observations");
-
-    let missing = capture
-        .series
-        .values()
-        .flatten()
-        .flat_map(|row| &row.values)
-        .filter(|value| value.is_none())
-        .count();
-
-    assert!(missing > 0);
-    assert_eq!(capture.value("appCpu", 0), None);
-    assert_eq!(
-        crate::data::reading(capture.value("appCpu", 0), "%"),
-        "Unavailable"
-    );
-    assert_eq!(capture.value("no-such-metric", 120), None);
-}
-
-#[test]
-fn loads_every_captured_destination_and_both_ranges() {
-    // Exercise the complete bundled schema rather than a reduced hand-built fixture.
-    let catalog = Catalog::load().expect("valid captured panel catalog");
-
-    assert_eq!(catalog.navigation.len(), 11);
-    assert_eq!(catalog.pages.len(), 11);
-    assert_eq!(catalog.hour_pages.len(), 11);
-    assert_eq!(catalog.app_pages.len(), 12);
-    assert_eq!(catalog.self_panels.len(), 6);
-    let routes: std::collections::BTreeSet<_> =
-        catalog.navigation.iter().map(|entry| &entry[0]).collect();
-    assert_eq!(
-        catalog
-            .pages
-            .keys()
-            .collect::<std::collections::BTreeSet<_>>(),
-        routes
-    );
-    assert_eq!(
-        catalog
-            .hour_pages
-            .keys()
-            .collect::<std::collections::BTreeSet<_>>(),
-        routes
-    );
-}
+use crate::data::Panel;
 
 #[test]
 fn keeps_installed_memory_independent_of_stacked_categories() {
@@ -103,64 +53,26 @@ fn gives_outgoing_traffic_room_below_zero() {
 }
 
 #[test]
-fn clamps_inspection_before_the_first_cell() {
-    // Pointer positions outside the plotting area select the nearest captured cell.
-    let inspection = Inspection {
-        lower: 90,
-        selected: 120,
-        upper: 120,
-    };
-
-    assert_eq!(inspection.select_fraction(-1.0), 90);
-}
-
-#[test]
-fn clamps_inspection_after_the_last_cell() {
-    // The right border belongs to the last sample, not a nonexistent sample 121.
-    let inspection = Inspection {
-        lower: 90,
-        selected: 120,
-        upper: 120,
-    };
-
-    assert_eq!(inspection.select_fraction(1.0), 120);
-}
-
-#[test]
-fn retains_app_totals_when_process_histories_were_not_captured() {
-    // A ranking link for grafana must still lead to its six app-total histories.
-    let catalog = Catalog::load().expect("valid captured catalog");
-    let capture = Capture::load().expect("valid captured observations");
-
-    let panels = catalog.app_panels(&capture, "grafana");
-
-    assert_eq!(panels.len(), 6);
-    assert!(panels.iter().all(|panel| panel.lines[0].name == "grafana"));
-    let memory = panels
-        .iter()
-        .find(|panel| panel.id == "selectedappMemory")
-        .expect("memory history");
-    assert!(memory.lines[0].values[120].is_some_and(|value| value > 0.0));
-}
-
-#[test]
 fn keeps_secondary_units_out_of_the_primary_scale() {
     // Real open-file counts and their percentage of a limit have separate domains.
-    let catalog = Catalog::load().expect("valid captured catalog");
-    let panel = catalog.pages["cpu"]
-        .iter()
-        .find(|panel| panel.id == "openFiles")
-        .expect("open files chart");
+    let panel: Panel = serde_json::from_value(serde_json::json!({
+        "id":"openFiles", "title":"Open files", "kind":"chart", "unit":"files",
+        "lines":[
+            {"name":"Open", "color":"#00ffff", "values":[15951, 15904]},
+            {"name":"Share of limit", "color":"#ccccdc", "unit":"%", "axis":"right1",
+             "values":[4.327, 4.314]}
+        ]
+    }))
+    .expect("valid chart fixture");
     let inspection = Inspection {
-        lower: 90,
-        selected: 120,
-        upper: 120,
+        lower: 0,
+        selected: 1,
+        upper: 1,
     };
 
-    let (_, count_maximum) = domain(panel, inspection, &[]);
-    let (_, share_maximum) = crate::charts::axis_domain(panel, inspection, &[], "right1");
+    let (_, count_maximum) = domain(&panel, inspection, &[]);
+    let share = crate::charts::axis_scale(&panel, inspection, &[], "right1");
 
     assert!(count_maximum > 10_000.0);
-    assert!(share_maximum < 100.0);
-    assert_eq!(panel.lines[1].unit.as_deref(), Some("%"));
+    assert!(share.maximum < 100.0);
 }

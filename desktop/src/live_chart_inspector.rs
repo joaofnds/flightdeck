@@ -8,8 +8,8 @@ use num_traits::ToPrimitive;
 
 use crate::chart_axes::TimeWindow;
 use crate::charts::{GRID, MUTED, PANEL};
-use crate::dashboard::control;
 use crate::data::{LineExtremes, Panel, Peak};
+use crate::live_controls::control;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_presentation::clock;
 

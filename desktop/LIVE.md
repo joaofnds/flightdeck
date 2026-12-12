@@ -268,9 +268,9 @@ not establish a readable interface. Its UI performance figures exclude text
 painting and cannot support a comparison with Swift. Current builds enable the
 macOS font backend and verify real system glyph metrics at startup.
 
-The GPUI prototype reads the same `viewer::LiveSession` API as Swift. The original
-captured web reference remains behind `--reference`. Live mode has separate models
-and never fills unavailable readings from that reference.
+The GPUI prototype reads the same `viewer::LiveSession` API as Swift. Live mode
+never fills unavailable readings from the captured web reference, which only Git
+history keeps.
 
 The worker owns the recording reader, waits 250 ms between read attempts, and publishes through
 capacity-one mailboxes. Generation checks and cancellation reject superseded work.

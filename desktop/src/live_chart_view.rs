@@ -643,7 +643,7 @@ impl LiveDashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(delta) = crate::dashboard::keyboard_step(event) {
+        if let Some(delta) = crate::live_controls::keyboard_step(event) {
             self.chart_step(delta, cx);
         } else {
             if self.chart_stepped_second().is_none() {

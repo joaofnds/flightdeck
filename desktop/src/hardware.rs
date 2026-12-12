@@ -5,14 +5,12 @@ use std::time::Instant;
 
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, PathBuilder, Pixels, Point, RenderImage, Style, TextRun, Window, div,
-    fill, font, point, prelude::*, px, rgb, size,
+    IntoElement, LayoutId, PathBuilder, Pixels, Point, RenderImage, Style, TextRun, Window, fill,
+    font, point, px, rgb, size,
 };
 use image::{Frame, RgbaImage};
 
-use crate::charts::{BLUE, GREEN, GRID, MUTED, ORANGE, PANEL, PURPLE, RED, TEXT};
-use crate::dashboard::Dashboard;
-use crate::data::state;
+use crate::charts::{BLUE, GREEN, MUTED, ORANGE, PURPLE, RED, TEXT};
 use crate::hardware_layout::{CALLOUTS, Callout, Layout};
 use crate::hardware_motion::{HardwareState, HardwareVisibility, Vector, perimeter};
 
@@ -26,50 +24,6 @@ pub struct Readings {
     pub memory: [Option<f32>; 2],
     pub battery: [Option<f32>; 2],
     pub thermal: String,
-}
-
-impl Dashboard {
-    pub fn hardware(&self) -> impl IntoElement {
-        let selected = self.inspection.selected;
-        let value = |key| self.capture.value(key, selected);
-        let readings = Readings {
-            temperatures: [
-                value("temperatures0"),
-                value("temperatures1"),
-                value("temperatures3"),
-            ],
-            speeds: [
-                self.capture.fan("0", selected),
-                self.capture.fan("1", selected),
-            ],
-            utilization: [value("cpu0"), value("gpu0")],
-            memory: [
-                value("memoryUsed0").map(|value| value / 1_073_741_824.0),
-                value("installed").map(|value| value / 1_073_741_824.0),
-            ],
-            battery: [value("battery0"), value("batteryPower0")],
-            thermal: state(value("thermal0"), true).into(),
-        };
-        div()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(rgb(GRID))
-            .bg(rgb(PANEL))
-            .child(format!("Thermal state · {}", readings.thermal))
-            .child(hardware_stage(readings, Rc::clone(&self.hardware_state)))
-            .child(hardware_caption())
-    }
-}
-
-pub fn hardware_caption() -> impl IntoElement {
-    div()
-        .text_size(px(11.0))
-        .text_color(rgb(MUTED))
-        .child(concat!(
-            "MacBook Pro 16-inch assembly illustration; bottom cover removed, hinge at top. ",
-            "Airflow is illustrative; fan channel sides are unverified."
-        ))
 }
 
 pub fn hardware_stage(readings: Readings, state: Rc<HardwareState>) -> HardwareStage {

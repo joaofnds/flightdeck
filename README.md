@@ -142,7 +142,7 @@ way, waits up to 150 seconds for its workers to finish, then starts its own. Rep
 while it runs stops its recording, with a message to quit Flightdeck and open it again. To stop them
 without quitting, run `Flightdeck.app/Contents/Helpers/recorder --recording PATH --stop yes`,
 using the recording's path. `--recording PATH` on the app opens a
-recording read-only; `--reference` opens captured prototype data.
+recording read-only.
 
 The UI uses GPUI's Metal rendering without a browser runtime. Its separate Cargo
 workspace and lockfile keep UI dependencies apart from the recording core.

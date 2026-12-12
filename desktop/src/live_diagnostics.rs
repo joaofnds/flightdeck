@@ -245,7 +245,7 @@ impl LiveDashboard {
 
     /// Returns the inspection to the latest report, as tall as the prototype's buttons are.
     fn latest_report_button(cx: &mut Context<Self>) -> impl IntoElement {
-        crate::dashboard::control("Latest report")
+        crate::live_controls::control("Latest report")
             .debug_selector(|| "self-latest-report".into())
             .flex()
             .items_center()

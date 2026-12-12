@@ -1,8 +1,7 @@
 # Flightdeck desktop
 
 The Rust/GPUI desktop client uses the shared `viewer::LiveSession` recording
-backend. Its visual reference is the approved web prototype v30. The captured
-reference remains available with `--reference`. The UI has its own Cargo workspace
+backend. Its visual reference is the approved web prototype v30. The UI has its own Cargo workspace
 and lockfile; the recording backend is a local path dependency.
 The [architecture guide](../docs/architecture.md) maps the processes and reading
 paths, explains window restoration and links each responsibility to its source.
@@ -234,15 +233,11 @@ Time entry accepts a Unix second or local
 the selected observation, expanded raw row or selected App details as JSON, preserving
 exact counter strings and nulls. Native menus support closing the window and quitting.
 
-The eleven captured destinations retain sample scrubbing, legend toggles, app and
-process selection, help and the captured schematic:
+`--check` fails where polars' shared block of zeros takes resident pages before it is
+read, which would put 8 MiB of zeros back into the app's footprint:
 
 ```sh
 target/release/flightdeck --check
-target/release/flightdeck --reference --smoke --seconds 5
-target/release/flightdeck --reference --scrub --seconds 20
-target/release/flightdeck --reference --page cpu --minutes 60 --scrub --seconds 20
-target/release/flightdeck --reference --hardware --seconds 20
 ```
 
 Rendering uses GPUI's Metal backend, canvas paths and a virtualized list of panel
@@ -378,10 +373,9 @@ Captured and live pages have different panel/data workloads and must be measured
 
 ## Measurement contract
 
-Use optimized binaries with a visible foreground window. For captured comparisons,
-use the same captured hour, last 15-minute range and selected sample 120. For live
-comparisons, use one collector, the same recording and page, equal warmup/history
-length and the same update cadence. Record actual window dimensions,
+Use optimized binaries with a visible foreground window. For live comparisons,
+use one collector, the same recording and page, equal warmup/history length and the
+same update cadence. Record actual window dimensions,
 display scale, hardware, binary hashes, background activity and duration. Allow a
 warmup before measuring idle. Alternate the implementation order on repeat runs.
 Record Animate fans, macOS Reduce Motion, schematic visibility and observed animation
@@ -396,13 +390,7 @@ if needed with `cargo build --release -p viewer --bin process_watch` from the ro
 Run only one measured app at a time and keep its window exposed. A zero CPU delta
 is resolution-limited; it does not establish zero resource use.
 
-The legacy `--scrub` workload changes the selected captured sample on each requested
-animation frame. Its printed percentiles measure CPU-side view-render intervals after ten warmup
-renders. They are not GPU completion, display presentation, input latency, or
-proof that every frame met a deadline.
-
-The `replay_workloads` binary generates captured Overview, CPU inspection and
-hardware action plans for the client's replay mode. Historical cross-framework
+Historical cross-framework
 measurements remain in [EVALUATION.md](EVALUATION.md); their Swift helper and paired
 runner are available only in Git history before the client retirement.
 

@@ -75,27 +75,6 @@ pub struct Inspection {
     pub upper: usize,
 }
 
-impl Inspection {
-    #[must_use]
-    pub fn select_fraction(&self, fraction: f32) -> usize {
-        assert!(self.upper < crate::data::LIVE_SAMPLE_LIMIT);
-        assert!(self.lower <= self.upper);
-        let count = self.upper - self.lower + 1;
-        (self.lower..=self.upper)
-            .find(|index| fraction < number(index - self.lower + 1) / number(count))
-            .unwrap_or(self.upper)
-    }
-}
-
-pub fn plot(
-    panel: Rc<Panel>,
-    inspection: Inspection,
-    hidden: Rc<Vec<String>>,
-    measured: Rc<Cell<Bounds<Pixels>>>,
-) -> impl IntoElement {
-    plot_cursor(panel, inspection, hidden, measured, (true, None), None)
-}
-
 /// A plot with no cursor, which paints its curves through `held_curves` where it holds them.
 pub fn plot_without_cursor(
     panel: Rc<Panel>,
@@ -1441,17 +1420,6 @@ impl Scale {
 #[must_use]
 pub fn domain(panel: &Panel, inspection: Inspection, hidden: &[String]) -> (f32, f32) {
     let scale = axis_scale(panel, inspection, hidden, "left");
-    (scale.minimum, scale.maximum)
-}
-
-#[must_use]
-pub fn axis_domain(
-    panel: &Panel,
-    inspection: Inspection,
-    hidden: &[String],
-    axis: &str,
-) -> (f32, f32) {
-    let scale = axis_scale(panel, inspection, hidden, axis);
     (scale.minimum, scale.maximum)
 }
 

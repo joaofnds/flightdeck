@@ -1,36 +1,3 @@
-use std::time::{Duration, Instant};
-
-use gpui::{Context, Window};
-
-pub fn start_deadline(
-    entity: &gpui::Entity<crate::dashboard::Dashboard>,
-    cx: &mut gpui::App,
-) -> Result<(), String> {
-    let performance = &entity.read(cx).performance;
-    let Some(seconds) = performance.options.seconds else {
-        return Ok(());
-    };
-    let remaining = Duration::from_secs(u64::from(seconds))
-        .saturating_sub(performance.started.elapsed())
-        .max(Duration::from_millis(1));
-    let view = entity.downgrade();
-    let application = cx.to_async();
-    let timer = crate::live_timer::Timer::with_interval(remaining, move || {
-        application.update(|cx| {
-            if let Err(error) = view.update(cx, |dashboard, cx| {
-                dashboard.performance.report();
-                cx.quit();
-            }) {
-                eprintln!("Timed view shutdown: {error}");
-            }
-        });
-    })?;
-    entity.update(cx, |dashboard, _| {
-        dashboard.performance.deadline_timer = Some(timer);
-    });
-    Ok(())
-}
-
 /// The page a live window opens on when neither `--page` nor the user chose one.
 pub const DEFAULT_PAGE: &str = "overview";
 
@@ -38,12 +5,10 @@ pub struct Options {
     pub source: Source,
     /// The page `--page` named, which opens over the page the user left open.
     pub named_page: Option<String>,
-    pub scrub: bool,
     pub hardware: bool,
     /// The minutes `--minutes` named, if any.
     pub named_minutes: Option<u16>,
     pub seconds: Option<u32>,
-    pub replay: Option<std::path::PathBuf>,
     /// The control socket an automation build listens on, with its window hidden.
     pub control: Option<std::path::PathBuf>,
     /// What the launch asks of the app's launch agent, if anything.
@@ -56,7 +21,6 @@ pub struct Options {
 
 #[derive(Default)]
 pub struct Source {
-    pub reference: bool,
     pub recording: Option<std::path::PathBuf>,
     pub probe: ProbeMode,
     pub start_collector: bool,
@@ -79,7 +43,6 @@ pub enum ProbeMode {
 enum RunMode {
     Interactive,
     Check,
-    Smoke,
 }
 
 impl Options {
@@ -99,11 +62,9 @@ impl Options {
         let mut options = Self {
             source: Source::default(),
             named_page: None,
-            scrub: false,
             hardware: false,
             named_minutes: None,
             seconds: None,
-            replay: None,
             control: None,
             agent: None,
             bare: arguments.is_empty(),
@@ -120,7 +81,6 @@ impl Options {
             position = options.parse_argument(arguments, position)?;
         }
         options.validate_agent(arguments.len())?;
-        options.validate_replay()?;
         options.validate_seconds()?;
         #[cfg(feature = "automation")]
         options.source.validate_attach()?;
@@ -153,10 +113,6 @@ impl Options {
         self.mode == RunMode::Check
     }
 
-    pub fn smoke(&self) -> bool {
-        self.mode == RunMode::Smoke
-    }
-
     /// A launch with `--files` opens a live window that follows the recording process it starts on
     /// those files, and reads the recording `--recording` names for the pages the files do not draw
     /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder, so
@@ -172,11 +128,11 @@ impl Options {
         if self.source.start_collector {
             return Err("--files starts the recording process in place of the collector".into());
         }
-        if self.source.reference || self.source.probe != ProbeMode::None {
-            return Err("--files opens a live window, never a reference or a probe".to_owned());
+        if self.source.probe != ProbeMode::None {
+            return Err("--files opens a live window, never a probe".to_owned());
         }
         if self.mode != RunMode::Interactive {
-            return Err("--files opens a live window, never a check or a smoke run".to_owned());
+            return Err("--files opens a live window, never a check".to_owned());
         }
         let own = path_resolved(&users_own_folder()?)?;
         let files = path_resolved(files)?;
@@ -196,11 +152,8 @@ impl Options {
 
     fn validate_seconds(&self) -> Result<(), &'static str> {
         if self.source.probe == ProbeMode::Soak {
-            if self.source.reference {
-                return Err("--live-soak cannot use --reference");
-            }
             if self.mode != RunMode::Interactive {
-                return Err("--live-soak cannot use --check or --smoke");
+                return Err("--live-soak cannot use --check");
             }
         }
 
@@ -220,37 +173,11 @@ impl Options {
     }
 
     fn interactive_live(&self) -> bool {
-        if self.source.reference {
-            return false;
-        }
-
         if self.source.probe != ProbeMode::None {
             return false;
         }
 
         self.mode == RunMode::Interactive
-    }
-
-    fn validate_replay(&self) -> Result<(), &'static str> {
-        if self.replay.is_none() {
-            return Ok(());
-        }
-        if !self.source.reference {
-            return Err("--replay requires --reference");
-        }
-        if self.source.probe != ProbeMode::None {
-            return Err("--replay cannot run with --live-check");
-        }
-        if self.seconds.is_some() {
-            return Err("--replay duration comes from its action file");
-        }
-        if self.scrub {
-            return Err("--replay cannot run with --scrub");
-        }
-        if self.smoke() {
-            return Err("--replay cannot run with --smoke");
-        }
-        Ok(())
     }
 
     fn parse_argument(
@@ -271,17 +198,7 @@ impl Options {
                 );
                 position += 1;
             }
-            "--scrub" => self.scrub = true,
             "--hardware" => self.hardware = true,
-            "--replay" => {
-                self.replay = Some(
-                    arguments
-                        .get(position)
-                        .ok_or("--replay needs a path")?
-                        .into(),
-                );
-                position += 1;
-            }
             "--control" => {
                 self.control = Some(
                     arguments
@@ -291,8 +208,7 @@ impl Options {
                 );
                 position += 1;
             }
-            "--smoke" => self.parse_mode(RunMode::Smoke)?,
-            "--check" => self.parse_mode(RunMode::Check)?,
+            "--check" => self.mode = RunMode::Check,
             "--minutes" => {
                 let minutes = arguments
                     .get(position)
@@ -326,16 +242,6 @@ impl Options {
             return Err("--agent, --agent-register and --agent-unregister are given alone");
         }
         self.agent = Some(request);
-        Ok(())
-    }
-
-    fn parse_mode(&mut self, mode: RunMode) -> Result<(), &'static str> {
-        if self.mode != RunMode::Interactive {
-            if self.mode != mode {
-                return Err("--check and --smoke select different run modes");
-            }
-        }
-        self.mode = mode;
         Ok(())
     }
 }
@@ -380,7 +286,6 @@ impl Source {
         mut position: usize,
     ) -> Result<usize, Box<dyn std::error::Error>> {
         match flag {
-            "--reference" => self.reference = true,
             "--live-check" => self.select_probe(ProbeMode::Check)?,
             "--live-soak" => self.select_probe(ProbeMode::Soak)?,
             "--start-collector" => self.start_collector = true,
@@ -436,77 +341,6 @@ fn validate_duration(seconds: u32, soak: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub struct Performance {
-    pub options: Options,
-    pub frames: usize,
-    pub started: Instant,
-    previous: Instant,
-    intervals: Vec<f64>,
-    deadline_timer: Option<crate::live_timer::Timer>,
-}
-
-impl Performance {
-    pub fn new(options: Options) -> Self {
-        let started = Instant::now();
-        Self {
-            options,
-            frames: 0,
-            started,
-            previous: started,
-            intervals: Vec::with_capacity(40_000),
-            deadline_timer: None,
-        }
-    }
-
-    pub fn frame<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) {
-        let now = Instant::now();
-        if self.frames > 10 {
-            if self.intervals.len() < 40_000 {
-                self.intervals
-                    .push(now.duration_since(self.previous).as_secs_f64() * 1000.0);
-            }
-        }
-        self.previous = now;
-        self.frames += 1;
-        if self.options.scrub {
-            window.request_animation_frame();
-        } else {
-            if self.options.smoke() {
-                window.request_animation_frame();
-            }
-        }
-        if let Some(seconds) = self.options.seconds {
-            if self.started.elapsed() >= Duration::from_secs(u64::from(seconds)) {
-                self.report();
-                cx.quit();
-            }
-        }
-    }
-
-    fn report(&mut self) {
-        self.intervals.sort_by(f64::total_cmp);
-        let percentile = |percent: usize| {
-            self.intervals
-                .get(self.intervals.len().saturating_sub(1) * percent / 100)
-                .copied()
-        };
-        println!(
-            "{}",
-            serde_json::json!({
-                "page": self.options.page(), "scrub": self.options.scrub,
-                "elapsed_seconds": self.started.elapsed().as_secs_f64(),
-                "render_count": self.frames, "measured_intervals": self.intervals.len(),
-                "render_interval_ms_p50": percentile(50), "render_interval_ms_p95": percentile(95),
-                "render_interval_ms_p99": percentile(99),
-                "note": concat!(
-                    "CPU-side view render intervals after ten warmup renders; ",
-                    "not GPU presentation latency"
-                )
-            })
-        );
-    }
-}
-
 /// The folder Flightdeck keeps the user's own recording and preferences in.
 fn users_own_folder() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
@@ -552,9 +386,7 @@ fn parse_argument_help() -> ! {
     println!(
         "flightdeck [--recording PATH] [--start-collector] [--page ROUTE] [--minutes 15|60]\n\
          [--seconds 1..1800] [--live-check --seconds 5..300]\n\
-         [--reference [--scrub]\n\
-         [--hardware] [--smoke] [--minutes 15|60] [--seconds 1..300]\n\
-         [--replay ACTIONS.json]] [--check]\n\
+         [--hardware] [--check]\n\
          [--control SOCKET] (automation builds: hidden window, socket commands)"
     );
     println!("[--files PATH --recording PATH] (the recording process on files)");
@@ -625,9 +457,7 @@ mod tests {
         an_agent_with_minutes_is_refused: ["--agent", "--minutes", "15"];
         an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
-        an_agent_with_a_replay_is_refused: ["--agent-register", "--replay", "/scratch/a.json"];
         an_agent_with_a_check_is_refused: ["--agent", "--check"];
-        an_agent_with_a_reference_is_refused: ["--agent", "--reference"];
         an_agent_with_a_probe_is_refused: ["--agent", "--live-check", "--seconds", "5"];
         an_agent_with_files_is_refused:
             ["--agent", "--files", "/scratch/f", "--recording", "/scratch/r"];
@@ -715,7 +545,7 @@ mod tests {
             #[test]
             fn $name() {
                 // Goal: a launch with `--files` opens only the live window it follows, never a
-                // reference, a probe, a check or a smoke run, which would ignore it.
+                // probe or a check, which would ignore it.
                 // Method: parse `--files` with the other flag.
                 let mut arguments = vec!["--files", "/a", "--recording", "/b"];
                 arguments.extend($flags);
@@ -729,14 +559,12 @@ mod tests {
     }
 
     files_refused_with! {
-        files_with_a_reference_are_refused: ["--reference"],
-            "--files opens a live window, never a reference or a probe";
         files_with_a_live_check_are_refused: ["--live-check", "--seconds", "5"],
-            "--files opens a live window, never a reference or a probe";
+            "--files opens a live window, never a probe";
         files_with_a_live_soak_are_refused: ["--live-soak"],
-            "--files opens a live window, never a reference or a probe";
+            "--files opens a live window, never a probe";
         files_with_a_check_are_refused: ["--check"],
-            "--files opens a live window, never a check or a smoke run";
+            "--files opens a live window, never a check";
     }
 
     macro_rules! files_in_the_users_folder_refused {
@@ -958,25 +786,18 @@ mod tests {
     }
 
     #[test]
-    fn rejects_reference_and_reference_checks_in_live_soak_mode() {
-        // A headless live control must not dispatch a reference window or fixture check.
-        for flag in ["--reference", "--check", "--smoke"] {
-            for arguments in [["--live-soak", flag], [flag, "--live-soak"]] {
-                let arguments = arguments.map(str::to_owned);
+    fn rejects_a_check_in_live_soak_mode() {
+        // A headless live control must not dispatch a check.
+        for arguments in [["--live-soak", "--check"], ["--check", "--live-soak"]] {
+            let arguments = arguments.map(str::to_owned);
 
-                assert!(Options::parse_arguments(&arguments).is_err());
-            }
+            assert_eq!(
+                Options::parse_arguments(&arguments)
+                    .err()
+                    .map(|error| error.to_string()),
+                Some("--live-soak cannot use --check".to_owned())
+            );
         }
-    }
-
-    #[test]
-    fn retains_the_captured_timed_window_limit() {
-        // A longer live observation must not change the captured reference workload's limit.
-        let valid = ["--reference", "--seconds", "300"].map(str::to_owned);
-        let invalid = ["--reference", "--seconds", "301"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&valid).is_ok());
-        assert!(Options::parse_arguments(&invalid).is_err());
     }
 
     #[test]
@@ -1019,32 +840,6 @@ mod tests {
     fn permits_a_one_second_live_window_for_a_bounded_startup_control() {
         // Short interactive controls keep their existing minimum while sustained runs grow.
         let arguments = ["--seconds", "1"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1));
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_reference_comes_before_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--reference", "--seconds", "301"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_reference_comes_after_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--seconds", "301", "--reference"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn accepts_one_second_in_reference_mode() {
-        // The actual parser preserves the constrained mode's shortest timed observation.
-        let arguments = ["--reference", "--seconds", "1"].map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
 
@@ -1097,32 +892,6 @@ mod tests {
     fn accepts_one_second_in_check_mode() {
         // The actual parser preserves the constrained mode's shortest timed observation.
         let arguments = ["--check", "--seconds", "1"].map(str::to_owned);
-
-        let options = Options::parse_arguments(&arguments).unwrap();
-
-        assert_eq!(options.seconds, Some(1));
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_smoke_comes_before_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--smoke", "--seconds", "301"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn rejects_301_seconds_when_smoke_comes_after_duration() {
-        // The actual parser retains the constrained mode's upper boundary in this order.
-        let arguments = ["--seconds", "301", "--smoke"].map(str::to_owned);
-
-        assert!(Options::parse_arguments(&arguments).is_err());
-    }
-
-    #[test]
-    fn accepts_one_second_in_smoke_mode() {
-        // The actual parser preserves the constrained mode's shortest timed observation.
-        let arguments = ["--smoke", "--seconds", "1"].map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
 

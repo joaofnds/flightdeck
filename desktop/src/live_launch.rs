@@ -90,14 +90,6 @@ pub fn run(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("Unknown live route {}", options.page()).into());
     }
 
-    if options.scrub {
-        return Err("--scrub requires --reference".into());
-    }
-
-    if options.smoke() {
-        return Err("--smoke requires --reference".into());
-    }
-
     match agent::launch(options)? {
         agent::Next::Exit => return Ok(()),
         agent::Next::Agent(label) => return agent::run(options, label),

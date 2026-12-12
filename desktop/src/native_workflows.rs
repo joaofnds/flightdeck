@@ -295,7 +295,7 @@ impl LiveDashboard {
                 .child(gpui::div().flex_1().min_w_0().child(status));
             if retry {
                 collector = collector.child(
-                    crate::dashboard::control("Retry recording")
+                    crate::live_controls::control("Retry recording")
                         .accessibility_id("flightdeck.retry-collector")
                         .on_click(cx.listener(|_, _, _, cx| {
                             crate::live_launch::retry_collector(cx);

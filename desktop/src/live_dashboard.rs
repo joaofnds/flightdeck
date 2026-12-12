@@ -1999,7 +1999,7 @@ impl LiveDashboard {
             .font_family(".AppleSystemUIFont")
             .text_size(px(13.0))
             .line_height(gpui::relative(1.5))
-            .on_key_down(crate::dashboard::keyboard_navigation)
+            .on_key_down(crate::live_controls::keyboard_navigation)
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, _| {
                 this.pointer = crate::live_hover::controller::PointerPlace::InsideWindow;
             }))
