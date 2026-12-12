@@ -9,7 +9,7 @@ use recording_files::read::{OwnerLine, Points};
 
 use super::super::super::{GIBIBYTE, Reading, Specification, reading};
 use super::super::{Shown, files_whole_spans};
-use super::{OwnersDrawn, app_display_name, measure_index};
+use super::{OwnersDrawn, app_display_name, measure_index, owner_line_name};
 
 /// The process groups of the chosen App whose charts the Apps page draws, as its executable filter
 /// names them.
@@ -292,16 +292,20 @@ impl GroupChart {
     /// What the chart draws of the groups `groups`, from the points of `points` under each of its
     /// measures, none where `points` rank the groups under none of them.
     fn drawn(&self, points: &Points, groups: &GroupsDrawn) -> Result<OwnersDrawn, ReadError> {
-        let mut lines = Vec::with_capacity(self.measures.len() * (groups.drawn.len() + 1));
+        let mut lines: Vec<Reading> =
+            Vec::with_capacity(self.measures.len() * (groups.drawn.len() + 1));
         let mut owners = Vec::with_capacity(self.measures.len());
         for group_measure in self.measures {
+            let other = format!("Other{}", group_measure.suffix);
             for (index, (kind, key)) in groups.drawn.iter().enumerate() {
                 let name = format!("{}{}", app_display_name(*kind, key), group_measure.suffix);
+                let name = owner_line_name(name, lines.len() + 1, |name| {
+                    lines.iter().any(|line| line.name == name) || (groups.other && name == other)
+                });
                 lines.push(group_measure.reading(OwnerLine::Drawn(index), name));
             }
             if groups.other {
-                let name = format!("Other{}", group_measure.suffix);
-                lines.push(group_measure.reading(OwnerLine::Other, name));
+                lines.push(group_measure.reading(OwnerLine::Other, other));
             }
             let measure = measure_index(group_measure.measure);
             if points.group_measures().contains(&measure) {

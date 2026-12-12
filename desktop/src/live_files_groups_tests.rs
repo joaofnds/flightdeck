@@ -354,6 +354,48 @@ fn the_seven_groups_of_highest_mean_cpu_draw_by_name_and_other_adds_up_the_rest(
 }
 
 #[test]
+fn a_group_named_as_another_line_draws_under_its_name_numbered() {
+    // Goal: a process group named Other draws apart from the Other line that adds up the rest, so
+    // the chart, which tells its lines apart by name, hides and reads each alone.
+    // Method: name the group of highest CPU of nine Other, choose Steady, and read the CPU chart's
+    // lines over the last four seconds.
+    let processes: Vec<(u32, Readings)> = (0..9)
+        .map(|program| (program, cpu(10_000_000 * (i64::from(program) + 1))))
+        .collect();
+    let path = recording_of_programs(
+        "a_group_named_as_another_line_draws_under_its_name_numbered",
+        nine_groups_one_named_other,
+        &processes,
+    );
+    let mut chart = FilesChart::new(path);
+
+    chart
+        .read(
+            "apps",
+            Laid::Newest(Range::Last(4)),
+            wall_second(MORNING + 6),
+            &app_chosen(Some(&bundle_key(STEADY))),
+        )
+        .unwrap();
+
+    let expected = [
+        ("alpha", 3.0),
+        ("bravo", 7.0),
+        ("charlie", 5.0),
+        ("foxtrot", 6.0),
+        ("hotel", 8.0),
+        ("india", 4.0),
+        ("Other (2)", 9.0),
+        ("Other", 3.0),
+    ]
+    .map(|(name, value)| (name.to_owned(), vec![Some(value); 4]));
+    assert_eq!(
+        app_lines(&chart, "live-process-groups-cpu"),
+        Some(expected.into())
+    );
+}
+
+#[test]
 fn the_seven_groups_of_highest_memory_draw_on_the_memory_chart_whatever_their_cpu() {
     // Goal: the resident memory chart by process group draws the seven groups of highest resident
     // memory over the range, though others took more CPU, since each chart ranks the groups under
@@ -705,5 +747,17 @@ fn nine_groups(program: u32) -> Program<'static> {
     Program {
         executable_name: NAMES[usize::try_from(program).unwrap()],
         app_path: Some(STEADY.as_bytes()),
+    }
+}
+
+/// The programs of `nine_groups`, but program 8, of the highest CPU, runs as Other.
+fn nine_groups_one_named_other(program: u32) -> Program<'static> {
+    if program == 8 {
+        Program {
+            executable_name: b"Other",
+            app_path: Some(STEADY.as_bytes()),
+        }
+    } else {
+        nine_groups(program)
     }
 }

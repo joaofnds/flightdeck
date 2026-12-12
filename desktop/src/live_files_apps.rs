@@ -291,6 +291,11 @@ impl AppChart {
         )
     }
 
+    /// Whether the chart's dashed line of the whole Mac's total is named `name`.
+    fn total_named(&self, name: &str) -> bool {
+        self.total.as_ref().is_some_and(|total| total.name == name)
+    }
+
     /// The chart's dashed line of the whole Mac's total, none where it draws none.
     fn total_reading(&self) -> Option<Reading> {
         let total = self.total.as_ref()?;
@@ -451,7 +456,10 @@ fn page_apps_chart(
         .map(|app| (app.kind, app.key.clone()))
         .collect();
     for (index, (kind, key)) in drawn.iter().enumerate() {
-        lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(app_name(*kind, key))));
+        let name = owner_line_name(app_name(*kind, key), lines.len() + 1, |name| {
+            lines.iter().any(|line| line.name == name) || chart.total_named(name)
+        });
+        lines.push(chart.reading(OwnerLine::Drawn(index), Cow::Owned(name)));
     }
     let app_points = points.app_points(measure, &drawn)?;
     Ok(OwnersDrawn::of(
@@ -460,6 +468,41 @@ fn page_apps_chart(
         lines,
         vec![(measure, app_points)],
     ))
+}
+
+/// The name of an owner's line named `name`, numbered from 2 where `taken`, which takes at most
+/// `taken_count` names, says another line of the chart takes it. Two owners, or an owner and Other
+/// or a line of the whole Mac, can share a name, and a chart tells its lines apart by name when it
+/// hides one, reads one out or draws one.
+pub(super) fn owner_line_name(
+    name: String,
+    taken_count: usize,
+    taken: impl Fn(&str) -> bool,
+) -> String {
+    if !taken(&name) {
+        return name;
+    }
+
+    // `name` is one of the names taken, so one of these `taken_count` numbers is free.
+    for number in 2..=taken_count + 1 {
+        let numbered = format!("{name} ({number})");
+        if !taken(&numbered) {
+            return numbered;
+        }
+    }
+    unreachable!("{taken_count} names cannot take {name} and its next {taken_count} numbers")
+}
+
+/// Asserts that no two of `lines` share a name, since a chart tells its lines apart by name.
+fn line_names_assert_apart(lines: &[Reading]) {
+    for (index, line) in lines.iter().enumerate() {
+        let earlier = &lines[..index];
+        assert!(
+            earlier.iter().all(|other| other.name != line.name),
+            "two lines are named {}",
+            line.name
+        );
+    }
 }
 
 impl OwnersDrawn {
@@ -490,6 +533,7 @@ impl OwnersDrawn {
 
     /// The chart with its lines and no readings.
     pub(super) fn empty_panel(&self) -> Result<Panel, String> {
+        line_names_assert_apart(&self.specification.lines);
         let mut panel = empty_panel(&self.specification)?;
         self.help_put(&mut panel);
         Ok(panel)
@@ -508,6 +552,7 @@ impl OwnersDrawn {
             return self.empty_panel();
         }
 
+        line_names_assert_apart(&self.specification.lines);
         let observations = OwnerObservations {
             drawn,
             points: &self.points,
