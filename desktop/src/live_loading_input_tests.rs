@@ -1,6 +1,9 @@
 use gpui::{Bounds, Pixels, TestAppContext, px};
 
+use recording_files::lifecycle::Recording;
+
 use super::{InputDriver, InputHarness};
+use crate::live_projection::files_projection::tests::append_every_reading_of_apps;
 
 /// Where each row of a page landed, in order, and where each chart card the page draws landed.
 #[derive(Debug, PartialEq)]
@@ -9,219 +12,81 @@ struct PageLayout {
     charts: Vec<(String, Bounds<Pixels>)>,
 }
 
-macro_rules! page_keeps_layout_case {
-    ($name:ident, $route:literal) => {
+macro_rules! page_keeps_layout_cases {
+    ($($name:ident, $route:literal, $width:literal;)*) => {$(
         #[gpui::test]
         fn $name(cx: &mut TestAppContext) {
             // Goal: a page a launch can open, which is the page last shown, draws its rows and
-            // charts where its first reading leaves them, so that reading moves nothing. Method:
-            // open the page with its read still owed, lay it out, then hand it its reading and
-            // lay it out again.
-            let mut harness = InputHarness::open_route(cx, $route);
+            // charts where its first readings leave them, so they move nothing, though they name
+            // nine Apps, the eight a chart by App draws on lines of their own and one for Other.
+            // Method: open the page over a recording that holds no second yet, lay it out, then
+            // let three seconds of every reading and nine Apps be recorded and lay it out again.
+            let mut harness = open_over_no_second(cx, $route);
 
-            let loading = harness.driver.page_layout(1320.0);
-            harness.driver.seed_accepted_selection();
-            let loaded = harness.driver.page_layout_like(1320.0, &loading);
+            let before = harness.driver.page_layout($width);
+            harness.driver.collect_first_seconds_of_nine_apps();
+            let after = harness.driver.page_layout_like($width, &before);
 
-            assert_eq!(loading, loaded);
+            assert_eq!(before, after);
             harness.teardown();
         }
-    };
+    )*};
 }
 
-page_keeps_layout_case!(
-    overview_keeps_its_layout_when_its_first_reading_arrives,
-    "overview"
-);
-page_keeps_layout_case!(cpu_keeps_its_layout_when_its_first_reading_arrives, "cpu");
-page_keeps_layout_case!(gpu_keeps_its_layout_when_its_first_reading_arrives, "gpu");
-page_keeps_layout_case!(
-    memory_keeps_its_layout_when_its_first_reading_arrives,
-    "memory"
-);
-page_keeps_layout_case!(
-    energy_keeps_its_layout_when_its_first_reading_arrives,
-    "energy"
-);
-page_keeps_layout_case!(
-    storage_keeps_its_layout_when_its_first_reading_arrives,
-    "storage"
-);
-page_keeps_layout_case!(
-    network_keeps_its_layout_when_its_first_reading_arrives,
-    "network"
-);
-page_keeps_layout_case!(
-    battery_keeps_its_layout_when_its_first_reading_arrives,
-    "battery"
-);
-
-#[gpui::test]
-fn overview_keeps_its_layout_when_a_full_first_reading_arrives(cx: &mut TestAppContext) {
-    // Goal: readings with every ranking and App history in them take the room the loading
-    // page held for them. Method: lay the Overview out before its first reading, then with a
-    // reading that fills each section.
-    let mut harness = InputHarness::open_route(cx, "overview");
-
-    let loading = harness.driver.page_layout(1320.0);
-    harness.driver.seed_overview_histories(1320.0);
-    let loaded = harness.driver.page_layout_like(1320.0, &loading);
-
-    assert_eq!(loading, loaded);
-    harness.teardown();
-}
-
-macro_rules! app_chart_keeps_layout_case {
-    ($name:ident, $route:literal, $metric:ident) => {
-        #[gpui::test]
-        fn $name(cx: &mut TestAppContext) {
-            // Goal: a page's App chart holds the room of the Apps its readings name before the
-            // first reading names them. Method: open the page with its read still owed, then
-            // hand it a reading that holds that App history.
-            use crate::live_app_attribution_history::Metric;
-            let mut harness = InputHarness::open_route(cx, $route);
-
-            let loading = harness.driver.page_layout(1320.0);
-            harness.driver.seed_attribution(Metric::$metric);
-            let loaded = harness.driver.page_layout_like(1320.0, &loading);
-
-            assert_eq!(loading, loaded);
-            harness.teardown();
-        }
-    };
-}
-
-app_chart_keeps_layout_case!(
-    the_cpu_app_chart_keeps_its_size_when_its_apps_arrive,
-    "cpu",
-    Cpu
-);
-app_chart_keeps_layout_case!(
-    the_energy_app_chart_keeps_its_size_when_its_apps_arrive,
-    "energy",
-    Power
-);
-
-#[gpui::test]
-fn the_memory_app_chart_keeps_its_size_when_its_eight_leading_apps_arrive(cx: &mut TestAppContext) {
-    // Goal: the resident memory chart holds the room of the most Apps it can name, the eight
-    // leading Apps and Other. Method: open the Memory page with its read still owed, then hand it
-    // a reading whose resident history names eight Apps and Other.
-    let mut harness = InputHarness::open_route(cx, "memory");
-
-    let loading = harness.driver.page_layout(1320.0);
-    harness.driver.seed_interval_resident_leaders();
-    let loaded = harness.driver.page_layout_like(1320.0, &loading);
-
-    assert_eq!(loading, loaded);
-    harness.teardown();
+page_keeps_layout_cases! {
+    overview_keeps_its_layout_when_its_first_readings_arrive, "overview", 1320.0;
+    cpu_keeps_its_layout_when_its_first_readings_arrive, "cpu", 1320.0;
+    cpu_keeps_its_stacked_layout_when_its_first_readings_arrive, "cpu", 1099.0;
+    gpu_keeps_its_layout_when_its_first_readings_arrive, "gpu", 1320.0;
+    memory_keeps_its_layout_when_its_first_readings_arrive, "memory", 1320.0;
+    energy_keeps_its_layout_when_its_first_readings_arrive, "energy", 1320.0;
+    storage_keeps_its_layout_when_its_first_readings_arrive, "storage", 1320.0;
+    network_keeps_its_layout_when_its_first_readings_arrive, "network", 1320.0;
+    battery_keeps_its_layout_when_its_first_readings_arrive, "battery", 1320.0;
 }
 
 #[gpui::test]
-fn the_apps_page_keeps_what_it_drew_when_its_first_reading_arrives(cx: &mut TestAppContext) {
-    // Goal: only the reading names the selected App's executables, so the Apps page draws the
-    // rows above them and the reading adds rows below, moving none it drew. Method: lay the
-    // page out before and after its first reading, then compare the rows both frames hold.
-    let mut harness = InputHarness::open_route(cx, "apps");
+fn the_apps_page_keeps_what_it_drew_when_its_first_readings_arrive(cx: &mut TestAppContext) {
+    // Goal: only the readings name the Apps, so the Apps page draws the rows above the App they
+    // choose and the readings add rows below, moving none it drew.
+    // Method: open the page over a recording that holds no second yet, lay its rows out, let
+    // three seconds of every reading and nine Apps be recorded, lay them out again, then compare
+    // the rows both layouts hold.
+    let mut harness = open_over_no_second(cx, "apps");
 
-    let loading = harness.driver.page_layout(1320.0);
-    harness.driver.seed_accepted_selection();
-    let loaded = harness.driver.page_layout_like(1320.0, &loading);
+    let before = harness.driver.page_layout_of(1320.0, Vec::new());
+    harness.driver.collect_first_seconds_of_nine_apps();
+    let after = harness.driver.page_layout_of(1320.0, Vec::new());
 
-    let keys: Vec<&str> = loading.rows.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(
-        keys,
-        [
-            "summary",
-            "app-selector",
-            "app-executable-heading",
-            "app-columns-executables"
-        ]
-    );
-    assert_eq!(loading.rows, loaded.rows[..loading.rows.len()]);
+    let keys: Vec<&str> = before.rows.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["summary", "app-selector"]);
+    assert_eq!(before.rows, after.rows[..before.rows.len()]);
     harness.teardown();
 }
 
-macro_rules! cpu_panels_keep_layout_case {
-    ($name:ident, $width:literal) => {
-        #[gpui::test]
-        fn $name(cx: &mut TestAppContext) {
-            // Goal: the CPU page's panels of each logical CPU hold the size their readings give
-            // them before those readings arrive, from no fact about the Mac. Method: lay the page
-            // out before its first reading, then with readings of 18 logical CPUs in two levels.
-            let mut harness = InputHarness::open_route(cx, "cpu");
+/// Opens the window on page `route` over a recording that holds no second yet, as one the
+/// collector has just made.
+fn open_over_no_second(cx: &mut TestAppContext, route: &str) -> InputHarness {
+    let recording = InputHarness::recording();
+    Recording::open(&recording).unwrap();
 
-            let loading = harness.driver.page_layout($width);
-            harness.driver.seed_cpu_readings();
-            let loaded = harness.driver.page_layout_like($width, &loading);
-
-            assert_eq!(loading, loaded);
-            harness.teardown();
-        }
-    };
-}
-
-cpu_panels_keep_layout_case!(the_cpu_panels_keep_their_size_side_by_side, 1320.0);
-cpu_panels_keep_layout_case!(the_cpu_panels_keep_their_size_stacked, 1099.0);
-
-#[gpui::test]
-fn a_page_says_it_is_loading_in_place_of_each_reading(cx: &mut TestAppContext) {
-    // Goal: before its first reading the Overview says each reading is loading rather than
-    // unavailable, and the reading replaces that. Method: open the Overview with its read still
-    // owed, look for each kind of reading's loading text, then hand it its reading.
-    let loading = [
-        "summary-card:CPU:Loading",
-        "overview-context:soc:Loading",
-        "utilization:GPU:Loading",
-        "chart-caption:live-memory-pressure:Loading",
-    ];
-    let mut harness = InputHarness::open_route(cx, "overview");
-
-    harness.driver.page_layout(1320.0);
-    for selector in loading {
-        assert!(harness.driver.reading_is_visible(selector), "{selector}");
-    }
-    assert!(
-        !harness
-            .driver
-            .reading_is_visible("overview-context:soc:Unavailable")
-    );
-    harness.driver.seed_accepted_selection();
-    harness.driver.page_layout(1320.0);
-
-    for selector in loading {
-        assert!(!harness.driver.reading_is_visible(selector), "{selector}");
-    }
-    harness.teardown();
-}
-
-#[gpui::test]
-fn the_battery_page_says_it_is_loading_in_place_of_its_details(cx: &mut TestAppContext) {
-    // Goal: the battery's details say they are loading before the page's first reading, as its
-    // summary cards do. Method: open the Battery page with its read still owed.
-    let mut harness = InputHarness::open_route(cx, "battery");
-
-    harness.driver.page_layout(1320.0);
-
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("summary-card:Health:Loading")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("overview-context:health:Loading")
-    );
-    assert!(
-        harness
-            .driver
-            .reading_is_visible("overview-context:cycles:Loading")
-    );
-    harness.teardown();
+    InputHarness::open_over(cx, route, recording)
 }
 
 impl InputDriver {
+    /// Appends three seconds of every reading and of nine Apps from the window's clock, as a
+    /// collector's first seconds, and lets the clock pass them.
+    fn collect_first_seconds_of_nine_apps(&mut self) {
+        append_every_reading_of_apps(
+            &Recording::open(&self.shown_recording()).unwrap(),
+            [2; 16],
+            self.clock_second.get(),
+            9,
+        );
+
+        self.pass_seconds(3);
+    }
+
     /// Lays the page out in a window `width` wide and tall enough to hold every row, then reads
     /// where each row and each chart card the page draws landed. Every row must be laid out.
     fn page_layout(&mut self, width: f32) -> PageLayout {

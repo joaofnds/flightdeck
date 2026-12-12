@@ -483,6 +483,32 @@ pub(crate) fn append_run(recording: &Recording, run: [u8; 16], first: u64) {
 /// of `files_second`, of a chip of six Super and twelve Performance CPUs, and a process of
 /// Every.app whose every reading grows a million a tick, so each chart by App draws it.
 pub(crate) fn append_every_reading(recording: &Recording, run: [u8; 16], first: u64) {
+    append_every_reading_of_apps(recording, run, first, 1);
+}
+
+/// The Apps a recording of every reading may hold, each by its executable and its bundle.
+const EVERY_READING_APPS: [(&[u8], &[u8]); 9] = [
+    (b"every", b"/Applications/Every.app"),
+    (b"alpha", b"/Applications/Alpha.app"),
+    (b"bravo", b"/Applications/Bravo.app"),
+    (b"charlie", b"/Applications/Charlie.app"),
+    (b"delta", b"/Applications/Delta.app"),
+    (b"echo", b"/Applications/Echo.app"),
+    (b"foxtrot", b"/Applications/Foxtrot.app"),
+    (b"golf", b"/Applications/Golf.app"),
+    (b"hotel", b"/Applications/Hotel.app"),
+];
+
+/// Appends ticks 0 to 2 as `append_every_reading` does, in which each of the first `apps` Apps
+/// of `EVERY_READING_APPS` runs one process, whose every reading grows a million a tick times
+/// one more than the App's place, so the Apps rank in the reverse of their order.
+pub(crate) fn append_every_reading_of_apps(
+    recording: &Recording,
+    run: [u8; 16],
+    first: u64,
+    apps: usize,
+) {
+    assert!(apps <= EVERY_READING_APPS.len());
     let mut appender = appender_start_of_levels(recording, run, [6, 12]);
     let (_, machine, labels) = files_second();
     let mut second = Second::new();
@@ -499,21 +525,26 @@ pub(crate) fn append_every_reading(recording: &Recording, run: [u8; 16], first: 
         };
         second.machine.extend_from_slice(&machine);
         second.labels.extend_from_slice(&labels);
-        let reading = i64::try_from(tick + 1).unwrap() * 1_000_000;
-        second.processes.push(SecondProcess {
-            identity: ProcessIdentity {
-                pid: 100,
-                unique_id: 100,
-                pid_version: 0,
-                start_awake_ns: 0,
-            },
-            program: 0,
-            usage: Usage::read([reading; PROCESS_READINGS]),
-            attribution: Attribution::App,
-        });
-        let outcome = appender.append(&second, |_| Program {
-            executable_name: b"every",
-            app_path: Some(b"/Applications/Every.app"),
+        for program in (0..).take(apps) {
+            let reading = i64::try_from(tick + 1).unwrap() * 1_000_000 * i64::from(program + 1);
+            second.processes.push(SecondProcess {
+                identity: ProcessIdentity {
+                    pid: 100 + i32::try_from(program).unwrap(),
+                    unique_id: 100 + u64::from(program),
+                    pid_version: 0,
+                    start_awake_ns: 0,
+                },
+                program,
+                usage: Usage::read([reading; PROCESS_READINGS]),
+                attribution: Attribution::App,
+            });
+        }
+        let outcome = appender.append(&second, |program| {
+            let (executable_name, app_path) = EVERY_READING_APPS[usize::try_from(program).unwrap()];
+            Program {
+                executable_name,
+                app_path: Some(app_path),
+            }
         });
         assert_eq!(outcome, Outcome::Written);
     }
