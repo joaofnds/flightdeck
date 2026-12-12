@@ -497,12 +497,6 @@ impl Worker {
         self.shared.requests.load(Ordering::Relaxed)
     }
 
-    /// How many commands the window has sent the reader, the generation of the last one.
-    #[cfg(test)]
-    pub(crate) fn commands_sent(&self) -> u64 {
-        self.mailbox().unwrap().generation
-    }
-
     /// The request of the window's last command.
     #[cfg(test)]
     pub(crate) fn sent_request(&self) -> Option<Request> {

@@ -14,7 +14,7 @@ use super::LiveDashboard;
 use crate::live_projection::files_projection::tests::{
     append_every_reading, appender_start, files_value, recording_path,
 };
-use crate::live_source::{Snapshot, Update, Worker};
+use crate::live_source::{Snapshot, Worker};
 
 /// The wall second at which the windows the harness opens over the files read their clock.
 const OPENED_SECOND: u64 = 1_796_119_200;
@@ -774,14 +774,6 @@ impl InputHarness {
         Self::setup_route(cx, "energy")
     }
 
-    /// Opens the window on `route` through the in-memory store with the accepted reading shown,
-    /// for the tests not yet moved to the files.
-    fn setup_store_route(cx: &mut TestAppContext, route: &str) -> Self {
-        let mut harness = Self::open_route(cx, route);
-        harness.driver.seed_accepted_selection();
-        harness
-    }
-
     /// Opens the window on page `route` over a recording of three seconds of every reading that
     /// ends the second before the window's clock.
     fn setup_route(cx: &mut TestAppContext, route: &str) -> Self {
@@ -832,32 +824,6 @@ impl InputHarness {
                 view,
                 context,
                 clock_second,
-            },
-        }
-    }
-
-    /// Opens the window on `route` with the page's first reading still to come.
-    fn open_route(cx: &mut TestAppContext, route: &str) -> Self {
-        let root =
-            scratch::directory().join(format!("flightdeck-input-contract-{}", std::process::id()));
-        Self::open_route_through(cx, route, Worker::start(root).unwrap())
-    }
-
-    /// Opens the window on `route`, reading through `worker`.
-    fn open_route_through(cx: &mut TestAppContext, route: &str, worker: Worker) -> Self {
-        let window = cx.update(|cx| {
-            cx.open_window(WindowOptions::default(), |_, cx| {
-                crate::native_workflows::create_dashboard(worker, route.into(), None, cx)
-            })
-            .unwrap()
-        });
-        let view = window.root(cx).unwrap();
-        let context = VisualTestContext::from_window(window.into(), cx);
-        Self {
-            driver: InputDriver {
-                view,
-                context,
-                clock_second: Rc::new(Cell::new(OPENED_SECOND)),
             },
         }
     }
@@ -968,18 +934,6 @@ impl InputDriver {
                 }),
                 cx,
             );
-        });
-        self.context.run_until_parked();
-    }
-
-    fn seed_accepted_selection(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let snapshot = accepted_snapshot(dashboard.generation);
-            dashboard.request.second = Some(1000);
-            dashboard.request.identity = Some(snapshot.selection["selected"].clone());
-            assert!(dashboard.take_update(Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
         });
         self.context.run_until_parked();
     }
@@ -1246,12 +1200,6 @@ impl InputDriver {
         })
     }
 
-    fn requested_publication(&self) -> Option<u64> {
-        self.view.read_with(&self.context, |dashboard, _| {
-            dashboard.request.identity.as_ref()?["publication"].as_u64()
-        })
-    }
-
     /// Makes the window the active one, since GPUI tells a view its focus moved only in an
     /// active window.
     fn activate_window(&mut self) {
@@ -1268,15 +1216,6 @@ impl InputDriver {
     fn follow_latest(&mut self) {
         self.view
             .update(&mut self.context, LiveDashboard::reset_range);
-    }
-
-    fn page_error(&self) -> Option<String> {
-        self.view
-            .read_with(&self.context, |dashboard, _| dashboard.error.clone())
-    }
-
-    fn accepted_second(&self) -> Option<u64> {
-        self.accepted_selection()?["second"].as_u64()
     }
 
     fn render_pending(&mut self) {
@@ -1322,22 +1261,6 @@ impl InputDriver {
                 .snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.selection.json())
-        })
-    }
-
-    fn readings_are_hidden(&self) -> bool {
-        self.view.read_with(&self.context, |dashboard, _| {
-            if dashboard.snapshot.is_some() {
-                return false;
-            }
-
-            // A page still reading keeps its charts in place, each without a reading.
-            dashboard.panels.iter().all(|panel| {
-                panel
-                    .lines
-                    .iter()
-                    .all(|line| line.values.iter().all(Option::is_none))
-            })
         })
     }
 

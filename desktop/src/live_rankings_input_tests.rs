@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use gpui::{Modifiers, MouseButton, TestAppContext, px};
 use model::programs::Program;
 use recording_files::lifecycle::{Outcome, Recording};
@@ -7,11 +5,10 @@ use recording_files::second::{
     Absence, Attribution, DISK_READ_BYTES, DISK_WRITTEN_BYTES, ENERGY_NJ, PROCESS_READINGS,
     ProcessIdentity, RESIDENT_BYTES, Second, SecondProcess, USER_NS, Usage,
 };
-use serde_json::json;
 
-use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit, accepted_snapshot};
+use super::{InputDriver, InputHarness, OPENED_SECOND, PlotExit};
 use crate::live_projection::files_projection::tests::{appender_start, tick_at};
-use crate::live_source::{Snapshot, Update, app_key_bytes_hex};
+use crate::live_source::app_key_bytes_hex;
 
 #[path = "live_overview_app_history_input_tests.rs"]
 mod overview_history;
@@ -457,9 +454,20 @@ const OTHER_APP_LEGEND: &str = "chart-legend:live-memory-app-resident:Other (2):
 /// the window opens, each holding a process of each App its entry of `ticks` names, reading what
 /// the entry names.
 fn open_ranked(cx: &mut TestAppContext, route: &str, ticks: &[&[(Owner, Reads)]]) -> InputHarness {
+    open_ranked_but(cx, route, ticks, None)
+}
+
+/// Opens page `route` as `open_ranked` opens it, but over a run that missed the tick of the entry
+/// of `ticks` at `missed`.
+fn open_ranked_but(
+    cx: &mut TestAppContext,
+    route: &str,
+    ticks: &[&[(Owner, Reads)]],
+    missed: Option<usize>,
+) -> InputHarness {
     let recording = InputHarness::recording();
     let first = OPENED_SECOND - u64::try_from(ticks.len()).unwrap();
-    append_ranked(&Recording::open(&recording).unwrap(), first, ticks);
+    append_ranked(&Recording::open(&recording).unwrap(), first, ticks, missed);
 
     let mut harness = InputHarness::open_over(cx, route, recording);
     harness.driver.resize_window(1320.0, 4000.0);
@@ -489,9 +497,14 @@ fn three_seconds_of(apps: &[(Owner, Reads)]) -> [&[(Owner, Reads)]; 3] {
     [apps; 3]
 }
 
-/// Appends a tick of run 1 at each wall second from `first`, one for each entry of `ticks`,
-/// each holding a process of each App the entry names, reading what it names.
-fn append_ranked(recording: &Recording, first: u64, ticks: &[&[(Owner, Reads)]]) {
+/// Appends a tick of run 1 at each wall second from `first`, one for each entry of `ticks` but
+/// the one at `missed`, each holding a process of each App the entry names, reading what it names.
+fn append_ranked(
+    recording: &Recording,
+    first: u64,
+    ticks: &[&[(Owner, Reads)]],
+    missed: Option<usize>,
+) {
     let mut owners: Vec<Owner> = Vec::new();
     for &(owner, _) in ticks.iter().copied().flatten() {
         if !owners.contains(&owner) {
@@ -501,7 +514,11 @@ fn append_ranked(recording: &Recording, first: u64, ticks: &[&[(Owner, Reads)]])
     let mut appender = appender_start(recording, [1; 16]);
     let mut second = Second::new();
 
-    for (tick, apps) in (0..).zip(ticks) {
+    for (index, apps) in ticks.iter().enumerate() {
+        if missed == Some(index) {
+            continue;
+        }
+        let tick = u64::try_from(index).unwrap();
         tick_at(&mut second, first + tick, tick);
         for &(owner, reads) in *apps {
             let program = owners.iter().position(|known| *known == owner).unwrap();
@@ -665,176 +682,6 @@ impl InputDriver {
             ))
         })
     }
-}
-
-// The App attribution tests below still seed the worker's readings, so these helpers answer
-// the page's reads as the worker does, until those tests move to the files.
-
-impl InputDriver {
-    pub(super) fn fail_ranked_preview(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.preview_tick(cx);
-            assert!(dashboard.preview_receive(Update::Failed {
-                generation: dashboard.preview.as_ref().unwrap().generation.unwrap(),
-                message: "Ranking read failed".into(),
-            }));
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-
-    pub(super) fn finish_missing_ranked_preview(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.preview_tick(cx);
-        });
-        self.context.run_until_parked();
-    }
-
-    pub(super) fn inspect_ranked_history_with_keyboard_on(&mut self, selector: &'static str) {
-        self.step_left_on(selector);
-        self.press("enter");
-        assert_eq!(self.requested_second(), Some(999));
-        assert_eq!(self.requested_publication(), Some(1));
-    }
-
-    pub(super) fn assert_ranked_app_request(&self, second: u64, publication: u64, key: &str) {
-        let mut identity = accepted_snapshot(0).selection["selected"].clone();
-        identity["publication"] = json!(publication);
-        let expected = crate::live_hover::Target::exact(second, &identity).unwrap();
-        self.view.read_with(&self.context, |dashboard, _| {
-            assert_eq!(dashboard.request.route, "apps");
-            assert_eq!(dashboard.request.second, Some(expected.second));
-            assert_eq!(dashboard.request.identity.as_ref(), expected.identity());
-            assert_eq!(
-                dashboard.request.app,
-                Some(crate::live_source::AppKey {
-                    kind: "bundle".into(),
-                    bytes_hex: key.into(),
-                })
-            );
-            assert!(dashboard.preview.is_none());
-        });
-    }
-
-    fn complete_route_ranked_selection(&mut self) {
-        self.view.update(&mut self.context, |dashboard, cx| {
-            let mut snapshot = route_ranked_snapshot(dashboard.worker.commands_sent());
-            snapshot.selection.legacy_mut().unwrap()["second"] = json!(999);
-            snapshot.selection.legacy_mut().unwrap()["selected"] =
-                dashboard.request.identity.clone().unwrap();
-            snapshot.selection.legacy_mut().unwrap()["summary"] =
-                snapshot.selection.trends_json()[0].clone();
-            snapshot
-                .selection
-                .legacy_mut()
-                .unwrap()
-                .trends_edit(|points| points.as_array_mut().unwrap().truncate(1));
-            snapshot.rankings = Some(std::sync::Arc::new(
-                crate::live_source::Presentation::Shared(route_ranked_payload(
-                    &snapshot,
-                    RouteReading::Historical,
-                )),
-            ));
-            assert!(dashboard.take_update(crate::live_source::Update::Ready(snapshot)));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            cx.notify();
-        });
-        self.context.run_until_parked();
-    }
-}
-
-fn ranked_payload(
-    snapshot: &Snapshot,
-    name: &str,
-    key: &str,
-    cpu: u32,
-) -> Arc<crate::live_rankings::Rankings> {
-    let cpu_rate = Some(f64::from(cpu));
-    Arc::new(crate::live_rankings::fixture::one_bundle(
-        &snapshot.selection["selected"],
-        name,
-        key,
-        [
-            (u64::from(cpu), cpu_rate),
-            (1_073_741_824, None),
-            (u64::from(cpu), Some(0.5)),
-            (u64::from(cpu), cpu_rate),
-            (250_000_000, Some(25.0)),
-        ],
-    ))
-}
-
-fn route_ranked_snapshot(generation: u64) -> Box<Snapshot> {
-    let mut snapshot = accepted_snapshot(generation);
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[0]["memory_active_bytes"] = json!(2_147_483_648_u64));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[0]["memory_anonymous_bytes"] = json!(2_147_483_648_u64));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[0]["memory_purgeable_bytes"] = json!(0));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[0]["power_watts"] = json!(3.0));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[1]["memory_active_bytes"] = json!(6_442_450_944_u64));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[1]["memory_anonymous_bytes"] = json!(6_442_450_944_u64));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[1]["memory_purgeable_bytes"] = json!(0));
-    snapshot
-        .selection
-        .legacy_mut()
-        .unwrap()
-        .trends_edit(|points| points[1]["power_watts"] = json!(9.0));
-    snapshot.selection.legacy_mut().unwrap()["summary"] =
-        snapshot.selection.trends_json()[1].clone();
-
-    snapshot
-}
-
-#[derive(Clone, Copy)]
-enum RouteReading {
-    Current,
-    Historical,
-}
-
-fn route_ranked_payload(
-    snapshot: &Snapshot,
-    reading: RouteReading,
-) -> Arc<crate::live_rankings::Rankings> {
-    let (name, key, cpu, resident_bytes, energy_nj, power_watts) = match reading {
-        RouteReading::Current => ("Current", "41", 80, 1_073_741_824, 500_000_000, 0.5),
-        RouteReading::Historical => ("Historical", "42", 20, 536_870_912, 250_000_000, 0.25),
-    };
-    let mut result = ranked_payload(snapshot, name, key, cpu);
-    let crate::live_rankings::Rankings::Ready(rankings) = Arc::get_mut(&mut result).unwrap() else {
-        panic!("Route fixture requires measured App rankings");
-    };
-    rankings.metrics[1].entries[0].amount = resident_bytes;
-    rankings.metrics[2].entries[0].amount = energy_nj;
-    rankings.metrics[2].entries[0].rate = Some(power_watts);
-
-    result
 }
 
 #[path = "live_app_attribution_input_tests.rs"]

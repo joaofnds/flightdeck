@@ -1,16 +1,10 @@
-use std::sync::Arc;
-
 use gpui::{Modifiers, MouseButton, TestAppContext};
-use viewer::store::View;
-
 use recording_files::lifecycle::Recording;
 
 use super::{InputDriver, InputHarness, OPENED_SECOND};
 use crate::chart_axes::TimeWindow;
 use crate::live_app_attribution_history::Metric;
 use crate::live_projection::files_projection::tests::append_every_reading;
-use crate::live_store_fixtures::reading_at;
-use crate::live_store_page_fixtures::readings;
 use crate::time_range::Range;
 
 const PLOT: &str = "live-cpu-plot";
@@ -41,19 +35,6 @@ impl InputDriver {
     pub(super) fn show_range(&mut self, range: Range) {
         self.view.update(&mut self.context, |dashboard, cx| {
             dashboard.set_range(range, cx);
-        });
-        self.context.run_until_parked();
-    }
-
-    /// Shows Overview drawn from the store's `view` over the worker's readings of 9,999 and
-    /// 10,000, following the newest second.
-    pub(super) fn show_store_view(&mut self, view: View) {
-        let read = [reading_at(9_999, 0), reading_at(10_000, 0)];
-        self.view.update(&mut self.context, |dashboard, cx| {
-            dashboard.accept(readings(&read));
-            assert!(dashboard.error.is_none(), "{:?}", dashboard.error);
-            assert!(dashboard.take_view(Arc::new(view)));
-            cx.notify();
         });
         self.context.run_until_parked();
     }
