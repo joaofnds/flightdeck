@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::super::LiveDashboard;
 use super::tests::{MORNING, SECOND_NS, app_chosen, page_from_files_on, wall_second};
-use super::{FilesChart, Laid};
+use super::{DrawnCharts, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_hover::Target;
 use crate::live_projection::files_projection::tests::{
@@ -351,7 +351,10 @@ macro_rules! process_power_cases {
             let mut chart = FilesChart::new(path);
             chart.window.plot_pixels = $plot_pixels;
             let shown: Option<&[&str]> = $shown;
-            chart.window.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+            chart.window.shown = shown.map(|ids| DrawnCharts {
+                route: "energy",
+                ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            });
 
             let now = wall_second(MORNING + $ticks);
             chart.read("energy", Laid::Newest($range), now, &app_chosen(None)).unwrap();
@@ -468,7 +471,10 @@ macro_rules! top_apps_read_cases {
             let mut chart = FilesChart::new(path);
             chart.window.plot_pixels = $plot_pixels;
             let shown: Option<&[&str]> = $shown;
-            chart.window.shown = shown.map(|ids| ids.iter().map(|id| (*id).to_owned()).collect());
+            chart.window.shown = shown.map(|ids| DrawnCharts {
+                route: "cpu",
+                ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            });
 
             let now = wall_second(MORNING + $ticks);
             chart.read("cpu", Laid::Newest($range), now, &app_chosen(None)).unwrap();

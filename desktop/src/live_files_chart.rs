@@ -367,12 +367,15 @@ impl LiveDashboard {
     /// frame, which nothing else may ask for. A frame that drew no chart, such as one of the
     /// settings, and a width no pixel count holds leave what the files are read for.
     fn files_chart_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let route = self.files_page_route();
         let Some(chart) = &mut self.files_chart else {
             return;
         };
         let drawn = self.plots.drawn_ids();
-        if !drawn.is_empty() {
-            chart.window.shown = Some(drawn);
+        if let Some(route) = route {
+            if !drawn.is_empty() {
+                chart.window.shown = Some(DrawnCharts { route, ids: drawn });
+            }
         }
         let width = self.plots.widest(cx).map(f32::from);
         if let Some(pixels) =
@@ -691,7 +694,8 @@ pub(super) struct FilesChart {
     points: Points,
     /// The plot width the last read read for.
     read_pixels: u32,
-    /// The charts the last read read for, as the window's `shown` named them.
+    /// The charts of page `route` the last read read for, as the window's `shown` named them,
+    /// none where it read every chart of the page.
     read_shown: Option<BTreeSet<String>>,
     /// The App the page chose that the last read read for, none where it chose none.
     read_app: Option<AppKey>,
@@ -771,10 +775,18 @@ struct FilesWindow {
     /// the widest span no wider than one pixel's time of. The Overview's at the default window
     /// before a frame measured one.
     plot_pixels: u32,
-    /// The ids of the charts the last frame that drew one drew, those in view, whose lines alone
-    /// the charts read. None before a frame drew one, and then every chart of the page reads.
-    shown: Option<BTreeSet<String>>,
+    /// The charts the last frame that drew one drew, those in view, whose lines alone the charts
+    /// of their page read. None before a frame drew one, and then every chart of the page reads.
+    shown: Option<DrawnCharts>,
     timings: FilesTimings,
+}
+
+/// The charts a frame drew of one page, by their ids. Pages that draw the same chart give it the
+/// same id, as the Overview and the GPU page do GPU activity, so the ids alone name no page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DrawnCharts {
+    route: &'static str,
+    ids: BTreeSet<String>,
 }
 
 /// Why the charts the files drew may not be current.
@@ -1065,7 +1077,10 @@ impl FilesChart {
     /// frame drew and its plot width, and reads how far back the files keep readings.
     fn read_for(&mut self, route: &'static str, chosen: &Chosen<'_>) -> Result<(), FilesError> {
         self.read_route(route);
-        self.read_shown.clone_from(&self.window.shown);
+        // The charts a frame drew of another page name none of this one's.
+        let drawn = self.window.shown.as_ref();
+        let drawn_here = drawn.filter(|drawn| drawn.route == route);
+        self.read_shown = drawn_here.map(|drawn| drawn.ids.clone());
         self.read_pixels = self.window.plot_pixels;
         self.read_app = chosen.app.cloned();
         self.read_executable = chosen.executable.map(str::to_owned);
@@ -1561,11 +1576,17 @@ impl FilesChart {
 
     /// Whether the last read read for every chart and the plot width the last frame drew, and for
     /// what the page `chosen`. A read for more charts than the frame drew serves it, since each
-    /// chart it drew holds its readings.
+    /// chart it drew holds its readings, and so does one for every chart of the frame's page.
     fn read_for_frame(&self, chosen: &Chosen<'_>) -> bool {
-        let charts_read = match (&self.read_shown, &self.window.shown) {
-            (Some(read), Some(shown)) => shown.is_subset(read),
-            (read, shown) => read == shown,
+        let charts_read = match &self.window.shown {
+            Some(drawn) => {
+                drawn.route == self.route
+                    && self
+                        .read_shown
+                        .as_ref()
+                        .is_none_or(|read| drawn.ids.is_subset(read))
+            }
+            None => self.read_shown.is_none(),
         };
         charts_read
             && self.read_pixels == self.window.plot_pixels

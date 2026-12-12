@@ -10,7 +10,7 @@ use recording_files::second::{
 use super::app_list_tests::bundle_key;
 use super::apps_tests::{STEADY, SURGE, app_lines, app_process};
 use super::tests::{MORNING, app_chosen, wall_second};
-use super::{Chosen, FilesChart, Laid};
+use super::{Chosen, DrawnCharts, FilesChart, Laid};
 use crate::chart_axes::TimeWindow;
 use crate::live_projection::files_projection::tests::{appender_start, recording_path, tick_at};
 use crate::live_source::{AppKey, app_key_bytes_hex};
@@ -519,7 +519,10 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
     let steady = bundle_key(STEADY);
     let cpu = "live-process-groups-cpu".to_owned();
     let resident = "live-process-groups-resident".to_owned();
-    chart.window.shown = Some([cpu.clone()].into());
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: [cpu.clone()].into(),
+    });
     chart
         .read(
             "apps",
@@ -528,7 +531,10 @@ fn a_chart_by_process_group_draws_its_groups_once_it_scrolls_into_view() {
             &app_chosen(Some(&steady)),
         )
         .unwrap();
-    chart.window.shown = Some([cpu, resident.clone()].into());
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: [cpu, resident.clone()].into(),
+    });
 
     chart
         .read(
@@ -558,7 +564,10 @@ fn a_named_process_group_s_chart_in_view_draws_the_group() {
     let app = bundle_key(STEADY);
     let helper = executable_filter(b"steady helper");
     let cpu = "live-process-group-cpu";
-    chart.window.shown = Some([cpu.to_owned()].into());
+    chart.window.shown = Some(DrawnCharts {
+        route: "apps",
+        ids: [cpu.to_owned()].into(),
+    });
 
     chart
         .read(

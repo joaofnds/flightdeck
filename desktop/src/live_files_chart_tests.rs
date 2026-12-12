@@ -26,7 +26,7 @@ use super::groups_tests::{Readings, recording_of_programs, steady_groups};
 use super::hover_tests::hover;
 use super::watch::FilesWatch;
 use super::watch::tests::{WAIT, signal_channel};
-use super::{Chosen, Drawn, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
+use super::{Chosen, Drawn, DrawnCharts, FilesChart, FilesError, Laid, NEWEST_TRAIL_SECONDS};
 use crate::chart_axes::TimeWindow;
 use crate::live_dashboard::LOADING;
 use crate::live_hover::Target;
@@ -1447,7 +1447,10 @@ fn a_read_for_the_charts_a_frame_drew_is_the_read_for_a_frame_that_draws_some_of
     // frame draw only its CPU chart at the same plot width.
     let (path, newest) = recording_of_a_morning_run("files-chart-fewer-shown");
     let mut chart = FilesChart::new(path);
-    chart.window.shown = Some(BTreeSet::from(["live-cpu".into(), "live-memory".into()]));
+    chart.window.shown = Some(DrawnCharts {
+        route: "overview",
+        ids: BTreeSet::from(["live-cpu".into(), "live-memory".into()]),
+    });
     let read = chart.read(
         "overview",
         Laid::Newest(Range::History),
@@ -1456,9 +1459,72 @@ fn a_read_for_the_charts_a_frame_drew_is_the_read_for_a_frame_that_draws_some_of
     );
     assert_eq!(read, Ok(true));
 
-    chart.window.shown = Some(BTreeSet::from(["live-cpu".into()]));
+    chart.window.shown = Some(DrawnCharts {
+        route: "overview",
+        ids: BTreeSet::from(["live-cpu".into()]),
+    });
 
     assert!(chart.read_for_frame(&app_chosen(None)));
+}
+
+#[test]
+fn a_read_for_every_chart_is_the_read_for_a_frame_that_draws_some_of_them() {
+    // Goal: a frame that draws some of a page's charts asks for no read once the files were read
+    // for every chart of the page, as they are before a page's first frame, since each chart it
+    // draws holds its readings (TASK-224 AC #5; decision.md decision 6).
+    // Method: read the Overview of a morning run before any frame named its charts, then have a
+    // frame draw only its CPU chart at the same plot width.
+    let (path, newest) = recording_of_a_morning_run("files-chart-every-shown");
+    let mut chart = FilesChart::new(path);
+    let read = chart.read(
+        "overview",
+        Laid::Newest(Range::History),
+        wall_second(newest + NEWEST_TRAIL_SECONDS),
+        &app_chosen(None),
+    );
+    assert_eq!(read, Ok(true));
+
+    chart.window.shown = Some(DrawnCharts {
+        route: "overview",
+        ids: BTreeSet::from(["live-cpu".into()]),
+    });
+
+    assert!(chart.read_for_frame(&app_chosen(None)));
+}
+
+#[test]
+fn a_page_moved_to_reads_every_chart_of_its_own() {
+    // Goal: the charts the page left drew name none of the page moved to, so its first read
+    // reads every chart of its own, even where the two pages share a chart, rather than only
+    // those the page left drew in view.
+    // Method: read the Overview of three seconds holding every reading for its CPU and GPU
+    // activity charts, then read the GPU page, which draws GPU activity too, before any frame
+    // drew it.
+    let path = recording_path("files-chart-moved-every");
+    append_every_reading(&Recording::open(&path).unwrap(), MORNING);
+    let mut chart = FilesChart::new(path);
+    let now = wall_second(MORNING + 2 + NEWEST_TRAIL_SECONDS);
+    chart.window.shown = Some(DrawnCharts {
+        route: "overview",
+        ids: BTreeSet::from(["live-cpu".into(), "live-gpu-activity".into()]),
+    });
+    let overview = chart.read(
+        "overview",
+        Laid::Newest(Range::History),
+        now,
+        &app_chosen(None),
+    );
+    assert_eq!(overview, Ok(true));
+
+    let gpu = chart.read("gpu", Laid::Newest(Range::History), now, &app_chosen(None));
+
+    assert_eq!(gpu, Ok(true));
+    let read: Vec<_> = chart
+        .panels
+        .iter()
+        .map(|panel| (panel.id.clone(), panel_holds_a_reading(panel)))
+        .collect();
+    assert_eq!(read, charts_with_readings("gpu", &[]));
 }
 
 #[test]
@@ -1708,6 +1774,30 @@ fn a_chart_out_of_view_reads_when_it_scrolls_into_view(cx: &mut TestAppContext) 
     let (after, read_after) = thermal_drawn(&mut context);
     assert_eq!((before, after), (vec![false], vec![true]));
     assert_eq!(read_after - read_before, 1);
+    crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
+}
+
+#[gpui::test]
+fn a_page_moved_to_draws_its_charts_from_the_files_with_no_tick(cx: &mut TestAppContext) {
+    // Goal: a page moved to reads the files for its own charts once its first frame ends and draws
+    // them in the next, without waiting for the page's tick a second later, even where it draws
+    // a chart the page left drew too, as the GPU page and the Overview both draw GPU activity.
+    // Method: draw the Overview of a recording holding every reading in a window, move to the
+    // GPU page as a click on its link does, let the window draw what that asks for with the clock
+    // stopped, so no tick comes, and read which of the GPU page's charts the files drew.
+    let recording = recording_of_every_reading("files-chart-moved-no-tick");
+    let (page, mut context) = window_from_files(cx, recording, now_second());
+
+    page.update(&mut context, |page, cx| page.navigate("gpu", cx));
+    context.run_until_parked();
+
+    let drawn = page.read_with(&context, |page, _| {
+        let chart = page.files_chart_shown();
+        let panels = chart.map(|chart| chart.panels.iter()).into_iter().flatten();
+        let drawn = panels.map(|panel| (panel.id.clone(), panel_holds_a_reading(panel)));
+        drawn.collect::<Vec<_>>()
+    });
+    assert_eq!(drawn, charts_with_readings("gpu", &[]));
     crate::live_dashboard::input_tests::close_dashboard_window(&mut context, &page);
 }
 
