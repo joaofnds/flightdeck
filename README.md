@@ -147,6 +147,10 @@ the current toolkit decision remain in [the evaluation](desktop/EVALUATION.md).
 
 ## Release
 
+Before tagging a version that switches the default recording to files, require the
+[recording and display preflight](docs/implementation-plan.md#switch-decision) to pass
+on that candidate. The [baseline](docs/phase-0.md) identifies the failures to repeat.
+
 Pushing a tag `<version>`, such as `0.2.0`, releases the commit it names through
 `.github/workflows/release.yml`. The version is `CFBundleShortVersionString` in
 `desktop/Info.plist`, three integers, and the workflow refuses a tag that names another

@@ -2,7 +2,7 @@
 
 **Proceed with the existing architecture. Hold the switch to files until the recording and display checks below pass.** The first demonstration should answer a question a user can ask ten minutes after a stall. Which of two identically named processes did the work, how much CPU did it use, and what evidence is missing?
 
-**Proposed for review.** The current direction covers planning only. The files transition is already in progress. Preserve its owners and existing acceptance criteria. The proposal adds evidence before the switch and can delay it. Longer ranges still follow the switch. New chart designs and broad telemetry expansion can wait. See the [execution index](#execution-index) for the next decision and dependencies.
+**Phase 0 complete. R7 is required before switching the default to files.** The [baseline](phase-0.md) reproduced three failures. The next decision is whether to authorize P1. The files transition keeps its existing owners. No installation or release follows from this decision. See the [execution index](#execution-index).
 
 The [incident experiments](incident-reconstruction.md) define the first demonstration. The [architecture audit](architecture-audit.md) supplies additional failure cases. Both examined `19c21d03`. Reproduce the cases on the revision to be changed. If a case already passes, keep the regression test and record which revision and result retired the proposed fix.
 
@@ -161,16 +161,16 @@ Keep the native renderer, independent collector, append path and immutable files
 
 ## Execution index
 
-**Next decision.** Approve phase 0 in isolation and decide whether the proposed R7 checks must precede the files switch. The recommendation is yes to both. Approval of the plan alone leaves implementation pending. The table records work against this plan, independent of work already underway. Roles are proposed responsibilities. Pending means no evidence has been accepted against that row.
+**Next decision.** Authorize P1 separately to retain final CPU counters without inventing a sampled rate. Phase 0 changed the diagnostic build and tests only. The preflight decision makes the checks a condition of release. It does not authorize implementation of the remaining steps.
 
-**Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. A separate approval is needed to bring forward the new proof and release checks. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
+**Coordinate before assigning work.** Confirm the active owner and revision for the files switch, retention, lifecycle, App totals and resource measurements in the current project tracker. Reuse verified work. Do not reassign existing work or change the release sequence from this index. The switch brings the files pages to users. Ranges beyond one hour follow it. Per-process byte counters and the build discovery check remain v1 work. The wider inventory follows v1. Coordinate the proof with the active recording work before implementation. Keep implementation evidence on the corresponding authorized work item, with a safe reference here.
 
 | Acceptance | Prerequisites | Responsible role | State | Revision / evidence / review | First action once authorized |
 | --- | --- | --- | --- | --- | --- |
-| E1 | Phase 0 approval | Measurement | Proposed | Pending | Pin the build and reproduce the two timed cohorts. |
-| E2 | E1 | Measurement | Proposed | Pending | Run the overlapping pair and rollover controls. |
-| E3 | E1, E2 | Measurement | Proposed | Pending | Record the three baseline modes and freeze the comparison. |
-| P1 | E3 | Lead | Proposed | Pending | Reproduce the 300 ms loss. |
+| E1 | Phase 0 approval | Codex | Measured | [9160af7e, reviewed](phase-0.md#short-jobs) | Repeat on a candidate. |
+| E2 | E1 | Codex | Measured | [9160af7e, reviewed](phase-0.md#independent-controls) | Keep both controls. |
+| E3 | E1, E2 | Codex | Measured | [b159f492, automation proxy](phase-0.md#cost-comparison) | Pair with a candidate under controlled load. |
+| P1 | E3 | Lead | Awaiting authorization | [300 ms fixture](phase-0.md#first-change-to-test) | Assert the separate lifetime total. |
 | P2 | P1 | Lead | Proposed | Pending | Force a program slot to be reused before exit. |
 | P3 | P2 | Lead | Proposed | Pending | Build old and new fixtures and check recovery. |
 | P4 | P3 | Reader | Proposed | Pending | Compare a selected lifetime with raw rows. |
@@ -183,7 +183,7 @@ Keep the native renderer, independent collector, append path and immutable files
 | R4 | E3 | Reader | Proposed | Pending | Reproduce the missing buckets before seal. |
 | R5 | E3, P4 | Reader and desktop | Proposed | Pending | Compare refusal, measured zero and exact holds on every consumer. |
 | R6 | E3 | Recording and desktop | Proposed | Pending | Stall an append after one good tick. |
-| R7 | P5, R1–R6, approval to add preflight checks | Lead | Proposed | Pending | Repeat all eight blocking cases on one candidate. |
+| R7 | P5, R1–R6 | Lead | Required before switch | [Blocked](phase-0.md) | Repeat all eight blocking cases on one candidate. |
 | O1 | R7, release authorization | Release owner | Awaiting release | Pending | Verify the installed build identity and process tree. |
 | Q3 | Q1–Q2, R4–R5 | Desktop | Proposed | Pending | Trace reads per route. |
 | Q4 | Q3, R7, files switch released | Desktop | Proposed | Pending | Replay the older spike from Live. |
@@ -207,4 +207,4 @@ At each handoff update the row with the actual owner, status, revision, evidence
 
 ### Handoff prompt
 
-> Read `docs/implementation-plan.md` and its execution index. The current direction covers writing and reviewing the plan only. Check for subsequent explicit authorization and reconcile active work before editing. If phase 0 is approved, begin at E1 with private recordings and the installed monitor untouched. Return the evidence for E1–E3, unresolved questions and the first failing case for P1. Stop before production changes unless separately authorized.
+> Read `docs/implementation-plan.md` and `docs/phase-0.md`. Check the current authorization and active owners. Phase 0 is complete. R7 blocks switching the default to files. If P1 is authorized, begin with the verified 300 ms exit and preserve the unavailable sampled rate. Keep tests on private recordings. Installation and release need separate authorization.
