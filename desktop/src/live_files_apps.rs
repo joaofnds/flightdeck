@@ -231,6 +231,7 @@ pub fn page_app_totals(
                 "{} Each point is the App's mean over the seconds it covers.",
                 total.help
             ),
+            owner: app.map(|(kind, key)| app_name(*kind, key)),
         });
     }
     Ok(totals)
@@ -416,6 +417,9 @@ pub struct OwnersDrawn {
     /// owner, as for a chart out of view.
     points: Vec<(usize, OwnerPoints)>,
     help: String,
+    /// The name of the one owner the chart draws, which titles the chart and names its line, as
+    /// the App's totals are, none where it draws several.
+    owner: Option<String>,
 }
 
 /// The charts by App of page `route`, of the Apps `points` rank over wall seconds `shown`, the
@@ -528,6 +532,7 @@ impl OwnersDrawn {
             },
             points,
             help: chart.help_text(),
+            owner: None,
         }
     }
 
@@ -535,7 +540,7 @@ impl OwnersDrawn {
     pub(super) fn empty_panel(&self) -> Result<Panel, String> {
         line_names_assert_apart(&self.specification.lines);
         let mut panel = empty_panel(&self.specification)?;
-        self.help_put(&mut panel);
+        self.own_put(&mut panel);
         Ok(panel)
     }
 
@@ -563,14 +568,21 @@ impl OwnersDrawn {
                 .collect(),
         };
         let mut panel = panels_panel(&self.specification, domain, &observations, coordinates)?;
-        self.help_put(&mut panel);
+        self.own_put(&mut panel);
         Ok(panel)
     }
 
     /// Puts the chart's own help in `panel`, since its points are the Apps' means and it keeps no
-    /// Data table of their highest readings.
-    fn help_put(&self, panel: &mut Panel) {
+    /// Data table of their highest readings, and where it draws one owner, that owner's name in
+    /// its title and on its line.
+    fn own_put(&self, panel: &mut Panel) {
         panel.help = Some(self.help.clone());
+        if let Some(owner) = &self.owner {
+            panel.title = format!("{} · {owner}", panel.title);
+            for line in &mut panel.lines {
+                line.name.clone_from(owner);
+            }
+        }
     }
 }
 

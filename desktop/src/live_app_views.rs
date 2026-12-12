@@ -636,10 +636,6 @@ pub fn reading_selector(disk_index: usize, disk: &str) -> impl Fn(usize, &str) -
 }
 
 #[cfg(test)]
-#[path = "live_app_hover_input_tests.rs"]
-mod hover_input_tests;
-
-#[cfg(test)]
 #[path = "live_app_order_tests.rs"]
 mod order_tests;
 

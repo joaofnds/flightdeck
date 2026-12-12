@@ -336,7 +336,7 @@ impl LiveDashboard {
     }
 
     /// The generation of the hold's read of its second, while one is out or was answered.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "automation"))]
     pub(crate) fn held_read_generation(&self) -> Option<u64> {
         self.hold.as_ref()?.reading.generation
     }

@@ -73,6 +73,8 @@ pub(crate) fn menu_control_bounds(
 mod all_groups;
 #[path = "live_app_disk_input_tests.rs"]
 mod app_disk;
+#[path = "live_app_hover_input_tests.rs"]
+mod app_hover;
 #[path = "live_app_list_input_tests.rs"]
 mod app_list;
 #[path = "live_apps_layout_input_tests.rs"]

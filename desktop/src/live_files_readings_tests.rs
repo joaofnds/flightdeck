@@ -27,8 +27,8 @@ fn the_app_s_disk_chart_notes_no_coverage_where_the_files_knew_every_process(
     page_shown_whole(&page, &mut context);
 
     let legends = [
-        "chart-legend:live-app-disk:Disk I/O:0 B/s",
-        "chart-legend:live-app-disk:Disk I/O:0 B/s · coverage unavailable",
+        "chart-legend:live-app-disk:Surge:0 B/s",
+        "chart-legend:live-app-disk:Surge:0 B/s · coverage unavailable",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(legends, [true, false]);
@@ -53,7 +53,7 @@ fn the_app_s_disk_chart_counts_the_processes_the_files_did_not_know(cx: &mut Tes
     page_shown_whole(&page, &mut context);
 
     let readings = [
-        "chart-legend:live-app-disk:Disk I/O:0 B/s · known subtotal · 1 measured · 1 unavailable",
+        "chart-legend:live-app-disk:Surge:0 B/s · known subtotal · 1 measured · 1 unavailable",
         "chart-reading:live-app-disk:0 B/s *",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
@@ -85,7 +85,7 @@ fn the_app_s_disk_chart_of_spans_notes_a_subtotal_without_counting_processes(
     narrowed_to_spans(&page, &mut context, 650.0);
 
     let readings = [
-        "chart-legend:live-app-disk:Disk I/O:0 B/s · known subtotal",
+        "chart-legend:live-app-disk:Surge:0 B/s · known subtotal",
         "chart-reading:live-app-disk:0 B/s *",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
@@ -112,8 +112,8 @@ fn the_app_s_disk_chart_of_spans_notes_no_subtotal_where_the_files_knew_every_pr
     narrowed_to_spans(&page, &mut context, 650.0);
 
     let legends = [
-        "chart-legend:live-app-disk:Disk I/O:0 B/s",
-        "chart-legend:live-app-disk:Disk I/O:0 B/s · known subtotal",
+        "chart-legend:live-app-disk:Surge:0 B/s",
+        "chart-legend:live-app-disk:Surge:0 B/s · known subtotal",
     ]
     .map(|selector| context.debug_bounds(selector).is_some());
     assert_eq!(legends, [true, false]);

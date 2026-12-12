@@ -594,6 +594,44 @@ fn opening_the_app_picker_leaves_the_process_groups_where_they_were_scrolled(
     harness.teardown();
 }
 
+#[gpui::test]
+fn a_vertical_wheel_over_the_app_picker_scrolls_the_page_and_leaves_its_columns(
+    cx: &mut TestAppContext,
+) {
+    // Goal: turning the wheel up or down over the App picker's table, which scrolls sideways in a
+    // narrow window, scrolls the page and leaves the table's columns where they stood.
+    // Method: in a window narrower than the table and shorter than the page, turn the wheel down
+    // over an App's name and see the name rise with the page and keep its left edge.
+    let mut harness = open_apps(cx, &APPS);
+    harness.driver.resize_window(640.0, 900.0);
+
+    let (before, after) = harness.driver.wheel_down_over("Alpha");
+
+    assert_eq!(after.left(), before.left());
+    assert!(after.top() < before.top(), "{before:?} {after:?}");
+    harness.teardown();
+}
+
+#[gpui::test]
+fn a_vertical_wheel_over_the_process_groups_scrolls_the_page_and_leaves_their_columns(
+    cx: &mut TestAppContext,
+) {
+    // Goal: turning the wheel up or down over the table of the process groups inside the App,
+    // which scrolls sideways in a narrow window, scrolls the page and leaves the table's columns
+    // where they stood.
+    // Method: as for the App picker, over a process group's name, with the picker closed so the
+    // groups stand on the screen.
+    let mut harness = open_apps(cx, &APPS);
+    harness.driver.resize_window(640.0, 900.0);
+    harness.driver.click_app_select();
+
+    let (before, after) = harness.driver.wheel_down_over("worker");
+
+    assert_eq!(after.left(), before.left());
+    assert!(after.top() < before.top(), "{before:?} {after:?}");
+    harness.teardown();
+}
+
 /// Opens the Apps page over two seconds of the open App and `apps`, ending the second before the
 /// window's clock, in a window tall enough to show the picker above the process groups, and
 /// opens the picker.
@@ -762,6 +800,19 @@ impl InputDriver {
             touch_phase: gpui::TouchPhase::Moved,
         });
         self.context.run_until_parked();
+    }
+
+    /// Turns the wheel down by 48 pixels over the middle of the name `name`, which must be on the
+    /// screen, and gives where the name stood before and after.
+    fn wheel_down_over(
+        &mut self,
+        name: &'static str,
+    ) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        let before = self.context.debug_bounds(name).expect(name);
+        self.scroll_at(before.center(), -48.0);
+        self.context.run_until_parked();
+        let after = self.context.debug_bounds(name).expect(name);
+        (before, after)
     }
 
     /// Whether the App picker's panel closes under the row of the App named `name`, whose row

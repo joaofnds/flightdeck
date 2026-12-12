@@ -269,10 +269,16 @@ fn append_example(recording: &Recording, first: u64) {
     appender.close();
 }
 
-/// Example's program `program`: its worker for 0 and its helper for any other.
+/// Example's program `program`: its worker for 0, its helper for 1 and its renderer for any
+/// other.
 pub(super) fn example_program(program: u32) -> Program<'static> {
+    let executable_name: &[u8] = match program {
+        0 => b"worker",
+        1 => b"helper",
+        _ => b"renderer",
+    };
     Program {
-        executable_name: if program == 0 { b"worker" } else { b"helper" },
+        executable_name,
         app_path: Some(EXAMPLE_APP.as_bytes()),
     }
 }

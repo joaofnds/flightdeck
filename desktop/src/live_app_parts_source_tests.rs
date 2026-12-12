@@ -145,16 +145,6 @@ fn hover_reads_on_the_apps_page_keep_no_app_parts() {
     assert!(snapshot.app_parts.is_none());
 }
 
-/// The parts a page keeps of the App `app` names in the window of a sealed recording whose
-/// observations share the run and boot of the input tests' snapshots.
-pub(crate) fn kept_window_parts(app: &str) -> std::sync::Arc<crate::live_source::PartsWindow> {
-    let recording = SealedRecording::with_ranked_apps();
-
-    let snapshot = recording.read(apps_request_at(3, app, 0)).unwrap();
-
-    snapshot.app_parts.unwrap()
-}
-
 fn apps_request_at(publication: u64, app: &str, apps_offset: u32) -> Request {
     let mut request = ranked_request_at("apps", publication);
     request.app = Some(AppKey {

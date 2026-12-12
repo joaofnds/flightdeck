@@ -7,7 +7,7 @@ use recording_files::ReadError;
 use recording_files::apps::KeyKind;
 use recording_files::read::{OwnerLine, Points};
 
-use super::super::super::{GIBIBYTE, LINE_DATA_HELP, Reading, Specification, reading};
+use super::super::super::{GIBIBYTE, Reading, Specification, reading};
 use super::super::{Shown, files_whole_spans};
 use super::{OwnersDrawn, app_display_name, measure_index, owner_line_name};
 
@@ -326,7 +326,8 @@ impl GroupChart {
                 caption: None,
             },
             points: owners,
-            help: format!("{} {LINE_DATA_HELP}", groups.help),
+            help: groups.help.to_owned(),
+            owner: None,
         })
     }
 }

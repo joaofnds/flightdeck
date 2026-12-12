@@ -282,10 +282,10 @@ fn the_apps_page_draws_the_chosen_app_s_totals_from_the_files() {
     assert_eq!(
         app_totals(&chart),
         [
-            ("live-app-cpu", "CPU", 50.0),
-            ("live-app-resident", "Resident memory", 0.5),
-            ("live-app-disk", "Disk I/O", 0.5),
-            ("live-app-power", "Process power", 0.5),
+            ("live-app-cpu", "Steady", 50.0),
+            ("live-app-resident", "Steady", 0.5),
+            ("live-app-disk", "Steady", 0.5),
+            ("live-app-power", "Steady", 0.5),
         ]
         .map(|(id, name, value)| (id.to_owned(), vec![(name.to_owned(), vec![Some(value); 4])]))
     );
@@ -311,7 +311,7 @@ fn the_apps_page_draws_the_totals_of_the_first_app_the_files_list_where_none_was
         .unwrap();
 
     let cpu = app_totals(&chart).into_iter().next();
-    let expected = vec![("CPU".to_owned(), vec![Some(200.0); 4])];
+    let expected = vec![("Surge".to_owned(), vec![Some(200.0); 4])];
     assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
 }
 
@@ -344,7 +344,7 @@ fn the_apps_page_draws_the_chosen_app_s_totals_where_its_charts_read_spans() {
         .unwrap();
 
     let cpu = app_totals(&chart).into_iter().next();
-    let expected = vec![("CPU".to_owned(), vec![None, None, Some(40.0)])];
+    let expected = vec![("Surge".to_owned(), vec![None, None, Some(40.0)])];
     assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
 }
 
@@ -374,7 +374,7 @@ fn the_apps_page_draws_the_first_app_the_files_list_where_the_collector_stopped(
     // Tick 0 has no time since the tick before, so no rate.
     let mut values = vec![Some(200.0); 6];
     values[0] = None;
-    let expected = vec![("CPU".to_owned(), values)];
+    let expected = vec![("Surge".to_owned(), values)];
     assert_eq!(cpu, Some(("live-app-cpu".to_owned(), expected)));
 }
 

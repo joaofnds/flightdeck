@@ -260,7 +260,7 @@ fn a_narrow_disk_plot_stays_in_place_while_a_hover_s_subtotal_wraps(cx: &mut Tes
     assert!(
         harness
             .driver
-            .reading_is_visible("chart-legend:live-app-disk:Disk I/O:3 MB/s")
+            .reading_is_visible("chart-legend:live-app-disk:Example:3 MB/s")
     );
     assert_eq!([hovered, left], [whole, whole]);
     harness.teardown();
@@ -348,7 +348,7 @@ impl InputDriver {
         );
         for selector in [
             format!("chart-reading:live-app-disk:{headline}"),
-            format!("chart-legend:live-app-disk:Disk I/O:{legend}"),
+            format!("chart-legend:live-app-disk:Example:{legend}"),
         ] {
             let selector: &'static str = selector.leak();
             assert!(self.context.debug_bounds(selector).is_some(), "{selector}");

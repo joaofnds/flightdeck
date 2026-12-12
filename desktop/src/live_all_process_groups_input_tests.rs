@@ -98,25 +98,6 @@ fn a_process_groups_maximum_holds_the_second_that_read_it(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_process_groups_chart_says_where_its_highest_reading_is(cx: &mut TestAppContext) {
-    // Goal: a line of means hides a brief peak, so a chart of the App's process groups says
-    // where to find one.
-    // Method: open the Apps page over Example and read the Disk chart's help.
-    let harness = open_example_groups(cx);
-
-    let help = harness
-        .driver
-        .panel_reading("live-process-groups-disk", |panel| panel.help.clone())
-        .unwrap();
-
-    assert!(
-        help.contains(crate::live_projection::LINE_DATA_HELP),
-        "{help}"
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
 fn the_data_table_and_a_legend_toggle_of_the_process_group_charts_keep_their_readings(
     cx: &mut TestAppContext,
 ) {

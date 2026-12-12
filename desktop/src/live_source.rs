@@ -497,12 +497,6 @@ impl Worker {
         self.shared.requests.load(Ordering::Relaxed)
     }
 
-    /// The request of the window's last command.
-    #[cfg(test)]
-    pub(crate) fn sent_request(&self) -> Option<Request> {
-        self.mailbox().unwrap().sent.clone()
-    }
-
     /// A live reader with no thread of its own, whose mailbox keeps each command the window
     /// sends. A window the files draw sends it none, so it reads nothing, and a test reads what
     /// the window left its reader to read.
