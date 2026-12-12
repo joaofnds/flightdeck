@@ -149,7 +149,7 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
         )
         .unwrap()
         .unwrap();
-        Some(exited.is_ok())
+        crate::processes::exit_witness(exited)
     });
     assert_eq!(Some(false), alive.exited);
     assert_eq!(
@@ -170,7 +170,7 @@ fn associates_actual_final_usage_with_owned_zombie_creation_without_allocating()
                 &mut exited,
                 &mut crate::processes::UsageOverflow::default(),
             ));
-            Some(exited.is_ok())
+            crate::processes::exit_witness(exited)
         });
     });
 

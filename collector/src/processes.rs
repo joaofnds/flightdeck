@@ -375,6 +375,15 @@ pub enum ExitTimeUnavailable {
     Overflow,
 }
 
+/// The native clock witnesses exit even if its nonzero value overflows nanoseconds.
+pub(crate) fn exit_witness(time: Result<u64, ExitTimeUnavailable>) -> Option<bool> {
+    match time {
+        Err(ExitTimeUnavailable::Unread) => None,
+        Ok(0) | Err(ExitTimeUnavailable::Live) => Some(false),
+        Ok(_) | Err(ExitTimeUnavailable::Overflow) => Some(true),
+    }
+}
+
 /// Fields beyond u64 nanoseconds cannot enter a complete live or ring reading.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct UsageOverflow {

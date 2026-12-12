@@ -122,13 +122,11 @@ impl ExitSource {
 
     pub fn verified(&self) -> Result<ProcessCreation, FinalCPUUnavailable> {
         let creation = self.check_watch()?;
-        match self.exit_awake_ns {
-            Ok(0) | Err(ExitTimeUnavailable::Live | ExitTimeUnavailable::Unread) => {
-                Err(FinalCPUUnavailable::NoExitWitness)
-            }
-            // Even when conversion overflows, a nonzero native timestamp witnessed exit.
-            Ok(_) | Err(ExitTimeUnavailable::Overflow) => Ok(creation),
+        if processes::exit_witness(self.exit_awake_ns) != Some(true) {
+            return Err(FinalCPUUnavailable::NoExitWitness);
         }
+
+        Ok(creation)
     }
 
     /// The identity codes the existing recording and ring can express.
@@ -1325,13 +1323,13 @@ fn read_exits_acquire(
     let mut overflow = processes::UsageOverflow::default();
 
     acquire_exit(pid, &mut acquired, || {
-        let last = processes::read_exit_usage(timebase, pid, &mut exit_awake_ns, &mut overflow);
-        let witness = match &last {
-            Ok(Ok(_)) => Some(exit_awake_ns != Err(ExitTimeUnavailable::Live)),
-            Ok(Err(_)) | Err(_) => None,
-        };
-        reading = Some(last);
-        witness
+        reading = Some(processes::read_exit_usage(
+            timebase,
+            pid,
+            &mut exit_awake_ns,
+            &mut overflow,
+        ));
+        processes::exit_witness(exit_awake_ns)
     });
 
     let last = match reading {
