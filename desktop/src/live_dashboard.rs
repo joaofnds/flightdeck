@@ -194,10 +194,6 @@ pub struct LiveDashboard {
     pub(crate) wheel_hold: Rc<crate::live_wheel::WheelHold>,
     last_status: String,
     rendered_source: Option<crate::live_source_mode::SourceMode>,
-    /// The reports of the collector this app started, as of the last tick that changed them.
-    pub(crate) self_reports: Rc<crate::self_reports::SelfReports>,
-    /// The second of the ten-second report the Self charts inspect, or none for the newest.
-    pub(crate) self_inspected: Option<u64>,
     /// The stretch of time the charts show.
     pub(crate) range: crate::time_range::Range,
     /// The selection a drag across a chart is making.
@@ -229,16 +225,6 @@ pub(crate) struct WindowState {
     /// In a window given `--files`, what the files drew the pages with, which the window
     /// opened again draws them with before its first request.
     files: Option<files_chart::FilesChart>,
-}
-
-impl WindowState {
-    pub(crate) fn reader_stopped(&mut self) {
-        if self.request.second.is_some() {
-            if let Some(snapshot) = &mut self.snapshot {
-                snapshot.histories_pending = false;
-            }
-        }
-    }
 }
 
 /// Whether macOS presents the window, and whether its reader has caught up with that, since the
@@ -312,7 +298,6 @@ pub struct ChartHover {
 
 pub enum Row {
     Summary,
-    SelfPart(crate::live_diagnostics::SelfPart),
     OverviewStatus,
     /// A component's temperature chart beside the card of its reading at the selected time.
     Temperature {
@@ -385,6 +370,7 @@ impl LiveDashboard {
         self.followed_store_view().map(|view| view.version)
     }
 
+    #[cfg(test)]
     pub fn new(worker: Worker, route: String, seconds: Option<u32>) -> Self {
         let mut dashboard = Self::new_idle(worker, Self::new_request(route), seconds);
         dashboard.submit();
@@ -459,8 +445,6 @@ impl LiveDashboard {
             wheel_hold: Rc::default(),
             last_status: String::new(),
             rendered_source: None,
-            self_reports: Rc::default(),
-            self_inspected: None,
             range: crate::time_range::Range::default(),
             drag: None,
             pinning: Pinning::Unpinned,
@@ -1915,16 +1899,11 @@ mod files_chart;
 mod hold;
 #[path = "live_store_view.rs"]
 mod store_view;
-#[cfg(all(test, feature = "automation"))]
-pub(crate) use store_view::{MAILBOX_LOOKS, MailboxLooks};
 
-pub use store_view::install_store;
-pub(crate) use store_view::set_store_active;
 #[cfg(feature = "automation")]
 pub(crate) use store_view::store_activity;
-pub(crate) use store_view::store_query_handle;
-#[cfg(all(test, feature = "automation"))]
-pub(crate) use store_view::uninstall_store;
+#[cfg(test)]
+pub(crate) use store_view::{install_store, set_store_active};
 #[cfg(test)]
 pub(crate) use store_view::{store_active, store_paused, wake_store_with};
 

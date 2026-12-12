@@ -170,63 +170,17 @@ pub fn time_labels_between(
             let ticks = time_ticks(time, f32::from(plot_width));
             for (fraction, label) in tick_labels(&ticks) {
                 let x = bounds.origin.x + left + plot_width * fraction;
-                paint_label(
-                    &label,
-                    point(x, bounds.origin.y),
-                    plot_width,
-                    None,
-                    (window, cx),
-                );
+                paint_label(&label, point(x, bounds.origin.y), plot_width, (window, cx));
             }
         },
     )
     .size_full()
-}
-
-/// Labels at five equal steps across `time`, each the time elapsed since the wall second
-/// `started`, the last one ending at the plot's right edge, for a plot that starts `left` pixels
-/// in from the labels' left edge and ends `right` pixels before their right edge.
-#[must_use]
-pub fn elapsed_labels(
-    time: TimeWindow,
-    started: u64,
-    left: Pixels,
-    right: Pixels,
-) -> impl IntoElement {
-    let offset = time.first.saturating_sub(started);
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| {
-            let plot_width = bounds.size.width - left - right;
-            for step in 0..=5_u64 {
-                let seconds = offset + time.span * step / 5;
-                let x = bounds.origin.x + left + plot_width * (number_u64(step) / 5.0);
-                let label = format!("{}:{:02}", seconds / 60, seconds % 60);
-                let anchor = (step == 5).then_some(LabelAnchor::End);
-                paint_label(
-                    &label,
-                    point(x, bounds.origin.y),
-                    plot_width,
-                    anchor,
-                    (window, cx),
-                );
-            }
-        },
-    )
-    .size_full()
-}
-
-/// Where a label sits against the point it labels, when not centered on it.
-#[derive(Clone, Copy)]
-enum LabelAnchor {
-    End,
 }
 
 fn paint_label(
     label: &str,
     center: gpui::Point<Pixels>,
     plot_width: Pixels,
-    anchor: Option<LabelAnchor>,
     (window, cx): (&mut Window, &mut App),
 ) {
     let color: Hsla = rgb(TEXT).into();
@@ -245,10 +199,7 @@ fn paint_label(
     );
     let half = line.width / 2.0;
     let left = (center.x - half).min(center.x + plot_width - line.width);
-    let left = match anchor {
-        Some(LabelAnchor::End) => center.x - line.width,
-        None => left.max(center.x - line.width),
-    };
+    let left = left.max(center.x - line.width);
     if let Err(error) = line.paint(
         point(left, center.y + px(TIME_LABEL_TOP)),
         px(LABEL_LINE),

@@ -433,8 +433,7 @@ fn quitting_the_app_over_a_recording_process_leaves_no_process(cx: &mut gpui::Te
         Option::is_none
     ));
     let group = i32::try_from(leader_of(&scratch.path.join("recording"))).unwrap();
-    let session = super::super::collection::Session::Files(Box::new(session));
-    cx.update(|app| super::super::collection::install(session, app));
+    cx.update(|app| super::super::collection::install(Box::new(session), app));
 
     cx.update(gpui::App::shutdown);
     // SAFETY: a signal of 0 checks the group without sending anything.

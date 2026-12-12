@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
+use collector::recording::{identity_text, random_identity};
 use gpui::{App, AppContext, Pixels, Size, TestAppContext, px, size};
 
+use super::super::recording_process::{Configuration, RecordingProcess};
 use super::*;
 use crate::live_dashboard::LiveDashboard;
-use crate::live_source_mode::SourceMode;
 use crate::time_range::Range;
 
 #[gpui::test]
@@ -74,35 +75,19 @@ fn command_w_closes_the_window_from_its_own_key_dispatch(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn closing_the_last_window_keeps_the_owned_collector_running(cx: &mut TestAppContext) {
+fn closing_the_last_window_keeps_the_recording_going(cx: &mut TestAppContext) {
     // Goal: a closed window leaves the recording going, so no reading is missed meanwhile.
-    // Method: own a real collector child, open the live window, close it, and compare the
-    // collector's status before and after.
+    // Method: open the live window, close it, and compare the recording's status before and
+    // after.
     let mut harness = BackgroundHarness::setup(cx);
     harness.show();
     let status_open = harness.collector_status();
+    assert!(status_open.is_some());
 
     harness.close_windows();
 
     assert_eq!(0, harness.window_count());
     assert_eq!(status_open, harness.collector_status());
-    harness.teardown();
-}
-
-#[gpui::test]
-fn closing_the_last_window_parks_the_store_until_the_window_shows_again(cx: &mut TestAppContext) {
-    // Goal: with no window open the Store takes in nothing, and the window shown again wakes it
-    // to reconcile once. Method: show, close and show the live window, asking each time whether
-    // the Store runs.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    harness.close_windows();
-    let closed = harness.cx.read(crate::live_dashboard::store_active);
-
-    harness.show();
-
-    assert!(!closed);
-    assert!(harness.cx.read(crate::live_dashboard::store_active));
     harness.teardown();
 }
 
@@ -144,89 +129,16 @@ fn showing_after_a_window_over_files_closed_draws_from_those_files_again(cx: &mu
 }
 
 #[gpui::test]
-fn showing_after_the_window_closed_reads_through_the_reader_the_closed_window_kept(
-    cx: &mut TestAppContext,
-) {
-    // Goal: the window opened again shows its readings at once, since it reads through the
-    // reader the closed window had open rather than a new one that replays the recording.
-    // Method: show and close the live window, show it again, and compare the threads the two
-    // windows' readers run on.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    let closed = harness.reader(Worker::thread_id);
-    harness.close_windows();
-
-    harness.show();
-
-    assert_eq!(closed, harness.reader(Worker::thread_id));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn showing_after_a_window_on_a_saved_recording_closed_follows_the_live_recording(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a recording the user opened read-only in the window never takes the place of the
-    // live readings the menu bar brings back.
-    // Method: give the live window a saved recording's reader, close it, show the app again,
-    // and read the source of the window it opened.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    harness.read_saved_recording();
-    harness.close_windows();
-
-    harness.show();
-
-    assert_eq!(SourceMode::Live, harness.reader(Worker::mode));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn showing_after_the_kept_reader_stopped_opens_the_window_over_a_new_reader(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a reader that stopped while the window was shut never leaves the window opened
-    // again without readings.
-    // Method: close the live window, stop the reader it kept, show the app again, and ask
-    // whether the new window's reader runs.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    harness.close_windows();
-    harness.stop_kept_reader();
-
-    harness.show();
-
-    assert!(harness.reader(Worker::running));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn showing_after_the_kept_reader_stopped_reads_the_app_s_one_store(cx: &mut TestAppContext) {
-    // Goal: the new reader takes up the app's one Store, since a second Store over the ring would
-    // take in every publication again. Method: stop the kept reader, show the app, and ask whether
-    // the new reader runs a Store of its own.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    harness.close_windows();
-    harness.stop_kept_reader();
-
-    harness.show();
-
-    assert!(!harness.reader(Worker::runs_its_own_store));
-    harness.teardown();
-}
-
-#[gpui::test]
-fn quitting_with_the_window_open_keeps_no_reader(cx: &mut TestAppContext) {
-    // Goal: quitting stops the open window's reader rather than leaving it reading until the
-    // process exits.
-    // Method: show the live window, quit the app, and look for a reader the app kept.
+fn quitting_with_the_window_open_keeps_nothing_to_open_again(cx: &mut TestAppContext) {
+    // Goal: quitting closes the window for good, so the app keeps nothing of it to show again
+    // while it ends.
+    // Method: show the live window, quit the app, and look for what the app kept of the window.
     let mut harness = BackgroundHarness::setup(cx);
     harness.show();
 
     harness.quit();
 
-    assert!(!harness.keeps_reader());
+    assert!(!harness.keeps_window_state());
     harness.teardown();
 }
 
@@ -347,91 +259,6 @@ fn reopening_preserves_the_pinned_observation_and_selected_range(cx: &mut TestAp
         },
         harness.dashboard(|dashboard| dashboard.range)
     );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn reopening_a_pin_with_canceled_histories_keeps_its_reading_without_a_new_request(
-    cx: &mut TestAppContext,
-) {
-    // Goal: a pinned reading remains available on reopen without starting any source read.
-    // Method: keep unfinished histories, stop the reader, then reopen and inspect the known pin.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    let window = harness.cx.read(|cx| cx.windows()[0]);
-    harness
-        .cx
-        .update_window(window, |view, _, cx| {
-            let dashboard = view.downcast::<LiveDashboard>().unwrap();
-            dashboard.update(cx, |dashboard, cx| {
-                dashboard.pin_second(10_000, cx);
-                let mut snapshot = crate::live_store_page_fixtures::readings(&[
-                    crate::live_store_fixtures::reading_at(10_000, 0),
-                ]);
-                snapshot.generation = dashboard.generation;
-                snapshot.histories_pending = true;
-                dashboard.receive(crate::live_source::Update::Ready(snapshot));
-                dashboard.set_range(Range::Last(300), cx);
-            });
-        })
-        .unwrap();
-    let generation = harness.dashboard(|dashboard| dashboard.generation);
-    harness
-        .cx
-        .update_window(window, |view, _, cx| {
-            view.downcast::<LiveDashboard>()
-                .unwrap()
-                .update(cx, |dashboard, _| {
-                    dashboard.worker.stop();
-                });
-        })
-        .unwrap();
-    harness.close_windows();
-
-    harness.show();
-
-    assert_eq!(Some(10_000), harness.dashboard(LiveDashboard::shown_second));
-    assert_eq!(
-        generation,
-        harness.dashboard(|dashboard| dashboard.generation)
-    );
-    assert!(!harness.dashboard(|dashboard| dashboard.reply_pending));
-    assert!(harness.reader(Worker::running));
-    assert_eq!(
-        Range::Last(300),
-        harness.dashboard(|dashboard| dashboard.range)
-    );
-    harness.teardown();
-}
-
-#[gpui::test]
-fn reopening_keeps_the_pin_when_its_reader_stopped_before_close(cx: &mut TestAppContext) {
-    // Goal: a failed reader cannot discard the user's timestamp and range on close.
-    // Method: pin a window, stop its reader before closing, and reopen over a new reader.
-    let mut harness = BackgroundHarness::setup(cx);
-    harness.show();
-    let window = harness.cx.read(|cx| cx.windows()[0]);
-    harness
-        .cx
-        .update_window(window, |view, _, cx| {
-            let dashboard = view.downcast::<LiveDashboard>().unwrap();
-            dashboard.update(cx, |dashboard, cx| {
-                dashboard.pin_second(100, cx);
-                dashboard.set_range(Range::Last(300), cx);
-                dashboard.worker.stop();
-            });
-        })
-        .unwrap();
-    harness.close_windows();
-
-    harness.show();
-
-    assert_eq!(Some(100), harness.dashboard(LiveDashboard::pinned_second));
-    assert_eq!(
-        Range::Last(300),
-        harness.dashboard(|dashboard| dashboard.range)
-    );
-    assert!(harness.reader(Worker::running));
     harness.teardown();
 }
 
@@ -566,19 +393,23 @@ impl BackgroundHarness {
         Self::setup_over(cx, None)
     }
 
-    /// Sets up the app as `setup` does, its window reopening over `files` where some are named.
+    /// Sets up the app as `setup` does, its window reopening over `files` where some are named
+    /// and otherwise over the files of a new directory. The recording process names a collector
+    /// that does not exist, so the test reads the Mac with no process.
     fn setup_over(cx: &TestAppContext, files: Option<PathBuf>) -> Self {
         let cx = cx.clone();
-        let (session, root, _pid) = super::super::lifecycle::test_child::session(false);
+        let root = new_root();
+        let files = files.unwrap_or_else(|| root.join("recording"));
+        let session = RecordingProcess::new(Configuration {
+            binary: PathBuf::from("/nonexistent/collector"),
+            recording: files.clone(),
+        });
         let reopening = Reopening {
-            root: root.clone(),
             hardware: false,
             files,
         };
-        let (store, _handle) = crate::live_source::store_start(&root).unwrap();
         cx.update(|cx| {
-            crate::live_dashboard::install_store(store, cx);
-            super::super::collection::install(session, cx);
+            super::super::collection::install(Box::new(session), cx);
             install(reopening, cx);
         });
         Self { cx, root }
@@ -592,22 +423,14 @@ impl BackgroundHarness {
     /// Opens a live window as a launch that named `named_range` with --minutes does.
     fn launch(&mut self, named_range: Option<Range>) {
         let opening = super::super::Opening {
-            worker: self
-                .cx
-                .read(|cx| {
-                    Worker::start_from_store(
-                        self.root.clone(),
-                        crate::live_dashboard::store_query_handle(cx).unwrap(),
-                    )
-                })
-                .unwrap(),
+            worker: Worker::live_unstarted(),
             state: None,
             start: super::super::Start {
                 named_page: None,
                 named_range,
                 seconds: None,
                 hardware: false,
-                files: None,
+                files: self.root.join("recording"),
             },
             control: None,
         };
@@ -690,39 +513,12 @@ impl BackgroundHarness {
         })
     }
 
-    /// Reads `read` off the open window's reader.
-    fn reader<R>(&self, read: impl FnOnce(&Worker) -> R) -> R {
-        self.cx.read(|cx| {
-            let window = cx.windows()[0].downcast::<LiveDashboard>().unwrap();
-            read(&window.read(cx).unwrap().worker)
-        })
-    }
-
-    fn keeps_reader(&self) -> bool {
+    fn keeps_window_state(&self) -> bool {
         self.cx.read(|cx| cx.global::<Background>().kept.is_some())
     }
 
     fn quit(&mut self) {
         self.cx.update(App::shutdown);
-    }
-
-    fn stop_kept_reader(&mut self) {
-        self.cx.update(|cx| {
-            let kept = cx.global_mut::<Background>().kept.as_mut().unwrap();
-            kept.worker.as_mut().unwrap().stop();
-        });
-    }
-
-    /// Gives the open window a reader of the recording opened read-only, as Open Recording does.
-    fn read_saved_recording(&mut self) {
-        let worker = Worker::start_recorded(self.root.clone()).unwrap();
-        let window = self.cx.read(|cx| cx.windows()[0]);
-        self.cx
-            .update_window(window, |view, _, cx| {
-                let dashboard = view.downcast::<LiveDashboard>().unwrap();
-                dashboard.update(cx, |dashboard, _| dashboard.worker = worker);
-            })
-            .unwrap();
     }
 
     fn collector_status(&self) -> Option<(String, bool)> {
@@ -744,10 +540,14 @@ impl BackgroundHarness {
     fn teardown(mut self) {
         self.close_windows();
         self.quit();
-        super::super::lifecycle::test_child::release(&self.root);
-        self.cx
-            .update(super::super::collection::stop_and_wait)
-            .unwrap();
         std::fs::remove_dir_all(&self.root).unwrap();
     }
+}
+
+/// A new directory for the app's preferences and files, which teardown removes.
+fn new_root() -> PathBuf {
+    let token = identity_text(random_identity().unwrap());
+    let root = scratch::directory().join(format!("flightdeck-background-{token}"));
+    std::fs::create_dir(&root).unwrap();
+    root
 }

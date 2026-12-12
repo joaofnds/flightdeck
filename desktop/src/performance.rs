@@ -2,7 +2,8 @@
 pub const DEFAULT_PAGE: &str = "overview";
 
 pub struct Options {
-    pub source: Source,
+    /// The recording `--files` names, which the launch records into in place of the user's own.
+    pub files: Option<std::path::PathBuf>,
     /// The page `--page` named, which opens over the page the user left open.
     pub named_page: Option<String>,
     pub hardware: bool,
@@ -17,17 +18,6 @@ pub struct Options {
     /// for the user's own window and nothing else.
     pub bare: bool,
     mode: RunMode,
-}
-
-#[derive(Default)]
-pub struct Source {
-    pub recording: Option<std::path::PathBuf>,
-    pub start_collector: bool,
-    /// The recording the recording process records files into, which the app starts in place of
-    /// the collector of the ring.
-    pub files: Option<std::path::PathBuf>,
-    #[cfg(feature = "automation")]
-    attach_live: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -51,7 +41,7 @@ impl Options {
         arguments: &[String],
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut options = Self {
-            source: Source::default(),
+            files: None,
             named_page: None,
             hardware: false,
             named_minutes: None,
@@ -73,14 +63,13 @@ impl Options {
         }
         options.validate_agent(arguments.len())?;
         options.validate_seconds()?;
-        #[cfg(feature = "automation")]
-        options.source.validate_attach()?;
+        options.validate_observed()?;
         options.validate_files()?;
         Ok(options)
     }
 
     /// The agent runs the user's own window and nothing else, so `--agent` and
-    /// `--agent-register` take nothing but a recording the agent records in place of the user's
+    /// `--agent-register` take nothing but the files the agent records in place of the user's
     /// own, and `--agent-unregister` takes nothing, since the label alone names what it undoes.
     fn validate_agent(&self, argument_count: usize) -> Result<(), &'static str> {
         let Some(request) = self.agent else {
@@ -89,14 +78,13 @@ impl Options {
         if argument_count == 1 {
             return Ok(());
         }
-        let recorded =
-            argument_count == 4 && self.source.recording.is_some() && self.source.start_collector;
+        let recorded = argument_count == 3 && self.files.is_some();
         if request != crate::agent::Request::Unregister && recorded {
             return Ok(());
         }
         Err(
-            "--agent and --agent-register take nothing but --recording PATH --start-collector, \
-             and --agent-unregister nothing",
+            "--agent and --agent-register take nothing but --files PATH, and --agent-unregister \
+             nothing",
         )
     }
 
@@ -105,36 +93,37 @@ impl Options {
     }
 
     /// A launch with `--files` opens a live window that follows the recording process it starts on
-    /// those files, and reads the recording `--recording` names for the pages the files do not draw
-    /// yet. It runs no other way, and neither path may lie in the user's own Flightdeck folder, so
-    /// such a launch never touches the user's recording or preferences. Each path is kept as it
-    /// resolves, every link followed, so the paths used are the paths checked.
+    /// those files. It runs no other way, and the path may not lie in the user's own Flightdeck
+    /// folder, so such a launch never touches the user's recording or preferences. The path is
+    /// kept as it resolves, every link followed, so the path used is the path checked.
     fn validate_files(&mut self) -> Result<(), String> {
-        let Some(files) = &self.source.files else {
+        let Some(files) = &self.files else {
             return Ok(());
         };
-        let Some(recording) = &self.source.recording else {
-            return Err("--files requires --recording".to_owned());
-        };
-        if self.source.start_collector {
-            return Err("--files starts the recording process in place of the collector".into());
-        }
         if self.mode != RunMode::Interactive {
             return Err("--files opens a live window, never a check".to_owned());
         }
         let own = path_resolved(&users_own_folder()?)?;
         let files = path_resolved(files)?;
-        let recording = path_resolved(recording)?;
-        for path in [&files, &recording] {
-            if path.starts_with(&own) {
-                return Err(format!(
-                    "--files and --recording stay out of {}, the user's own",
-                    own.display()
-                ));
-            }
+        if files.starts_with(&own) {
+            return Err(format!(
+                "--files stays out of {}, the user's own",
+                own.display()
+            ));
         }
-        self.source.files = Some(files);
-        self.source.recording = Some(recording);
+        self.files = Some(files);
+        Ok(())
+    }
+
+    /// A timed window, or one under the control socket, observes a build, which must not cost the
+    /// user their recording, so it records into files of its own.
+    fn validate_observed(&self) -> Result<(), &'static str> {
+        let observed = self.seconds.is_some() || self.control.is_some();
+        if observed && self.files.is_none() {
+            return Err(
+                "--seconds and --control record into the files --files names, never the user's own",
+            );
+        }
         Ok(())
     }
 
@@ -203,73 +192,6 @@ impl Options {
             "--agent" => self.parse_agent(crate::agent::Request::Run)?,
             "--agent-register" => self.parse_agent(crate::agent::Request::Register)?,
             "--agent-unregister" => self.parse_agent(crate::agent::Request::Unregister)?,
-            "--help" => parse_argument_help(),
-            _ => return self.source.parse_argument(flag, arguments, position),
-        }
-        Ok(position)
-    }
-
-    fn parse_agent(&mut self, request: crate::agent::Request) -> Result<(), &'static str> {
-        if self.agent.is_some() {
-            return Err("--agent, --agent-register and --agent-unregister are given alone");
-        }
-        self.agent = Some(request);
-        Ok(())
-    }
-}
-
-impl Source {
-    #[cfg(feature = "automation")]
-    fn validate_attach(&self) -> Result<(), &'static str> {
-        if self.attach_live {
-            if self.recording.is_none() {
-                return Err("--attach-live requires --recording");
-            }
-            if self.start_collector {
-                return Err("--attach-live cannot start a collector");
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether the named recording uses only saved readings.
-    pub(crate) fn read_only(&self) -> bool {
-        if self.recording.is_none() {
-            return false;
-        }
-        if self.start_collector {
-            return false;
-        }
-        // A launch given files follows the recording process it starts on them.
-        if self.files.is_some() {
-            return false;
-        }
-        #[cfg(feature = "automation")]
-        if self.attach_live {
-            return false;
-        }
-        true
-    }
-
-    fn parse_argument(
-        &mut self,
-        flag: &str,
-        arguments: &[String],
-        mut position: usize,
-    ) -> Result<usize, Box<dyn std::error::Error>> {
-        match flag {
-            "--start-collector" => self.start_collector = true,
-            #[cfg(feature = "automation")]
-            "--attach-live" => self.attach_live = true,
-            "--recording" => {
-                self.recording = Some(
-                    arguments
-                        .get(position)
-                        .ok_or("--recording needs a path")?
-                        .into(),
-                );
-                position += 1;
-            }
             "--files" => {
                 if self.files.is_some() {
                     return Err("--files is given once".into());
@@ -282,9 +204,18 @@ impl Source {
                 );
                 position += 1;
             }
+            "--help" => parse_argument_help(),
             _ => return Err(format!("unknown flag {flag}").into()),
         }
         Ok(position)
+    }
+
+    fn parse_agent(&mut self, request: crate::agent::Request) -> Result<(), &'static str> {
+        if self.agent.is_some() {
+            return Err("--agent, --agent-register and --agent-unregister are given alone");
+        }
+        self.agent = Some(request);
+        Ok(())
     }
 }
 
@@ -331,16 +262,11 @@ fn path_resolved(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
 /// Prints the flags and ends the process, as `--help` asks.
 fn parse_argument_help() -> ! {
     println!(
-        "flightdeck [--recording PATH] [--start-collector] [--page ROUTE] [--minutes 15|60]\n\
-         [--seconds 1..1800]\n\
-         [--hardware] [--check]\n\
-         [--control SOCKET] (automation builds: hidden window, socket commands)"
+        "flightdeck [--files PATH] [--page ROUTE] [--minutes 15|60] [--hardware] [--check]\n\
+         [--seconds 1..1800] (with --files)\n\
+         [--control SOCKET] (with --files; automation builds: hidden window, socket commands)"
     );
-    println!("[--files PATH --recording PATH] (the recording process on files)");
-    println!(
-        "[--agent | --agent-register] [--recording PATH --start-collector] | \
-         --agent-unregister (the launch agent)"
-    );
+    println!("[--agent | --agent-register] [--files PATH] | --agent-unregister (the launch agent)");
     std::process::exit(0);
 }
 
@@ -349,18 +275,15 @@ mod tests {
     use super::Options;
 
     #[test]
-    fn an_agent_takes_the_recording_it_keeps() {
-        // Goal: launchd starts the agent on the recording its plist names.
-        // Method: parse the agent's arguments with a recording it records.
-        let arguments = ["--agent", "--recording", "/scratch/r", "--start-collector"];
+    fn an_agent_takes_the_files_it_records() {
+        // Goal: launchd starts the agent on the files its plist names.
+        // Method: parse the agent's arguments with the files it records.
+        let arguments = ["--agent", "--files", "/scratch/f"];
 
         let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
 
         assert_eq!(options.agent, Some(crate::agent::Request::Run));
-        assert_eq!(
-            options.source.recording,
-            Some(std::path::PathBuf::from("/scratch/r"))
-        );
+        assert_eq!(options.files, Some(std::path::PathBuf::from("/scratch/f")));
     }
 
     #[test]
@@ -389,8 +312,8 @@ mod tests {
                 assert_eq!(
                     parsed.err().map(|error| error.to_string()),
                     Some(
-                        "--agent and --agent-register take nothing but --recording PATH \
-                         --start-collector, and --agent-unregister nothing"
+                        "--agent and --agent-register take nothing but --files PATH, and \
+                         --agent-unregister nothing"
                             .to_owned()
                     )
                 );
@@ -404,14 +327,9 @@ mod tests {
         an_agent_with_the_hardware_view_is_refused: ["--agent", "--hardware"];
         an_agent_with_a_timed_run_is_refused: ["--agent", "--seconds", "5"];
         an_agent_with_a_check_is_refused: ["--agent", "--check"];
-        an_agent_with_files_is_refused:
-            ["--agent", "--files", "/scratch/f", "--recording", "/scratch/r"];
-        an_agent_reading_a_recording_it_does_not_record_is_refused:
-            ["--agent", "--recording", "/scratch/r"];
-        an_agent_with_a_collector_and_no_recording_is_refused:
-            ["--agent-register", "--start-collector"];
-        an_unregistering_with_a_recording_is_refused:
-            ["--agent-unregister", "--recording", "/scratch/r", "--start-collector"];
+        an_agent_with_files_and_a_page_is_refused:
+            ["--agent", "--files", "/scratch/f", "--page", "cpu"];
+        an_unregistering_with_files_is_refused: ["--agent-unregister", "--files", "/scratch/f"];
     }
 
     #[test]
@@ -432,57 +350,40 @@ mod tests {
     fn a_launch_takes_the_files_files_names() {
         // Goal: a launch is given the files `--files` names, which it starts the recording
         // process on.
-        // Method: parse a launch with `--files` and the recording its window reads.
-        let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
+        // Method: parse a launch with `--files` alone.
+        let arguments = ["--files", "/scratch/files"];
 
         let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
 
         assert_eq!(
-            options.source.files,
+            options.files,
             Some(std::path::PathBuf::from("/scratch/files"))
         );
     }
 
-    #[test]
-    fn a_launch_given_files_opens_a_live_window() {
-        // Goal: a launch given `--files` shows the live Mac its recording process records,
-        // never a saved recording, so a click on a chart holds a second over the charts as they
-        // were drawn rather than following the newest second (GLOSSARY Hold; TASK-224.7).
-        // Method: parse a launch with `--files` and the recording its window reads, and ask
-        // whether the window reads only saved readings.
-        let arguments = ["--files", "/scratch/files", "--recording", "/scratch/ring"];
+    macro_rules! ring_flags_unknown {
+        ($($name:ident: $arguments:expr, $flag:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: every launch records files, so a flag that named the ring's recording or
+                // its collector is refused as unknown rather than ignored.
+                // Method: parse the flag beside `--files`.
+                let arguments = $arguments.map(str::to_owned);
 
-        let options = Options::parse_arguments(&arguments.map(str::to_owned)).unwrap();
+                let parsed = Options::parse_arguments(&arguments);
 
-        assert!(!options.source.read_only());
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some(format!("unknown flag {}", $flag))
+                );
+            }
+        )*};
     }
 
-    #[test]
-    fn files_without_a_recording_for_the_window_are_refused() {
-        // Goal: a window over recording files never opens on the user's own recording.
-        // Method: parse a launch with `--files` and no `--recording`.
-        let arguments = ["--files", "/scratch/files"];
-
-        let parsed = Options::parse_arguments(&arguments.map(str::to_owned));
-
-        assert_eq!(
-            parsed.err().map(|error| error.to_string()),
-            Some("--files requires --recording".to_owned())
-        );
-    }
-
-    #[test]
-    fn files_with_the_collector_of_the_ring_are_refused() {
-        // Goal: a launch starts one recording, never the ring's collector beside the files'.
-        // Method: parse a launch with `--files` and `--start-collector`.
-        let arguments = ["--files", "/a", "--recording", "/b", "--start-collector"];
-
-        let parsed = Options::parse_arguments(&arguments.map(str::to_owned));
-
-        assert_eq!(
-            parsed.err().map(|error| error.to_string()),
-            Some("--files starts the recording process in place of the collector".to_owned())
-        );
+    ring_flags_unknown! {
+        a_ring_recording_is_unknown: ["--files", "/a", "--recording", "/b"], "--recording";
+        a_ring_collector_is_unknown: ["--files", "/a", "--start-collector"], "--start-collector";
+        attaching_to_the_ring_is_unknown: ["--files", "/a", "--attach-live"], "--attach-live";
     }
 
     #[test]
@@ -490,7 +391,7 @@ mod tests {
         // Goal: a launch with `--files` opens only the live window it follows, never a check,
         // which would ignore it.
         // Method: parse `--files` with `--check`.
-        let arguments = ["--files", "/a", "--recording", "/b", "--check"].map(str::to_owned);
+        let arguments = ["--files", "/a", "--check"].map(str::to_owned);
 
         let parsed = Options::parse_arguments(&arguments);
 
@@ -500,36 +401,61 @@ mod tests {
         );
     }
 
-    macro_rules! files_in_the_users_folder_refused {
-        ($($name:ident: $files:expr, $recording:expr;)*) => {$(
+    macro_rules! observed_window_without_files_refused {
+        ($($name:ident: $arguments:expr;)*) => {$(
             #[test]
             fn $name() {
-                // Goal: a launch given `--files` never records into, or opens a window over, the
-                // user's own recording or anything else in their Flightdeck folder.
-                // Method: parse a launch whose path lies in that folder, written plainly or
-                // through `..`. Nothing at the path is opened.
-                let home = std::env::var("HOME").unwrap();
-                let own = format!("{home}/Library/Application Support/Flightdeck");
-                let files = $files.replace("{own}", &own);
-                let recording = $recording.replace("{own}", &own);
-                let arguments = ["--files", &files, "--recording", &recording].map(str::to_owned);
+                // Goal: a window that observes a build, timed or under the control socket, never
+                // records into the user's own recording, so it is given files of its own.
+                // Method: parse the window's flag without `--files`.
+                let arguments = $arguments.map(str::to_owned);
 
                 let parsed = Options::parse_arguments(&arguments);
 
                 assert_eq!(
                     parsed.err().map(|error| error.to_string()),
-                    Some(format!("--files and --recording stay out of {own}, the user's own"))
+                    Some(
+                        "--seconds and --control record into the files --files names, never the \
+                         user's own"
+                            .to_owned()
+                    )
+                );
+            }
+        )*};
+    }
+
+    observed_window_without_files_refused! {
+        a_timed_window_without_files_is_refused: ["--seconds", "900"];
+        a_controlled_window_without_files_is_refused: ["--control", "/tmp/fd.sock"];
+    }
+
+    macro_rules! files_in_the_users_folder_refused {
+        ($($name:ident: $files:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                // Goal: a launch given `--files` never records into the user's own recording or
+                // anything else in their Flightdeck folder.
+                // Method: parse a launch whose path lies in that folder, written plainly or
+                // through `..`. Nothing at the path is opened.
+                let home = std::env::var("HOME").unwrap();
+                let own = format!("{home}/Library/Application Support/Flightdeck");
+                let files = $files.replace("{own}", &own);
+                let arguments = ["--files", &files].map(str::to_owned);
+
+                let parsed = Options::parse_arguments(&arguments);
+
+                assert_eq!(
+                    parsed.err().map(|error| error.to_string()),
+                    Some(format!("--files stays out of {own}, the user's own"))
                 );
             }
         )*};
     }
 
     files_in_the_users_folder_refused! {
-        files_in_the_users_recording_are_refused: "{own}/flightdeck.recording", "/scratch/ring";
-        a_window_over_the_users_recording_is_refused:
-            "/scratch/files", "{own}/flightdeck.recording";
-        a_path_into_the_users_folder_through_a_parent_is_refused:
-            "{own}/../Flightdeck/files", "/scratch/ring";
+        files_in_the_users_recording_are_refused: "{own}/recording";
+        files_in_the_users_older_recording_are_refused: "{own}/flightdeck.recording";
+        a_path_into_the_users_folder_through_a_parent_is_refused: "{own}/../Flightdeck/files";
     }
 
     #[test]
@@ -544,12 +470,7 @@ mod tests {
         let files = scratch
             .path
             .join("home/Library/Application Support/Flightdeck/files");
-        let arguments = [
-            "--files".to_owned(),
-            files.display().to_string(),
-            "--recording".to_owned(),
-            "/scratch/ring".to_owned(),
-        ];
+        let arguments = ["--files".to_owned(), files.display().to_string()];
 
         let parsed = Options::parse_arguments(&arguments);
 
@@ -559,7 +480,7 @@ mod tests {
         assert_eq!(
             parsed.err().map(|error| error.to_string()),
             Some(format!(
-                "--files and --recording stay out of {}, the user's own",
+                "--files stays out of {}, the user's own",
                 own.display()
             ))
         );
@@ -576,14 +497,12 @@ mod tests {
         let arguments = [
             "--files".to_owned(),
             scratch.path.join("link/files").display().to_string(),
-            "--recording".to_owned(),
-            "/scratch/ring".to_owned(),
         ];
 
         let options = Options::parse_arguments(&arguments).unwrap();
 
         let real = std::fs::canonicalize(scratch.path.join("real")).unwrap();
-        assert_eq!(options.source.files, Some(real.join("files")));
+        assert_eq!(options.files, Some(real.join("files")));
     }
 
     /// A new directory in the test process's directory, removed when dropped.
@@ -621,40 +540,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "automation")]
-    #[test]
-    fn attaching_live_requires_a_recording_and_excludes_starting_a_collector() {
-        // Goal: a profiling attachment cannot silently start a collector.
-        // Method: parse the valid attachment and both flag orders for conflicting options.
-        let valid = ["--attach-live", "--recording", "/fixture"].map(str::to_owned);
-        let attached = Options::parse_arguments(&valid).unwrap();
-        assert!(!attached.source.read_only());
-        assert!(!attached.source.start_collector);
-        let missing = ["--attach-live"].map(str::to_owned);
-        assert!(Options::parse_arguments(&missing).is_err());
-        for invalid in [
-            [
-                "--attach-live",
-                "--recording",
-                "/fixture",
-                "--start-collector",
-            ],
-            [
-                "--start-collector",
-                "--recording",
-                "/fixture",
-                "--attach-live",
-            ],
-        ] {
-            assert!(Options::parse_arguments(&invalid.map(str::to_owned)).is_err());
-        }
-    }
-
     #[test]
     fn parses_the_control_socket_and_refuses_it_without_a_path() {
         // Goal: the control socket path reaches the launch, and a missing path is an error.
         // Method: parse the flag with a path, then as the last argument without one.
-        let arguments = ["--start-collector", "--control", "/tmp/fd.sock"].map(str::to_owned);
+        let arguments = ["--control", "/tmp/fd.sock", "--files", "/scratch/f"].map(str::to_owned);
         let missing = ["--control"].map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
@@ -666,7 +556,7 @@ mod tests {
     #[test]
     fn permits_a_live_window_to_observe_the_full_fifteen_minute_history() {
         // The real CLI must permit an uninterrupted observation across the retention interval.
-        let arguments = ["--seconds", "900"].map(str::to_owned);
+        let arguments = ["--seconds", "900", "--files", "/scratch/f"].map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
 
@@ -676,7 +566,15 @@ mod tests {
     #[test]
     fn permits_a_thirty_minute_live_window_for_a_second_retention_interval() {
         // Two history intervals let the observer separate retained context from continued growth.
-        let arguments = ["--seconds", "1800", "--page", "overview"].map(str::to_owned);
+        let arguments = [
+            "--seconds",
+            "1800",
+            "--page",
+            "overview",
+            "--files",
+            "/scratch/f",
+        ]
+        .map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
 
@@ -702,7 +600,7 @@ mod tests {
     #[test]
     fn permits_a_one_second_live_window_for_a_bounded_startup_control() {
         // Short interactive controls keep their existing minimum while sustained runs grow.
-        let arguments = ["--seconds", "1"].map(str::to_owned);
+        let arguments = ["--seconds", "1", "--files", "/scratch/f"].map(str::to_owned);
 
         let options = Options::parse_arguments(&arguments).unwrap();
 

@@ -20,7 +20,6 @@ mod live_controls;
 mod live_cpu;
 mod live_cpu_history;
 mod live_dashboard;
-mod live_diagnostics;
 mod live_executables;
 mod live_hardware;
 mod live_hover;
@@ -59,8 +58,6 @@ mod native_text;
 mod native_workflows;
 mod performance;
 mod render_evidence;
-mod self_monitoring;
-mod self_reports;
 mod time_range;
 
 #[cfg(test)]

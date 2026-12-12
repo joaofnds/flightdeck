@@ -4,8 +4,8 @@
 use gpui::App;
 
 use super::{
-    Installed, background, collection, delete_older_recording, files, preferences_path, recording,
-    reopening, run_install, session,
+    Installed, background, collection, files, older_recording_end, older_recording_root,
+    preferences_path, run_install, session, users_own,
 };
 use crate::agent::alert::UserNotifications;
 use crate::agent::{Label, Launch, Reach, Run, bundle::Bundle, launchctl::Launchctl};
@@ -27,7 +27,7 @@ pub(super) fn launch(options: &Options) -> Result<Next, Box<dyn std::error::Erro
     let launch = Launch::of(
         options.agent,
         options.bare,
-        options.source.recording.as_deref(),
+        options.files.as_deref(),
         Bundle::main()?,
     )?;
     let act = match launch {
@@ -80,26 +80,25 @@ pub(super) fn run(options: &Options, label: Label) -> Result<(), Box<dyn std::er
 fn run_prepare(
     options: &Options,
 ) -> Result<(Installed, gpui::Application), Box<dyn std::error::Error>> {
-    let root = recording(options)?;
     let files = files(options)?;
-    delete_older_recording(&root, options);
-    let collector = session(&root, files.as_deref(), options)?;
-    // The window the user opens reads through a reader of its own, so the agent starts none.
-    let (store, _handle) = crate::live_source::store_start(&root)?;
-    let reopening = reopening(root, files, options, false);
-    assert!(
-        reopening.is_some(),
-        "the agent runs the user's own window only"
-    );
-    let preferences_path = preferences_path(options, false);
+    if users_own(options) {
+        older_recording_end(&older_recording_root()?, &files);
+    }
+    let collector = session(&files)?;
+    // The agent keeps its window whether it records the user's own recording or the files its
+    // plist names, which keep it out of the user's folder.
+    let reopening = background::Reopening {
+        hardware: options.hardware,
+        files,
+    };
+    let preferences_path = preferences_path(options);
     let application = crate::diagnostics::application();
     crate::diagnostics::verify_text_backend(&application.text_system())?;
     application.on_reopen(background::show);
     let installed = Installed {
-        store: Some(store),
         collector,
         preferences_path,
-        reopening,
+        reopening: Some(reopening),
     };
     Ok((
         installed,

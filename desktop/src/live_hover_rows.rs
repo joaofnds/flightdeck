@@ -39,13 +39,6 @@ impl LiveDashboard {
 
     /// The rows of the current route's page.
     fn reading_rows_page(&self) -> Vec<Row> {
-        if self.collector_diagnostics_shown() {
-            return crate::live_diagnostics::SelfPart::ALL
-                .into_iter()
-                .map(Row::SelfPart)
-                .collect();
-        }
-
         if self.request.route == "computer" {
             return vec![Row::Inventory];
         }

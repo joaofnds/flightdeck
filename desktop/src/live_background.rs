@@ -16,23 +16,16 @@ mod tests;
 
 /// What a live window needs to open again after the user closed it.
 pub(super) struct Reopening {
-    pub root: PathBuf,
     pub hardware: bool,
-    /// The files the user's own window draws from, where it draws from files.
-    pub files: Option<PathBuf>,
+    /// The files the window draws from.
+    pub files: PathBuf,
 }
 
 struct Background {
     reopening: Reopening,
-    /// The reader of the live window the user closed, which the window opened again reads
-    /// through.
-    kept: Option<Kept>,
+    /// What the live window the user closed showed, which the window opened again shows.
+    kept: Option<crate::live_dashboard::WindowState>,
     quitting: bool,
-}
-
-struct Kept {
-    worker: Option<Worker>,
-    state: crate::live_dashboard::WindowState,
 }
 
 impl Global for Background {}
@@ -59,7 +52,6 @@ pub(super) fn install(reopening: Reopening, cx: &mut App) {
     .detach();
     cx.on_window_closed(|cx, _window_id| {
         if cx.windows().is_empty() {
-            crate::live_dashboard::set_store_active(false, cx);
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
     })
@@ -81,33 +73,19 @@ pub(super) fn install_menu_bar(cx: &mut App) {
     }
 }
 
-/// Keeps the reader of a live window when the user closes it, so the window opened again reads
-/// through it and shows its readings at once.
-pub(super) fn keep_reader(dashboard: &Entity<LiveDashboard>, cx: &mut App) {
+/// Keeps what a live window showed when the user closes it, so the window opened again shows it.
+pub(super) fn keep_state(dashboard: &Entity<LiveDashboard>, cx: &mut App) {
     if !cx.has_global::<Background>() {
         return;
     }
 
     cx.observe_release(dashboard, |dashboard, cx| {
         let background = cx.global_mut::<Background>();
-        // Quitting stops the reader with its window, since no window opens again.
+        // Quitting opens no window again.
         if background.quitting {
             return;
         }
-        if dashboard.worker.mode() != crate::live_source_mode::SourceMode::Live {
-            return;
-        }
-        let worker = match dashboard.worker.hand_over() {
-            Ok(worker) => worker,
-            Err(error) => {
-                eprintln!("Keep Flightdeck reader: {error}");
-                None
-            }
-        };
-        background.kept = Some(Kept {
-            worker,
-            state: dashboard.window_state(),
-        });
+        background.kept = Some(dashboard.window_state());
     })
     .detach();
 }
@@ -138,18 +116,9 @@ pub fn shown(cx: &mut App) -> Result<(), String> {
     }
 }
 
-/// A reader of the app's one Store.
-fn reopen_worker(root: std::path::PathBuf, cx: &App) -> Result<Worker, String> {
-    let handle = crate::live_dashboard::store_query_handle(cx)
-        .ok_or_else(|| "This Flightdeck runs no live Store".to_owned())?;
-
-    Worker::start_from_store(root, handle).map_err(|error| error.to_string())
-}
-
 fn reopen(cx: &mut App) -> Result<(), String> {
     let background = cx.global_mut::<Background>();
-    let kept = background.kept.take();
-    let root = background.reopening.root.clone();
+    let state = background.kept.take();
     let reopening = &background.reopening;
     let start = super::Start {
         named_page: None,
@@ -158,22 +127,9 @@ fn reopen(cx: &mut App) -> Result<(), String> {
         hardware: reopening.hardware,
         files: reopening.files.clone(),
     };
-    let (worker, state) = match kept {
-        Some(kept) => {
-            let mut state = kept.state;
-            let worker = if let Some(worker) = kept.worker.filter(Worker::running) {
-                worker
-            } else {
-                state.reader_stopped();
-                reopen_worker(root, cx)?
-            };
-            (worker, Some(state))
-        }
-        None => (reopen_worker(root, cx)?, None),
-    };
     super::open_window(
         super::Opening {
-            worker,
+            worker: Worker::live_unstarted(),
             state,
             start,
             control: None,

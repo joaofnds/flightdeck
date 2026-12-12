@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Entity, Global, WeakEntity};
 
-use super::lifecycle::CollectorSession;
+use super::recording_process::RecordingProcess;
 use crate::live_dashboard::LiveDashboard;
 use crate::live_timer::Timer;
 use crate::live_wake::Wake;
@@ -16,7 +16,7 @@ mod tests;
 pub(super) const QUICK_POLL_INTERVAL: Duration = Duration::from_millis(8);
 
 struct Collection {
-    session: Session,
+    session: Box<RecordingProcess>,
     timer: Option<Timer>,
     /// Runs only while the worker owes an answer, and is suspended the rest of the time.
     quick_timer: Option<Timer>,
@@ -39,73 +39,9 @@ struct Collection {
 
 impl Global for Collection {}
 
-/// What records for the window: the collector of the ring, or the recording process on its
-/// files.
-pub(super) enum Session {
-    Ring(CollectorSession),
-    Files(Box<super::recording_process::RecordingProcess>),
-}
-
-impl From<CollectorSession> for Session {
-    fn from(session: CollectorSession) -> Self {
-        Self::Ring(session)
-    }
-}
-
-impl Session {
-    fn tick(&mut self) {
-        match self {
-            Self::Ring(session) => session.tick(),
-            Self::Files(session) => session.tick(),
-        }
-    }
-
-    fn status(&self) -> Option<(String, bool)> {
-        match self {
-            Self::Ring(session) => session.status(),
-            Self::Files(session) => session.status(),
-        }
-    }
-
-    fn retry(&mut self) {
-        match self {
-            Self::Ring(session) => session.retry(),
-            Self::Files(session) => session.retry(),
-        }
-    }
-
-    fn quit(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Ring(session) => session.quit().map_err(|error| {
-                std::io::Error::new(
-                    error.kind(),
-                    format!("could not ask the recording to stop: {error}"),
-                )
-            }),
-            Self::Files(session) => session.quit(),
-        }
-    }
-
-    /// Puts what the collector reported of itself in `shown` where it changed, and says whether
-    /// it did. A recording process reports nothing, since its files hold what it spent.
-    fn reports_update(&self, shown: &mut std::rc::Rc<crate::self_reports::SelfReports>) -> bool {
-        match self {
-            Self::Ring(session) => {
-                let reports = session.reports();
-                let changed = reports.revision != shown.revision;
-                if changed {
-                    *shown = std::rc::Rc::new(reports.clone());
-                }
-                changed
-            }
-            Self::Files(_) => false,
-        }
-    }
-}
-
-pub(super) fn install(session: impl Into<Session>, cx: &mut App) {
+pub(super) fn install(session: Box<RecordingProcess>, cx: &mut App) {
     cx.set_global(Collection {
-        session: session.into(),
+        session,
         timer: None,
         quick_timer: None,
         recording_ticks: None,
@@ -280,14 +216,7 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
     let collection = cx.global_mut::<Collection>();
     let previous = collection.session.status();
     collection.session.tick();
-    let mut changed = previous != collection.session.status();
-    let reports_changed = collection
-        .session
-        .reports_update(&mut dashboard.self_reports);
-    if reports_changed && dashboard.request.route == "self" {
-        changed = true;
-    }
-    if changed {
+    if previous != collection.session.status() {
         cx.notify();
     }
 }
@@ -295,15 +224,6 @@ fn dashboard_tick(dashboard: &mut LiveDashboard, cx: &mut Context<LiveDashboard>
 pub fn collector_status(cx: &App) -> Option<(String, bool)> {
     cx.try_global::<Collection>()
         .and_then(|collection| collection.session.status())
-}
-
-/// Stops the owned collector and reaps it, which quitting leaves to the collector itself.
-#[cfg(test)]
-pub(super) fn stop_and_wait(cx: &mut App) -> Result<(), String> {
-    match &mut cx.global_mut::<Collection>().session {
-        Session::Ring(session) => session.stop_and_wait(),
-        Session::Files(session) => session.quit().map_err(|error| error.to_string()),
-    }
 }
 
 pub fn retry_collector(cx: &mut App) {

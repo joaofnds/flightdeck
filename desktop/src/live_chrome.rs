@@ -300,9 +300,8 @@ impl LiveDashboard {
             .max_w_full()
             .child(self.source_pill());
 
-        // Computer and the collector's diagnostics show no recorded second, so the prototype
-        // gives them no time selection.
-        if self.request.route == "computer" || self.collector_diagnostics_shown() {
+        // Computer shows no recorded second, so the prototype gives it no time selection.
+        if self.request.route == "computer" {
             return controls;
         }
         let latest = self.latest_button(cx).into_any_element();

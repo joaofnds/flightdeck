@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "automation")]
 use std::sync::atomic::AtomicU64;
@@ -19,6 +17,7 @@ pub use store_reader::ownership::{Part, PartsWindow, RanksWindow};
 pub use store_reader::presentation::Presentation;
 
 /// Starts a live window's Store over `root`, and the handle a `Worker` reads it through.
+#[cfg(test)]
 pub fn store_start(
     root: &Path,
 ) -> std::io::Result<(viewer::store::Store, viewer::store::QueryHandle)> {
@@ -362,10 +361,6 @@ impl Shared {
 
 struct Mailbox {
     #[cfg(test)]
-    frozen_payloads: BTreeMap<&'static str, Value>,
-    #[cfg(test)]
-    taken_payloads: BTreeMap<&'static str, Value>,
-    #[cfg(test)]
     output_complete: bool,
     /// The last request the window sent, which a test reads after the worker took it.
     #[cfg(test)]
@@ -521,8 +516,8 @@ impl Worker {
     }
 
     /// A live reader with no thread of its own, whose mailbox keeps each command the window
-    /// sends, so a test reads what the window left its reader to read.
-    #[cfg(test)]
+    /// sends. A window the files draw sends it none, so it reads nothing, and a test reads what
+    /// the window left its reader to read.
     pub(crate) fn live_unstarted() -> Self {
         Self {
             store: None,
@@ -556,6 +551,7 @@ impl Worker {
     }
 
     /// Starts the source-free live client over the canonical Store's independent query handle.
+    #[cfg(test)]
     pub fn start_from_store(
         root: PathBuf,
         handle: viewer::store::QueryHandle,
@@ -576,11 +572,6 @@ impl Worker {
         self.thread
             .as_ref()
             .is_some_and(|thread| !thread.is_finished())
-    }
-
-    #[cfg(test)]
-    pub fn thread_id(&self) -> Option<thread::ThreadId> {
-        self.thread.as_ref().map(|thread| thread.thread().id())
     }
 
     /// Starts a reader of the live Mac through `store`, or of a recording the user opened where
@@ -630,12 +621,6 @@ impl Worker {
         self.store_handle
             .as_ref()
             .is_some_and(viewer::store::QueryHandle::budget_refused)
-    }
-
-    /// Whether this worker holds a Store of its own.
-    #[cfg(test)]
-    pub(crate) fn runs_its_own_store(&self) -> bool {
-        self.store.is_some()
     }
 
     /// The recording this worker reads.
@@ -765,10 +750,6 @@ impl Worker {
         let mut mailbox = self.mailbox()?;
         let output = mailbox.output.take();
         #[cfg(test)]
-        if output.is_some() {
-            mailbox.taken_payloads = std::mem::take(&mut mailbox.frozen_payloads);
-        }
-        #[cfg(test)]
         self.shared.measurement_taken.store(
             output.is_some() && mailbox.output_complete,
             Ordering::Release,
@@ -887,10 +868,6 @@ impl Shared {
             #[cfg(feature = "automation")]
             requests: AtomicU64::new(0),
             mailbox: Mutex::new(Mailbox {
-                #[cfg(test)]
-                frozen_payloads: BTreeMap::new(),
-                #[cfg(test)]
-                taken_payloads: BTreeMap::new(),
                 #[cfg(test)]
                 output_complete: false,
                 #[cfg(test)]
@@ -1308,7 +1285,6 @@ fn worker_publish(shared: &Shared, generation: u64, output: Update) {
             #[cfg(test)]
             {
                 mailbox.output_complete = shared.measurement_staged.load(Ordering::Acquire);
-                mailbox.frozen_payloads = measurement::take_payloads();
             }
             mailbox.output = Some(output);
         }
@@ -1342,8 +1318,6 @@ fn reader_read(
     if Instant::now() < reader.retry_after {
         return None;
     }
-    #[cfg(test)]
-    measurement::clear_payloads();
     match reader_snapshot(reader, root, command, shared) {
         Ok(Some(snapshot)) => Some(Update::Ready(snapshot)),
         Ok(None) => None,
@@ -1980,8 +1954,6 @@ fn reader_payload_read(
     }
     if request.route == "cpu" {
         let detail = session.cpu_detail().map_err(|error| error.to_string())?;
-        #[cfg(test)]
-        measurement::payload("cpu_detail", &detail);
         snapshot.cpu_detail = Some(Presentation::Legacy(crate::live_cpu::CPUActivity::decode(
             detail,
             &snapshot.selection["selected"],
@@ -2095,11 +2067,7 @@ fn reader_app_attribution_result(
 ) -> Arc<Presentation<crate::live_app_attribution_history::AppAttributionHistory>> {
     use crate::live_app_attribution_history::AppAttributionHistory;
     Arc::new(Presentation::Legacy(match result {
-        Ok(payload) => {
-            #[cfg(test)]
-            measurement::payload(metric.panel_id(), &payload);
-            AppAttributionHistory::prepare(metric, &payload, selection)
-        }
+        Ok(payload) => AppAttributionHistory::prepare(metric, &payload, selection),
         Err(error) => {
             AppAttributionHistory::Unavailable(crate::bounded::bounded(&error.to_string(), 512))
         }
@@ -2141,8 +2109,6 @@ fn reader_overview_app_histories_result(
 fn reader_resident_history(session: &LiveSession, snapshot: &mut Snapshot) {
     let history = match session.app_resident_history() {
         Ok(payload) => {
-            #[cfg(test)]
-            measurement::payload("resident_history", &payload);
             crate::live_resident_history::ResidentHistory::prepare(&payload, &snapshot.selection)
         }
         Err(error) => crate::live_resident_history::ResidentHistory::Unavailable(
@@ -2170,8 +2136,6 @@ fn reader_cpu_history(
     let payload = session
         .cpu_history(request.cpu_offset)
         .map_err(|error| error.to_string())?;
-    #[cfg(test)]
-    measurement::payload("cpu_history", &payload);
     snapshot.cpu_history = Some(Arc::new(Presentation::Legacy(
         crate::live_cpu_history::CPUHistory::decode(payload, &snapshot.selection)?,
     )));

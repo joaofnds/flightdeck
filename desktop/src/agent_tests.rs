@@ -224,8 +224,8 @@ fn bundle(release: bool) -> Bundle {
     }
 }
 
-fn agent(home: &Home, recording: Option<&Path>) -> Agent {
-    Agent::new(&bundle(false), recording, &home.logs()).unwrap()
+fn agent(home: &Home, files: Option<&Path>) -> Agent {
+    Agent::new(&bundle(false), files, &home.logs()).unwrap()
 }
 
 /// The plist `text` as CoreFoundation's own parser reads it.
@@ -306,29 +306,28 @@ fn the_plist_runs_the_bundle_s_executable_as_the_agent_at_login_and_after_a_cras
 }
 
 #[test]
-fn a_recording_and_text_xml_gives_a_meaning_come_back_as_they_were() {
-    // Goal: launchd runs the agent on exactly the recording and paths it was given.
-    // Method: register a recording whose path holds XML's special characters, and parse the
-    // plist back.
+fn files_and_text_xml_gives_a_meaning_come_back_as_they_were() {
+    // Goal: launchd runs the agent on exactly the files and paths it was given.
+    // Method: register files whose path holds XML's special characters, and parse the plist
+    // back.
     let home = Home::new("escaped");
-    let recording = Path::new("/scratch/a & <b> \"c\".recording");
+    let files = Path::new("/scratch/a & <b> \"c\".files");
 
-    let plist = parsed(&agent(&home, Some(recording)).plist());
+    let plist = parsed(&agent(&home, Some(files)).plist());
 
     assert_eq!(
         parsed_texts(&plist, "ProgramArguments"),
         [
             EXECUTABLE,
             "--agent",
-            "--recording",
-            "/scratch/a & <b> \"c\".recording",
-            "--start-collector"
+            "--files",
+            "/scratch/a & <b> \"c\".files"
         ]
     );
 }
 
 macro_rules! refused_by_the_plist {
-    ($($name:ident: $recording:expr, $environment:expr, $message:expr;)*) => {$(
+    ($($name:ident: $files:expr, $environment:expr, $message:expr;)*) => {$(
         #[test]
         fn $name() {
             // Goal: a plist holds what launchd reads back unchanged, an absolute path from `/`,
@@ -338,7 +337,7 @@ macro_rules! refused_by_the_plist {
             let mut bundle = bundle(false);
             bundle.environment = $environment;
 
-            let made = Agent::new(&bundle, Some(Path::new($recording)), &home.logs());
+            let made = Agent::new(&bundle, Some(Path::new($files)), &home.logs());
 
             assert_eq!(made.err(), Some($message.to_owned()));
         }
@@ -346,9 +345,9 @@ macro_rules! refused_by_the_plist {
 }
 
 refused_by_the_plist! {
-    a_relative_recording_is_refused: "scratch/r", Vec::new(),
+    relative_files_are_refused: "scratch/r", Vec::new(),
         "scratch/r is no absolute path";
-    a_recording_with_a_carriage_return_is_refused: "/scratch/r\r", Vec::new(),
+    files_with_a_carriage_return_are_refused: "/scratch/r\r", Vec::new(),
         "\"/scratch/r\\r\" holds a control character, which a plist cannot carry";
     an_environment_value_with_a_control_character_is_refused: "/scratch/r",
         vec![("THREADS".to_owned(), "6\u{1b}".to_owned())],
@@ -417,7 +416,7 @@ fn registering_the_same_agent_after_a_quit_starts_it_without_reloading_it() {
 fn registering_a_changed_agent_reloads_it() {
     // Goal: launchd reads a plist only at bootstrap, so a changed agent, such as one of a moved
     // app, is reloaded.
-    // Method: register, then register another recording.
+    // Method: register, then register on other files.
     let home = Home::new("changed");
     let mut launchd = FakeLaunchd::default();
     register(&agent(&home, None), &home.agents(), &mut launchd).unwrap();
@@ -561,7 +560,7 @@ macro_rules! launches {
         #[test]
         fn $name() {
             // Goal: only a plain open of the bundle hands over to the agent, and a launch that
-            // asks for anything else, such as a recording or a page, runs in place and leaves
+            // asks for anything else, such as files or a page, runs in place and leaves
             // the agent as it was.
             // Method: decide the launch.
             let bundle = $bundled.then(|| bundle(false));
@@ -580,7 +579,7 @@ fn launched(launch: &Result<Launch, String>) -> &'static str {
         Ok(Launch::Agent(_)) => "agent",
         Ok(Launch::Act(Act::HandOver(_))) => "hand over",
         Ok(Launch::Act(Act::Register(_, None))) => "register",
-        Ok(Launch::Act(Act::Register(_, Some(_)))) => "register a recording",
+        Ok(Launch::Act(Act::Register(_, Some(_)))) => "register on files",
         Ok(Launch::Act(Act::Unregister(_))) => "unregister",
         Err(_) => "refused",
     }

@@ -16,6 +16,7 @@ gpui::actions!(
     [Quit, CloseWindow, OpenRecording, OpenSettings]
 );
 
+#[cfg(test)]
 pub fn create_dashboard(
     worker: Worker,
     route: String,

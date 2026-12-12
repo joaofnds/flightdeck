@@ -50,6 +50,7 @@ struct LiveStore(Store);
 
 impl Global for LiveStore {}
 
+#[cfg(test)]
 pub fn install_store(store: Store, cx: &mut App) {
     cx.set_global(LiveStore(store));
 }
@@ -80,12 +81,6 @@ pub(crate) fn store_paused(cx: &App) -> bool {
     cx.global::<LiveStore>().0.is_paused()
 }
 
-/// Takes the installed store out of the app, which stops it once the caller drops it.
-#[cfg(all(test, feature = "automation"))]
-pub(crate) fn uninstall_store(cx: &mut App) -> Store {
-    cx.remove_global::<LiveStore>().0
-}
-
 /// Wakes the page through `waker` each time the app's store hands it a View, and answers
 /// whether the app runs a store to do so.
 pub(crate) fn wake_store_with(waker: viewer::store::Waker, cx: &App) -> bool {
@@ -100,11 +95,6 @@ pub(crate) fn wake_store_with(waker: viewer::store::Waker, cx: &App) -> bool {
 pub(super) fn store_pending(cx: &App) -> bool {
     cx.try_global::<LiveStore>()
         .is_some_and(|store| store.0.pending())
-}
-
-/// The handle a new reader of the app's Store queries it through, where the app runs one.
-pub(crate) fn store_query_handle(cx: &App) -> Option<viewer::store::QueryHandle> {
-    Some(cx.try_global::<LiveStore>()?.0.query_handle())
 }
 
 pub(super) fn store_installed(cx: &App) -> bool {
@@ -150,10 +140,7 @@ impl MailboxWatch {
 pub(super) fn take_store_view(cx: &App) -> Option<Arc<View>> {
     let store = cx.try_global::<LiveStore>()?;
 
-    let view = store.0.take();
-    #[cfg(all(test, feature = "automation"))]
-    MAILBOX_LOOKS.with(|looks| looks.set(looks.get().after(view.is_some())));
-    view
+    store.0.take()
 }
 
 /// How many of `seconds`, the View's live span oldest first, the charts draw a second apart:
@@ -171,31 +158,6 @@ pub(super) fn tick_deadline_scalar_points_charted(seconds: &[Arc<MachineSecond>]
     let older = seconds.partition_point(|second| second.wall_ns / NANOSECONDS_PER_SECOND < first);
 
     seconds.len() - older
-}
-
-#[cfg(all(test, feature = "automation"))]
-thread_local! {
-    /// What the page on this thread has asked the store's mailbox for, which a test reads.
-    pub(crate) static MAILBOX_LOOKS: std::cell::Cell<MailboxLooks> =
-        const { std::cell::Cell::new(MailboxLooks { looks: 0, views: 0 }) };
-}
-
-/// How often the page looked in the store's mailbox, and how many of those looks took a View.
-#[cfg(all(test, feature = "automation"))]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MailboxLooks {
-    pub(crate) looks: u64,
-    pub(crate) views: u64,
-}
-
-#[cfg(all(test, feature = "automation"))]
-impl MailboxLooks {
-    fn after(self, took: bool) -> Self {
-        Self {
-            looks: self.looks + 1,
-            views: self.views + u64::from(took),
-        }
-    }
 }
 
 /// The histories by App a page drew from a View, one for each chart by App it draws, which

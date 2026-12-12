@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use crate::charts::{GRID, MUTED, PANEL};
 use crate::live_dashboard::{LiveDashboard, Row};
-use crate::live_diagnostics::SelfPart;
 use crate::live_sections::Section;
 
 #[path = "live_chrome.rs"]
@@ -104,9 +103,8 @@ impl LiveDashboard {
             | Row::CPUTop(_) => (4.0, 4.0),
             Row::OverviewRankings(_) => (6.0, 6.0),
             Row::Heading(_) => (16.0, 8.0),
-            Row::SelfPart(SelfPart::Overview) | Row::AppColumns => (8.0, 0.0),
-            Row::SelfPart(_)
-            | Row::App(_)
+            Row::AppColumns => (8.0, 0.0),
+            Row::App(_)
             | Row::Executable(_)
             | Row::ExecutableColumns
             | Row::Disclosure(Section::AppTotals)
@@ -120,8 +118,6 @@ impl LiveDashboard {
     /// paddings alone would not give it.
     fn spacing_above(above: &Row, row: &Row) -> Option<f32> {
         match (above, row) {
-            (Row::SelfPart(_), Row::SelfPart(SelfPart::Reports | SelfPart::Minutes)) => Some(12.0),
-            (Row::SelfPart(_), Row::SelfPart(_)) => Some(20.0),
             (Row::Heading(_), _) => Some(10.0),
             (Row::ProcessGroupingAbout, Row::ProcessGroupBar)
             | (Row::Charts { .. }, Row::Disclosure(Section::AppTotals)) => Some(14.0),
@@ -152,7 +148,6 @@ impl LiveDashboard {
     fn row_content(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         match &self.rows[index] {
             Row::Summary => self.summary().into_any_element(),
-            Row::SelfPart(part) => self.self_part(*part, cx),
             Row::CPUTop(panel) => self.cpu_top(panel.as_ref(), cx).into_any_element(),
             Row::CPUActivity => self.cpu_activity().into_any_element(),
             Row::CPUHistory => self.cpu_history_panel(cx).into_any_element(),
@@ -263,18 +258,8 @@ impl LiveDashboard {
         if self.request.route == "apps" {
             return crate::live_app_views::app_cards(self.current_app());
         }
-        if self.collector_diagnostics_shown() {
-            return crate::self_monitoring::cards(&self.self_reports);
-        }
-
         let cards = summary::cards_of_summary(&self.request.route, &self.shown_summary());
         self.summary_cards_with_process_power(cards)
-    }
-
-    /// Whether the page shows the reports of a collector, which the Self page shows where the
-    /// files do not draw it. The files hold what the recording process spent instead.
-    pub(crate) fn collector_diagnostics_shown(&self) -> bool {
-        self.request.route == "self" && !self.files_draw_request()
     }
 
     /// `cards` of a summary of the worker's with each card the Apps' power fills reading the power

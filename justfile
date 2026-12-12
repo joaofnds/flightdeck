@@ -45,25 +45,21 @@ bundle identity="build": sweep
     target/Flightdeck.app/Contents/MacOS/flightdeck --bundle --check {{ if identity == "release" { "--release" } else { "" } }}
 
 # A test build's agent runs from target/debug/Flightdeck.app, under the build's identity, so it
-# never takes over an installed Flightdeck's agent, and on a recording of its own, so it never
-# records the user's. It starts now and at every login until `just agent-unregister`, given
-# the same recording.
-# Register a test build of the app as a launch agent recording `recording`.
-agent-register recording: sweep
+# never takes over an installed Flightdeck's agent, and on files of its own, so it never records
+# into the user's. It starts now and at every login until `just agent-unregister`. The bundle
+# packages every helper, so the recipe builds them all.
+# Register a test build of the app as a launch agent recording into `files`.
+agent-register files: sweep
     cargo build --locked -p collector -p persister --bin collector --bin recorder --bin persister \
         --bin recording_build
     cargo build --locked --manifest-path desktop/Cargo.toml --bin flightdeck
     target/debug/flightdeck --bundle
-    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register \
-        --recording "{{ recording }}" --start-collector
+    target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-register --files "{{ files }}"
 
-# Its recorder keeps a recording other than the user's after the agent quits, as any window's
-# does, so the recorder is asked to stop too.
-# Remove the test build's launch agent and its plist, and stop its recorder of `recording`.
-agent-unregister recording:
+# The agent's recording process is its child, so it ends with the agent.
+# Remove the test build's launch agent and its plist.
+agent-unregister:
     target/debug/Flightdeck.app/Contents/MacOS/flightdeck --agent-unregister
-    [ ! -e "{{ recording }}" ] || \
-        target/debug/Flightdeck.app/Contents/Helpers/recorder --recording "{{ recording }}" --stop yes
 
 # The comparison must also refuse a helper whose bytes changed, so it runs once more with a
 # copy of the collector that has bytes added, in a directory of its own that it removes.
@@ -214,14 +210,13 @@ desktop-clippy: sweep
 
 # Build a test build of the app with the automation feature, and the helpers it starts beside it.
 desktop-automation: sweep
-    cargo build --locked -p collector -p persister --bin collector \
-        --bin recorder --bin persister --bin recording_build
+    cargo build --locked -p collector --bin collector --bin recording_build
     cargo build --locked --manifest-path desktop/Cargo.toml --features automation
 
-# Run a test build's window, recording into FILES and charting RECORDING, built from one commit.
-desktop-files files recording: sweep
+# Run a test build's window, recording into FILES and charting them, built from one commit.
+desktop-files files: sweep
     cargo build --locked -p collector --bin collector --bin recording_build
-    cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}} --recording {{recording}}
+    cargo run --locked --manifest-path desktop/Cargo.toml -- --files {{files}}
 
 # Test the desktop workspace, then check its text backend. The tests of the recording process
 # start the root workspace's files-mode collector, with recording_build beside it, from the

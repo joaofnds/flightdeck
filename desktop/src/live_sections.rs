@@ -12,8 +12,6 @@ pub(crate) enum Section {
     EnergyContext,
     ComputerReference,
     SystemFiles,
-    SelfReports,
-    SelfMinutes,
 }
 
 impl Section {
@@ -26,8 +24,6 @@ impl Section {
             Self::EnergyContext => 4,
             Self::ComputerReference => 5,
             Self::SystemFiles => 6,
-            Self::SelfReports => 7,
-            Self::SelfMinutes => 8,
         }
     }
 
@@ -40,8 +36,6 @@ impl Section {
             Self::EnergyContext => "energy-context",
             Self::ComputerReference => "computer-reference",
             Self::SystemFiles => "system-files",
-            Self::SelfReports => "self-reports",
-            Self::SelfMinutes => "self-minutes",
         }
     }
 
@@ -54,16 +48,14 @@ impl Section {
             Self::EnergyContext => "Power breakdown and thermal context",
             Self::ComputerReference => "Schematic reference",
             Self::SystemFiles => "System file entries",
-            Self::SelfReports => "Captured report data",
-            Self::SelfMinutes => "CPU budget intervals and capture provenance",
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Sections {
-    collapsed: [bool; 9],
-    focus: [Option<FocusHandle>; 9],
+    collapsed: [bool; 7],
+    focus: [Option<FocusHandle>; 7],
 }
 
 impl Sections {
@@ -113,12 +105,6 @@ impl Row {
         match self {
             Self::Disclosure(section) => Some(*section),
             Self::Inventory => Some(Section::ComputerReference),
-            Self::SelfPart(crate::live_diagnostics::SelfPart::Reports) => {
-                Some(Section::SelfReports)
-            }
-            Self::SelfPart(crate::live_diagnostics::SelfPart::Minutes) => {
-                Some(Section::SelfMinutes)
-            }
             _ => None,
         }
     }
